@@ -1,0 +1,51 @@
+//! Command-line flags. Rune reads its own flags, such as `--snap`, from the same line.
+
+use taut_mock::{ME, Mock};
+use taut_slack::client::Session;
+
+const HELP: &str = "\
+usage: taut [--mock | --connect URL [--user ID]] [--quiet] [--messages N]
+
+  --mock          open a local test workspace, no sign-in needed
+  --quiet         with --mock: nobody else talks
+  --messages N    with --mock: messages in #general
+  --connect URL   use a taut-mock server that already runs
+  --user ID       with --connect: who to sign in as (default U0ME)";
+
+#[derive(Clone, Debug, Default)]
+pub struct Launch {
+    /// Start a test workspace in this process.
+    pub mock: Option<taut_mock::Options>,
+    /// Use this session instead of the saved one.
+    pub session: Option<Session>,
+}
+
+impl Launch {
+    pub fn from_args(args: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut launch = Self::default();
+        let (mut quiet, mut messages, mut url, mut user) = (false, None, None, ME.to_owned());
+        let mut args = args;
+        while let Some(arg) = args.next() {
+            let mut value = || args.next().ok_or_else(|| HELP.to_owned());
+            match arg.as_str() {
+                "--mock" => launch.mock = Some(taut_mock::Options::default()),
+                "--quiet" => quiet = true,
+                "--messages" => messages = Some(value()?.parse().map_err(|_| HELP.to_owned())?),
+                "--connect" => url = Some(value()?),
+                "--user" => user = value()?,
+                "--help" | "-h" => return Err(HELP.to_owned()),
+                _ => {}
+            }
+        }
+        if let Some(mock) = &mut launch.mock {
+            mock.chatter = !quiet;
+            mock.messages = messages.unwrap_or(mock.messages);
+        }
+        launch.session = url.map(|url| Session {
+            base_url: url.trim_end_matches('/').to_owned(),
+            token: Mock::token(&user),
+            cookie: Mock::cookie(&user),
+        });
+        Ok(launch)
+    }
+}

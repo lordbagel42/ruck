@@ -13,12 +13,14 @@ tooling = ["rune/tooling"]
 [dependencies]
 rune.workspace = true
 rune-notify.workspace = true
+rune-psychoscript.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 taut-mock.workspace = true
 taut-plugins.workspace = true
 taut-slack.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

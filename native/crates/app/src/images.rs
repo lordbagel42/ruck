@@ -1,0 +1,68 @@
+//! Pictures from Slack: avatars, custom emoji, files and previews.
+
+use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use rune::{Image, ImageCache, ImageError, Waker};
+use rustc_hash::{FxHashMap, FxHasher};
+use taut_slack::Engine;
+
+/// How many pictures stay decoded when no view shows them.
+const KEEP: usize = 600;
+
+/// Loads each address once and keeps the result while the app shows it.
+#[derive(Default)]
+pub struct Pictures {
+    cache: Option<ImageCache>,
+    network: Option<(taut_slack::client::Client, tokio::runtime::Handle)>,
+    loaded: RefCell<FxHashMap<String, Image>>,
+}
+
+impl Pictures {
+    pub fn set_waker(&mut self, waker: Waker) {
+        self.cache = Some(ImageCache::new(waker));
+    }
+
+    /// Uses this connection from now on and forgets the pictures of the one before.
+    pub fn connect(&mut self, engine: &Engine) {
+        self.loaded.get_mut().clear();
+        self.network = engine
+            .spawner()
+            .map(|handle| (engine.client().clone(), handle));
+    }
+
+    /// The picture at an address. It starts to load on the first call.
+    pub fn get(&self, url: &str) -> Option<Image> {
+        if url.is_empty() {
+            return None;
+        }
+        if let Some(image) = self.loaded.borrow().get(url) {
+            return Some(image.clone());
+        }
+        let (client, handle) = self.network.clone()?;
+        let address = url.to_owned();
+        let image = self.cache.as_ref()?.fetch_keyed(key(url), move |limit| {
+            handle
+                .block_on(client.download(&address, limit))
+                .map(Arc::from)
+                .map_err(|error| ImageError(error.to_string().into()))
+        });
+        let mut loaded = self.loaded.borrow_mut();
+        if loaded.len() >= KEEP {
+            loaded.clear();
+        }
+        loaded.insert(url.to_owned(), image.clone());
+        Some(image)
+    }
+}
+
+fn key(url: &str) -> [u8; 32] {
+    let mut key = [0; 32];
+    for (part, seed) in key.chunks_exact_mut(8).zip(0_u64..) {
+        let mut hasher = FxHasher::default();
+        (seed, url).hash(&mut hasher);
+        part.copy_from_slice(&hasher.finish().to_le_bytes());
+    }
+    key
+}

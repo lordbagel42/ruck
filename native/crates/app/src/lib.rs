@@ -1,0 +1,45 @@
+//! Taut, a native Slack client.
+//!
+//! `State` owns the connection, the plugins and what the window shows. Each view module owns its
+//! part of the window and its own `Ui` state inside `State`.
+
+mod composer;
+mod emoji_picker;
+mod header;
+mod icons;
+mod images;
+mod launch;
+mod menus;
+mod messages;
+mod overlay;
+mod plugin_ui;
+mod profile;
+mod search;
+mod settings;
+mod sidebar;
+mod sign_in;
+mod state;
+mod switcher;
+mod theme;
+mod ui;
+mod view;
+
+pub use launch::Launch;
+pub use state::State;
+
+use rune::{App, AppSpec};
+
+/// The app, ready to run in a window or headless.
+pub fn app(launch: Launch) -> App<State> {
+    let spec = AppSpec {
+        min_size: Some((640.0, 420.0)),
+        fonts: theme::FONTS,
+        families: ("Geist", "Geist Mono"),
+        scenes: view::SCENES,
+        setup: Some(State::setup),
+        poll: Some(State::poll),
+        on_key: Some(State::on_key),
+        ..AppSpec::without_init("Taut", (1280.0, 800.0), view::view)
+    };
+    App::new_with(spec, move || State::new(launch))
+}

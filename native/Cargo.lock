@@ -2503,12 +2503,14 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "rune-notify",
+ "rune-psychoscript",
  "rustc-hash",
  "serde",
  "serde_json",
  "taut-mock",
  "taut-plugins",
  "taut-slack",
+ "tokio",
 ]
 
 [[package]]

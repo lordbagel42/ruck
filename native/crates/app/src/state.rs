@@ -1,0 +1,485 @@
+//! What the app knows and what the window shows. Events from the network land in `State::poll`.
+//!
+//! The store sits in a `RefCell` that plugins also read. Never hold a mutable borrow of it while
+//! you call a plugin: take what you need, drop the borrow, then call.
+
+use std::cell::{Ref, RefCell, RefMut};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use rune::{KeyEvent, Tx, Waker};
+use rustc_hash::FxHashMap;
+use taut_mock::{ME, Mock};
+use taut_plugins::{Action, Open, Plugins, Shared};
+use taut_slack::client::Session;
+use taut_slack::engine::{Cmd, Event, Outgoing};
+use taut_slack::{Engine, Id, Store, Ts, store};
+
+use crate::images::Pictures;
+use crate::launch::Launch;
+use crate::overlay::Overlay;
+use crate::{
+    composer, emoji_picker, menus, messages, overlay, plugin_ui, profile, search, settings,
+    sidebar, sign_in, switcher,
+};
+
+/// What the middle of the window shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Page {
+    #[default]
+    Empty,
+    Channel(Id),
+    Threads,
+    Search,
+    Browse,
+}
+
+/// What the side pane shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pane {
+    Thread { channel: Id, root: Ts },
+    Profile(Id),
+}
+
+pub struct State {
+    pub shared: Rc<Shared>,
+    pub engine: Option<Engine>,
+    pub plugins: Plugins,
+    pub pictures: Pictures,
+
+    pub page: Page,
+    pub pane: Option<Pane>,
+    pub overlay: Option<Overlay>,
+    pub window_focused: bool,
+
+    pub composer: composer::Ui,
+    pub emoji_picker: emoji_picker::Ui,
+    pub menus: menus::Ui,
+    pub messages: messages::Ui,
+    pub overlays: overlay::Ui,
+    pub profile: profile::Ui,
+    pub search: search::Ui,
+    pub settings: settings::Ui,
+    pub sidebar: sidebar::Ui,
+    pub sign_in: sign_in::Ui,
+    pub switcher: switcher::Ui,
+
+    launch: Launch,
+    mock: Option<Mock>,
+    waker: Option<Waker>,
+    names: RefCell<Names>,
+    /// What a `--scene` does once the workspace is loaded.
+    pub scene: Option<fn(&mut State, &mut Tx)>,
+    settled: bool,
+}
+
+/// Display names after plugins had their say.
+#[derive(Default)]
+struct Names {
+    version: (u64, u64),
+    users: FxHashMap<Id, Rc<str>>,
+}
+
+impl State {
+    pub fn new(launch: Launch) -> Self {
+        let shared = Rc::new(Shared::new(Rc::default()));
+        let plugins = Plugins::new(
+            shared.clone(),
+            taut_plugins::Settings::default(),
+            plugin_ui::BUNDLED,
+            None,
+            plugin_ui::options,
+        );
+        Self {
+            shared,
+            engine: None,
+            plugins,
+            pictures: Pictures::default(),
+            page: Page::default(),
+            pane: None,
+            overlay: None,
+            window_focused: true,
+            composer: composer::Ui::default(),
+            emoji_picker: emoji_picker::Ui::default(),
+            menus: menus::Ui::default(),
+            messages: messages::Ui::default(),
+            overlays: overlay::Ui::default(),
+            profile: profile::Ui::default(),
+            search: search::Ui::default(),
+            settings: settings::Ui::default(),
+            sidebar: sidebar::Ui::default(),
+            sign_in: sign_in::Ui::default(),
+            switcher: switcher::Ui::default(),
+            launch,
+            mock: None,
+            waker: None,
+            names: RefCell::default(),
+            scene: None,
+            settled: !rune::is_headless(),
+        }
+    }
+
+    pub fn setup(&mut self, waker: Waker) {
+        self.pictures.set_waker(waker.clone());
+        self.plugins.set_waker(waker.clone());
+        self.waker = Some(waker);
+        if let Some(options) = self.launch.mock.take() {
+            self.open_test_workspace(&options);
+        } else if let Some(session) = self.launch.session.take() {
+            self.connect(session);
+        }
+    }
+
+    // ---- connection ----
+
+    /// Starts a workspace on this computer and signs in to it.
+    pub fn open_test_workspace(&mut self, options: &taut_mock::Options) {
+        match Mock::start(options) {
+            Ok(mock) => {
+                let session = Session {
+                    base_url: mock.url(),
+                    token: Mock::token(ME),
+                    cookie: Mock::cookie(ME),
+                };
+                self.mock = Some(mock);
+                self.connect(session);
+            }
+            Err(error) => self.sign_in.error = Some(error.to_string()),
+        }
+    }
+
+    pub fn connect(&mut self, session: Session) {
+        let waker = self.waker.clone();
+        let wake = move || {
+            if let Some(waker) = &waker {
+                waker();
+            }
+        };
+        match Engine::start(session, wake) {
+            Ok(engine) => {
+                self.pictures.connect(&engine);
+                *self.store_mut() = Store::default();
+                self.page = Page::Empty;
+                self.pane = None;
+                self.engine = Some(engine);
+            }
+            Err(error) => self.sign_in.error = Some(error.to_string()),
+        }
+    }
+
+    pub fn store(&self) -> Ref<'_, Store> {
+        self.shared.store.borrow()
+    }
+
+    pub fn store_mut(&self) -> RefMut<'_, Store> {
+        self.shared.store.borrow_mut()
+    }
+
+    pub fn send(&self, cmd: impl Into<Option<Cmd>>) {
+        if let (Some(engine), Some(cmd)) = (&self.engine, cmd.into()) {
+            engine.send(cmd);
+        }
+    }
+
+    /// Waits for the network to go quiet, so that a snapshot shows a loaded workspace.
+    fn settle(&mut self, tx: &mut Tx) {
+        for _ in 0..100 {
+            let quiet = Duration::from_millis(if self.store().booted { 150 } else { 3000 });
+            let wanted = self.store_mut().take_wanted();
+            self.send(wanted);
+            let Some(event) = self.engine.as_ref().and_then(|engine| engine.wait(quiet)) else {
+                break;
+            };
+            self.apply(event, tx);
+        }
+    }
+
+    pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        if !self.settled {
+            self.settled = true;
+            self.settle(tx);
+            if let Some(scene) = self.scene.take() {
+                scene(self, tx);
+                self.settle(tx);
+            }
+        }
+        let mut changed = self.plugins.poll(now, tx);
+        while let Some(event) = self.engine.as_ref().and_then(Engine::poll) {
+            self.apply(event, tx);
+            changed = true;
+        }
+        for (plugin, action) in self.plugins.take_actions() {
+            self.act(&plugin, action, tx);
+            changed = true;
+        }
+        let expiry = {
+            let mut store = self.store_mut();
+            store.expire_typing(Instant::now())
+        };
+        if let Some(at) = expiry {
+            tx.wake_at(now + at.saturating_duration_since(Instant::now()).as_secs_f64());
+        }
+        // Views name the users they miss while they draw, so this asks once per batch.
+        let wanted = self.store_mut().take_wanted();
+        self.send(wanted);
+        changed
+    }
+
+    fn apply(&mut self, event: Event, tx: &mut Tx) {
+        // Data that arrives must not slide into place.
+        tx.instant();
+        match &event {
+            Event::Search { .. } => search::landed(self, &event),
+            Event::DmOpened(channel) => self.open_channel(&channel.clone(), tx),
+            Event::Failed { what, error } => self.toast(format!("{what}: {error}"), tx),
+            Event::SignedOut(reason) => {
+                self.sign_in.error = Some(reason.clone());
+                self.engine = None;
+                return;
+            }
+            Event::Called { id, result } => {
+                let result = result.clone().map_err(|error| error.to_string());
+                self.plugins.finish(*id, result);
+            }
+            Event::Fetched { id, result } => {
+                let result = match result {
+                    Ok(got) => Ok(serde_json::json!({"status": got.status, "body": got.body})),
+                    Err(error) => Err(error.to_string()),
+                };
+                self.plugins.finish(*id, result);
+            }
+            _ => {}
+        }
+        let booted = matches!(event, Event::Boot(_));
+        let notice = event.clone();
+        self.store_mut().apply(event, Instant::now());
+        messages::landed(self, &notice, tx);
+        match &notice {
+            Event::Message { channel, message } => {
+                self.plugins.emit_message("message", channel, message);
+            }
+            Event::Changed { channel, message } => {
+                self.plugins.emit_message("change", channel, message);
+            }
+            Event::Deleted { channel, ts } => self.plugins.emit_deleted(channel, *ts),
+            _ => {}
+        }
+        if booted && self.page == Page::Empty {
+            let first = {
+                let store = self.store();
+                store
+                    .channels()
+                    .find(|channel| channel.is_member && channel.name == "general")
+                    .or_else(|| store.channels().find(|channel| channel.is_member))
+                    .map(|channel| channel.id.clone())
+            };
+            if let Some(first) = first {
+                self.open_channel(&first, tx);
+            }
+        }
+    }
+
+    /// Does what a plugin asked for.
+    fn act(&mut self, plugin: &Rc<str>, action: Action, tx: &mut Tx) {
+        match action {
+            Action::Toast(text) => self.toast(text, tx),
+            Action::Copy(text) => tx.copy(text),
+            Action::OpenUrl(url) => self.open_url(&url, tx),
+            Action::OpenChannel(channel) => self.open_channel(&channel, tx),
+            Action::OpenThread(channel, root) => self.open_thread(&channel, root, tx),
+            Action::OpenMessage(channel, ts) => self.open_message(&channel, ts, tx),
+            Action::OpenProfile(user) => self.open_profile(&user, tx),
+            Action::Send {
+                channel,
+                text,
+                thread,
+            } => self.send_text(channel, thread, text),
+            Action::React { channel, ts, name } => self.react(&channel, ts, &name),
+            Action::Join(channel) => self.send(Cmd::Join(channel)),
+            Action::MarkRead(channel) => {
+                let cmd = self.store_mut().mark_read(&channel);
+                self.send(cmd);
+            }
+            Action::Insert(text) => composer::insert(self, &text, tx),
+            Action::Modal(modal) => {
+                self.overlay = Some(Overlay::Plugin {
+                    plugin: plugin.clone(),
+                    modal,
+                });
+            }
+            Action::CloseModal => {
+                if matches!(self.overlay, Some(Overlay::Plugin { .. })) {
+                    self.overlay = None;
+                }
+            }
+            Action::Slack {
+                request,
+                method,
+                params,
+            } => self.send(Cmd::Call {
+                id: request,
+                method,
+                params,
+            }),
+            Action::Fetch { request, fetch } => self.send(Cmd::Fetch { id: request, fetch }),
+        }
+    }
+
+    // ---- navigation ----
+
+    /// Tells the store and the plugins where the user is now.
+    fn moved(&mut self) {
+        let open = Open {
+            channel: match &self.page {
+                Page::Channel(channel) => Some(channel.clone()),
+                _ => None,
+            },
+            thread: match &self.pane {
+                Some(Pane::Thread { root, .. }) => Some(*root),
+                _ => None,
+            },
+        };
+        if *self.shared.open.borrow() != open {
+            self.shared.open.replace(open.clone());
+            self.plugins.emit_open(&open);
+        }
+    }
+
+    pub fn go(&mut self, page: Page, tx: &mut Tx) {
+        tx.instant();
+        self.page = page;
+        self.moved();
+    }
+
+    pub fn open_channel(&mut self, channel: &Id, tx: &mut Tx) {
+        let cmd = self.store_mut().open(channel);
+        self.send(cmd);
+        self.go(Page::Channel(channel.clone()), tx);
+        composer::opened(self, tx);
+    }
+
+    pub fn open_thread(&mut self, channel: &Id, root: Ts, tx: &mut Tx) {
+        let cmd = self.store_mut().open_thread(channel, root);
+        self.send(cmd);
+        self.open_pane(
+            Some(Pane::Thread {
+                channel: channel.clone(),
+                root,
+            }),
+            tx,
+        );
+    }
+
+    /// Opens a channel at one message, loading the messages around it where needed.
+    pub fn open_message(&mut self, channel: &Id, ts: Ts, tx: &mut Tx) {
+        let known = self.store().message(channel, ts).is_some();
+        self.open_channel(channel, tx);
+        if !known {
+            self.send(Cmd::HistoryAround {
+                channel: channel.clone(),
+                ts,
+            });
+        }
+        messages::show(self, channel, ts, tx);
+    }
+
+    pub fn open_profile(&mut self, user: &Id, tx: &mut Tx) {
+        self.open_pane(Some(Pane::Profile(user.clone())), tx);
+    }
+
+    pub fn open_pane(&mut self, pane: Option<Pane>, tx: &mut Tx) {
+        tx.instant();
+        self.pane = pane;
+        self.moved();
+    }
+
+    pub fn open_url(&mut self, url: &str, tx: &mut Tx) {
+        if tx.open_url(url).is_err() {
+            self.toast("This link cannot be opened".to_owned(), tx);
+        }
+    }
+
+    pub fn toast(&mut self, text: String, tx: &mut Tx) {
+        overlay::toast(self, text, tx);
+    }
+
+    // ---- actions ----
+
+    /// Sends mrkdwn text to a conversation. It shows at once.
+    pub fn send_text(&mut self, channel: Id, thread: Option<Ts>, text: String) {
+        let cmd = self.store_mut().send(Outgoing {
+            channel,
+            thread,
+            text,
+            broadcast: false,
+            client_msg_id: store::client_msg_id(),
+        });
+        self.send(cmd);
+    }
+
+    pub fn react(&mut self, channel: &Id, ts: Ts, name: &str) {
+        let cmd = self.store_mut().toggle_reaction(channel, ts, name);
+        self.send(cmd);
+    }
+
+    // ---- names ----
+
+    /// The name to show for a user, after plugins changed it.
+    pub fn user_name(&self, id: &str) -> Rc<str> {
+        let version = self.look();
+        {
+            let mut names = self.names.borrow_mut();
+            if names.version != version {
+                names.version = version;
+                names.users.clear();
+            }
+            if let Some(name) = names.users.get(id) {
+                return name.clone();
+            }
+        }
+        let Some(user) = self.store().user(id).cloned() else {
+            return Rc::from("…");
+        };
+        let name = self.plugins.member_name(&user);
+        let name: Rc<str> = Rc::from(name.as_deref().unwrap_or_else(|| user.name()));
+        self.names
+            .borrow_mut()
+            .users
+            .insert(user.id.clone(), name.clone());
+        name
+    }
+
+    /// The name to show for a conversation, without `#`.
+    pub fn channel_name(&self, id: &str) -> Rc<str> {
+        let Some(channel) = self.store().channel(id).cloned() else {
+            return Rc::from("unknown");
+        };
+        if let Some(name) = self.plugins.channel_name(&channel) {
+            return Rc::from(name);
+        }
+        if let Some(user) = &channel.user {
+            return self.user_name(user);
+        }
+        if channel.people.is_empty() {
+            return Rc::from(channel.name.as_str());
+        }
+        let me = self.store().me.clone();
+        let names: Vec<_> = channel
+            .people
+            .iter()
+            .filter(|user| **user != me)
+            .map(|user| self.user_name(user))
+            .collect();
+        Rc::from(names.join(", "))
+    }
+
+    /// Changes whenever a name, picture or plugin answer may look different. Use it, with the
+    /// message's `revision`, as the version of a memoized row.
+    pub fn look(&self) -> (u64, u64) {
+        (self.store().names_version, self.plugins.epoch())
+    }
+
+    pub fn on_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        crate::view::on_key(self, event, tx)
+    }
+}

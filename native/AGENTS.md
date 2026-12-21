@@ -1,0 +1,59 @@
+# Working on native Taut
+
+A Slack client in Rust: the UI is [Rune](https://github.com/anomalyco/rune), plugins are TypeScript in [PsychoScript](https://github.com/anomalyco/psychoscript). The rest of the repository is the older client mod, which this does not use. Its `docs/` do not apply here.
+
+## Run it without Slack
+
+`taut-mock` answers Slack's Web API and socket with a seeded workspace, so the app runs its real code and nobody signs in. Never ask for a Slack account to test something.
+
+```sh
+.agents/setup                                   # once, from the repository root
+. ~/.cargo/env && cd native
+cargo run -- --mock                             # a window, with people talking
+cargo run -- --mock --quiet --scene main --snap /tmp/a.png --size 1280x800 --scale 2
+cargo run -p taut-mock -- --port 4040           # a server you can control
+cargo run -- --connect http://127.0.0.1:4040
+cargo test --workspace
+cargo fmt --all && cargo clippy --workspace --all-targets
+```
+
+`--scene` names a state from `view::SCENES`. A scene starts from a loaded workspace, so its snapshot is always the same. Add a scene for each new view. Look at every snapshot you make. `--script FILE.json`, `--video FILE` and `--tree` also come from Rune. Release builds need `--features tooling` for these flags.
+
+Make things happen in a running `taut-mock` with `POST /mock/<action>` and JSON. `channel` takes a name or an ID. `ts` is Slack's string.
+
+| Action | Fields |
+| --- | --- |
+| `say` | `channel`, `text`, and any message field: `user` (default `UADA`), `thread_ts`, `blocks`, `files`… |
+| `react` | `channel`, `ts`, `user`, `name`, `remove` |
+| `edit` | `channel`, `ts`, `user`, `text` |
+| `delete` | `channel`, `ts` |
+| `typing` | `channel`, `user`, `thread_ts` |
+| `presence` | `user`, `active` |
+| `event` | any socket event, sent as it is |
+| `fail` | `method`, `error`, `times`, `retry_after`: the next calls of a method fail |
+| `latency` | `ms`, for every call |
+| `disconnect` | none, drops every socket |
+| `state` | none, returns the calls made, channels and users |
+
+When Slack does something the mock does not, teach the mock first.
+
+## Where things live
+
+- `crates/slack`: protocol, sync engine (network threads) and `Store` (UI thread). No UI.
+- `crates/mock`: the test workspace.
+- `crates/plugins`: the plugin host. `api.js` is the `taut` module that plugins import.
+- `crates/app`: the window. `state.rs` owns the connection and navigation. Each view module owns its part of the window and a `Ui` struct with its state.
+- `plugins/`: the bundled plugins. Policy lives there, mechanism in `crates/plugins` and `crates/app`.
+
+Look up Rune methods in `/tmp/src/rune/docs/api-index.md` before you guess, for example `rg 'El::anchored' /tmp/src/rune/docs/api-index.md`.
+
+## Rules
+
+- Speed is the point. The UI thread never does I/O. Nothing runs per frame that can run per change. Rows are virtual, and memoized by `message.revision` and `State::look()`.
+- An idle window draws nothing. `poll` returns true only when something visible changed.
+- Never hold `store_mut()` while you call a plugin, and never hold any store borrow across a call that takes `&mut State`. Clone the `Arc` you need, drop the borrow, then call.
+- Read users with `store.user(id)`. A miss is recorded and loaded, and `names_version` grows when it lands.
+- Tokens and cookies go only to Slack's hosts. `Client` enforces this. Never log them.
+- Use colours and text styles from `theme.rs`, and parts from `ui.rs` and `icons.rs`. Look like Slack's dark theme.
+- Rune does not shrink items by default. Put `.min_h(0.0)` on each parent above a scroller and `.shrink()` on text that must truncate.
+- Tests go beside the code. Test what callers rely on, against the mock where the network matters.

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Prepares an orb for the native client: Rust, dependencies and Rune's source for reference.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if ! command -v cargo >/dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+  curl --compressed -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+fi
+export PATH="$HOME/.cargo/bin:$PATH"
+
+[ -f native/Cargo.toml ] || exit 0
+cd native
+rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install
+
+time cargo fetch --locked
+
+# Rune has no published docs. Its source and API index live at a fixed path for lookups.
+rune_rev="$(sed -n 's/^rune = .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml)"
+if [ "$(git -C /tmp/src/rune rev-parse HEAD 2>/dev/null)" != "$rune_rev" ]; then
+  rm -rf /tmp/src/rune
+  git init -q /tmp/src/rune
+  git -C /tmp/src/rune fetch -q --depth 1 https://github.com/anomalyco/rune "$rune_rev"
+  git -C /tmp/src/rune checkout -q FETCH_HEAD
+fi
+
+# The first build of Rune takes several minutes, so a snapshot keeps it.
+time cargo build --locked

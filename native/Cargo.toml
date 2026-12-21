@@ -19,14 +19,14 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091
 rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
 
-axum = { version = "0.8", features = ["multipart", "ws"] }
+axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["gzip", "http2", "multipart", "rustls-tls", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["gzip", "http2", "rustls-tls"] }
 rustc-hash = "2"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 
 # Dependencies are optimized in every profile. The app itself stays quick to rebuild.

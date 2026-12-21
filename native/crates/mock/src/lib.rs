@@ -1,1 +1,98 @@
+//! A Slack workspace on this computer. It answers the same Web API methods and the same socket
+//! events as Slack, so the client runs its real code against it and nobody has to sign in.
+//!
+//! The control endpoints under `/mock/` make things happen: see `native/AGENTS.md`.
 
+pub mod art;
+mod seed;
+mod server;
+mod world;
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+pub use seed::ME;
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Zero picks a free port.
+    pub port: u16,
+    pub seed: u64,
+    /// Messages in `#general`. Other channels get a share of it.
+    pub messages: usize,
+    /// Other people talk, type and react on their own.
+    pub chatter: bool,
+    /// The newest message's time in Unix seconds. `None` means now.
+    pub now: Option<u64>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            port: 0,
+            seed: 7,
+            messages: 3_000,
+            chatter: true,
+            now: None,
+        }
+    }
+}
+
+/// A running server. It stops when this is dropped.
+pub struct Mock {
+    address: SocketAddr,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl Mock {
+    pub fn start(options: &Options) -> std::io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("taut-mock")
+            .enable_all()
+            .build()?;
+        let listener =
+            runtime.block_on(tokio::net::TcpListener::bind(("127.0.0.1", options.port)))?;
+        let address = listener.local_addr()?;
+        let base = format!("http://{address}");
+        let world = seed::world(
+            &seed::Options {
+                seed: options.seed,
+                messages: options.messages,
+                now: options.now.map_or_else(world::now, |secs| secs * 1_000_000),
+            },
+            &base,
+        );
+        let state = server::State::new(Arc::new(Mutex::new(world)), base);
+        if options.chatter {
+            runtime.spawn(server::chatter(state.clone(), options.seed));
+        }
+        runtime.spawn(server::serve(listener, state));
+        Ok(Self {
+            address,
+            runtime: Some(runtime),
+        })
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    /// The token for a user. Every user of the workspace has one.
+    pub fn token(user: &str) -> String {
+        format!("xoxc-mock-{user}")
+    }
+
+    /// The `d` cookie for a user.
+    pub fn cookie(user: &str) -> String {
+        format!("xoxd-mock-{user}")
+    }
+}
+
+impl Drop for Mock {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}

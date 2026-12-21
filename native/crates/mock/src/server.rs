@@ -1,0 +1,1026 @@
+//! The HTTP and socket face of the workspace.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::ws::{Message as Frame, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path, Query, State as Shared};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{Html, IntoResponse, Json, Response};
+use axum::routing::{any, get, post};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, watch};
+use tokio::time::sleep;
+
+use crate::art::{self, Rng};
+use crate::seed::{CHATTER, ME};
+use crate::world::{Audience, Broadcast, Content, World, micros, now, ts};
+
+type Answer = Result<Value, &'static str>;
+type Params = HashMap<String, String>;
+
+/// A failure that a test asked for.
+#[derive(Clone)]
+struct Fault {
+    error: String,
+    /// Answers HTTP 429 with this `Retry-After` instead of an error.
+    retry_after: Option<u64>,
+    times: u64,
+}
+
+#[derive(Clone)]
+pub struct State {
+    world: Arc<Mutex<World>>,
+    base: String,
+    events: broadcast::Sender<Broadcast>,
+    /// Counts up when every socket must close.
+    kick: watch::Sender<u64>,
+    faults: Arc<Mutex<HashMap<String, Fault>>>,
+    latency: Arc<AtomicU64>,
+    calls: Arc<Mutex<HashMap<String, u64>>>,
+}
+
+impl State {
+    pub fn new(world: Arc<Mutex<World>>, base: String) -> Self {
+        Self {
+            world,
+            base,
+            events: broadcast::channel(4096).0,
+            kick: watch::channel(0).0,
+            faults: Arc::default(),
+            latency: Arc::default(),
+            calls: Arc::default(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, World> {
+        self.world
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Runs a change and sends the events it caused.
+    fn change<T>(&self, change: impl FnOnce(&mut World) -> T) -> T {
+        let mut world = self.lock();
+        let out = change(&mut world);
+        for event in world.outbox.drain(..) {
+            // No one is listening until a client connects.
+            self.events.send(event).ok();
+        }
+        out
+    }
+}
+
+pub async fn serve(listener: tokio::net::TcpListener, state: State) {
+    let app = Router::new()
+        .route("/", get(page))
+        .route("/api/{method}", any(api))
+        .route("/rtm", get(socket))
+        .route("/upload/{id}", post(upload))
+        .route("/files/{id}/{name}", get(file))
+        .route("/public/{kind}/{name}", get(public))
+        .route("/mock/{action}", post(control))
+        .layer(DefaultBodyLimit::max(200 << 20))
+        .with_state(state);
+    if let Err(error) = axum::serve(listener, app).await {
+        eprintln!("taut-mock: {error}");
+    }
+}
+
+fn cookie(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::COOKIE)?
+        .to_str()
+        .ok()?
+        .split("; ")
+        .find_map(|cookie| cookie.strip_prefix("d="))
+}
+
+/// The page that Slack's own client loads, which holds the user's token.
+async fn page(headers: HeaderMap) -> Html<String> {
+    let user = cookie(&headers).and_then(|cookie| cookie.strip_prefix("xoxd-mock-"));
+    Html(match user {
+        Some(user) => format!(
+            "<!doctype html><title>Test Workspace</title><script>var boot_data = {{\"api_token\":\"xoxc-mock-{user}\"}};</script>"
+        ),
+        None => "<!doctype html><title>Sign in</title>".to_owned(),
+    })
+}
+
+async fn api(
+    Shared(state): Shared<State>,
+    Path(method): Path<String>,
+    Query(mut params): Query<Params>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let latency = state.latency.load(Ordering::Relaxed);
+    if latency > 0 {
+        sleep(Duration::from_millis(latency)).await;
+    }
+    params.extend(form(&body));
+    *state
+        .calls
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry(method.clone())
+        .or_default() += 1;
+    {
+        let mut faults = state.faults.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(fault) = faults.get_mut(&method)
+            && fault.times > 0
+        {
+            fault.times -= 1;
+            if let Some(after) = fault.retry_after {
+                let headers = [(header::RETRY_AFTER, after.to_string())];
+                let body = Json(json!({"ok": false, "error": "ratelimited"}));
+                return (StatusCode::TOO_MANY_REQUESTS, headers, body).into_response();
+            }
+            return Json(json!({"ok": false, "error": fault.error})).into_response();
+        }
+    }
+    let user = params
+        .get("token")
+        .and_then(|token| token.strip_prefix("xoxc-mock-"))
+        .map(str::to_owned);
+    // Slack rejects a browser token without its cookie, so this does too.
+    let signed_in = user.as_deref().is_some_and(|user| {
+        cookie(&headers) == Some(&format!("xoxd-mock-{user}"))
+            && state.lock().users.contains_key(user)
+    });
+    let answer = match user {
+        Some(user) if signed_in => call(&state, &method, &user, &params),
+        _ => Err("invalid_auth"),
+    };
+    Json(match answer {
+        Ok(mut value) => {
+            value["ok"] = json!(true);
+            value
+        }
+        Err(error) => json!({"ok": false, "error": error}),
+    })
+    .into_response()
+}
+
+fn form(body: &[u8]) -> Params {
+    let decode = |text: &str| {
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut at = 0;
+        while at < bytes.len() {
+            let hex = |at: usize| {
+                text.get(at + 1..at + 3)
+                    .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            };
+            match (bytes[at], hex(at)) {
+                (b'+', _) => out.push(b' '),
+                (b'%', Some(byte)) => {
+                    out.push(byte);
+                    at += 2;
+                }
+                (byte, _) => out.push(byte),
+            }
+            at += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    String::from_utf8_lossy(body)
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| (decode(key), decode(value)))
+        .collect()
+}
+
+fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
+    let text = |key: &str| params.get(key).map_or("", String::as_str);
+    let need = |key: &'static str| {
+        params
+            .get(key)
+            .filter(|value| !value.is_empty())
+            .map(String::as_str)
+            .ok_or("invalid_arguments")
+    };
+    let limit = |default: usize| text("limit").parse().unwrap_or(default).clamp(1, 1000);
+    let at = |key: &'static str| micros(need(key)?).ok_or("invalid_ts");
+    // The user must be able to read a conversation to do anything with it.
+    let visible = |world: &World, channel: &str| {
+        let state = world.channels.get(channel).ok_or("channel_not_found")?;
+        let hidden = state.info["is_private"] == true || state.info["is_im"] == true;
+        if hidden && !state.members.contains(me) {
+            return Err("channel_not_found");
+        }
+        Ok(())
+    };
+    match method {
+        "auth.test" => {
+            let world = state.lock();
+            Ok(
+                json!({"url": state.base, "team": world.team["name"], "team_id": world.team["id"], "user": world.users[me]["name"], "user_id": me}),
+            )
+        }
+        "client.userBoot" => {
+            let world = state.lock();
+            let mine: Vec<Value> = world
+                .channels
+                .iter()
+                .filter(|(_, channel)| channel.members.contains(me))
+                .filter_map(|(id, _)| world.channel_info(me, id))
+                .collect();
+            let (ims, channels): (Vec<_>, Vec<_>) = mine
+                .into_iter()
+                .partition(|channel| channel["is_im"] == true);
+            Ok(json!({
+                "self": world.users[me], "team": world.team, "channels": channels, "ims": ims,
+                "prefs": {"muted_channels": if me == ME { world.muted.join(",") } else { String::new() }},
+            }))
+        }
+        "client.counts" => {
+            let world = state.lock();
+            let mut out = json!({"channels": [], "mpims": [], "ims": []});
+            for (id, channel) in &world.channels {
+                if !channel.members.contains(me) {
+                    continue;
+                }
+                let (unread, mentions, newest) = world.unread(me, id);
+                let kind = if channel.info["is_im"] == true {
+                    "ims"
+                } else if channel.info["is_mpim"] == true {
+                    "mpims"
+                } else {
+                    "channels"
+                };
+                let entry = json!({"id": id, "last_read": ts(world.last_read(me, id)), "latest": ts(newest), "mention_count": mentions, "has_unreads": unread > 0});
+                if let Some(list) = out[kind].as_array_mut() {
+                    list.push(entry);
+                }
+            }
+            let unread = threads(&world, me)
+                .iter()
+                .filter(|thread| thread["unread_replies"] != json!([]))
+                .count();
+            out["threads"] =
+                json!({"has_unreads": unread > 0, "mention_count": 0, "unread_count": unread});
+            Ok(out)
+        }
+        "users.channelSections.list" => {
+            let world = state.lock();
+            let sections = if me == ME {
+                world.sections.clone()
+            } else {
+                json!([])
+            };
+            Ok(json!({"channel_sections": sections}))
+        }
+        "emoji.list" => Ok(json!({"emoji": state.lock().emoji})),
+        "rtm.connect" => Ok(json!({
+            "url": format!("{}/rtm?user={me}", state.base.replacen("http", "ws", 1)), "self": {"id": me},
+        })),
+        "users.info" => {
+            let world = state.lock();
+            if let Some(ids) = params.get("users") {
+                let users: Vec<_> = ids
+                    .split(',')
+                    .filter_map(|id| world.users.get(id))
+                    .collect();
+                return Ok(json!({"users": users}));
+            }
+            let user = world.users.get(need("user")?).ok_or("user_not_found")?;
+            Ok(json!({"user": user}))
+        }
+        "users.list" => {
+            let world = state.lock();
+            let members: Vec<_> = world.users.values().collect();
+            Ok(json!({"members": members, "response_metadata": {"next_cursor": ""}}))
+        }
+        "users.getPresence" => {
+            let active = state.lock().active.contains(need("user")?);
+            Ok(json!({"presence": if active { "active" } else { "away" }}))
+        }
+        "users.setPresence" => {
+            state.change(|world| world.set_presence(me, text("presence") != "away"));
+            Ok(json!({}))
+        }
+        "users.profile.get" => {
+            let world = state.lock();
+            let user = world
+                .users
+                .get(params.get("user").map_or(me, String::as_str))
+                .ok_or("user_not_found")?;
+            Ok(json!({"profile": user["profile"]}))
+        }
+        "users.profile.set" => {
+            let profile: Value =
+                serde_json::from_str(need("profile")?).map_err(|_| "invalid_profile")?;
+            let fields = profile.as_object().cloned().ok_or("invalid_profile")?;
+            state.change(|world| {
+                world.update_user(me, |user| {
+                    for (key, value) in fields {
+                        user["profile"][&key] = value;
+                    }
+                });
+            });
+            Ok(json!({}))
+        }
+        "conversations.list" => {
+            let world = state.lock();
+            let types = params.get("types").map_or("public_channel", String::as_str);
+            let start: usize = text("cursor").parse().unwrap_or(0);
+            let limit = limit(100);
+            let all: Vec<&String> = world
+                .channels
+                .iter()
+                .filter(|(_, channel)| {
+                    let private = channel.info["is_private"] == true;
+                    let im = channel.info["is_im"] == true;
+                    let kind = if im {
+                        "im"
+                    } else if private {
+                        "private_channel"
+                    } else {
+                        "public_channel"
+                    };
+                    types.split(',').any(|wanted| wanted == kind)
+                        && (kind == "public_channel" || channel.members.contains(me))
+                })
+                .map(|(id, _)| id)
+                .collect();
+            let page: Vec<_> = all
+                .iter()
+                .skip(start)
+                .take(limit)
+                .filter_map(|id| world.channel_info(me, id))
+                .collect();
+            let next = if start + limit < all.len() {
+                (start + limit).to_string()
+            } else {
+                String::new()
+            };
+            Ok(json!({"channels": page, "response_metadata": {"next_cursor": next}}))
+        }
+        "conversations.info" => {
+            let world = state.lock();
+            let channel = need("channel")?;
+            visible(&world, channel)?;
+            Ok(json!({"channel": world.channel_info(me, channel)}))
+        }
+        "conversations.members" => {
+            let world = state.lock();
+            let channel = need("channel")?;
+            visible(&world, channel)?;
+            Ok(
+                json!({"members": world.channels[channel].members, "response_metadata": {"next_cursor": ""}}),
+            )
+        }
+        "conversations.history" => {
+            let world = state.lock();
+            let channel = need("channel")?;
+            visible(&world, channel)?;
+            let inclusive = matches!(text("inclusive"), "true" | "1");
+            let latest = micros(text("latest")).filter(|at| *at > 0);
+            let oldest = micros(text("oldest")).filter(|at| *at > 0);
+            let limit = limit(100);
+            let shown = world.channels[channel]
+                .messages
+                .iter()
+                .filter(|(at, message)| {
+                    let reply =
+                        !message["thread_ts"].is_null() && message["thread_ts"] != message["ts"];
+                    let edge = |bound: u64| inclusive && **at == bound;
+                    (!reply || message["subtype"] == "thread_broadcast")
+                        && latest.is_none_or(|latest| **at < latest || edge(latest))
+                        && oldest.is_none_or(|oldest| **at > oldest || edge(oldest))
+                });
+            // With only `oldest`, Slack starts from that end.
+            let mut page: Vec<&Value> = if oldest.is_some() && latest.is_none() {
+                shown.map(|(_, message)| message).take(limit + 1).collect()
+            } else {
+                shown
+                    .map(|(_, message)| message)
+                    .rev()
+                    .take(limit + 1)
+                    .collect()
+            };
+            let more = page.len() > limit;
+            page.truncate(limit);
+            if oldest.is_some() && latest.is_none() {
+                page.reverse();
+            }
+            let page: Vec<_> = page
+                .into_iter()
+                .map(|message| world.personal(me, channel, message))
+                .collect();
+            Ok(json!({"messages": page, "has_more": more}))
+        }
+        "conversations.replies" => {
+            let world = state.lock();
+            let channel = need("channel")?;
+            visible(&world, channel)?;
+            let root = at("ts")?;
+            let messages = &world.channels[channel].messages;
+            let first = messages.get(&root).ok_or("thread_not_found")?;
+            let name = ts(root);
+            let start: usize = text("cursor").parse().unwrap_or(0);
+            let limit = limit(200);
+            let mut all = vec![world.personal(me, channel, first)];
+            all.extend(
+                messages
+                    .range(root + 1..)
+                    .filter(|(_, m)| m["thread_ts"] == name.as_str())
+                    .map(|(_, m)| m.clone()),
+            );
+            let more = start + limit < all.len();
+            let next = if more {
+                (start + limit).to_string()
+            } else {
+                String::new()
+            };
+            let page: Vec<_> = all.into_iter().skip(start).take(limit).collect();
+            Ok(
+                json!({"messages": page, "has_more": more, "response_metadata": {"next_cursor": next}}),
+            )
+        }
+        "conversations.mark" => {
+            let (channel, at) = (need("channel")?, at("ts")?);
+            state.change(|world| world.mark(me, channel, at));
+            Ok(json!({}))
+        }
+        "conversations.join" => {
+            let channel = need("channel")?;
+            state.change(|world| world.join(me, channel))?;
+            Ok(json!({"channel": state.lock().channel_info(me, channel)}))
+        }
+        "conversations.leave" => {
+            let channel = need("channel")?;
+            state.change(|world| {
+                let state = world.channels.get_mut(channel).ok_or("channel_not_found")?;
+                if state.info["is_general"] == true {
+                    return Err("cant_leave_general");
+                }
+                state.members.remove(me);
+                Ok(json!({}))
+            })
+        }
+        "conversations.open" => {
+            let mut people: BTreeSet<String> =
+                need("users")?.split(',').map(str::to_owned).collect();
+            people.insert(me.into());
+            state.change(|world| {
+                let id = world.direct_message(&people)?;
+                Ok(json!({"channel": world.channel_info(me, &id)}))
+            })
+        }
+        "chat.postMessage" => {
+            let channel = need("channel")?;
+            let body = text("text");
+            if body.trim().is_empty() && text("blocks").is_empty() {
+                return Err("no_text");
+            }
+            let mut message = json!({"user": me, "text": body});
+            if let Ok(blocks) = serde_json::from_str::<Value>(text("blocks")) {
+                message["blocks"] = blocks;
+            }
+            if let Some(id) = params.get("client_msg_id") {
+                message["client_msg_id"] = json!(id);
+            }
+            if let Some(thread) = params.get("thread_ts") {
+                message["thread_ts"] = json!(thread);
+                if text("reply_broadcast") == "true" {
+                    message["subtype"] = json!("thread_broadcast");
+                }
+            }
+            if let Some(name) = params.get("username") {
+                message["username"] = json!(name);
+            }
+            let message = state.change(|world| {
+                visible(world, channel)?;
+                if !world.channels[channel].members.contains(me) {
+                    return Err("not_in_channel");
+                }
+                world.post(channel, message)
+            })?;
+            tokio::spawn(answer(
+                state.clone(),
+                channel.to_owned(),
+                me.to_owned(),
+                message.clone(),
+            ));
+            Ok(json!({"channel": channel, "ts": message["ts"], "message": message}))
+        }
+        "chat.update" => {
+            let (channel, at) = (need("channel")?, at("ts")?);
+            state.change(|world| world.edit(channel, at, me, text("text")))?;
+            Ok(json!({"channel": channel, "ts": ts(at), "text": text("text")}))
+        }
+        "chat.delete" => {
+            let (channel, at) = (need("channel")?, at("ts")?);
+            state.change(|world| world.delete(channel, at, Some(me)))?;
+            Ok(json!({}))
+        }
+        "chat.getPermalink" => {
+            let (channel, at) = (need("channel")?, at("message_ts")?);
+            Ok(json!({"permalink": format!("{}/archives/{channel}/p{at}", state.base)}))
+        }
+        "reactions.add" | "reactions.remove" => {
+            let (channel, at, name) = (need("channel")?, at("timestamp")?, need("name")?);
+            let base = name.split("::").next().unwrap_or(name);
+            if base.is_empty() || base.contains(char::is_whitespace) {
+                return Err("invalid_name");
+            }
+            state.change(|world| world.react(channel, at, me, name, method == "reactions.add"))?;
+            Ok(json!({}))
+        }
+        "search.messages" => Ok(search(&state.lock(), me, need("query")?)),
+        "subscriptions.thread.getView" => {
+            let world = state.lock();
+            Ok(json!({"threads": threads(&world, me), "has_more": false}))
+        }
+        "subscriptions.thread.mark" => {
+            let (channel, root, at) = (need("channel")?.to_owned(), at("thread_ts")?, at("ts")?);
+            state.change(|world| {
+                let key = (me.to_owned(), channel.clone(), root);
+                world.subscriptions.entry(key).or_default().last_read = at;
+                world.outbox.push(Broadcast {
+                    audience: Audience::User(me.into()),
+                    event: json!({"type": "thread_marked", "subscription": {"type": "thread", "channel": channel, "thread_ts": ts(root), "last_read": ts(at), "active": true}}),
+                });
+            });
+            Ok(json!({}))
+        }
+        "files.getUploadURLExternal" => {
+            let name = need("filename")?;
+            let id = state.change(|world| {
+                let id = format!("P{:06}", world.uploads.len() + 1);
+                world.uploads.insert(id.clone(), name.to_owned());
+                id
+            });
+            Ok(json!({"upload_url": format!("{}/upload/{id}", state.base), "file_id": id}))
+        }
+        "files.completeUploadExternal" => {
+            let done: Value =
+                serde_json::from_str(need("files")?).map_err(|_| "invalid_arguments")?;
+            let channel = need("channel_id")?;
+            state.change(|world| {
+                let mut files = Vec::new();
+                for file in done.as_array().into_iter().flatten() {
+                    let id = file["id"].as_str().ok_or("invalid_arguments")?;
+                    let name = world.uploads.remove(id).ok_or("file_not_found")?;
+                    let content = world.files.remove(id).ok_or("file_not_found")?;
+                    files.push(world.add_file(&name, mimetype(&name), content, &state.base));
+                }
+                let mut message = json!({"user": me, "text": text("initial_comment"), "files": files, "upload": true});
+                if let Some(thread) = params.get("thread_ts") {
+                    message["thread_ts"] = json!(thread);
+                }
+                world.post(channel, message)?;
+                Ok(json!({"files": files}))
+            })
+        }
+        _ => Err("unknown_method"),
+    }
+}
+
+fn mimetype(name: &str) -> &'static str {
+    match name.rsplit_once('.').map_or("", |(_, extension)| extension) {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "txt" | "md" | "rs" | "ts" | "log" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+fn threads(world: &World, me: &str) -> Vec<Value> {
+    let mut out: Vec<Value> = world
+        .subscriptions
+        .iter()
+        .filter(|((user, _, _), _)| user == me)
+        .filter_map(|((_, channel, root), subscription)| {
+            let messages = &world.channels.get(channel)?.messages;
+            let mut first = world.personal(me, channel, messages.get(root)?);
+            first["channel"] = json!(channel);
+            let name = ts(*root);
+            let replies: Vec<(&u64, &Value)> = messages
+                .range(root + 1..)
+                .filter(|(_, message)| message["thread_ts"] == name.as_str())
+                .collect();
+            let unread: Vec<_> = replies
+                .iter()
+                .filter(|(at, message)| **at > subscription.last_read && message["user"] != me)
+                .map(|(_, message)| message)
+                .collect();
+            let latest: Vec<_> = replies
+                .iter()
+                .rev()
+                .take(3)
+                .rev()
+                .map(|(_, message)| message)
+                .collect();
+            Some(json!({"root_msg": first, "unread_replies": unread, "latest_replies": latest}))
+        })
+        .collect();
+    out.sort_by_key(|thread| {
+        std::cmp::Reverse(
+            thread["root_msg"]["latest_reply"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    });
+    out.truncate(20);
+    out
+}
+
+/// Finds messages that hold every word. Understands `from:@name` and `in:#name`.
+fn search(world: &World, me: &str, query: &str) -> Value {
+    let query = query.to_lowercase();
+    let mut words = Vec::new();
+    let (mut from, mut inside) = (None, None);
+    for word in query.split_whitespace() {
+        if let Some(name) = word.strip_prefix("from:") {
+            let name = if name == "me" {
+                "you"
+            } else {
+                name.trim_start_matches('@')
+            };
+            from = world
+                .users
+                .iter()
+                .find(|(id, user)| {
+                    user["name"] == name || format!("<@{}>", id.to_lowercase()) == name
+                })
+                .map(|(id, _)| id.as_str())
+                .or(Some(""));
+        } else if let Some(name) = word.strip_prefix("in:") {
+            inside = Some(name.trim_start_matches('#'));
+        } else {
+            words.push(word);
+        }
+    }
+    let mut hits: Vec<(u64, Value)> = Vec::new();
+    for (id, channel) in &world.channels {
+        if !channel.members.contains(me) || inside.is_some_and(|name| channel.info["name"] != name)
+        {
+            continue;
+        }
+        for (at, message) in &channel.messages {
+            let text = message["text"].as_str().unwrap_or_default().to_lowercase();
+            let known = from.is_none_or(|from| message["user"] == from);
+            if known && message["subtype"].is_null() && words.iter().all(|word| text.contains(word))
+            {
+                let mut hit = message.clone();
+                hit["channel"] = json!({"id": id, "name": channel.info["name"]});
+                hits.push((*at, hit));
+            }
+        }
+    }
+    hits.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let total = hits.len();
+    let matches: Vec<_> = hits.into_iter().take(40).map(|(_, hit)| hit).collect();
+    json!({"messages": {"total": total, "matches": matches}})
+}
+
+/// The other side of a conversation answers, so that a direct message is not a dead end.
+async fn answer(state: State, channel: String, me: String, message: Value) {
+    let text = message["text"].as_str().unwrap_or_default().to_owned();
+    let other = {
+        let world = state.lock();
+        let Some(info) = world.channels.get(&channel) else {
+            return;
+        };
+        if info.info["is_im"] == true {
+            info.members
+                .iter()
+                .find(|user| **user != me && !user.starts_with("USLACK"))
+                .cloned()
+        } else {
+            info.members
+                .iter()
+                .find(|user| text.contains(&format!("<@{user}>")))
+                .cloned()
+        }
+    };
+    let Some(other) = other else { return };
+    // Two clients can be signed in to one mock. A person answers for themselves.
+    if state.lock().active.contains(&format!("client:{other}")) {
+        return;
+    }
+    let thread = message["thread_ts"].as_str().map(str::to_owned);
+    sleep(Duration::from_millis(700)).await;
+    state.change(|world| world.typing(&channel, &other, thread.as_deref()));
+    sleep(Duration::from_millis(1800)).await;
+    let replies = [
+        "got it, thanks!",
+        "haha, yes",
+        "Let me check and get back to you.",
+        "I was about to write the same thing :eyes:",
+        "sounds good to me :+1:",
+    ];
+    let text = replies[(art::hash(&text) % replies.len() as u64) as usize];
+    let mut reply = json!({"user": other, "text": text});
+    if let Some(thread) = thread {
+        reply["thread_ts"] = json!(thread);
+    }
+    state.change(|world| world.post(&channel, reply)).ok();
+}
+
+/// Other people talk, type and react.
+pub async fn chatter(state: State, seed: u64) {
+    let mut rng = Rng(seed ^ now());
+    loop {
+        sleep(Duration::from_millis(3_000 + rng.draw() % 6_000)).await;
+        let (channel, author) = {
+            let world = state.lock();
+            let open: Vec<&String> = world
+                .channels
+                .keys()
+                .filter(|id| id.starts_with('C'))
+                .collect();
+            // The first channel is where someone who just opened the app looks.
+            let channel = if rng.chance(40) {
+                open[0]
+            } else {
+                *rng.pick(&open)
+            };
+            let people: Vec<&String> = world.channels[channel]
+                .members
+                .iter()
+                .filter(|user| *user != ME)
+                .collect();
+            (channel.clone(), (*rng.pick(&people)).clone())
+        };
+        if rng.chance(30) {
+            let recent = state.lock().channels[&channel]
+                .messages
+                .keys()
+                .rev()
+                .take(6)
+                .copied()
+                .collect::<Vec<_>>();
+            let name = *rng.pick(&["+1", "heart", "tada", "eyes", "blob-yay"]);
+            // The person may have reacted already.
+            state
+                .change(|world| world.react(&channel, *rng.pick(&recent), &author, name, true))
+                .ok();
+            continue;
+        }
+        state.change(|world| world.typing(&channel, &author, None));
+        sleep(Duration::from_millis(1_200 + rng.draw() % 1_500)).await;
+        let text = *rng.pick(CHATTER);
+        state
+            .change(|world| world.post(&channel, json!({"user": author, "text": text})))
+            .ok();
+    }
+}
+
+async fn socket(
+    Shared(state): Shared<State>,
+    Query(params): Query<Params>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let user = params.get("user").cloned().unwrap_or_default();
+    if cookie(&headers) != Some(&format!("xoxd-mock-{user}")) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    upgrade.on_upgrade(move |socket| connected(state, user, socket))
+}
+
+async fn connected(state: State, user: String, socket: WebSocket) {
+    let (mut sink, mut stream) = socket.split();
+    let mut events = state.events.subscribe();
+    let mut kick = state.kick.subscribe();
+    kick.mark_unchanged();
+    let mut presence: BTreeSet<String> = BTreeSet::new();
+    let text = |value: Value| Frame::text(value.to_string());
+    if sink.send(text(json!({"type": "hello"}))).await.is_err() {
+        return;
+    }
+    state.change(|world| {
+        world.active.insert(format!("client:{user}"));
+        world.set_presence(&user, true);
+    });
+    loop {
+        tokio::select! {
+            event = events.recv() => {
+                let Ok(Broadcast { audience, event }) = event else { break };
+                if event["type"] == "presence_change" && !event["user"].as_str().is_some_and(|user| presence.contains(user)) {
+                    continue;
+                }
+                let mine = match &audience {
+                    Audience::Everyone => true,
+                    Audience::User(target) => *target == user,
+                    // The sender's own typing is not sent back.
+                    Audience::Channel(_) if event["type"] == "user_typing" && event["user"] == user.as_str() => false,
+                    Audience::Channel(channel) => state.lock().channels.get(channel).is_some_and(|channel| channel.members.contains(&user)),
+                };
+                if mine && sink.send(text(event)).await.is_err() {
+                    break;
+                }
+            }
+            frame = stream.next() => {
+                let Some(Ok(frame)) = frame else { break };
+                let Frame::Text(frame) = frame else { continue };
+                let Ok(frame) = serde_json::from_str::<Value>(&frame) else { continue };
+                match frame["type"].as_str().unwrap_or_default() {
+                    "ping" => {
+                        if sink.send(text(json!({"type": "pong", "reply_to": frame["id"]}))).await.is_err() {
+                            break;
+                        }
+                    }
+                    "typing" => {
+                        let channel = frame["channel"].as_str().unwrap_or_default().to_owned();
+                        let thread = frame["thread_ts"].as_str().map(str::to_owned);
+                        state.change(|world| world.typing(&channel, &user, thread.as_deref()));
+                    }
+                    "presence_sub" => {
+                        presence = frame["ids"].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect();
+                        let active: Vec<String> = presence.intersection(&state.lock().active).cloned().collect();
+                        let known = json!({"type": "presence_change", "presence": "active", "users": active});
+                        if sink.send(text(known)).await.is_err() {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ = kick.changed() => {
+                sink.send(text(json!({"type": "goodbye"}))).await.ok();
+                break;
+            }
+        }
+    }
+    state.change(|world| {
+        world.active.remove(&format!("client:{user}"));
+        world.set_presence(&user, false);
+    });
+}
+
+async fn upload(Shared(state): Shared<State>, Path(id): Path<String>, body: Bytes) -> StatusCode {
+    let mut world = state.lock();
+    if !world.uploads.contains_key(&id) {
+        return StatusCode::NOT_FOUND;
+    }
+    world.files.insert(id, Content::Bytes(body.to_vec()));
+    StatusCode::OK
+}
+
+async fn file(
+    Shared(state): Shared<State>,
+    Path((id, name)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    // Slack answers a request without credentials with its sign-in page.
+    if cookie(&headers).is_none() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let content = state.lock().files.get(&id).cloned();
+    let bytes = match content {
+        Some(Content::Bytes(bytes)) => bytes,
+        Some(Content::Scene {
+            seed,
+            width,
+            height,
+        }) => art::scene(&seed, width, height),
+        None => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, mimetype(&name))], bytes).into_response()
+}
+
+async fn public(Path((kind, name)): Path<(String, String)>) -> Response {
+    let stem = name
+        .rsplit_once('.')
+        .map_or(name.as_str(), |(stem, _)| stem);
+    let bytes = match kind.as_str() {
+        "avatar" => art::avatar(stem),
+        "emoji" if name.ends_with(".gif") => art::spinner(),
+        "emoji" => art::emoji(stem),
+        "scene" => art::scene(stem, 320, 200),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, mimetype(&name))], bytes).into_response()
+}
+
+/// Makes things happen, for tests and for agents that need a certain state.
+async fn control(
+    Shared(state): Shared<State>,
+    Path(action): Path<String>,
+    body: Bytes,
+) -> Response {
+    let input: Value = if body.is_empty() {
+        Value::Null
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(input) => input,
+            Err(error) => return (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+        }
+    };
+    let text = |key: &str| input[key].as_str().unwrap_or_default().to_owned();
+    // People write `general`, Slack writes an ID.
+    let channel = {
+        let world = state.lock();
+        let wanted = text("channel");
+        let found = world
+            .channels
+            .iter()
+            .find(|(_, channel)| channel.info["name"] == wanted.as_str());
+        found.map_or(wanted.clone(), |(id, _)| id.clone())
+    };
+    let answer: Answer = match action.as_str() {
+        "say" => {
+            let mut message = input.clone();
+            if let Some(message) = message.as_object_mut() {
+                message.remove("channel");
+            }
+            if message["user"].is_null() {
+                message["user"] = json!("UADA");
+            }
+            state.change(|world| world.post(&channel, message))
+        }
+        "react" => {
+            let at = micros(&text("ts")).unwrap_or(0);
+            let add = input["remove"] != true;
+            state
+                .change(|world| world.react(&channel, at, &text("user"), &text("name"), add))
+                .map(|()| json!({}))
+        }
+        "edit" => {
+            let at = micros(&text("ts")).unwrap_or(0);
+            state
+                .change(|world| world.edit(&channel, at, &text("user"), &text("text")))
+                .map(|()| json!({}))
+        }
+        "delete" => {
+            let at = micros(&text("ts")).unwrap_or(0);
+            state
+                .change(|world| world.delete(&channel, at, None))
+                .map(|()| json!({}))
+        }
+        "typing" => {
+            let thread = input["thread_ts"].as_str();
+            state.change(|world| world.typing(&channel, &text("user"), thread));
+            Ok(json!({}))
+        }
+        "presence" => {
+            state.change(|world| world.set_presence(&text("user"), input["active"] != false));
+            Ok(json!({}))
+        }
+        // Any socket event, as it is.
+        "event" => {
+            state.change(|world| {
+                world.outbox.push(Broadcast {
+                    audience: Audience::Everyone,
+                    event: input.clone(),
+                })
+            });
+            Ok(json!({}))
+        }
+        "fail" => {
+            let fault = Fault {
+                error: input["error"].as_str().unwrap_or("fatal_error").to_owned(),
+                retry_after: input["retry_after"].as_u64(),
+                times: input["times"].as_u64().unwrap_or(1),
+            };
+            state
+                .faults
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(text("method"), fault);
+            Ok(json!({}))
+        }
+        "latency" => {
+            state
+                .latency
+                .store(input["ms"].as_u64().unwrap_or(0), Ordering::Relaxed);
+            Ok(json!({}))
+        }
+        "disconnect" => {
+            state.kick.send_modify(|count| *count += 1);
+            Ok(json!({}))
+        }
+        // How often each method was called, and the channels with their sizes.
+        "state" => {
+            let calls = state
+                .calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            let world = state.lock();
+            let channels: Vec<_> = world.channels.iter().map(|(id, channel)| json!({"id": id, "name": channel.info["name"], "members": channel.members.len(), "messages": channel.messages.len()})).collect();
+            Ok(
+                json!({"calls": calls, "channels": channels, "users": world.users.keys().collect::<Vec<_>>()}),
+            )
+        }
+        _ => Err("unknown_action"),
+    };
+    match answer {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),
+    }
+}

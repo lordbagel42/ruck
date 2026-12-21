@@ -1,0 +1,666 @@
+//! Fills a workspace. The same seed and start time give the same workspace, so screenshots and
+//! tests repeat.
+
+use serde_json::{Value, json};
+
+use crate::art::{self, Rng};
+use crate::world::{Channel, Content, World, ts};
+
+/// The user that a client signs in as by default.
+pub const ME: &str = "U0ME";
+const DAY: u64 = 86_400_000_000;
+const MINUTE: u64 = 60_000_000;
+
+const PEOPLE: &[(&str, &str, &str, &str)] = &[
+    ("ada", "Ada Okafor", "Compiler wrangler", "she/her"),
+    ("bram", "Bram de Vries", "Infra", "he/him"),
+    ("chiyo", "Chiyo Tanaka", "Design", "she/they"),
+    ("dmitri", "Dmitri Volkov", "Embedded", "he/him"),
+    ("esme", "Esmé Laurent", "Community", "she/her"),
+    ("farid", "Farid Haddad", "Games", "he/him"),
+    ("grace", "Grace Kim", "PCB club lead", "she/her"),
+    ("hugo", "Hugo Martins", "Frontend", "he/they"),
+    ("ines", "Inés Romero", "Security", "she/her"),
+    ("jonas", "Jonas Berg", "Audio", "he/him"),
+    ("kavya", "Kavya Rao", "Data", "she/her"),
+    ("leo", "Leo Fischer", "Rust evangelist", "he/him"),
+    ("mina", "Mina Park", "Docs", "they/them"),
+    ("noor", "Noor Aziz", "Mobile", "she/her"),
+    ("oskar", "Oskar Nowak", "Robotics", "he/him"),
+    ("priya", "Priya Nair", "Accessibility", "she/her"),
+    ("quinn", "Quinn Murphy", "Events", "they/them"),
+    ("rosa", "Rosa Silva", "Graphics", "she/her"),
+    ("sam", "Sam Rivera", "Backend", "he/him"),
+    ("tomo", "Tomo Sato", "3D printing", "he/they"),
+    ("uma", "Uma Joshi", "Research", "she/her"),
+    ("viktor", "Viktor Lindqvist", "Networking", "he/him"),
+    ("wren", "Wren Adler", "Writing", "they/them"),
+    ("xiao", "Xiao Chen", "Shaders", "she/her"),
+    ("yusuf", "Yusuf Demir", "Ops", "he/him"),
+    ("zoe", "Zoe Bennett", "Zine editor", "she/her"),
+];
+
+const CHANNELS: &[(&str, &str, &str)] = &[
+    (
+        "general",
+        "Announcements and everything that has no better home",
+        "Be kind. Ship things.",
+    ),
+    ("random", "Anything at all", ""),
+    (
+        "ship",
+        "Show what you made",
+        "Post a picture, a link and one sentence",
+    ),
+    (
+        "code",
+        "Programming help and code talk",
+        "Ask in public, answer in threads",
+    ),
+    (
+        "rust",
+        "The language, not the oxide",
+        "Current book: Rust Atomics and Locks",
+    ),
+    (
+        "hardware",
+        "Boards, solder and smoke",
+        "Next board order: Friday",
+    ),
+    ("design", "Pixels, type and critique", ""),
+    (
+        "gamedev",
+        "Engines, jams and juice",
+        "Jam theme vote is open",
+    ),
+    ("music", "What are you listening to?", ""),
+    ("3d-printing", "First layers and last hopes", ""),
+    (
+        "infra",
+        "Servers and the people who miss them",
+        "On call: Bram",
+    ),
+    ("infra-alerts", "Automatic messages", ""),
+    (
+        "events",
+        "Meetups and hackathons",
+        "Venue walk-through on Thursday",
+    ),
+    ("cats", "Cats", "Cats"),
+    ("a11y", "Accessibility", ""),
+    ("books", "Reading group", ""),
+    ("help", "Ask for help here", "Say what you tried"),
+    ("team-1", "Team one", ""),
+    ("team-2", "Team two", ""),
+    ("team-10", "Team ten", ""),
+];
+
+const LINES: &[&str] = &[
+    "morning everyone :wave:",
+    "does anyone have a spare USB-C cable at the space?",
+    "I finally got the parser to accept nested comments. It only took *three* rewrites.",
+    "that is a really good point",
+    "lunch?",
+    "ok this is the best thing I have seen all week",
+    "The build is green again. It was a missing `Cargo.lock` entry.",
+    "can someone review my change when they have a minute? It is about 40 lines, mostly tests",
+    ":eyes:",
+    "I tried that and it still crashes, but in a _different_ place now",
+    "+1",
+    "Wait, how does that even work? The docs say the callback runs once, but I get it twice for every click.",
+    "I will bring the good soldering iron tomorrow",
+    "shipped it :rocket: :rocket: :rocket:",
+    "Honestly the hardest part was naming it",
+    "does this look aligned to you or have I been staring at it for too long",
+    "TIL that `git worktree` exists and my life is different now",
+    "we should write this down somewhere",
+    "Reminder: the room is booked from 4 to 6, so please pack up before then.",
+    "my cat has opinions about the new keyboard",
+    "it works on my machine :shrug:",
+    "~I think it is DNS~ it was DNS",
+    "I made a small tool that turns a folder of photos into a zine. It is rough but it works!",
+    "What is everyone using for charts these days?",
+    "thanks, that fixed it! :blob-yay:",
+    "Can we move the meeting to 3 pm? I have a dentist appointment that I forgot about.",
+    "the first layer did *not* stick",
+    "I benchmarked both: the hash map is faster under 50 entries, and after that the sorted vector wins by a lot.",
+    "oh no",
+    "Good news: the parts came. Bad news: they are 0402.",
+    "is it possible to learn this power",
+    "https://www.rust-lang.org has the install steps",
+    "Here is the write-up: <https://example.com/blog/how-we-made-it-fast|How we made it fast>",
+    "`cargo test` passes, `cargo clippy` does not",
+    "I keep rereading this and I still do not get why the lock is needed there.",
+    "someone left a very nice jacket in the lab",
+    "no worries at all!",
+    "Can confirm, same thing here on Linux.",
+    "I'd love to help with that. When do you want to start?",
+    "the demo gods were with us today",
+    "10:30:45 is when the server restarted, for the record",
+    "1 &lt; 2 &amp;&amp; 3 &gt; 2, that part is fine",
+    "This took me far too long to figure out, so I am writing it here for whoever finds it next: the sensor needs 5 ms after power-on before the first read, and if you read it earlier it returns the last value from before the reset. It never returns an error. I lost two evenings to this.",
+];
+
+const THREAD_LINES: &[&str] = &[
+    "Agreed.",
+    "Do you have a link?",
+    "I can take a look tonight",
+    "That fixed it for me, thanks!",
+    "Same here. It started after the last update.",
+    "Could it be the cache?",
+    "It was the cache.",
+    "Adding <@U0ME> because they wrote the first version",
+    ":this:",
+    "What does the log say?",
+    "```\nthread 'main' panicked at src/main.rs:42:17:\nindex out of bounds: the len is 3 but the index is 3\n```",
+    "Off by one, a classic",
+    "I opened an issue for it",
+];
+
+const REACTIONS: &[&str] = &[
+    "+1",
+    "heart",
+    "tada",
+    "eyes",
+    "rocket",
+    "joy",
+    "100",
+    "blob-yay",
+    "this",
+    "fire",
+    "raised_hands",
+    "thinking_face",
+    "party-ring",
+    "wave::skin-tone-4",
+];
+
+pub const CHATTER: &[&str] = &[
+    "anyone around?",
+    "I am about to deploy, please hold your messages :rocket:",
+    "ok that worked",
+    "just saw this, looks great!",
+    "does the projector in room 2 work?",
+    "found it: the timeout was in *seconds*, not milliseconds",
+    "coffee is ready :coffee:",
+    "new blog post is up: <https://example.com/blog/tiny-allocators|Tiny allocators>",
+    "I will be 10 minutes late",
+    ":blob-yay: :blob-yay:",
+    "who changed the wifi password",
+    "merged, thank you!",
+];
+
+pub struct Options {
+    pub seed: u64,
+    /// Messages in `#general`. Other channels get a share of it.
+    pub messages: usize,
+    /// The time of the newest message, in microseconds.
+    pub now: u64,
+}
+
+fn user(id: &str, handle: &str, name: &str, title: &str, pronouns: &str, base: &str) -> Value {
+    let avatar = format!("{base}/public/avatar/{id}.png");
+    json!({
+        "id": id, "team_id": "T0MOCK", "name": handle, "real_name": name, "deleted": false,
+        "color": format!("{:06x}", art::hash(id) & 0xff_ffff),
+        "tz": "Europe/Amsterdam", "tz_label": "Central European Time",
+        "tz_offset": (art::hash(id) % 24) as i64 * 3600 - 43_200, "is_bot": false,
+        "is_admin": handle == "esme", "updated": 1_700_000_000,
+        "profile": {
+            "real_name": name, "display_name": handle, "title": title, "pronouns": pronouns,
+            "email": format!("{handle}@example.com"), "phone": "", "status_text": "", "status_emoji": "",
+            "image_48": avatar, "image_72": avatar, "image_192": avatar, "image_512": avatar,
+        },
+    })
+}
+
+pub fn world(options: &Options, base: &str) -> World {
+    let mut rng = Rng(options.seed);
+    let mut world = World {
+        team: json!({"id": "T0MOCK", "name": "Test Workspace", "domain": "test-workspace", "url": base,
+            "icon": {"image_88": format!("{base}/public/avatar/T0MOCK.png"), "image_132": format!("{base}/public/avatar/T0MOCK.png")}}),
+        ..World::default()
+    };
+    let mut ids: Vec<String> = Vec::new();
+    world.users.insert(
+        ME.into(),
+        user(ME, "you", "You (test user)", "Tester", "they/them", base),
+    );
+    for (handle, name, title, pronouns) in PEOPLE {
+        let id = format!("U{}", handle.to_uppercase());
+        let mut info = user(&id, handle, name, title, pronouns, base);
+        match *handle {
+            "bram" => set_status(&mut info, ":pager:", "On call"),
+            "quinn" => set_status(&mut info, ":palm_tree:", "Back on Monday"),
+            "rosa" => set_status(&mut info, ":headphones:", "Deep work until 15:00"),
+            // Some people have no display name.
+            "uma" | "viktor" => info["profile"]["display_name"] = json!(""),
+            _ => {}
+        }
+        world.users.insert(id.clone(), info);
+        if rng.chance(55) {
+            world.active.insert(id.clone());
+        }
+        ids.push(id);
+    }
+    for (id, name) in [("UDEPLOY", "Deploy Bot"), ("UISSUES", "Issue Tracker")] {
+        let mut info = user(
+            id,
+            &name.to_lowercase().replace(' ', "_"),
+            name,
+            "",
+            "",
+            base,
+        );
+        info["is_bot"] = json!(true);
+        world.users.insert(id.into(), info);
+    }
+    let mut slackbot = user("USLACKBOT", "slackbot", "Slackbot", "", "", base);
+    slackbot["profile"]["display_name"] = json!("Slackbot");
+    world.users.insert("USLACKBOT".into(), slackbot);
+
+    for name in [
+        "blob-yay",
+        "this",
+        "blob-think",
+        "blob-sad",
+        "gopher-ish",
+        "ferris-ish",
+    ] {
+        world
+            .emoji
+            .insert(name.into(), format!("{base}/public/emoji/{name}.png"));
+    }
+    world.emoji.insert(
+        "party-ring".into(),
+        format!("{base}/public/emoji/party-ring.gif"),
+    );
+    world.emoji.insert("yay".into(), "alias:blob-yay".into());
+    world.emoji.insert("shipit".into(), "alias:rocket".into());
+
+    let start = options.now - 120 * DAY;
+    for (index, (name, purpose, topic)) in CHANNELS.iter().enumerate() {
+        let id = format!("C{:04}{}", index + 1, name.to_uppercase().replace('-', ""));
+        let mut members: std::collections::BTreeSet<String> = ids
+            .iter()
+            .filter(|_| index == 0 || rng.chance(60))
+            .cloned()
+            .collect();
+        // Three channels are left for the user to find and join.
+        if !matches!(*name, "books" | "team-10" | "a11y") {
+            members.insert(ME.into());
+        }
+        world.channels.insert(
+            id.clone(),
+            Channel {
+                info: json!({
+                    "id": id, "name": name, "is_channel": true, "is_private": *name == "team-1", "is_archived": false,
+                    "is_general": index == 0, "created": start / 1_000_000, "creator": "UESME",
+                    "topic": {"value": topic}, "purpose": {"value": purpose},
+                }),
+                members,
+                ..Channel::default()
+            },
+        );
+        let count = if index == 0 {
+            options.messages
+        } else {
+            options.messages / (3 + index)
+        };
+        if *name == "infra-alerts" {
+            alerts(&mut world, &id, count, options.now, &mut rng);
+        } else {
+            chat(&mut world, &id, count, options.now, &mut rng, base);
+        }
+    }
+    showcase(&mut world, "C0001GENERAL", options.now, base);
+
+    for (index, other) in [
+        "UADA",
+        "ULEO",
+        "UCHIYO",
+        "UESME",
+        "UPRIYA",
+        "USAM",
+        "UQUINN",
+        "USLACKBOT",
+        "UDEPLOY",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("D{:04}", index + 1);
+        world.channels.insert(
+            id.clone(),
+            Channel {
+                info: json!({"id": id, "is_im": true, "created": start / 1_000_000}),
+                members: [ME.to_owned(), other.to_owned()].into(),
+                ..Channel::default()
+            },
+        );
+        let last = options.now - (index as u64 * 7 + 2) * 60 * MINUTE;
+        let count = if other.starts_with("USLACK") || other == "UDEPLOY" {
+            1
+        } else {
+            24
+        };
+        for step in 0..count {
+            let author = if rng.chance(45) && count > 1 {
+                ME
+            } else {
+                other
+            };
+            let text = if other == "USLACKBOT" {
+                "Hello, I am Slackbot. This is a local test workspace, so nothing here leaves your computer."
+            } else {
+                *rng.pick(LINES)
+            };
+            put(
+                &mut world,
+                &id,
+                author,
+                text,
+                last - (count - 1 - step) as u64 * 11 * MINUTE - rng.draw() % MINUTE,
+            );
+        }
+        let read = if index < 2 {
+            last - 12 * MINUTE
+        } else {
+            options.now
+        };
+        world.reads.insert((ME.into(), id), read);
+    }
+    let group = "G0001";
+    let members = [ME, "UGRACE", "UTOMO", "UDMITRI"].map(str::to_owned).into();
+    world.channels.insert(
+        group.into(),
+        Channel {
+            info: json!({"id": group, "name": "mpdm-dmitri--grace--tomo--you-1", "is_mpim": true, "is_private": true, "created": start / 1_000_000}),
+            members,
+            ..Channel::default()
+        },
+    );
+    for step in 0..12 {
+        let author = *rng.pick(&["UGRACE", "UTOMO", "UDMITRI"]);
+        let text = *rng.pick(LINES);
+        put(
+            &mut world,
+            group,
+            author,
+            text,
+            options.now - (14 - step) * 37 * MINUTE,
+        );
+    }
+    world.reads.insert((ME.into(), group.into()), options.now);
+
+    // Most channels are read; a few are not.
+    let channels: Vec<String> = world
+        .channels
+        .keys()
+        .filter(|id| id.starts_with('C'))
+        .cloned()
+        .collect();
+    for id in channels {
+        let name = world.channels[&id].info["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let read = match name.as_str() {
+            "ship" | "rust" | "cats" => options.now - 5 * 60 * MINUTE,
+            "general" => options.now - 95 * MINUTE,
+            _ => options.now,
+        };
+        world.reads.insert((ME.into(), id), read);
+    }
+    put(
+        &mut world,
+        "C0005RUST",
+        "ULEO",
+        "<@U0ME> can you look at the lifetime question above? You explained it so well last time.",
+        options.now - 9 * MINUTE,
+    );
+    world.muted = vec!["C0012INFRAALERTS".into()];
+    world.sections = json!([
+        {"channel_section_id": "S1", "name": "", "type": "stars", "next_channel_section_id": "S2",
+         "channel_ids_page": {"channel_ids": ["C0001GENERAL", "C0003SHIP"], "count": 2}},
+        {"channel_section_id": "S2", "name": "Making", "emoji": "hammer_and_wrench", "type": "standard", "next_channel_section_id": "S3",
+         "channel_ids_page": {"channel_ids": ["C0004CODE", "C0005RUST", "C0006HARDWARE", "C00103DPRINTING"], "count": 4}},
+        {"channel_section_id": "S3", "name": "Channels", "type": "channels", "next_channel_section_id": "S4", "channel_ids_page": {"channel_ids": []}},
+        {"channel_section_id": "S4", "name": "Direct Messages", "type": "direct_messages", "next_channel_section_id": null, "channel_ids_page": {"channel_ids": []}},
+    ]);
+    world.outbox.clear();
+    world
+}
+
+fn set_status(user: &mut Value, emoji: &str, text: &str) {
+    user["profile"]["status_emoji"] = json!(emoji);
+    user["profile"]["status_text"] = json!(text);
+}
+
+fn put(world: &mut World, channel: &str, user: &str, text: &str, at: u64) {
+    let message = json!({"type": "message", "user": user, "text": text, "ts": ts(at)});
+    world.insert(channel, message).expect("a seeded channel");
+}
+
+/// Ordinary talk: bursts by a few people, with threads, reactions, joins and pictures.
+fn chat(world: &mut World, channel: &str, count: usize, now: u64, rng: &mut Rng, base: &str) {
+    let people: Vec<String> = world.channels[channel]
+        .members
+        .iter()
+        .filter(|user| *user != ME)
+        .cloned()
+        .collect();
+    let mut at = now - 100 * DAY;
+    let step = (now - at) / count.max(1) as u64;
+    let mut author = people[0].clone();
+    for index in 0..count {
+        // Bursts: most messages follow the one before them closely.
+        at = now - (count - index) as u64 * step + rng.draw() % (step / 3).max(1);
+        if !rng.chance(35) {
+            author.clone_from(rng.pick(&people));
+        }
+        let mut message =
+            json!({"type": "message", "user": author, "ts": ts(at), "text": *rng.pick(LINES)});
+        match rng.below(100) {
+            0..=2 => {
+                message["subtype"] = json!("channel_join");
+                message["text"] = json!(format!("<@{author}> has joined the channel"));
+            }
+            3..=5 => {
+                let name = format!("picture-{index}.png");
+                let size = *rng.pick(&[(480, 320), (640, 360), (320, 420)]);
+                let scene = Content::Scene {
+                    seed: format!("{channel}{index}"),
+                    width: size.0,
+                    height: size.1,
+                };
+                message["files"] = json!([world.add_file(&name, "image/png", scene, base)]);
+                message["text"] = json!("here is what it looks like now");
+            }
+            6..=8 => {
+                message["text"] = json!(format!("<@{}> what do you think?", rng.pick(&people)))
+            }
+            9 => message["edited"] = json!({"user": author, "ts": ts(at + MINUTE)}),
+            _ => {}
+        }
+        if rng.chance(22) && message["subtype"].is_null() {
+            let mut reactions = Vec::new();
+            for _ in 0..=rng.below(3) {
+                let name = *rng.pick(REACTIONS);
+                if reactions.iter().any(|known: &Value| known["name"] == name) {
+                    continue;
+                }
+                let mut users: Vec<&String> = people.iter().filter(|_| rng.chance(18)).collect();
+                if users.is_empty() {
+                    users.push(rng.pick(&people));
+                }
+                reactions.push(json!({"name": name, "count": users.len(), "users": users}));
+            }
+            message["reactions"] = json!(reactions);
+        }
+        let threaded = rng.chance(9) && message["subtype"].is_null();
+        world.insert(channel, message).expect("a seeded channel");
+        if threaded {
+            let root = ts(at);
+            for reply in 0..=rng.below(7) as u64 {
+                let reply_at = at + (reply + 1) * 20_000_000 + rng.draw() % 9_000_000;
+                if reply_at < now {
+                    let message = json!({"type": "message", "user": rng.pick(&people), "thread_ts": root, "ts": ts(reply_at), "text": *rng.pick(THREAD_LINES)});
+                    world.insert(channel, message).expect("a seeded thread");
+                }
+            }
+        }
+    }
+}
+
+fn alerts(world: &mut World, channel: &str, count: usize, now: u64, rng: &mut Rng) {
+    for index in 0..count {
+        let at = now - (count - index) as u64 * 47 * MINUTE;
+        let failed = rng.chance(20);
+        let (color, word) = if failed {
+            ("e01e5a", "failed")
+        } else {
+            ("2eb67d", "succeeded")
+        };
+        let number = 4_000 + index;
+        world
+            .insert(channel, json!({
+                "type": "message", "subtype": "bot_message", "bot_id": "BDEPLOY", "app_id": "ADEPLOY", "username": "Deploy Bot", "text": "", "ts": ts(at),
+                "bot_profile": {"id": "BDEPLOY", "name": "Deploy Bot", "app_id": "ADEPLOY"},
+                "icons": {"emoji": ":package:"},
+                "attachments": [{
+                    "color": color, "title": format!("Deploy #{number} {word}"), "title_link": format!("https://example.com/deploys/{number}"),
+                    "text": format!("`main` to *production* in {} s", 40 + rng.below(90)),
+                    "fields": [{"title": "Branch", "value": "main", "short": true}, {"title": "Author", "value": *rng.pick(&["Bram", "Yusuf"]), "short": true}],
+                    "footer": "deploys",
+                }],
+            }))
+            .expect("a seeded channel");
+    }
+}
+
+/// One message for each thing the client must draw, at the end of `#general`.
+fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
+    let mut at = now - 90 * MINUTE;
+    let mut add = |world: &mut World, mut message: Value| {
+        at += 4 * MINUTE;
+        message["type"] = json!("message");
+        message["ts"] = json!(ts(at));
+        world.insert(channel, message).expect("a seeded channel");
+        ts(at)
+    };
+    add(
+        world,
+        json!({"user": "UESME", "text": "Welcome to the test workspace", "blocks": [{"type": "rich_text", "elements": [
+        {"type": "rich_text_section", "elements": [
+            {"type": "text", "text": "Welcome! ", "style": {"bold": true}}, {"type": "emoji", "name": "tada"},
+            {"type": "text", "text": " This week:\n"}]},
+        {"type": "rich_text_list", "style": "bullet", "indent": 0, "elements": [
+            {"type": "rich_text_section", "elements": [{"type": "text", "text": "Demo night is on "}, {"type": "text", "text": "Thursday", "style": {"bold": true}}]},
+            {"type": "rich_text_section", "elements": [{"type": "text", "text": "Board orders close on Friday, details in "}, {"type": "channel", "channel_id": "C0006HARDWARE"}]}]},
+        {"type": "rich_text_list", "style": "bullet", "indent": 1, "elements": [
+            {"type": "rich_text_section", "elements": [{"type": "text", "text": "ask "}, {"type": "user", "user_id": "UGRACE"}, {"type": "text", "text": " for a coupon"}]}]},
+        {"type": "rich_text_list", "style": "bullet", "indent": 0, "elements": [
+            {"type": "rich_text_section", "elements": [{"type": "text", "text": "The lab opens at "}, {"type": "text", "text": "09:00", "style": {"code": true}}]}]},
+    ]}], "reactions": [
+        {"name": "tada", "count": 5, "users": ["UADA", "UBRAM", "UCHIYO", "ULEO", "UROSA"]},
+        {"name": "blob-yay", "count": 2, "users": [ME, "UHUGO"]},
+        {"name": "party-ring", "count": 1, "users": ["UXIAO"]}]}),
+    );
+    add(
+        world,
+        json!({"user": "UADA", "text": "The hot loop now fits in one cache line:\n```\nfn sum(values: &[f32]) -> f32 {\n    values.chunks_exact(8)\n        .map(|chunk| chunk.iter().sum::<f32>())\n        .sum()\n}\n```\nIt is about *3 times* faster than the version from `main`."}),
+    );
+    let root = add(
+        world,
+        json!({"user": "ULEO", "text": "&gt; It is about 3 times faster\nHow did you measure that? I would like to run the same thing on my laptop."}),
+    );
+    for (index, (user, text)) in [
+        ("UADA", "`cargo bench`, 200 samples, on AC power"),
+        (
+            "ULEO",
+            "Thanks! I get 2.7 times on a six-year-old machine, so that holds up.",
+        ),
+        ("UKAVYA", "Could you add the numbers to the write-up?"),
+        (ME, "I can do that this afternoon."),
+        ("UADA", "Perfect :heart: The raw data is in the repo."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reply = json!({"type": "message", "user": user, "text": text, "thread_ts": root, "ts": ts(now - (40 - index as u64 * 6) * MINUTE)});
+        world.insert(channel, reply).expect("a seeded thread");
+    }
+    if let Some(subscription) = world
+        .subscriptions
+        .iter_mut()
+        .find(|((user, _, at), _)| user == ME && ts(*at) == root)
+    {
+        subscription.1.last_read = now - 21 * MINUTE;
+    }
+    let scene = Content::Scene {
+        seed: "showcase".into(),
+        width: 960,
+        height: 540,
+    };
+    let picture = world.add_file("sunset-render.png", "image/png", scene, base);
+    add(
+        world,
+        json!({"user": "UROSA", "text": "The new sky shader is done. No textures, only maths.", "files": [picture],
+        "reactions": [{"name": "fire", "count": 4, "users": ["UXIAO", "UFARID", "UADA", ME]}, {"name": "heart", "count": 3, "users": ["UCHIYO", "UZOE", "UWREN"]}]}),
+    );
+    let notes = world.add_file(
+        "meeting-notes.txt",
+        "text/plain",
+        Content::Bytes(b"1. Demo night\n2. Board order\n3. Snacks\n".to_vec()),
+        base,
+    );
+    let schematic = world.add_file(
+        "badge-v2.pdf",
+        "application/pdf",
+        Content::Bytes(b"%PDF-1.4 test".to_vec()),
+        base,
+    );
+    add(
+        world,
+        json!({"user": "UGRACE", "text": "Notes and the badge schematic", "files": [notes, schematic]}),
+    );
+    add(
+        world,
+        json!({"user": "UHUGO", "text": "Good read: <https://example.com/blog/how-we-made-it-fast>", "attachments": [{
+        "service_name": "Example Blog", "title": "How we made it fast", "title_link": "https://example.com/blog/how-we-made-it-fast", "from_url": "https://example.com/blog/how-we-made-it-fast",
+        "text": "Most of the time went into work that nobody needed. This is the story of how we stopped doing it, one flame graph at a time.",
+        "thumb_url": format!("{base}/public/scene/blog.png")}]}),
+    );
+    add(
+        world,
+        json!({"user": "UISSUES", "bot_id": "BISSUES", "app_id": "AISSUES", "bot_profile": {"id": "BISSUES", "name": "Issue Tracker"}, "text": "New issue", "blocks": [
+        {"type": "header", "text": {"type": "plain_text", "text": ":bug: Scroll position jumps on resize"}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": "*#218* opened by <@UPRIYA>\nThe list moves by one row when the window gets narrower."},
+         "fields": [{"type": "mrkdwn", "text": "*Priority*\nHigh"}, {"type": "mrkdwn", "text": "*Component*\nMessage list"}]},
+        {"type": "actions", "elements": [
+            {"type": "button", "text": {"type": "plain_text", "text": "Open issue"}, "url": "https://example.com/issues/218", "style": "primary"},
+            {"type": "button", "text": {"type": "plain_text", "text": "Assign to me"}}]},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": "Tracker • today"}]}]}),
+    );
+    add(
+        world,
+        json!({"user": "UFARID", "text": ":blob-yay::party-ring::rocket:"}),
+    );
+    add(
+        world,
+        json!({"user": "UZOE", "text": "_whispers_ the zine is at the printer", "edited": {"user": "UZOE", "ts": ts(now - 30 * MINUTE)}}),
+    );
+    add(
+        world,
+        json!({"user": "UYUSUF", "subtype": "channel_topic", "text": "set the channel topic: Be kind. Ship things.", "topic": "Be kind. Ship things."}),
+    );
+    add(
+        world,
+        json!({"user": "UNOOR", "text": "שלום לכולם · مرحبا بالجميع · こんにちは · Grüße an alle"}),
+    );
+    add(
+        world,
+        json!({"user": "UMINA", "text": "<!here> the docs sprint starts in 10 minutes in <#C0013EVENTS>. <@U0ME> you are on the list :sparkles:",
+        "reactions": [{"name": "wave::skin-tone-4", "count": 2, "users": ["UPRIYA", "UQUINN"]}]}),
+    );
+}

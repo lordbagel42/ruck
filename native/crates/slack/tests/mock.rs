@@ -1,0 +1,277 @@
+//! The real client against the local workspace server.
+
+use std::time::{Duration, Instant};
+
+use taut_mock::{ME, Mock, Options};
+use taut_slack::engine::Outgoing;
+use taut_slack::model::Delivery;
+use taut_slack::{Client, Cmd, Engine, Error, Event, Id, Session, Store};
+
+const LIMIT: Duration = Duration::from_secs(10);
+
+fn mock() -> Mock {
+    Mock::start(&Options {
+        messages: 400,
+        chatter: false,
+        ..Options::default()
+    })
+    .unwrap()
+}
+
+fn session(mock: &Mock, user: &str) -> Session {
+    Session {
+        base_url: mock.url(),
+        token: Mock::token(user),
+        cookie: Mock::cookie(user),
+    }
+}
+
+struct App {
+    engine: Engine,
+    store: Store,
+}
+
+impl App {
+    fn new(mock: &Mock, user: &str) -> Self {
+        let mut app = Self {
+            engine: Engine::start(session(mock, user), || {}).unwrap(),
+            store: Store::default(),
+        };
+        app.until("the workspace loads", |app| {
+            app.store.booted && app.store.connected && !app.store.emoji.is_empty()
+        });
+        app
+    }
+
+    /// Applies events until a condition holds.
+    fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        let end = Instant::now() + LIMIT;
+        while !done(self) {
+            assert!(Instant::now() < end, "timed out waiting until {what}");
+            if let Some(event) = self.engine.wait(Duration::from_millis(50)) {
+                self.store.apply(event, Instant::now());
+            }
+        }
+    }
+
+    fn open(&mut self, channel: &Id) {
+        if let Some(cmd) = self.store.open(channel) {
+            self.engine.send(cmd);
+        }
+        let id = channel.clone();
+        self.until("the channel loads", move |app| {
+            app.store
+                .timeline(&id)
+                .is_some_and(|t| !t.messages.is_empty())
+        });
+    }
+
+    fn say(&mut self, channel: &Id, text: &str) {
+        let cmd = self.store.send(Outgoing {
+            channel: channel.clone(),
+            thread: None,
+            text: text.into(),
+            broadcast: false,
+            client_msg_id: String::new(),
+        });
+        self.engine.send(cmd);
+    }
+
+    fn last(&self, channel: &Id) -> &taut_slack::model::Message {
+        self.store
+            .timeline(channel)
+            .unwrap()
+            .messages
+            .last()
+            .unwrap()
+    }
+}
+
+/// Calls a control endpoint with the plugin fetch, which carries no credentials.
+fn control(app: &App, mock: &Mock, action: &str, body: serde_json::Value) {
+    let fetch = taut_slack::client::Fetch {
+        url: format!("{}/mock/{action}", mock.url()),
+        method: "POST".into(),
+        headers: Vec::new(),
+        body: Some(body.to_string()),
+    };
+    let client = app.engine.client().clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.engine.spawner().unwrap().spawn(async move {
+        tx.send(client.fetch(fetch).await).ok();
+    });
+    let answer = rx.recv_timeout(LIMIT).unwrap().unwrap();
+    assert_eq!(answer.status, 200, "{}", answer.body);
+}
+
+#[test]
+fn two_people_talk() {
+    let mock = mock();
+    let general = Id::from("C0001GENERAL");
+    let mut me = App::new(&mock, ME);
+    let mut ada = App::new(&mock, "UADA");
+    me.open(&general);
+    ada.open(&general);
+
+    me.say(&general, "hello *Ada*");
+    let id = general.clone();
+    ada.until("the message arrives", move |app| {
+        app.last(&id).text == "hello *Ada*"
+    });
+    let id = general.clone();
+    me.until("the message is delivered", move |app| {
+        app.last(&id).delivery == Delivery::Sent
+    });
+    let count = |app: &App| {
+        let messages = &app.store.timeline("C0001GENERAL").unwrap().messages;
+        messages.iter().filter(|m| m.text == "hello *Ada*").count()
+    };
+    assert_eq!(count(&me), 1);
+
+    let ts = ada.last(&general).ts;
+    let cmd = ada.store.toggle_reaction(&general, ts, "wave").unwrap();
+    ada.engine.send(cmd);
+    let id = general.clone();
+    me.until("the reaction arrives", move |app| {
+        app.last(&id).reactions.iter().any(|r| r.name == "wave")
+    });
+
+    me.engine.send(Cmd::Edit {
+        channel: general.clone(),
+        ts,
+        text: "hello everyone".into(),
+    });
+    let id = general.clone();
+    ada.until("the edit arrives", move |app| {
+        let last = app.last(&id);
+        last.text == "hello everyone" && last.edited.is_some() && last.reactions.len() == 1
+    });
+    me.engine.send(Cmd::Delete {
+        channel: general.clone(),
+        ts,
+    });
+    let id = general.clone();
+    ada.until("the message goes away", move |app| app.last(&id).ts != ts);
+}
+
+#[test]
+fn threads_users_and_search() {
+    let mock = mock();
+    let general = Id::from("C0001GENERAL");
+    let mut app = App::new(&mock, ME);
+    app.open(&general);
+    assert!(app.store.user("ULEO").is_none(), "users load on demand");
+    let cmd = app.store.take_wanted().unwrap();
+    app.engine.send(cmd);
+    app.until("the user loads", |app| app.store.user("ULEO").is_some());
+
+    app.engine.send(Cmd::Threads);
+    app.until("threads load", |app| app.store.threads_loaded);
+    let thread = app
+        .store
+        .threads
+        .iter()
+        .find(|t| t.root.text.contains("How did you measure"))
+        .expect("the seeded thread")
+        .clone();
+    assert!(thread.unread > 0);
+    let cmd = app
+        .store
+        .open_thread(&general, thread.root.ts)
+        .expect("a request");
+    app.engine.send(cmd);
+    let (id, root) = (general.clone(), thread.root.ts);
+    app.until("the thread loads", move |app| {
+        app.store.thread(&id, root).unwrap().messages.len() == 6
+    });
+
+    app.engine.send(Cmd::Search("sky shader from:@rosa".into()));
+    let end = Instant::now() + LIMIT;
+    loop {
+        assert!(Instant::now() < end, "no search result");
+        if let Some(Event::Search { result, .. }) = app.engine.wait(LIMIT) {
+            let hits = result.unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].channel, general);
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_lost_socket_comes_back_without_a_gap() {
+    let mock = mock();
+    let general = Id::from("C0001GENERAL");
+    let mut app = App::new(&mock, ME);
+    app.open(&general);
+    control(&app, &mock, "disconnect", serde_json::json!({}));
+    app.until("the socket closes", |app| !app.store.connected);
+    control(
+        &app,
+        &mock,
+        "say",
+        serde_json::json!({"channel": "general", "text": "while you were out"}),
+    );
+    app.until("the socket opens again", |app| app.store.connected);
+    let cmd = app.store.open(&general).expect("stale history reloads");
+    app.engine.send(cmd);
+    let id = general.clone();
+    app.until("the missed message shows", move |app| {
+        app.last(&id).text == "while you were out"
+    });
+}
+
+#[test]
+fn rate_limits_are_waited_out_and_failures_are_shown() {
+    let mock = mock();
+    let general = Id::from("C0001GENERAL");
+    let mut app = App::new(&mock, ME);
+    app.open(&general);
+    control(
+        &app,
+        &mock,
+        "fail",
+        serde_json::json!({"method": "chat.postMessage", "retry_after": 1}),
+    );
+    app.say(&general, "patience");
+    let id = general.clone();
+    app.until("the message is delivered late", move |app| {
+        app.last(&id).delivery == Delivery::Sent
+    });
+    control(
+        &app,
+        &mock,
+        "fail",
+        serde_json::json!({"method": "chat.postMessage", "error": "restricted_action"}),
+    );
+    app.say(&general, "nope");
+    let id = general.clone();
+    app.until("the message fails", move |app| {
+        app.last(&id).delivery == Delivery::Failed
+    });
+}
+
+#[test]
+fn sign_in_reads_the_token_from_the_page() {
+    let mock = mock();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let session = taut_slack::client::sign_in(&mock.url(), &Mock::cookie(ME))
+            .await
+            .unwrap();
+        assert_eq!(session.token, Mock::token(ME));
+        let client = Client::new(session).unwrap();
+        assert_eq!(
+            client.call("auth.test", &[]).await.unwrap()["user_id"],
+            "U0ME"
+        );
+
+        let wrong = Client::new(Session {
+            cookie: "wrong".into(),
+            ..client.session().clone()
+        });
+        let error = wrong.unwrap().call("auth.test", &[]).await.unwrap_err();
+        assert_eq!(error, Error::Slack("invalid_auth".into()));
+        assert!(error.is_signed_out());
+    });
+}

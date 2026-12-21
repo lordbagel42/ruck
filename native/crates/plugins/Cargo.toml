@@ -1,0 +1,18 @@
+[package]
+name = "taut-plugins"
+description = "Runtime JavaScript plugin host for Taut"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+regex.workspace = true
+rune.workspace = true
+rune-psychoscript = { workspace = true, features = ["serde", "watch"] }
+rustc-hash.workspace = true
+serde_json.workspace = true
+taut-slack.workspace = true
+
+[lints]
+workspace = true

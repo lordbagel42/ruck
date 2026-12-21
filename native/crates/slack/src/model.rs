@@ -1,0 +1,591 @@
+//! Workspace data, decoded from Slack's JSON into the shape the UI reads.
+
+use std::sync::Arc;
+
+use rustc_hash::FxHashMap;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+
+use crate::body::{self, Block, Body};
+use crate::id::{Id, Ts};
+
+/// Reads a value and treats `null` and a wrong type as the default. Slack's responses mix both in.
+fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).unwrap_or_default())
+}
+
+/// Reads an array and skips the entries that do not decode.
+pub(crate) fn decode_each<T: serde::de::DeserializeOwned>(value: Value) -> Vec<T> {
+    match value {
+        Value::Array(items) => items
+            .into_iter()
+            .filter_map(|item| serde_json::from_value(item).ok())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Team {
+    pub id: Id,
+    pub name: String,
+    pub domain: String,
+    pub icon: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct User {
+    pub id: Id,
+    pub handle: String,
+    pub real_name: String,
+    pub display_name: String,
+    pub title: String,
+    pub pronouns: String,
+    pub phone: String,
+    pub email: String,
+    pub status_text: String,
+    pub status_emoji: String,
+    pub avatar: Option<String>,
+    pub avatar_large: Option<String>,
+    pub tz_label: String,
+    pub tz_offset: i32,
+    pub color: String,
+    pub is_bot: bool,
+    pub is_admin: bool,
+    pub is_guest: bool,
+    pub deleted: bool,
+    pub updated: i64,
+}
+
+impl User {
+    /// The name Slack shows: the display name, or the real name where that is empty.
+    pub fn name(&self) -> &str {
+        [&self.display_name, &self.real_name, &self.handle]
+            .into_iter()
+            .find(|name| !name.is_empty())
+            .map_or("Unknown", String::as_str)
+    }
+
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let text = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_owned();
+        let some = |value: &Value, key: &str| {
+            value[key]
+                .as_str()
+                .filter(|url| !url.is_empty())
+                .map(str::to_owned)
+        };
+        let flag = |key: &str| value[key].as_bool().unwrap_or(false);
+        let profile = &value["profile"];
+        let or = |first: String, second: String| if first.is_empty() { second } else { first };
+        Some(Self {
+            id: Id::new(value["id"].as_str().filter(|id| !id.is_empty())?),
+            handle: text(value, "name"),
+            real_name: or(text(profile, "real_name"), text(value, "real_name")),
+            display_name: text(profile, "display_name"),
+            title: text(profile, "title"),
+            pronouns: text(profile, "pronouns"),
+            phone: text(profile, "phone"),
+            email: text(profile, "email"),
+            status_text: body::unescape(&text(profile, "status_text")),
+            status_emoji: text(profile, "status_emoji").trim_matches(':').to_owned(),
+            avatar: some(profile, "image_72").or_else(|| some(profile, "image_48")),
+            avatar_large: some(profile, "image_512").or_else(|| some(profile, "image_192")),
+            tz_label: text(value, "tz_label"),
+            tz_offset: value["tz_offset"].as_i64().unwrap_or(0) as i32,
+            color: text(value, "color"),
+            is_bot: flag("is_bot") || value["id"] == "USLACKBOT",
+            is_admin: flag("is_admin") || flag("is_owner"),
+            is_guest: flag("is_restricted") || flag("is_ultra_restricted"),
+            deleted: flag("deleted"),
+            updated: value["updated"].as_i64().unwrap_or(0),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChannelKind {
+    #[default]
+    Public,
+    Private,
+    Im,
+    Mpim,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: Id,
+    pub kind: ChannelKind,
+    /// Empty for a direct message, which takes its name from `user`.
+    pub name: String,
+    pub user: Option<Id>,
+    /// The people in a group direct message, where Slack lists them.
+    pub people: Vec<Id>,
+    pub topic: String,
+    pub purpose: String,
+    pub creator: Option<Id>,
+    pub created: i64,
+    pub members: Option<u32>,
+    pub is_member: bool,
+    pub is_archived: bool,
+    pub is_shared: bool,
+    /// Whether a direct message shows in the sidebar.
+    pub is_open: bool,
+    /// Only some members can post.
+    pub is_read_only: bool,
+    pub is_thread_only: bool,
+    pub last_read: Ts,
+    pub latest: Ts,
+    pub has_unreads: bool,
+    pub mentions: u32,
+}
+
+impl Channel {
+    pub fn is_dm(&self) -> bool {
+        matches!(self.kind, ChannelKind::Im | ChannelKind::Mpim)
+    }
+
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let flag = |key: &str| value[key].as_bool().unwrap_or(false);
+        let ts = |value: &Value| value.as_str().and_then(Ts::parse).unwrap_or_default();
+        let id = value["id"].as_str().filter(|id| !id.is_empty())?;
+        let kind = if flag("is_im") || id.starts_with('D') {
+            ChannelKind::Im
+        } else if flag("is_mpim") {
+            ChannelKind::Mpim
+        } else if flag("is_private") || flag("is_group") {
+            ChannelKind::Private
+        } else {
+            ChannelKind::Public
+        };
+        let dm = matches!(kind, ChannelKind::Im | ChannelKind::Mpim);
+        let topic = |key: &str| body::unescape(value[key]["value"].as_str().unwrap_or_default());
+        Some(Self {
+            id: Id::new(id),
+            kind,
+            name: value["name"].as_str().unwrap_or_default().to_owned(),
+            user: value["user"].as_str().map(Id::new),
+            people: if kind == ChannelKind::Mpim {
+                decode_each(value["members"].clone())
+            } else {
+                Vec::new()
+            },
+            topic: topic("topic"),
+            purpose: topic("purpose"),
+            creator: value["creator"].as_str().map(Id::new),
+            created: value["created"].as_i64().unwrap_or(0),
+            members: value["num_members"].as_u64().map(|count| count as u32),
+            is_member: value["is_member"].as_bool().unwrap_or(dm),
+            is_archived: flag("is_archived"),
+            is_shared: flag("is_ext_shared") || flag("is_org_shared") || flag("is_shared"),
+            is_open: value["is_open"].as_bool().unwrap_or(true),
+            is_read_only: flag("is_read_only"),
+            is_thread_only: flag("is_thread_only"),
+            last_read: ts(&value["last_read"]),
+            latest: ts(&value["latest"]).max(ts(&value["latest"]["ts"])),
+            has_unreads: value["unread_count_display"].as_u64().unwrap_or(0) > 0,
+            mentions: value["mention_count"].as_u64().unwrap_or(0) as u32,
+        })
+    }
+}
+
+/// One conversation's read state from `client.counts`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Count {
+    pub id: Id,
+    pub last_read: Ts,
+    pub latest: Ts,
+    #[serde(deserialize_with = "lenient")]
+    pub mention_count: u32,
+    #[serde(deserialize_with = "lenient")]
+    pub has_unreads: bool,
+}
+
+/// A group of conversations in the sidebar.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Section {
+    pub id: String,
+    /// Slack's type: `standard`, `channels`, `direct_messages`, `stars`, `slack_connect`…
+    pub kind: String,
+    pub name: String,
+    pub emoji: String,
+    pub channels: Vec<Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reaction {
+    pub name: String,
+    pub count: u32,
+    /// Slack may send fewer users than `count`.
+    #[serde(default)]
+    pub users: Vec<Id>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct File {
+    pub id: Id,
+    #[serde(deserialize_with = "lenient")]
+    pub name: String,
+    #[serde(deserialize_with = "lenient")]
+    pub title: String,
+    #[serde(deserialize_with = "lenient")]
+    pub mimetype: String,
+    #[serde(deserialize_with = "lenient")]
+    pub filetype: String,
+    #[serde(deserialize_with = "lenient")]
+    pub pretty_type: String,
+    #[serde(deserialize_with = "lenient")]
+    pub size: u64,
+    #[serde(deserialize_with = "lenient")]
+    pub mode: String,
+    #[serde(deserialize_with = "lenient")]
+    pub url_private: String,
+    #[serde(deserialize_with = "lenient")]
+    pub permalink: String,
+    #[serde(deserialize_with = "lenient")]
+    pub thumb_720: String,
+    #[serde(deserialize_with = "lenient")]
+    pub thumb_480: String,
+    #[serde(deserialize_with = "lenient")]
+    pub thumb_360: String,
+    #[serde(deserialize_with = "lenient")]
+    pub original_w: u32,
+    #[serde(deserialize_with = "lenient")]
+    pub original_h: u32,
+    /// The first lines of a text snippet.
+    #[serde(deserialize_with = "lenient")]
+    pub preview: String,
+}
+
+impl File {
+    pub fn is_image(&self) -> bool {
+        self.mimetype.starts_with("image/") && !self.url_private.is_empty()
+    }
+
+    pub fn is_deleted(&self) -> bool {
+        self.mode == "tombstone"
+    }
+
+    /// The smallest picture that still looks sharp in a message.
+    pub fn picture_url(&self) -> &str {
+        // A thumbnail of a GIF does not move.
+        if self.mimetype == "image/gif" {
+            return &self.url_private;
+        }
+        [&self.thumb_720, &self.thumb_480, &self.thumb_360]
+            .into_iter()
+            .find(|url| !url.is_empty())
+            .unwrap_or(&self.url_private)
+    }
+
+    pub fn label(&self) -> &str {
+        if self.title.is_empty() {
+            &self.name
+        } else {
+            &self.title
+        }
+    }
+}
+
+/// A link preview or a legacy bot attachment.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub color: Option<String>,
+    pub author: Option<String>,
+    pub author_icon: Option<String>,
+    pub title: Option<String>,
+    pub title_link: Option<String>,
+    pub from_url: Option<String>,
+    pub body: Body,
+    pub fields: Vec<(String, Body)>,
+    pub image: Option<body::Picture>,
+    pub thumb: Option<String>,
+    pub footer: Option<String>,
+    /// Set where the attachment quotes a Slack message.
+    pub quoted_user: Option<Id>,
+    pub quoted_channel: Option<Id>,
+    pub quoted_ts: Option<Ts>,
+}
+
+impl Attachment {
+    fn from_json(value: &Value) -> Self {
+        let some = |key: &str| {
+            value[key]
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .map(body::unescape)
+        };
+        let blocks = match value["message_blocks"].as_array() {
+            Some(quoted) => &quoted
+                .first()
+                .map_or(&Value::Null, |first| &first["message"]["blocks"]),
+            None => &value["blocks"],
+        };
+        let mut content = body::parse(blocks, value["text"].as_str().unwrap_or_default());
+        if let Some(pretext) = value["pretext"].as_str().filter(|text| !text.is_empty()) {
+            content.splice(0..0, body::mrkdwn(pretext));
+        }
+        let size = |key: &str| value[key].as_u64().unwrap_or(0).min(20_000) as u32;
+        Self {
+            color: some("color"),
+            author: some("author_name").or_else(|| some("service_name")),
+            author_icon: some("author_icon").or_else(|| some("service_icon")),
+            title: some("title"),
+            title_link: some("title_link"),
+            from_url: some("from_url").or_else(|| some("original_url")),
+            body: content,
+            fields: value["fields"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|field| {
+                    let title = field["title"].as_str().unwrap_or_default().to_owned();
+                    let text = field["value"].as_str().unwrap_or_default();
+                    (title, body::mrkdwn(text))
+                })
+                .collect(),
+            image: some("image_url").map(|url| body::Picture {
+                url,
+                alt: some("fallback").unwrap_or_default(),
+                width: size("image_width"),
+                height: size("image_height"),
+            }),
+            thumb: some("thumb_url"),
+            footer: some("footer"),
+            quoted_user: some("author_id")
+                .filter(|_| value["is_msg_unfurl"] == true)
+                .map(Id::from),
+            quoted_channel: some("channel_id").map(Id::from),
+            quoted_ts: value["ts"].as_str().and_then(Ts::parse),
+        }
+    }
+}
+
+/// Where a message this client sent has got to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Delivery {
+    #[default]
+    Sent,
+    Sending,
+    Failed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub ts: Ts,
+    /// The root of the thread this message is in. A root names itself.
+    pub thread_ts: Option<Ts>,
+    pub user: Option<Id>,
+    pub bot_id: Option<Id>,
+    pub app_id: Option<String>,
+    /// The name of the app that posted, where Slack says.
+    pub app_name: Option<String>,
+    /// A name and picture that replace the author's.
+    pub username: Option<String>,
+    pub icon_url: Option<String>,
+    pub icon_emoji: Option<String>,
+    pub subtype: Option<String>,
+    /// The text as Slack sent it, in mrkdwn.
+    pub text: String,
+    pub body: Body,
+    pub files: Vec<File>,
+    pub attachments: Vec<Attachment>,
+    pub reactions: Vec<Reaction>,
+    pub reply_count: u32,
+    pub reply_users: Vec<Id>,
+    pub latest_reply: Option<Ts>,
+    pub subscribed: bool,
+    pub last_read: Option<Ts>,
+    pub edited: Option<Ts>,
+    /// Only the reader can see it.
+    pub ephemeral: bool,
+    pub client_msg_id: Option<String>,
+    pub delivery: Delivery,
+    /// Grows on every change, so a cache keyed by it never goes stale. Not from Slack.
+    #[serde(skip)]
+    pub revision: u64,
+}
+
+impl Message {
+    pub fn is_thread_root(&self) -> bool {
+        self.thread_ts == Some(self.ts) || (self.thread_ts.is_none() && self.reply_count > 0)
+    }
+
+    pub fn is_reply(&self) -> bool {
+        self.thread_ts.is_some_and(|root| root != self.ts)
+    }
+
+    /// Whether the message also shows in the channel.
+    pub fn is_broadcast(&self) -> bool {
+        self.subtype.as_deref() == Some("thread_broadcast")
+    }
+
+    /// Joins, topic changes and other lines Slack writes itself.
+    pub fn is_system(&self) -> bool {
+        self.subtype.as_deref().is_some_and(|subtype| {
+            !matches!(
+                subtype,
+                "bot_message"
+                    | "thread_broadcast"
+                    | "me_message"
+                    | "file_share"
+                    | "file_comment"
+                    | "reminder_add"
+                    | "assistant_app_thread"
+                    | "huddle_thread"
+                    | "tombstone"
+            )
+        })
+    }
+
+    pub fn is_deleted(&self) -> bool {
+        self.subtype.as_deref() == Some("tombstone")
+    }
+
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let some = |key: &str| {
+            value[key]
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        let ts = |key: &str| value[key].as_str().and_then(Ts::parse);
+        let text = value["text"].as_str().unwrap_or_default();
+        let mut content = body::parse(&value["blocks"], text);
+        let files: Vec<File> = decode_each(value["files"].clone());
+        if some("subtype").as_deref() == Some("me_message") {
+            italicize(&mut content);
+        }
+        Some(Self {
+            ts: ts("ts")?,
+            thread_ts: ts("thread_ts"),
+            user: some("user").map(Id::from),
+            bot_id: some("bot_id").map(Id::from),
+            app_id: some("app_id"),
+            app_name: value["bot_profile"]["name"].as_str().map(str::to_owned),
+            username: some("username"),
+            icon_url: ["image_72", "image_64", "image_48", "image_36"]
+                .iter()
+                .find_map(|size| {
+                    value["icons"][*size]
+                        .as_str()
+                        .or_else(|| value["bot_profile"]["icons"][*size].as_str())
+                })
+                .map(str::to_owned),
+            icon_emoji: value["icons"]["emoji"]
+                .as_str()
+                .map(|name| name.trim_matches(':').to_owned()),
+            subtype: some("subtype"),
+            text: text.to_owned(),
+            body: content,
+            files,
+            attachments: value["attachments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(Attachment::from_json)
+                .collect(),
+            reactions: decode_each(value["reactions"].clone()),
+            reply_count: value["reply_count"].as_u64().unwrap_or(0) as u32,
+            reply_users: decode_each(value["reply_users"].clone()),
+            latest_reply: ts("latest_reply"),
+            subscribed: value["subscribed"].as_bool().unwrap_or(false),
+            last_read: ts("last_read"),
+            edited: value["edited"]["ts"].as_str().and_then(Ts::parse),
+            ephemeral: value["is_ephemeral"].as_bool().unwrap_or(false),
+            client_msg_id: some("client_msg_id"),
+            delivery: Delivery::Sent,
+            revision: 0,
+        })
+    }
+
+    pub fn list_from_json(value: &Value) -> Vec<Arc<Self>> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|message| Self::from_json(message).map(Arc::new))
+            .collect()
+    }
+}
+
+fn italicize(content: &mut Body) {
+    for block in content {
+        if let Block::Text(items) = block {
+            for item in items {
+                if let body::Inline::Text(_, style) = item {
+                    *style = style.with(body::Style::ITALIC);
+                }
+            }
+        }
+    }
+}
+
+/// A thread in the Threads view.
+#[derive(Clone, Debug)]
+pub struct ThreadPreview {
+    pub channel: Id,
+    pub root: Arc<Message>,
+    pub replies: Vec<Arc<Message>>,
+    pub unread: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct SearchHit {
+    pub channel: Id,
+    pub channel_name: String,
+    pub message: Arc<Message>,
+}
+
+/// Everything a session starts with.
+#[derive(Clone, Debug, Default)]
+pub struct Boot {
+    pub me: Id,
+    pub team: Team,
+    pub channels: Vec<Channel>,
+    pub users: Vec<User>,
+    pub sections: Vec<Section>,
+    pub muted: Vec<Id>,
+    pub counts: Vec<Count>,
+    pub threads_unread: bool,
+    pub thread_mentions: u32,
+}
+
+/// Custom emoji: a picture URL, or `alias:other`.
+pub type CustomEmoji = FxHashMap<String, String>;
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_message_survives_missing_and_odd_fields() {
+        let message = Message::from_json(&json!({
+            "ts": "1712345678.123456", "user": "U1", "text": "hi",
+            "reactions": [{"name": "wave", "count": 3, "users": ["U2"]}, {"bad": true}],
+            "files": [{"id": "F1", "size": null, "name": "a.png", "mimetype": "image/png", "url_private": "u"}],
+            "attachments": null, "edited": {"ts": "1712345679.000000"},
+        }))
+        .unwrap();
+        assert_eq!(message.reactions.len(), 1);
+        assert_eq!(message.files[0].size, 0);
+        assert!(message.files[0].is_image());
+        assert_eq!(message.ts.to_string(), "1712345678.123456");
+        assert_eq!(message.edited.unwrap().secs(), 1_712_345_679);
+    }
+
+    #[test]
+    fn user_names_prefer_the_display_name() {
+        let user = |display: &str| {
+            User::from_json(&json!({"id": "U1", "name": "sam", "profile": {"real_name": "Sam R", "display_name": display}}))
+                .unwrap()
+        };
+        assert_eq!(user("sammy").name(), "sammy");
+        assert_eq!(user("").name(), "Sam R");
+    }
+}

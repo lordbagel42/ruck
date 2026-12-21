@@ -1,0 +1,17 @@
+//! Taut's Slack layer: protocol, sync engine and the local store the UI reads.
+//!
+//! Network work runs on background threads in [`engine`]. The UI thread owns a [`store::Store`]
+//! and applies [`engine::Event`]s to it. This crate does not know about the UI or about plugins.
+
+pub mod body;
+pub mod client;
+pub mod emoji;
+pub mod engine;
+pub mod id;
+pub mod model;
+pub mod store;
+
+pub use client::{Client, Error, Session};
+pub use engine::{Cmd, Engine, Event};
+pub use id::{Id, Ts};
+pub use store::Store;

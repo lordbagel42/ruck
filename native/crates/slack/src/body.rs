@@ -1,0 +1,833 @@
+//! Message content: Slack's Block Kit, rich text and mrkdwn, parsed once into one small tree.
+//!
+//! Parsing runs on the network threads. The UI only walks the result.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::emoji;
+use crate::id::Id;
+
+/// Text style bits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Style(pub u8);
+
+impl Style {
+    pub const BOLD: Self = Self(1);
+    pub const ITALIC: Self = Self(2);
+    pub const STRIKE: Self = Self(4);
+    pub const CODE: Self = Self(8);
+    pub const UNDERLINE: Self = Self(16);
+
+    pub fn has(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    pub fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    fn from_json(value: &Value) -> Self {
+        let on = |name: &str| value[name].as_bool().unwrap_or(false);
+        let mut style = Self::default();
+        for (name, bit) in [
+            ("bold", Self::BOLD),
+            ("italic", Self::ITALIC),
+            ("strike", Self::STRIKE),
+            ("code", Self::CODE),
+            ("underline", Self::UNDERLINE),
+        ] {
+            if on(name) {
+                style = style.with(bit);
+            }
+        }
+        style
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Broadcast {
+    Here,
+    Channel,
+    Everyone,
+}
+
+impl Broadcast {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Here => "here",
+            Self::Channel => "channel",
+            Self::Everyone => "everyone",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "here" => Some(Self::Here),
+            "channel" => Some(Self::Channel),
+            "everyone" => Some(Self::Everyone),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Inline {
+    Text(String, Style),
+    Link {
+        url: String,
+        label: Option<String>,
+        style: Style,
+    },
+    User(Id, Style),
+    Channel {
+        id: Id,
+        name: Option<String>,
+        style: Style,
+    },
+    Usergroup {
+        id: Id,
+        handle: Option<String>,
+    },
+    Broadcast(Broadcast),
+    /// A shortcode without colons, with its skin tone as `name::skin-tone-2`.
+    Emoji(String),
+    /// Unix seconds, Slack's date format and the fallback text.
+    Date {
+        secs: i64,
+        format: String,
+        fallback: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Picture {
+    pub url: String,
+    pub alt: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Button {
+    pub label: String,
+    pub url: Option<String>,
+    pub primary: bool,
+    pub danger: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Block {
+    Text(Vec<Inline>),
+    Header(String),
+    Quote(Vec<Inline>),
+    Code(String),
+    List {
+        ordered: bool,
+        indent: u8,
+        start: u32,
+        items: Vec<Vec<Inline>>,
+    },
+    Divider,
+    Image {
+        picture: Picture,
+        title: Option<String>,
+    },
+    Context {
+        icon: Option<Picture>,
+        text: Vec<Inline>,
+    },
+    Fields(Vec<Vec<Inline>>),
+    /// Text with a small picture on its right.
+    Thumb {
+        text: Vec<Inline>,
+        picture: Picture,
+    },
+    Buttons(Vec<Button>),
+    /// A block Taut cannot draw. Holds Slack's block type.
+    Unsupported(String),
+}
+
+pub type Body = Vec<Block>;
+
+/// Parses a message's blocks, or its mrkdwn text where it has none.
+pub fn parse(blocks: &Value, text: &str) -> Body {
+    match blocks.as_array() {
+        Some(blocks) if !blocks.is_empty() => {
+            let mut out = Vec::with_capacity(blocks.len());
+            for block in blocks {
+                parse_block(block, &mut out);
+            }
+            if out.iter().all(|b| matches!(b, Block::Unsupported(_))) && !text.is_empty() {
+                return mrkdwn(text);
+            }
+            out
+        }
+        _ => mrkdwn(text),
+    }
+}
+
+/// The text of a body, for search, previews, copying and notifications. `name` resolves mentions.
+pub fn plain_text(body: &[Block], mut name: impl FnMut(&Inline) -> String) -> String {
+    let mut out = String::new();
+    let mut line = |out: &mut String, items: &[Inline]| {
+        for item in items {
+            match item {
+                Inline::Text(text, _) => out.push_str(text),
+                Inline::Link { url, label, .. } => out.push_str(label.as_deref().unwrap_or(url)),
+                Inline::Emoji(shortcode) => match emoji::unicode(shortcode) {
+                    Some(glyph) => out.push_str(&glyph),
+                    None => {
+                        out.push(':');
+                        out.push_str(shortcode);
+                        out.push(':');
+                    }
+                },
+                Inline::Date { fallback, .. } => out.push_str(fallback),
+                Inline::Broadcast(kind) => {
+                    out.push('@');
+                    out.push_str(kind.name());
+                }
+                mention => out.push_str(&name(mention)),
+            }
+        }
+    };
+    for block in body {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        match block {
+            Block::Text(items) | Block::Quote(items) => line(&mut out, items),
+            Block::Context { text, .. } | Block::Thumb { text, .. } => line(&mut out, text),
+            Block::Header(text) | Block::Code(text) => out.push_str(text),
+            Block::List { items, .. } | Block::Fields(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        out.push('\n');
+                    }
+                    line(&mut out, item);
+                }
+            }
+            Block::Image { picture, .. } => out.push_str(&picture.alt),
+            Block::Buttons(_) | Block::Divider | Block::Unsupported(_) => {}
+        }
+    }
+    out.truncate(out.trim_end().len());
+    out
+}
+
+fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or_default()
+}
+
+fn opt(value: &Value, key: &str) -> Option<String> {
+    value[key]
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+fn dim(value: &Value, key: &str) -> u32 {
+    value[key].as_u64().unwrap_or(0).min(20_000) as u32
+}
+
+fn picture(value: &Value) -> Option<Picture> {
+    let url = opt(value, "image_url").or_else(|| opt(&value["slack_file"], "url"))?;
+    Some(Picture {
+        url,
+        alt: str_of(value, "alt_text").to_owned(),
+        width: dim(value, "image_width"),
+        height: dim(value, "image_height"),
+    })
+}
+
+/// A text object: `mrkdwn` is parsed, `plain_text` only gets its emoji.
+fn text_object(value: &Value) -> Vec<Inline> {
+    let text = str_of(value, "text");
+    if str_of(value, "type") == "plain_text" {
+        let mut out = Vec::new();
+        push_text(&mut out, text, Style::default());
+        out
+    } else {
+        flatten(mrkdwn(text))
+    }
+}
+
+/// Joins a parsed body into one run of inlines, for places that hold a single paragraph.
+pub(crate) fn flatten(body: Body) -> Vec<Inline> {
+    let mut out: Vec<Inline> = Vec::new();
+    for block in body {
+        if !out.is_empty() {
+            out.push(Inline::Text("\n".into(), Style::default()));
+        }
+        match block {
+            Block::Text(items) | Block::Quote(items) => out.extend(items),
+            Block::Code(text) => out.push(Inline::Text(text, Style::CODE)),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn parse_block(block: &Value, out: &mut Body) {
+    match str_of(block, "type") {
+        "rich_text" => {
+            for element in block["elements"].as_array().into_iter().flatten() {
+                rich_element(element, out);
+            }
+        }
+        "section" => {
+            let text = text_object(&block["text"]);
+            let accessory = &block["accessory"];
+            match picture(accessory) {
+                Some(picture) => out.push(Block::Thumb { text, picture }),
+                None => {
+                    if !text.is_empty() {
+                        out.push(Block::Text(text));
+                    }
+                    if let Some(button) = button(accessory) {
+                        out.push(Block::Buttons(vec![button]));
+                    }
+                }
+            }
+            if let Some(fields) = block["fields"].as_array() {
+                out.push(Block::Fields(fields.iter().map(text_object).collect()));
+            }
+        }
+        "header" => out.push(Block::Header(emoji::replace_shortcodes(str_of(
+            &block["text"],
+            "text",
+        )))),
+        "divider" => out.push(Block::Divider),
+        "markdown" => out.extend(mrkdwn(str_of(block, "text"))),
+        "image" => {
+            if let Some(picture) = picture(block) {
+                let title = opt(&block["title"], "text");
+                out.push(Block::Image { picture, title });
+            }
+        }
+        "video" => out.push(Block::Text(vec![Inline::Link {
+            url: opt(block, "title_url").unwrap_or_else(|| str_of(block, "video_url").to_owned()),
+            label: opt(&block["title"], "text"),
+            style: Style::BOLD,
+        }])),
+        "context" => {
+            let mut icon = None;
+            let mut text = Vec::new();
+            for element in block["elements"].as_array().into_iter().flatten() {
+                if str_of(element, "type") == "image" {
+                    icon = icon.or_else(|| picture(element));
+                } else {
+                    if !text.is_empty() {
+                        text.push(Inline::Text("  ".into(), Style::default()));
+                    }
+                    text.extend(text_object(element));
+                }
+            }
+            out.push(Block::Context { icon, text });
+        }
+        "actions" => {
+            let buttons: Vec<_> = block["elements"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(button)
+                .collect();
+            if !buttons.is_empty() {
+                out.push(Block::Buttons(buttons));
+            }
+        }
+        // The file is also in the message's `files`.
+        "file" => {}
+        other => out.push(Block::Unsupported(other.to_owned())),
+    }
+}
+
+fn button(value: &Value) -> Option<Button> {
+    matches!(str_of(value, "type"), "button" | "workflow_button").then(|| Button {
+        label: emoji::replace_shortcodes(str_of(&value["text"], "text")),
+        url: opt(value, "url"),
+        primary: str_of(value, "style") == "primary",
+        danger: str_of(value, "style") == "danger",
+    })
+}
+
+fn rich_element(element: &Value, out: &mut Body) {
+    let items = || {
+        element["elements"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(rich_inline)
+            .collect::<Vec<_>>()
+    };
+    match str_of(element, "type") {
+        "rich_text_section" => {
+            let mut items = items();
+            // Slack ends a section that precedes a list or code block with a line break.
+            if let Some(Inline::Text(text, _)) = items.last_mut()
+                && text.ends_with('\n')
+            {
+                text.pop();
+                if text.is_empty() {
+                    items.pop();
+                }
+            }
+            if !items.is_empty() {
+                out.push(Block::Text(items));
+            }
+        }
+        "rich_text_quote" => out.push(Block::Quote(items())),
+        "rich_text_preformatted" => {
+            let code = items()
+                .into_iter()
+                .map(|item| match item {
+                    Inline::Text(text, _) => text,
+                    Inline::Link { url, label, .. } => label.unwrap_or(url),
+                    _ => String::new(),
+                })
+                .collect();
+            out.push(Block::Code(code));
+        }
+        "rich_text_list" => out.push(Block::List {
+            ordered: str_of(element, "style") == "ordered",
+            indent: element["indent"].as_u64().unwrap_or(0).min(8) as u8,
+            start: element["offset"].as_u64().unwrap_or(0).min(1 << 30) as u32 + 1,
+            items: element["elements"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|item| {
+                    item["elements"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(rich_inline)
+                        .collect()
+                })
+                .collect(),
+        }),
+        other => out.push(Block::Unsupported(other.to_owned())),
+    }
+}
+
+fn rich_inline(value: &Value) -> Option<Inline> {
+    let style = Style::from_json(&value["style"]);
+    Some(match str_of(value, "type") {
+        "text" => Inline::Text(opt(value, "text")?, style),
+        "link" => Inline::Link {
+            url: opt(value, "url")?,
+            label: opt(value, "text"),
+            style,
+        },
+        "user" => Inline::User(Id::new(str_of(value, "user_id")), style),
+        "channel" => Inline::Channel {
+            id: Id::new(str_of(value, "channel_id")),
+            name: None,
+            style,
+        },
+        "usergroup" => Inline::Usergroup {
+            id: Id::new(str_of(value, "usergroup_id")),
+            handle: None,
+        },
+        "broadcast" => Inline::Broadcast(Broadcast::parse(str_of(value, "range"))?),
+        "emoji" => {
+            let name = str_of(value, "name");
+            Inline::Emoji(match value["skin_tone"].as_u64() {
+                Some(tone) => format!("{name}::skin-tone-{tone}"),
+                None => name.to_owned(),
+            })
+        }
+        "color" => Inline::Text(opt(value, "value")?, style),
+        "date" => Inline::Date {
+            secs: value["timestamp"].as_i64()?,
+            format: opt(value, "format").unwrap_or_else(|| "{date_short}".into()),
+            fallback: str_of(value, "fallback").to_owned(),
+        },
+        "team" => Inline::Text(opt(value, "team_id")?, style),
+        _ => return None,
+    })
+}
+
+// ---- mrkdwn ----
+
+/// Decodes Slack's three escapes.
+pub fn unescape(text: &str) -> String {
+    if !text.contains('&') {
+        return text.to_owned();
+    }
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// Encodes text a person typed for `chat.postMessage`.
+pub fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Parses Slack's mrkdwn.
+pub fn mrkdwn(text: &str) -> Body {
+    let mut out = Body::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("```") {
+        let after = &rest[start + 3..];
+        let Some(end) = after.find("```") else { break };
+        lines(rest[..start].trim_end_matches('\n'), &mut out);
+        let code = after[..end].trim_matches('\n');
+        out.push(Block::Code(unescape(&strip_tags(code))));
+        rest = after[end + 3..].trim_start_matches('\n');
+    }
+    lines(rest, &mut out);
+    out
+}
+
+/// Turns `<url|label>` into its label inside code, where Slack still sends link tags.
+fn strip_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('>') else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        let tag = &after[..close];
+        out.push_str(tag.split_once('|').map_or(tag, |(_, label)| label));
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Splits text outside code blocks into paragraphs and quotes.
+fn lines(text: &str, out: &mut Body) {
+    if text.is_empty() {
+        return;
+    }
+    let quoted = |line: &str| line.starts_with("&gt;") || line.starts_with('>');
+    let mut group = String::new();
+    let mut in_quote = false;
+    let mut flush = |group: &mut String, quote: bool| {
+        if group.is_empty() {
+            return;
+        }
+        let mut items = Vec::new();
+        inline(group, Style::default(), &mut items);
+        out.push(if quote {
+            Block::Quote(items)
+        } else {
+            Block::Text(items)
+        });
+        group.clear();
+    };
+    let mut first = true;
+    for line in text.split('\n') {
+        let quote = quoted(line);
+        if quote != in_quote {
+            flush(&mut group, in_quote);
+            in_quote = quote;
+            first = true;
+        }
+        if !first {
+            group.push('\n');
+        }
+        first = false;
+        if quote {
+            let line = line
+                .strip_prefix("&gt;")
+                .or_else(|| line.strip_prefix('>'))
+                .unwrap_or(line);
+            group.push_str(line.strip_prefix(' ').unwrap_or(line));
+        } else {
+            group.push_str(line);
+        }
+    }
+    flush(&mut group, in_quote);
+}
+
+fn push_text(out: &mut Vec<Inline>, text: &str, style: Style) {
+    if text.is_empty() {
+        return;
+    }
+    let text = unescape(text);
+    if let Some(Inline::Text(last, last_style)) = out.last_mut()
+        && *last_style == style
+    {
+        last.push_str(&text);
+        return;
+    }
+    out.push(Inline::Text(text, style));
+}
+
+/// The end of a `*bold*`-style span whose marker is at `start`, or `None` for a plain character.
+fn span_end(text: &str, start: usize, marker: u8) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let before = text[..start].chars().next_back();
+    if before.is_some_and(|c| c.is_alphanumeric() || c == '\\') {
+        return None;
+    }
+    let first = *bytes.get(start + 1)?;
+    if first == marker || first.is_ascii_whitespace() {
+        return None;
+    }
+    let mut at = start + 1;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\n' => return None,
+            // Links and mentions may contain any marker.
+            b'<' if marker != b'`' => at += text[at..].find('>')?,
+            b'`' if marker != b'`' => at += text[at + 1..].find('`').map_or(0, |end| end + 1),
+            b if b == marker => {
+                let after = text[at + 1..].chars().next();
+                let closes = !bytes[at - 1].is_ascii_whitespace()
+                    && !after.is_some_and(char::is_alphanumeric);
+                if closes || marker == b'`' {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+fn inline(text: &str, style: Style, out: &mut Vec<Inline>) {
+    let bytes = text.as_bytes();
+    let mut plain = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        let marker = bytes[at];
+        let next = match marker {
+            b'*' | b'_' | b'~' | b'`' => span_end(text, at, marker).map(|end| {
+                push_text(out, &text[plain..at], style);
+                let inner = &text[at + 1..end];
+                match marker {
+                    b'`' => push_text(out, &strip_tags(inner), style.with(Style::CODE)),
+                    b'*' => inline(inner, style.with(Style::BOLD), out),
+                    b'_' => inline(inner, style.with(Style::ITALIC), out),
+                    _ => inline(inner, style.with(Style::STRIKE), out),
+                }
+                end + 1
+            }),
+            b'<' => text[at..].find('>').and_then(|len| {
+                let item = tag(&text[at + 1..at + len], style)?;
+                push_text(out, &text[plain..at], style);
+                out.push(item);
+                Some(at + len + 1)
+            }),
+            b':' => shortcode(text, at).map(|end| {
+                push_text(out, &text[plain..at], style);
+                out.push(Inline::Emoji(text[at + 1..end].to_owned()));
+                end + 1
+            }),
+            _ => None,
+        };
+        match next {
+            Some(next) => {
+                at = next;
+                plain = next;
+            }
+            None => at += 1,
+        }
+    }
+    push_text(out, &text[plain..], style);
+}
+
+/// The index of the closing colon of `:shortcode:` at `start`.
+fn shortcode(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+' | b'\'');
+    let mut end = start + 1;
+    while end < bytes.len() && (valid(bytes[end]) || bytes[end] >= 0x80) {
+        end += 1;
+    }
+    if end == start + 1 || bytes.get(end) != Some(&b':') {
+        return None;
+    }
+    // `10:30:45` is a time, not an emoji.
+    let name = &text[start + 1..end];
+    if name.bytes().all(|b| b.is_ascii_digit()) && emoji::unicode(name).is_none() {
+        return None;
+    }
+    if text[end..].starts_with("::skin-tone-") {
+        let tone = end + "::skin-tone-".len();
+        if bytes.get(tone).is_some_and(u8::is_ascii_digit) && bytes.get(tone + 1) == Some(&b':') {
+            return Some(tone + 1);
+        }
+    }
+    Some(end)
+}
+
+fn tag(tag: &str, style: Style) -> Option<Inline> {
+    let (target, label) = match tag.split_once('|') {
+        Some((target, label)) => (target, Some(unescape(label)).filter(|l| !l.is_empty())),
+        None => (tag, None),
+    };
+    if let Some(user) = target.strip_prefix('@') {
+        return Some(Inline::User(Id::new(user), style));
+    }
+    if let Some(channel) = target.strip_prefix('#') {
+        return Some(Inline::Channel {
+            id: Id::new(channel),
+            name: label,
+            style,
+        });
+    }
+    if let Some(special) = target.strip_prefix('!') {
+        if let Some(group) = special.strip_prefix("subteam^") {
+            return Some(Inline::Usergroup {
+                id: Id::new(group),
+                handle: label,
+            });
+        }
+        if let Some(date) = special.strip_prefix("date^") {
+            let mut parts = date.splitn(3, '^');
+            return Some(Inline::Date {
+                secs: parts.next()?.parse().ok()?,
+                format: parts.next().unwrap_or("{date_short}").to_owned(),
+                fallback: label.unwrap_or_default(),
+            });
+        }
+        return Broadcast::parse(special)
+            .map(Inline::Broadcast)
+            .or_else(|| label.map(|label| Inline::Text(label, style)));
+    }
+    // Anything else must look like a link, so that `a < b > c` stays text.
+    let scheme = target.split_once(':').map(|(scheme, _)| scheme)?;
+    if scheme.is_empty() || !scheme.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(Inline::Link {
+        url: unescape(target),
+        label,
+        style,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn text(text: &str, style: Style) -> Inline {
+        Inline::Text(text.into(), style)
+    }
+
+    #[test]
+    fn mrkdwn_styles_need_word_boundaries() {
+        let plain = Style::default();
+        assert_eq!(
+            mrkdwn("snake_case_name and _real_ *bo ld* 2*3*4 ~x~"),
+            vec![Block::Text(vec![
+                text("snake_case_name and ", plain),
+                text("real", Style::ITALIC),
+                text(" ", plain),
+                text("bo ld", Style::BOLD),
+                text(" 2*3*4 ", plain),
+                text("x", Style::STRIKE),
+            ])]
+        );
+    }
+
+    #[test]
+    fn mrkdwn_nests_and_keeps_code_literal() {
+        assert_eq!(
+            mrkdwn("*a _b_* `*c* &lt;d&gt;`"),
+            vec![Block::Text(vec![
+                text("a ", Style::BOLD),
+                text("b", Style::BOLD.with(Style::ITALIC)),
+                text(" ", Style::default()),
+                text("*c* <d>", Style::CODE),
+            ])]
+        );
+    }
+
+    #[test]
+    fn mrkdwn_tags() {
+        let plain = Style::default();
+        assert_eq!(
+            mrkdwn(
+                "<@U1> in <#C1|general> <!here> <https://a.b/?x=1&amp;y=2|site> 1 &lt; 2 10:30:45 :wave::skin-tone-3:"
+            ),
+            vec![Block::Text(vec![
+                Inline::User("U1".into(), plain),
+                text(" in ", plain),
+                Inline::Channel {
+                    id: "C1".into(),
+                    name: Some("general".into()),
+                    style: plain
+                },
+                text(" ", plain),
+                Inline::Broadcast(Broadcast::Here),
+                text(" ", plain),
+                Inline::Link {
+                    url: "https://a.b/?x=1&y=2".into(),
+                    label: Some("site".into()),
+                    style: plain
+                },
+                text(" 1 < 2 10:30:45 ", plain),
+                Inline::Emoji("wave::skin-tone-3".into()),
+            ])]
+        );
+    }
+
+    #[test]
+    fn mrkdwn_blocks() {
+        let plain = Style::default();
+        assert_eq!(
+            mrkdwn("hi\n&gt; one\n&gt; two\nbye\n```\nlet a = 1;\n```\nend"),
+            vec![
+                Block::Text(vec![text("hi", plain)]),
+                Block::Quote(vec![text("one\ntwo", plain)]),
+                Block::Text(vec![text("bye", plain)]),
+                Block::Code("let a = 1;".into()),
+                Block::Text(vec![text("end", plain)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn rich_text_blocks() {
+        let blocks = json!([{"type": "rich_text", "elements": [
+            {"type": "rich_text_section", "elements": [
+                {"type": "text", "text": "hi "},
+                {"type": "user", "user_id": "U1"},
+                {"type": "text", "text": "\n"},
+            ]},
+            {"type": "rich_text_list", "style": "ordered", "indent": 1, "offset": 4, "elements": [
+                {"type": "rich_text_section", "elements": [{"type": "text", "text": "x", "style": {"bold": true}}]},
+            ]},
+        ]}]);
+        assert_eq!(
+            parse(&blocks, "fallback"),
+            vec![
+                Block::Text(vec![
+                    text("hi ", Style::default()),
+                    Inline::User("U1".into(), Style::default())
+                ]),
+                Block::List {
+                    ordered: true,
+                    indent: 1,
+                    start: 5,
+                    items: vec![vec![text("x", Style::BOLD)]]
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_blocks_fall_back_to_text() {
+        let blocks = json!([{"type": "hologram"}]);
+        assert_eq!(
+            parse(&blocks, "read me"),
+            vec![Block::Text(vec![text("read me", Style::default())])]
+        );
+    }
+}

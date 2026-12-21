@@ -1,0 +1,1205 @@
+//! What the UI knows about the workspace. It lives on the UI thread and only [`Store::apply`] and
+//! the user-action methods change it. Plugins never write here.
+
+use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
+
+use crate::body::{Broadcast, Inline};
+use crate::client::Error;
+use crate::engine::{Cmd, Event, Outgoing};
+use crate::id::{Id, Ts};
+use crate::model::{
+    Boot, Channel, ChannelKind, CustomEmoji, Delivery, Message, Reaction, Section, Team,
+    ThreadPreview, User,
+};
+
+/// How many conversations stay in memory after the user leaves them.
+const MAX_TIMELINES: usize = 40;
+/// How many messages a conversation keeps after the user leaves it.
+const MAX_IDLE_MESSAGES: usize = 200;
+const TYPING_LASTS: Duration = Duration::from_secs(6);
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Load {
+    #[default]
+    Empty,
+    Loading,
+    Ready,
+    Failed(Error),
+}
+
+/// The loaded messages of one conversation or thread, oldest first.
+#[derive(Clone, Debug, Default)]
+pub struct Timeline {
+    pub messages: Vec<Arc<Message>>,
+    pub load: Load,
+    pub has_more: bool,
+    pub loading_older: bool,
+    /// The messages do not reach the newest one, because the user jumped back.
+    pub detached: bool,
+    /// Events may have been missed since the messages were loaded.
+    pub stale: bool,
+    /// Grows on every change.
+    pub version: u64,
+    used: u64,
+}
+
+impl Timeline {
+    fn position(&self, ts: Ts) -> Result<usize, usize> {
+        // Nearly every lookup is for a recent message.
+        match self.messages.last() {
+            Some(last) if last.ts < ts => Err(self.messages.len()),
+            _ => self
+                .messages
+                .binary_search_by_key(&ts, |message| message.ts),
+        }
+    }
+
+    pub fn get(&self, ts: Ts) -> Option<&Arc<Message>> {
+        self.position(ts).ok().map(|at| &self.messages[at])
+    }
+
+    pub fn index_of(&self, ts: Ts) -> Option<usize> {
+        self.position(ts).ok()
+    }
+
+    fn put(&mut self, message: Arc<Message>) {
+        match self.position(message.ts) {
+            Ok(at) => self.messages[at] = message,
+            Err(at) => self.messages.insert(at, message),
+        }
+        self.version += 1;
+    }
+
+    fn remove(&mut self, ts: Ts) -> bool {
+        let Ok(at) = self.position(ts) else {
+            return false;
+        };
+        self.messages.remove(at);
+        self.version += 1;
+        true
+    }
+
+    fn remove_pending(&mut self, client_msg_id: &str) {
+        let before = self.messages.len();
+        self.messages.retain(|message| {
+            message.delivery == Delivery::Sent
+                || message.client_msg_id.as_deref() != Some(client_msg_id)
+        });
+        if self.messages.len() != before {
+            self.version += 1;
+        }
+    }
+
+    /// Merges a page that ends at the newest message.
+    fn merge_newest(&mut self, page: Vec<Arc<Message>>, has_more: bool) {
+        let first = page.first().map_or(Ts(u64::MAX), |message| message.ts);
+        let gap = has_more && self.messages.last().is_none_or(|last| last.ts < first);
+        let pending: Vec<_> = self
+            .messages
+            .iter()
+            .filter(|message| message.delivery != Delivery::Sent)
+            .cloned()
+            .collect();
+        if gap || !has_more || self.detached {
+            self.messages.clear();
+            self.has_more = has_more;
+        } else {
+            self.messages.retain(|message| message.ts < first);
+        }
+        self.messages.extend(page);
+        self.detached = false;
+        self.version += 1;
+        for message in pending {
+            self.put(message);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Typist {
+    channel: Id,
+    thread: Option<Ts>,
+    user: Id,
+    until: Instant,
+}
+
+/// One group in the sidebar, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SidebarSection {
+    pub id: String,
+    pub name: String,
+    pub emoji: String,
+    pub direct: bool,
+    pub channels: Vec<Id>,
+}
+
+#[derive(Default)]
+pub struct Store {
+    pub me: Id,
+    pub team: Team,
+    pub booted: bool,
+    pub connected: bool,
+    pub emoji: CustomEmoji,
+    pub threads: Vec<ThreadPreview>,
+    pub threads_loaded: bool,
+    pub threads_unread: bool,
+    pub thread_mentions: u32,
+    users: FxHashMap<Id, Arc<User>>,
+    channels: FxHashMap<Id, Channel>,
+    members: FxHashMap<Id, Vec<Id>>,
+    timelines: FxHashMap<Id, Timeline>,
+    replies: FxHashMap<(Id, Ts), Timeline>,
+    sections: Vec<Section>,
+    muted: FxHashSet<Id>,
+    active: FxHashSet<Id>,
+    typing: Vec<Typist>,
+    /// Users that a view asked for and that are not loaded.
+    wanted: RefCell<FxHashSet<Id>>,
+    asked: FxHashSet<Id>,
+    /// Grows when a name, picture or emoji changes, so that rows showing one redraw.
+    pub names_version: u64,
+    /// Grows when the channel list, its order or its unread marks change.
+    pub sidebar_version: u64,
+    revision: u64,
+    clock: u64,
+}
+
+impl Store {
+    pub fn user(&self, id: &str) -> Option<&Arc<User>> {
+        let user = self.users.get(id);
+        if user.is_none() && !id.is_empty() && !self.asked.contains(id) {
+            self.wanted.borrow_mut().insert(Id::new(id));
+        }
+        user
+    }
+
+    pub fn users(&self) -> impl Iterator<Item = &Arc<User>> {
+        self.users.values()
+    }
+
+    pub fn channel(&self, id: &str) -> Option<&Channel> {
+        self.channels.get(id)
+    }
+
+    pub fn channels(&self) -> impl Iterator<Item = &Channel> {
+        self.channels.values()
+    }
+
+    pub fn members(&self, channel: &str) -> Option<&[Id]> {
+        self.members.get(channel).map(Vec::as_slice)
+    }
+
+    pub fn timeline(&self, channel: &str) -> Option<&Timeline> {
+        self.timelines.get(channel)
+    }
+
+    pub fn thread(&self, channel: &Id, root: Ts) -> Option<&Timeline> {
+        self.replies.get(&(channel.clone(), root))
+    }
+
+    pub fn message(&self, channel: &Id, ts: Ts) -> Option<&Arc<Message>> {
+        self.timelines
+            .get(channel)
+            .and_then(|timeline| timeline.get(ts))
+            .or_else(|| {
+                self.replies
+                    .iter()
+                    .filter(|((id, _), _)| id == channel)
+                    .find_map(|(_, timeline)| timeline.get(ts))
+            })
+    }
+
+    pub fn is_active(&self, user: &str) -> bool {
+        self.active.contains(user)
+    }
+
+    pub fn is_muted(&self, channel: &str) -> bool {
+        self.muted.contains(channel)
+    }
+
+    /// Whether the sidebar shows the conversation in bold.
+    pub fn is_unread(&self, channel: &Channel) -> bool {
+        channel.mentions > 0 || (channel.has_unreads && !self.muted.contains(&channel.id))
+    }
+
+    pub fn total_mentions(&self) -> u32 {
+        self.channels
+            .values()
+            .map(|channel| channel.mentions)
+            .sum::<u32>()
+            + self.thread_mentions
+    }
+
+    /// The people typing in a conversation or thread now.
+    pub fn typing<'a>(
+        &'a self,
+        channel: &'a str,
+        thread: Option<Ts>,
+        now: Instant,
+    ) -> impl Iterator<Item = &'a Id> {
+        self.typing.iter().filter_map(move |typist| {
+            (*typist.channel == *channel && typist.thread == thread && typist.until > now)
+                .then_some(&typist.user)
+        })
+    }
+
+    /// Forgets people who stopped typing. Returns when to call it again.
+    pub fn expire_typing(&mut self, now: Instant) -> Option<Instant> {
+        self.typing.retain(|typist| typist.until > now);
+        self.typing.iter().map(|typist| typist.until).min()
+    }
+
+    /// The users that views needed since the last call and that must be loaded.
+    pub fn take_wanted(&mut self) -> Option<Cmd> {
+        let wanted: Vec<Id> = self.wanted.get_mut().drain().collect();
+        self.asked.extend(wanted.iter().cloned());
+        (!wanted.is_empty()).then_some(Cmd::Users(wanted))
+    }
+
+    /// Whether a message needs the user's attention.
+    pub fn mentions_me(&self, channel: &Id, message: &Message) -> bool {
+        if message.user.as_ref() == Some(&self.me) {
+            return false;
+        }
+        let direct = self.channels.get(channel).is_some_and(Channel::is_dm);
+        direct
+            || message.body.iter().any(|block| {
+                use crate::body::Block;
+                let hit = |items: &Vec<Inline>| {
+                    items.iter().any(|item| match item {
+                        Inline::User(user, _) => *user == self.me,
+                        Inline::Broadcast(Broadcast::Here) => true,
+                        Inline::Broadcast(_) => true,
+                        _ => false,
+                    })
+                };
+                match block {
+                    Block::Text(items) | Block::Quote(items) => hit(items),
+                    Block::List { items, .. } => items.iter().any(hit),
+                    _ => false,
+                }
+            })
+    }
+
+    // ---- sidebar ----
+
+    pub fn sidebar(&self) -> Vec<SidebarSection> {
+        let mut placed: FxHashSet<&Id> = FxHashSet::default();
+        let visible = |channel: &Channel| {
+            !channel.is_archived
+                && channel.is_member
+                && (!channel.is_dm() || channel.is_open || channel.mentions > 0)
+        };
+        for section in &self.sections {
+            if matches!(section.kind.as_str(), "standard" | "stars") {
+                placed.extend(&section.channels);
+            }
+        }
+        let rest = |direct: bool| {
+            let mut channels: Vec<&Channel> = self
+                .channels
+                .values()
+                .filter(|channel| {
+                    channel.is_dm() == direct && visible(channel) && !placed.contains(&channel.id)
+                })
+                .collect();
+            if direct {
+                channels.sort_unstable_by(|a, b| b.latest.cmp(&a.latest).then(a.id.cmp(&b.id)));
+            } else {
+                channels.sort_unstable_by(|a, b| natural(&a.name, &b.name));
+            }
+            channels
+                .into_iter()
+                .map(|channel| channel.id.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut out = Vec::new();
+        let mut add = |id: &str, name: &str, emoji: &str, direct: bool, channels: Vec<Id>| {
+            out.push(SidebarSection {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                emoji: emoji.to_owned(),
+                direct,
+                channels,
+            });
+        };
+        let mut channels_done = false;
+        let mut direct_done = false;
+        for section in &self.sections {
+            match section.kind.as_str() {
+                "standard" | "stars" => {
+                    let mut channels: Vec<&Channel> = section
+                        .channels
+                        .iter()
+                        .filter_map(|id| self.channels.get(id))
+                        .filter(|channel| visible(channel))
+                        .collect();
+                    channels.sort_by(|a, b| natural(&a.name, &b.name));
+                    if channels.is_empty() {
+                        continue;
+                    }
+                    let name = if section.kind == "stars" {
+                        "Starred"
+                    } else {
+                        &section.name
+                    };
+                    let ids = channels.into_iter().map(|c| c.id.clone()).collect();
+                    add(&section.id, name, &section.emoji, false, ids);
+                }
+                "channels" => {
+                    channels_done = true;
+                    add(&section.id, "Channels", "", false, rest(false));
+                }
+                "direct_messages" => {
+                    direct_done = true;
+                    add(&section.id, "Direct messages", "", true, rest(true));
+                }
+                _ => {}
+            }
+        }
+        if !channels_done {
+            add("channels", "Channels", "", false, rest(false));
+        }
+        if !direct_done {
+            add("direct", "Direct messages", "", true, rest(true));
+        }
+        out
+    }
+
+    // ---- what the user does ----
+
+    fn touch(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    /// Call when the user opens a conversation. Returns the request it needs.
+    pub fn open(&mut self, channel: &Id) -> Option<Cmd> {
+        let used = self.touch();
+        let timeline = self.timelines.entry(channel.clone()).or_default();
+        timeline.used = used;
+        let load = match timeline.load {
+            Load::Empty | Load::Failed(_) => {
+                timeline.load = Load::Loading;
+                true
+            }
+            Load::Loading => false,
+            Load::Ready => timeline.stale || timeline.detached,
+        };
+        timeline.stale = false;
+        self.trim(channel);
+        load.then(|| Cmd::History {
+            channel: channel.clone(),
+            before: None,
+        })
+    }
+
+    /// Call when the user nears the oldest loaded message.
+    pub fn load_older(&mut self, channel: &Id) -> Option<Cmd> {
+        let timeline = self.timelines.get_mut(channel)?;
+        if timeline.loading_older || !timeline.has_more || timeline.load != Load::Ready {
+            return None;
+        }
+        let before = timeline.messages.first()?.ts;
+        timeline.loading_older = true;
+        Some(Cmd::History {
+            channel: channel.clone(),
+            before: Some(before),
+        })
+    }
+
+    pub fn open_thread(&mut self, channel: &Id, root: Ts) -> Option<Cmd> {
+        let used = self.touch();
+        let known = self.message(channel, root).cloned();
+        let timeline = self.replies.entry((channel.clone(), root)).or_default();
+        timeline.used = used;
+        if timeline.messages.is_empty()
+            && let Some(root) = known
+        {
+            timeline.messages.push(root);
+        }
+        let load = !matches!(timeline.load, Load::Loading)
+            && (timeline.stale || timeline.load != Load::Ready);
+        if load && timeline.load != Load::Ready {
+            timeline.load = Load::Loading;
+        }
+        timeline.stale = false;
+        load.then(|| Cmd::Thread {
+            channel: channel.clone(),
+            root,
+        })
+    }
+
+    /// Drops what the user has not looked at for longest.
+    fn trim(&mut self, keep: &Id) {
+        for (id, timeline) in &mut self.timelines {
+            let extra = timeline.messages.len().saturating_sub(MAX_IDLE_MESSAGES);
+            if id != keep && extra > 0 {
+                timeline.messages.drain(..extra);
+                timeline.has_more = true;
+                timeline.version += 1;
+            }
+        }
+        while self.timelines.len() > MAX_TIMELINES {
+            let oldest = self
+                .timelines
+                .iter()
+                .min_by_key(|(_, timeline)| timeline.used)
+                .map(|(id, _)| id.clone());
+            let Some(oldest) = oldest else { break };
+            self.timelines.remove(&oldest);
+        }
+        while self.replies.len() > MAX_TIMELINES {
+            let oldest = self
+                .replies
+                .iter()
+                .min_by_key(|(_, timeline)| timeline.used)
+                .map(|(key, _)| key.clone());
+            let Some(oldest) = oldest else { break };
+            self.replies.remove(&oldest);
+        }
+    }
+
+    /// Shows a message at once and returns the request that sends it.
+    pub fn send(&mut self, mut outgoing: Outgoing) -> Cmd {
+        let newest = self
+            .timelines
+            .get(&outgoing.channel)
+            .and_then(|timeline| timeline.messages.last())
+            .map_or(Ts::ZERO, |message| message.ts);
+        if outgoing.client_msg_id.is_empty() {
+            outgoing.client_msg_id = client_msg_id();
+        }
+        let message = Message {
+            // Always last, even where this computer's clock is slow.
+            ts: Ts(Ts::now().0.max(newest.0 + 1)),
+            thread_ts: outgoing.thread,
+            user: Some(self.me.clone()),
+            text: outgoing.text.clone(),
+            body: crate::body::mrkdwn(&outgoing.text),
+            client_msg_id: Some(outgoing.client_msg_id.clone()),
+            subtype: outgoing
+                .broadcast
+                .then(|| "thread_broadcast".to_owned())
+                .filter(|_| outgoing.thread.is_some()),
+            delivery: Delivery::Sending,
+            ..Message::default()
+        };
+        self.place(&outgoing.channel, Arc::new(message), true);
+        Cmd::Send(outgoing)
+    }
+
+    /// Sends a failed message again.
+    pub fn retry(&mut self, channel: &Id, ts: Ts) -> Option<Cmd> {
+        let failed = self.message(channel, ts)?.clone();
+        let id = failed.client_msg_id.clone()?;
+        self.forget_pending(channel, failed.thread_ts, &id);
+        Some(self.send(Outgoing {
+            channel: channel.clone(),
+            thread: failed.thread_ts,
+            text: failed.text.clone(),
+            broadcast: failed.is_broadcast(),
+            client_msg_id: id,
+        }))
+    }
+
+    /// Removes a message that was never sent.
+    pub fn discard(&mut self, channel: &Id, ts: Ts) {
+        if let Some(message) = self.message(channel, ts).cloned()
+            && let Some(id) = &message.client_msg_id
+        {
+            self.forget_pending(channel, message.thread_ts, id);
+        }
+    }
+
+    fn forget_pending(&mut self, channel: &Id, thread: Option<Ts>, client_msg_id: &str) {
+        if let Some(timeline) = self.timelines.get_mut(channel) {
+            timeline.remove_pending(client_msg_id);
+        }
+        if let Some(root) = thread
+            && let Some(timeline) = self.replies.get_mut(&(channel.clone(), root))
+        {
+            timeline.remove_pending(client_msg_id);
+        }
+    }
+
+    /// Adds or removes the user's reaction at once and returns the request.
+    pub fn toggle_reaction(&mut self, channel: &Id, ts: Ts, name: &str) -> Option<Cmd> {
+        let me = self.me.clone();
+        let mine = self
+            .message(channel, ts)?
+            .reactions
+            .iter()
+            .any(|reaction| reaction.name == name && reaction.users.contains(&me));
+        self.react(channel, ts, name, &me, !mine);
+        Some(Cmd::React {
+            channel: channel.clone(),
+            ts,
+            name: name.to_owned(),
+            add: !mine,
+        })
+    }
+
+    /// Marks a conversation read up to its newest message.
+    pub fn mark_read(&mut self, channel: &Id) -> Option<Cmd> {
+        let timeline = self.timelines.get(channel)?;
+        let newest = timeline
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.delivery == Delivery::Sent)?
+            .ts;
+        let state = self.channels.get_mut(channel)?;
+        if timeline.detached
+            || (state.last_read >= newest && !state.has_unreads && state.mentions == 0)
+        {
+            return None;
+        }
+        state.last_read = state.last_read.max(newest);
+        state.has_unreads = false;
+        state.mentions = 0;
+        self.sidebar_version += 1;
+        Some(Cmd::Mark {
+            channel: channel.clone(),
+            ts: newest,
+        })
+    }
+
+    /// Marks a conversation unread from one message on.
+    pub fn mark_unread(&mut self, channel: &Id, ts: Ts) -> Option<Cmd> {
+        let state = self.channels.get_mut(channel)?;
+        state.last_read = Ts(ts.0.saturating_sub(1));
+        state.has_unreads = true;
+        self.sidebar_version += 1;
+        Some(Cmd::Mark {
+            channel: channel.clone(),
+            ts: state.last_read,
+        })
+    }
+
+    pub fn mark_thread_read(&mut self, channel: &Id, root: Ts) -> Option<Cmd> {
+        let timeline = self.replies.get_mut(&(channel.clone(), root))?;
+        let newest = timeline.messages.last()?.ts;
+        let first = timeline.messages.first()?;
+        if first.ts != root || !first.subscribed || first.last_read.is_some_and(|ts| ts >= newest) {
+            return None;
+        }
+        self.edit(channel, root, |message| message.last_read = Some(newest));
+        for thread in &mut self.threads {
+            if thread.channel == *channel && thread.root.ts == root {
+                thread.unread = 0;
+            }
+        }
+        self.threads_unread = self.threads.iter().any(|thread| thread.unread > 0);
+        self.sidebar_version += 1;
+        Some(Cmd::MarkThread {
+            channel: channel.clone(),
+            root,
+            ts: newest,
+        })
+    }
+
+    // ---- what Slack reports ----
+
+    pub fn apply(&mut self, event: Event, now: Instant) {
+        match event {
+            Event::Boot(boot) => self.boot(*boot),
+            Event::Connected { first } => {
+                self.connected = true;
+                if !first {
+                    for timeline in self.timelines.values_mut().chain(self.replies.values_mut()) {
+                        timeline.stale = true;
+                    }
+                }
+            }
+            Event::Disconnected { .. } => self.connected = false,
+            Event::Emoji(emoji) => {
+                self.emoji.extend(emoji);
+                self.names_version += 1;
+            }
+            Event::Users(users) => {
+                for user in users {
+                    self.put_user(user);
+                }
+            }
+            Event::Channel(channel) => self.put_channel(*channel),
+            Event::Channels(channels) => {
+                for channel in channels {
+                    self.put_channel(channel);
+                }
+            }
+            Event::ChannelGone(id) => {
+                if let Some(channel) = self.channels.get_mut(&id) {
+                    if channel.is_dm() {
+                        channel.is_open = false;
+                    } else {
+                        channel.is_member = false;
+                    }
+                }
+                self.sidebar_version += 1;
+            }
+            Event::Counts(counts) => self.count(counts),
+            Event::Members { channel, users } => {
+                self.members.insert(channel, users);
+            }
+            Event::History {
+                channel,
+                messages,
+                has_more,
+                before,
+                around,
+            } => self.history(channel, messages, has_more, before, around),
+            Event::HistoryFailed { channel, error } => {
+                if let Some(timeline) = self.timelines.get_mut(&channel) {
+                    timeline.loading_older = false;
+                    timeline.version += 1;
+                    if timeline.load == Load::Loading {
+                        timeline.load = Load::Failed(error);
+                    }
+                }
+            }
+            Event::Thread {
+                channel,
+                root,
+                messages,
+            } => {
+                let messages = self.number(messages);
+                let timeline = self.replies.entry((channel, root)).or_default();
+                timeline.merge_newest(messages, false);
+                timeline.load = Load::Ready;
+            }
+            Event::ThreadFailed {
+                channel,
+                root,
+                error,
+            } => {
+                if let Some(timeline) = self.replies.get_mut(&(channel, root)) {
+                    timeline.load = Load::Failed(error);
+                    timeline.version += 1;
+                }
+            }
+            Event::Threads(mut threads) => {
+                for thread in &mut threads {
+                    thread.root = self.numbered(thread.root.clone());
+                    thread.replies = self.number(std::mem::take(&mut thread.replies));
+                }
+                self.threads_unread = threads.iter().any(|thread| thread.unread > 0);
+                self.threads = threads;
+                self.threads_loaded = true;
+                self.sidebar_version += 1;
+            }
+            Event::Message { channel, message } => self.receive(&channel, message),
+            Event::Changed { channel, message } => self.change(&channel, message),
+            Event::Deleted { channel, ts } => self.delete(&channel, ts),
+            Event::Reaction {
+                channel,
+                ts,
+                name,
+                user,
+                added,
+            } => self.react(&channel, ts, &name, &user, added),
+            Event::Typing {
+                channel,
+                thread,
+                user,
+            } => {
+                if user == self.me {
+                    return;
+                }
+                self.typing.retain(|typist| {
+                    typist.user != user || typist.channel != channel || typist.thread != thread
+                });
+                self.typing.push(Typist {
+                    channel,
+                    thread,
+                    user,
+                    until: now + TYPING_LASTS,
+                });
+            }
+            Event::Presence { users, active } => {
+                for user in users {
+                    if active {
+                        self.active.insert(user);
+                    } else {
+                        self.active.remove(&user);
+                    }
+                }
+                self.sidebar_version += 1;
+            }
+            Event::Marked {
+                channel,
+                ts,
+                mentions,
+                unread,
+            } => {
+                if let Some(channel) = self.channels.get_mut(&channel) {
+                    channel.last_read = ts;
+                    channel.mentions = mentions;
+                    channel.has_unreads = unread || channel.latest > ts;
+                    self.sidebar_version += 1;
+                }
+            }
+            Event::ThreadMarked { channel, root, ts } => {
+                self.edit(&channel, root, |message| message.last_read = Some(ts));
+            }
+            Event::ThreadSubscribed { channel, root, on } => {
+                self.edit(&channel, root, |message| message.subscribed = on);
+            }
+            Event::Joined {
+                channel,
+                user,
+                joined,
+            } => {
+                if let Some(state) = self.channels.get_mut(&channel)
+                    && let Some(count) = &mut state.members
+                {
+                    *count = if joined {
+                        *count + 1
+                    } else {
+                        count.saturating_sub(1)
+                    };
+                }
+                if let Some(members) = self.members.get_mut(&channel) {
+                    members.retain(|member| *member != user);
+                    if joined {
+                        members.push(user);
+                    }
+                }
+            }
+            Event::Sent {
+                channel,
+                thread,
+                client_msg_id,
+                result,
+            } => match result {
+                Ok(message) => {
+                    self.forget_pending(&channel, thread, &client_msg_id);
+                    self.place(&channel, message, true);
+                }
+                Err(_) => {
+                    let revision = self.next_revision();
+                    let fail = |timeline: &mut Timeline| {
+                        for message in &mut timeline.messages {
+                            if message.delivery == Delivery::Sending
+                                && message.client_msg_id.as_deref() == Some(&client_msg_id)
+                            {
+                                let message = Arc::make_mut(message);
+                                message.delivery = Delivery::Failed;
+                                message.revision = revision;
+                                timeline.version += 1;
+                            }
+                        }
+                    };
+                    self.timelines.get_mut(&channel).map(fail);
+                    if let Some(root) = thread {
+                        self.replies.get_mut(&(channel, root)).map(fail);
+                    }
+                }
+            },
+            Event::SignedOut(_)
+            | Event::Search { .. }
+            | Event::DmOpened(_)
+            | Event::Failed { .. }
+            | Event::Called { .. }
+            | Event::Fetched { .. } => {}
+        }
+    }
+
+    fn boot(&mut self, boot: Boot) {
+        self.me = boot.me;
+        self.team = boot.team;
+        self.sections = boot.sections;
+        self.muted = boot.muted.into_iter().collect();
+        self.threads_unread = boot.threads_unread;
+        self.thread_mentions = boot.thread_mentions;
+        self.booted = true;
+        // The list is complete, so a channel from an old snapshot that is not in it was left.
+        for channel in self.channels.values_mut() {
+            channel.is_member = false;
+        }
+        for channel in boot.channels {
+            self.put_channel(channel);
+        }
+        for user in boot.users {
+            self.put_user(user);
+        }
+        self.count(boot.counts);
+        self.names_version += 1;
+    }
+
+    fn put_user(&mut self, user: User) {
+        let known = self.users.get(&user.id);
+        if known.is_some_and(|known| **known == user) {
+            return;
+        }
+        self.users.insert(user.id.clone(), Arc::new(user));
+        self.names_version += 1;
+        self.sidebar_version += 1;
+    }
+
+    fn put_channel(&mut self, mut channel: Channel) {
+        if let Some(known) = self.channels.get(&channel.id) {
+            // Lists and join events do not carry the read state.
+            channel.last_read = channel.last_read.max(known.last_read);
+            channel.latest = channel.latest.max(known.latest);
+            channel.has_unreads |= known.has_unreads;
+            channel.mentions = channel.mentions.max(known.mentions);
+            channel.members = channel.members.or(known.members);
+        }
+        self.channels.insert(channel.id.clone(), channel);
+        self.sidebar_version += 1;
+    }
+
+    fn count(&mut self, counts: Vec<crate::model::Count>) {
+        for count in counts {
+            if let Some(channel) = self.channels.get_mut(&count.id) {
+                channel.last_read = count.last_read;
+                channel.latest = channel.latest.max(count.latest);
+                channel.mentions = count.mention_count;
+                channel.has_unreads = count.has_unreads;
+            }
+        }
+        self.sidebar_version += 1;
+    }
+
+    fn next_revision(&mut self) -> u64 {
+        self.revision += 1;
+        self.revision
+    }
+
+    fn numbered(&mut self, mut message: Arc<Message>) -> Arc<Message> {
+        // The engine keeps no copy, so this almost never clones.
+        Arc::make_mut(&mut message).revision = self.next_revision();
+        message
+    }
+
+    fn number(&mut self, messages: Vec<Arc<Message>>) -> Vec<Arc<Message>> {
+        messages
+            .into_iter()
+            .map(|message| self.numbered(message))
+            .collect()
+    }
+
+    fn history(
+        &mut self,
+        channel: Id,
+        messages: Vec<Arc<Message>>,
+        has_more: bool,
+        before: Option<Ts>,
+        around: Option<Ts>,
+    ) {
+        let messages = self.number(messages);
+        let timeline = self.timelines.entry(channel).or_default();
+        if let Some(before) = before {
+            timeline.loading_older = false;
+            timeline.has_more = has_more;
+            let at = timeline
+                .messages
+                .partition_point(|message| message.ts < before);
+            timeline.messages.splice(..at, messages);
+            timeline.version += 1;
+        } else if around.is_some() {
+            timeline.messages = messages;
+            timeline.has_more = has_more;
+            timeline.detached = true;
+            timeline.version += 1;
+        } else {
+            timeline.merge_newest(messages, has_more);
+        }
+        timeline.load = Load::Ready;
+    }
+
+    /// Puts a message into the conversation and thread it belongs to.
+    fn place(&mut self, channel: &Id, message: Arc<Message>, always: bool) {
+        let message = self.numbered(message);
+        if (!message.is_reply() || message.is_broadcast())
+            && let Some(timeline) = self.timelines.get_mut(channel)
+            && !timeline.detached
+            && (always || timeline.load != Load::Empty)
+        {
+            timeline.put(message.clone());
+        }
+        if let Some(root) = message.thread_ts
+            && let Some(timeline) = self.replies.get_mut(&(channel.clone(), root))
+        {
+            timeline.put(message);
+        }
+    }
+
+    fn receive(&mut self, channel: &Id, message: Arc<Message>) {
+        self.typing.retain(|typist| {
+            message.user.as_ref() != Some(&typist.user) || typist.channel != *channel
+        });
+        if let Some(id) = &message.client_msg_id {
+            self.forget_pending(channel, message.thread_ts, id);
+        }
+        let mine = message.user.as_ref() == Some(&self.me);
+        let mentions = !message.ephemeral && self.mentions_me(channel, &message);
+        let shows = !message.is_reply() || message.is_broadcast();
+        if shows && let Some(state) = self.channels.get_mut(channel) {
+            state.latest = state.latest.max(message.ts);
+            state.is_open = true;
+            if mine {
+                state.last_read = state.last_read.max(message.ts);
+                state.has_unreads = false;
+                state.mentions = 0;
+            } else if !message.is_system() {
+                state.has_unreads = true;
+                state.mentions += u32::from(mentions);
+            }
+            self.sidebar_version += 1;
+        } else if !shows && !mine {
+            let root = message.thread_ts.unwrap_or_default();
+            let followed = self
+                .message(channel, root)
+                .is_some_and(|root| root.subscribed);
+            if followed {
+                self.threads_unread = true;
+                self.sidebar_version += 1;
+            }
+        }
+        self.place(channel, message, false);
+    }
+
+    /// Edits every loaded copy of a message.
+    fn edit(&mut self, channel: &Id, ts: Ts, mut change: impl FnMut(&mut Message)) {
+        let revision = self.next_revision();
+        let mut visit = |timeline: &mut Timeline| {
+            if let Ok(at) = timeline.position(ts) {
+                let message = Arc::make_mut(&mut timeline.messages[at]);
+                change(message);
+                message.revision = revision;
+                timeline.version += 1;
+            }
+        };
+        if let Some(timeline) = self.timelines.get_mut(channel) {
+            visit(timeline);
+        }
+        for ((id, _), timeline) in &mut self.replies {
+            if id == channel {
+                visit(timeline);
+            }
+        }
+        for thread in &mut self.threads {
+            if thread.channel != *channel {
+                continue;
+            }
+            for message in std::iter::once(&mut thread.root).chain(&mut thread.replies) {
+                if message.ts == ts {
+                    let message = Arc::make_mut(message);
+                    change(message);
+                    message.revision = revision;
+                }
+            }
+        }
+    }
+
+    fn change(&mut self, channel: &Id, changed: Arc<Message>) {
+        self.edit(channel, changed.ts, |message| {
+            let mut next = (*changed).clone();
+            // Slack leaves these out of some change events.
+            next.subscribed |= message.subscribed;
+            next.last_read = next.last_read.max(message.last_read);
+            if next.reply_users.is_empty() {
+                next.reply_users = std::mem::take(&mut message.reply_users);
+            }
+            next.client_msg_id = next.client_msg_id.or_else(|| message.client_msg_id.take());
+            *message = next;
+        });
+    }
+
+    fn delete(&mut self, channel: &Id, ts: Ts) {
+        if let Some(timeline) = self.timelines.get_mut(channel) {
+            timeline.remove(ts);
+        }
+        for ((id, _), timeline) in &mut self.replies {
+            if id == channel {
+                timeline.remove(ts);
+            }
+        }
+    }
+
+    fn react(&mut self, channel: &Id, ts: Ts, name: &str, user: &Id, added: bool) {
+        self.edit(channel, ts, |message| {
+            let at = message.reactions.iter().position(|r| r.name == name);
+            match (at, added) {
+                (Some(at), true) => {
+                    let reaction = &mut message.reactions[at];
+                    if !reaction.users.contains(user) {
+                        reaction.users.push(user.clone());
+                        reaction.count += 1;
+                    }
+                }
+                (None, true) => message.reactions.push(Reaction {
+                    name: name.to_owned(),
+                    count: 1,
+                    users: vec![user.clone()],
+                }),
+                (Some(at), false) => {
+                    let reaction = &mut message.reactions[at];
+                    if let Some(known) = reaction.users.iter().position(|u| u == user) {
+                        reaction.users.remove(known);
+                        reaction.count = reaction.count.saturating_sub(1);
+                    }
+                    if reaction.count == 0 {
+                        message.reactions.remove(at);
+                    }
+                }
+                (None, false) => {}
+            }
+        });
+    }
+
+    // ---- instant start ----
+
+    /// A copy for the disk. Cheap: messages and users are shared, not cloned.
+    pub fn snapshot(&self) -> Snapshot {
+        let mut recent: Vec<(&Id, &Timeline)> = self
+            .timelines
+            .iter()
+            .filter(|(_, timeline)| timeline.load == Load::Ready && !timeline.detached)
+            .collect();
+        recent.sort_unstable_by_key(|(_, timeline)| std::cmp::Reverse(timeline.used));
+        let messages: Vec<_> = recent
+            .into_iter()
+            .take(12)
+            .map(|(id, timeline)| {
+                let from = timeline.messages.len().saturating_sub(60);
+                let messages = timeline.messages[from..]
+                    .iter()
+                    .filter(|message| message.delivery == Delivery::Sent)
+                    .cloned()
+                    .collect();
+                (id.clone(), messages)
+            })
+            .collect();
+        Snapshot {
+            version: SNAPSHOT_VERSION,
+            me: self.me.clone(),
+            team: self.team.clone(),
+            users: self.users.values().cloned().collect(),
+            channels: self.channels.values().cloned().collect(),
+            sections: self.sections.clone(),
+            muted: self.muted.iter().cloned().collect(),
+            emoji: self.emoji.clone(),
+            messages,
+        }
+    }
+
+    /// Fills an empty store, so that the window has content before the network answers.
+    pub fn restore(&mut self, snapshot: Snapshot) {
+        if snapshot.version != SNAPSHOT_VERSION {
+            return;
+        }
+        self.me = snapshot.me;
+        self.team = snapshot.team;
+        self.sections = snapshot.sections;
+        self.muted = snapshot.muted.into_iter().collect();
+        self.emoji = snapshot.emoji;
+        self.users = snapshot
+            .users
+            .into_iter()
+            .map(|user| (user.id.clone(), user))
+            .collect();
+        self.channels = snapshot
+            .channels
+            .into_iter()
+            .map(|channel| (channel.id.clone(), channel))
+            .collect();
+        for (id, messages) in snapshot.messages {
+            let messages = self.number(messages);
+            self.timelines.insert(
+                id,
+                Timeline {
+                    messages,
+                    load: Load::Ready,
+                    has_more: true,
+                    stale: true,
+                    ..Timeline::default()
+                },
+            );
+        }
+        self.names_version += 1;
+        self.sidebar_version += 1;
+    }
+}
+
+/// Changes when the saved shape does. An old snapshot is then ignored, and the network fills in.
+const SNAPSHOT_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+pub struct Snapshot {
+    version: u32,
+    me: Id,
+    team: Team,
+    users: Vec<Arc<User>>,
+    channels: Vec<Channel>,
+    sections: Vec<Section>,
+    muted: Vec<Id>,
+    emoji: CustomEmoji,
+    messages: Vec<(Id, Vec<Arc<Message>>)>,
+}
+
+/// Channel order: without case, and `team-2` before `team-10`.
+pub fn natural(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let number = |chars: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut value = 0u64;
+                    while let Some(digit) = chars.peek().and_then(|c| c.to_digit(10)) {
+                        value = value.saturating_mul(10).saturating_add(digit.into());
+                        chars.next();
+                    }
+                    value
+                };
+                match number(&mut a).cmp(&number(&mut b)) {
+                    Ordering::Equal => {}
+                    other => return other,
+                }
+            }
+            (Some(x), Some(y)) => {
+                match x.to_lowercase().cmp(y.to_lowercase()) {
+                    Ordering::Equal => {}
+                    other => return other,
+                }
+                a.next();
+                b.next();
+            }
+        }
+    }
+}
+
+/// A random UUID, which Slack uses to drop a message that is sent twice.
+pub fn client_msg_id() -> String {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    let random = || RandomState::new().build_hasher().finish();
+    let (a, b) = (random(), random());
+    format!(
+        "{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}",
+        a >> 32,
+        (a >> 16) & 0xffff,
+        a & 0xfff,
+        (b >> 48) & 0x3fff | 0x8000,
+        b & 0xffff_ffff_ffff
+    )
+}
+
+/// Whether a conversation accepts messages from people who are not in it.
+pub fn can_preview(channel: &Channel) -> bool {
+    channel.kind == ChannelKind::Public
+}
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;

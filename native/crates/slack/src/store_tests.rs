@@ -1,0 +1,329 @@
+use serde_json::{Value, json};
+
+use super::*;
+use crate::engine::live_event;
+
+fn message(ts: &str, user: &str, text: &str) -> Value {
+    json!({"type": "message", "channel": "C1", "ts": ts, "user": user, "text": text})
+}
+
+fn page(messages: &[Value]) -> Vec<Arc<Message>> {
+    Message::list_from_json(&Value::Array(messages.to_vec()))
+}
+
+fn history(messages: &[Value], has_more: bool) -> Event {
+    Event::History {
+        channel: "C1".into(),
+        messages: page(messages),
+        has_more,
+        before: None,
+        around: None,
+    }
+}
+
+fn store() -> Store {
+    let mut store = Store::default();
+    let channel = |id: &str, name: &str| {
+        Channel::from_json(&json!({"id": id, "name": name, "is_member": true})).unwrap()
+    };
+    let mut boot = Boot {
+        me: "UME".into(),
+        channels: vec![channel("C1", "general"), channel("C2", "random")],
+        ..Boot::default()
+    };
+    boot.channels.extend(Channel::from_json(
+        &json!({"id": "D1", "is_im": true, "user": "U2"}),
+    ));
+    store.apply(Event::Boot(Box::new(boot)), Instant::now());
+    store
+}
+
+fn live(store: &mut Store, event: &Value) {
+    store.apply(live_event(event).expect("a known event"), Instant::now());
+}
+
+fn texts(store: &Store) -> Vec<&str> {
+    let timeline = store.timeline("C1").unwrap();
+    timeline.messages.iter().map(|m| m.text.as_str()).collect()
+}
+
+#[test]
+fn a_sent_message_is_never_shown_twice() {
+    // Slack's reply and its live event can arrive in either order.
+    for live_first in [true, false] {
+        let mut store = store();
+        store.open(&"C1".into());
+        store.apply(
+            history(&[message("1.0", "U2", "hi")], false),
+            Instant::now(),
+        );
+        let Cmd::Send(out) = store.send(Outgoing {
+            channel: "C1".into(),
+            thread: None,
+            text: "yo".into(),
+            broadcast: false,
+            client_msg_id: String::new(),
+        }) else {
+            panic!("not a send")
+        };
+        assert_eq!(texts(&store), ["hi", "yo"]);
+        let mut sent = message("9999999999.5", "UME", "yo");
+        sent["client_msg_id"] = json!(out.client_msg_id);
+        let answer = Event::Sent {
+            channel: "C1".into(),
+            thread: None,
+            client_msg_id: out.client_msg_id,
+            result: Ok(Arc::new(Message::from_json(&sent).unwrap())),
+        };
+        if live_first {
+            live(&mut store, &sent);
+            store.apply(answer, Instant::now());
+        } else {
+            store.apply(answer, Instant::now());
+            live(&mut store, &sent);
+        }
+        assert_eq!(texts(&store), ["hi", "yo"], "live first: {live_first}");
+        assert_eq!(
+            store.timeline("C1").unwrap().messages[1].delivery,
+            Delivery::Sent
+        );
+    }
+}
+
+#[test]
+fn a_failed_message_can_be_sent_again() {
+    let mut store = store();
+    store.open(&"C1".into());
+    store.apply(history(&[], false), Instant::now());
+    let send = Outgoing {
+        channel: "C1".into(),
+        thread: None,
+        text: "yo".into(),
+        broadcast: false,
+        client_msg_id: "id-1".into(),
+    };
+    store.send(send);
+    store.apply(
+        Event::Sent {
+            channel: "C1".into(),
+            thread: None,
+            client_msg_id: "id-1".into(),
+            result: Err(Error::Slack("fatal_error".into())),
+        },
+        Instant::now(),
+    );
+    let failed = store.timeline("C1").unwrap().messages[0].clone();
+    assert_eq!(failed.delivery, Delivery::Failed);
+    assert!(matches!(
+        store.retry(&"C1".into(), failed.ts),
+        Some(Cmd::Send(out)) if out.client_msg_id == "id-1"
+    ));
+    assert_eq!(texts(&store), ["yo"]);
+}
+
+#[test]
+fn unread_state_follows_messages_and_marks() {
+    let mut store = store();
+    live(&mut store, &message("5.0", "U2", "hello"));
+    let general = store.channel("C1").unwrap();
+    assert!(general.has_unreads && general.mentions == 0);
+    live(&mut store, &message("6.0", "U2", "hey <@UME>"));
+    assert_eq!(store.channel("C1").unwrap().mentions, 1);
+    let mut direct = message("7.0", "U2", "psst");
+    direct["channel"] = json!("D1");
+    live(&mut store, &direct);
+    assert_eq!(store.channel("D1").unwrap().mentions, 1);
+    assert_eq!(store.total_mentions(), 2);
+
+    store.open(&"C1".into());
+    store.apply(
+        history(
+            &[message("5.0", "U2", "a"), message("6.0", "U2", "b")],
+            false,
+        ),
+        Instant::now(),
+    );
+    assert!(matches!(store.mark_read(&"C1".into()), Some(Cmd::Mark { ts, .. }) if ts.secs() == 6));
+    assert!(!store.is_unread(store.channel("C1").unwrap()));
+    assert!(store.mark_read(&"C1".into()).is_none(), "already read");
+}
+
+#[test]
+fn replies_stay_out_of_the_channel_unless_broadcast() {
+    let mut store = store();
+    store.open(&"C1".into());
+    store.apply(
+        history(&[message("1.0", "U2", "root")], false),
+        Instant::now(),
+    );
+    store.open_thread(&"C1".into(), Ts::parse("1.0").unwrap());
+    let mut reply = message("2.0", "U2", "reply");
+    reply["thread_ts"] = json!("1.0");
+    live(&mut store, &reply);
+    let mut broadcast = message("3.0", "U2", "both");
+    broadcast["thread_ts"] = json!("1.0");
+    broadcast["subtype"] = json!("thread_broadcast");
+    live(&mut store, &broadcast);
+    assert_eq!(texts(&store), ["root", "both"]);
+    let thread = store
+        .thread(&"C1".into(), Ts::parse("1.0").unwrap())
+        .unwrap();
+    assert_eq!(thread.messages.len(), 3);
+}
+
+#[test]
+fn a_gap_after_reconnect_drops_old_messages() {
+    let mut store = store();
+    store.open(&"C1".into());
+    store.apply(
+        history(
+            &[message("1.0", "U2", "a"), message("2.0", "U2", "b")],
+            true,
+        ),
+        Instant::now(),
+    );
+    store.apply(Event::Connected { first: false }, Instant::now());
+    assert!(matches!(
+        store.open(&"C1".into()),
+        Some(Cmd::History { before: None, .. })
+    ));
+    // The page overlaps, so the older message stays.
+    store.apply(
+        history(
+            &[message("2.0", "U2", "b"), message("3.0", "U2", "c")],
+            true,
+        ),
+        Instant::now(),
+    );
+    assert_eq!(texts(&store), ["a", "b", "c"]);
+    // This page does not, so a hole would follow `c`.
+    store.apply(history(&[message("9.0", "U2", "z")], true), Instant::now());
+    assert_eq!(texts(&store), ["z"]);
+}
+
+#[test]
+fn older_pages_go_in_front() {
+    let mut store = store();
+    store.open(&"C1".into());
+    store.apply(history(&[message("5.0", "U2", "e")], true), Instant::now());
+    assert!(matches!(
+        store.load_older(&"C1".into()),
+        Some(Cmd::History {
+            before: Some(_),
+            ..
+        })
+    ));
+    assert!(store.load_older(&"C1".into()).is_none(), "one at a time");
+    store.apply(
+        Event::History {
+            channel: "C1".into(),
+            messages: page(&[message("3.0", "U2", "c"), message("4.0", "U2", "d")]),
+            has_more: false,
+            before: Ts::parse("5.0"),
+            around: None,
+        },
+        Instant::now(),
+    );
+    assert_eq!(texts(&store), ["c", "d", "e"]);
+    assert!(store.load_older(&"C1".into()).is_none(), "no more pages");
+}
+
+#[test]
+fn reactions_ignore_repeats() {
+    let mut store = store();
+    store.open(&"C1".into());
+    store.apply(history(&[message("1.0", "U2", "a")], false), Instant::now());
+    let ts = Ts::parse("1.0").unwrap();
+    store.toggle_reaction(&"C1".into(), ts, "wave");
+    let mut event = json!({"type": "reaction_added", "user": "UME", "reaction": "wave", "item": {"channel": "C1", "ts": "1.0"}});
+    live(&mut store, &event);
+    assert_eq!(
+        store.message(&"C1".into(), ts).unwrap().reactions[0].count,
+        1
+    );
+    event["type"] = json!("reaction_removed");
+    live(&mut store, &event);
+    assert!(
+        store
+            .message(&"C1".into(), ts)
+            .unwrap()
+            .reactions
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_change_raises_the_revision() {
+    let mut store = store();
+    store.open(&"C1".into());
+    store.apply(history(&[message("1.0", "U2", "a")], false), Instant::now());
+    let ts = Ts::parse("1.0").unwrap();
+    let before = store.message(&"C1".into(), ts).unwrap().revision;
+    live(
+        &mut store,
+        &json!({"type": "message", "subtype": "message_changed", "channel": "C1", "message": message("1.0", "U2", "b")}),
+    );
+    let after = store.message(&"C1".into(), ts).unwrap();
+    assert_eq!(after.text, "b");
+    assert!(after.revision > before);
+}
+
+#[test]
+fn views_ask_for_each_missing_user_once() {
+    let mut store = store();
+    assert!(store.user("U9").is_none() && store.user("U9").is_none());
+    assert!(matches!(store.take_wanted(), Some(Cmd::Users(ids)) if ids.len() == 1));
+    assert!(store.user("U9").is_none());
+    assert!(store.take_wanted().is_none());
+}
+
+#[test]
+fn a_snapshot_restores_what_was_open() {
+    let mut store = store();
+    store.open(&"C1".into());
+    store.apply(
+        history(&[message("1.0", "U2", "*a*")], false),
+        Instant::now(),
+    );
+    let json = serde_json::to_vec(&store.snapshot()).unwrap();
+    let mut fresh = Store::default();
+    fresh.restore(serde_json::from_slice(&json).unwrap());
+    assert_eq!(texts(&fresh), ["*a*"]);
+    assert_eq!(fresh.sidebar(), store.sidebar());
+    assert!(
+        fresh.open(&"C1".into()).is_some(),
+        "restored history is stale"
+    );
+}
+
+#[test]
+fn sidebar_places_each_channel_once() {
+    let mut store = store();
+    store.sections = vec![Section {
+        id: "S1".into(),
+        kind: "standard".into(),
+        name: "Work".into(),
+        channels: vec!["C2".into(), "C404".into()],
+        ..Section::default()
+    }];
+    let names: Vec<_> = store
+        .sidebar()
+        .into_iter()
+        .map(|section| (section.name, section.channels.len()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("Work".into(), 1),
+            ("Channels".into(), 1),
+            ("Direct messages".into(), 1)
+        ]
+    );
+}
+
+#[test]
+fn natural_order() {
+    let mut names = ["team-10", "Team-2", "apple", "team-1b", "team-1"];
+    names.sort_by(|a, b| natural(a, b));
+    assert_eq!(names, ["apple", "team-1", "team-1b", "Team-2", "team-10"]);
+}

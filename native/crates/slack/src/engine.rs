@@ -1,0 +1,1218 @@
+//! The background half of the client. It takes [`Cmd`]s, talks to Slack on its own threads and
+//! hands decoded [`Event`]s back. The UI thread never waits for it.
+
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use rustc_hash::FxHashSet;
+use serde_json::{Value, json};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::time::{Instant, sleep, timeout};
+use tokio_tungstenite::tungstenite;
+
+use crate::body;
+use crate::client::{Client, Error, Fetch, Fetched, Session};
+use crate::id::{Id, Ts};
+use crate::model::{
+    Boot, Channel, Count, CustomEmoji, Message, SearchHit, Section, Team, ThreadPreview, User,
+    decode_each,
+};
+
+pub const PAGE: usize = 60;
+const USERS_PER_CALL: usize = 100;
+
+/// Text the user is sending.
+#[derive(Clone, Debug)]
+pub struct Outgoing {
+    pub channel: Id,
+    pub thread: Option<Ts>,
+    /// Slack mrkdwn, already escaped.
+    pub text: String,
+    /// Also show a reply in the channel.
+    pub broadcast: bool,
+    pub client_msg_id: String,
+}
+
+#[derive(Debug)]
+pub enum Cmd {
+    /// Loads the newest page, or the page before a message.
+    History {
+        channel: Id,
+        before: Option<Ts>,
+    },
+    /// Loads the messages around one message.
+    HistoryAround {
+        channel: Id,
+        ts: Ts,
+    },
+    Thread {
+        channel: Id,
+        root: Ts,
+    },
+    Users(Vec<Id>),
+    ChannelInfo(Id),
+    Members(Id),
+    /// Every public channel, for browsing.
+    AllChannels,
+    Threads,
+    Search(String),
+    Send(Outgoing),
+    Edit {
+        channel: Id,
+        ts: Ts,
+        text: String,
+    },
+    Delete {
+        channel: Id,
+        ts: Ts,
+    },
+    React {
+        channel: Id,
+        ts: Ts,
+        name: String,
+        add: bool,
+    },
+    Mark {
+        channel: Id,
+        ts: Ts,
+    },
+    MarkThread {
+        channel: Id,
+        root: Ts,
+        ts: Ts,
+    },
+    Typing {
+        channel: Id,
+        thread: Option<Ts>,
+    },
+    WatchPresence(Vec<Id>),
+    Join(Id),
+    Leave(Id),
+    OpenDm(Vec<Id>),
+    SetStatus {
+        emoji: String,
+        text: String,
+    },
+    SetAway(bool),
+    Upload {
+        channel: Id,
+        thread: Option<Ts>,
+        comment: String,
+        files: Vec<(String, PathBuf)>,
+    },
+    /// Any Web API method, for plugins.
+    Call {
+        id: u64,
+        method: String,
+        params: Vec<(String, String)>,
+    },
+    Fetch {
+        id: u64,
+        fetch: Fetch,
+    },
+    Reconnect,
+}
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    Boot(Box<Boot>),
+    /// The socket is open. After the first time, history may have gaps.
+    Connected {
+        first: bool,
+    },
+    Disconnected {
+        retry_in: Duration,
+    },
+    SignedOut(String),
+    Emoji(CustomEmoji),
+    Users(Vec<User>),
+    Channel(Box<Channel>),
+    Channels(Vec<Channel>),
+    ChannelGone(Id),
+    Counts(Vec<Count>),
+    Members {
+        channel: Id,
+        users: Vec<Id>,
+    },
+    History {
+        channel: Id,
+        messages: Vec<Arc<Message>>,
+        has_more: bool,
+        before: Option<Ts>,
+        /// Set where the page does not end at the newest message.
+        around: Option<Ts>,
+    },
+    HistoryFailed {
+        channel: Id,
+        error: Error,
+    },
+    Thread {
+        channel: Id,
+        root: Ts,
+        messages: Vec<Arc<Message>>,
+    },
+    ThreadFailed {
+        channel: Id,
+        root: Ts,
+        error: Error,
+    },
+    Threads(Vec<ThreadPreview>),
+    Message {
+        channel: Id,
+        message: Arc<Message>,
+    },
+    Changed {
+        channel: Id,
+        message: Arc<Message>,
+    },
+    Deleted {
+        channel: Id,
+        ts: Ts,
+    },
+    Reaction {
+        channel: Id,
+        ts: Ts,
+        name: String,
+        user: Id,
+        added: bool,
+    },
+    Typing {
+        channel: Id,
+        thread: Option<Ts>,
+        user: Id,
+    },
+    Presence {
+        users: Vec<Id>,
+        active: bool,
+    },
+    Marked {
+        channel: Id,
+        ts: Ts,
+        mentions: u32,
+        unread: bool,
+    },
+    ThreadMarked {
+        channel: Id,
+        root: Ts,
+        ts: Ts,
+    },
+    ThreadSubscribed {
+        channel: Id,
+        root: Ts,
+        on: bool,
+    },
+    Joined {
+        channel: Id,
+        user: Id,
+        joined: bool,
+    },
+    Sent {
+        channel: Id,
+        thread: Option<Ts>,
+        client_msg_id: String,
+        result: Result<Arc<Message>, Error>,
+    },
+    Search {
+        query: String,
+        result: Result<Vec<SearchHit>, Error>,
+    },
+    DmOpened(Id),
+    /// Something the user asked for did not happen.
+    Failed {
+        what: &'static str,
+        error: Error,
+    },
+    Called {
+        id: u64,
+        result: Result<Value, Error>,
+    },
+    Fetched {
+        id: u64,
+        result: Result<Fetched, Error>,
+    },
+}
+
+type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// Sends events to the UI thread and wakes it.
+#[derive(Clone)]
+struct Out {
+    events: mpsc::Sender<Event>,
+    waker: Waker,
+}
+
+impl Out {
+    fn send(&self, event: Event) {
+        // The receiver is gone only while the engine shuts down.
+        if self.events.send(event).is_ok() {
+            (self.waker)();
+        }
+    }
+}
+
+pub struct Engine {
+    cmds: UnboundedSender<Cmd>,
+    events: mpsc::Receiver<Event>,
+    client: Client,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl Engine {
+    /// Connects in the background. `waker` runs on a network thread each time events are ready.
+    pub fn start(
+        session: Session,
+        waker: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, Error> {
+        let client = Client::new(session)?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("taut-net")
+            .enable_all()
+            .build()
+            .map_err(|error| Error::Network(error.to_string()))?;
+        let (cmds, cmd_rx) = unbounded_channel();
+        let (events, event_rx) = mpsc::channel();
+        let out = Out {
+            events,
+            waker: Arc::new(waker),
+        };
+        runtime.spawn(run(client.clone(), cmd_rx, out));
+        Ok(Self {
+            cmds,
+            events: event_rx,
+            client,
+            runtime: Some(runtime),
+        })
+    }
+
+    pub fn send(&self, cmd: Cmd) {
+        // The task ends only with the runtime, which this engine owns.
+        self.cmds.send(cmd).ok();
+    }
+
+    /// The next waiting event. Never blocks.
+    pub fn poll(&self) -> Option<Event> {
+        self.events.try_recv().ok()
+    }
+
+    /// Waits for an event. For tests and command-line tools.
+    pub fn wait(&self, limit: Duration) -> Option<Event> {
+        self.events.recv_timeout(limit).ok()
+    }
+
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// Runs other network work, such as picture downloads, on the engine's threads.
+    pub fn spawner(&self) -> Option<tokio::runtime::Handle> {
+        self.runtime
+            .as_ref()
+            .map(|runtime| runtime.handle().clone())
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
+    let (socket_tx, socket_rx) = unbounded_channel();
+    let (send_tx, send_rx) = unbounded_channel();
+    let (user_tx, user_rx) = unbounded_channel();
+    // The socket opens beside the first requests, so nothing is missed between the two.
+    tokio::spawn(socket(client.clone(), socket_rx, out.clone()));
+    tokio::spawn(sender(client.clone(), send_rx, out.clone()));
+    tokio::spawn(user_loader(client.clone(), user_rx, out.clone()));
+    tokio::spawn(boot(client.clone(), out.clone()));
+    while let Some(cmd) = cmds.recv().await {
+        match cmd {
+            Cmd::Send(message) => {
+                send_tx.send(message).ok();
+            }
+            Cmd::Users(ids) => {
+                user_tx.send(ids).ok();
+            }
+            Cmd::Typing { channel, thread } => {
+                let mut frame = json!({"type": "typing", "channel": channel});
+                if let Some(thread) = thread {
+                    frame["thread_ts"] = json!(thread);
+                }
+                socket_tx.send(Signal::Frame(frame)).ok();
+            }
+            Cmd::WatchPresence(ids) => {
+                socket_tx.send(Signal::Presence(ids)).ok();
+            }
+            Cmd::Reconnect => {
+                socket_tx.send(Signal::Reconnect).ok();
+            }
+            other => {
+                tokio::spawn(execute(client.clone(), other, out.clone()));
+            }
+        }
+    }
+}
+
+// ---- startup ----
+
+async fn boot(client: Client, out: Out) {
+    let mut wait = Duration::from_secs(1);
+    loop {
+        match load_boot(&client).await {
+            Ok(boot) => {
+                out.send(Event::Boot(Box::new(boot)));
+                break;
+            }
+            Err(error) if error.is_signed_out() => {
+                out.send(Event::SignedOut(error.to_string()));
+                return;
+            }
+            Err(error) => {
+                out.send(Event::Failed {
+                    what: "load the workspace",
+                    error,
+                });
+                sleep(wait).await;
+                wait = (wait * 2).min(Duration::from_secs(30));
+            }
+        }
+    }
+    if let Ok(value) = client.call("emoji.list", &[]).await {
+        let emoji = value["emoji"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, url)| Some((name.clone(), url.as_str()?.to_owned())))
+            .collect();
+        out.send(Event::Emoji(emoji));
+    }
+}
+
+async fn load_boot(client: &Client) -> Result<Boot, Error> {
+    let boot_params = [("return_all_relevant_mpdms", "true")];
+    let count_params = [
+        ("thread_counts_by_channel", "true"),
+        ("include_all_unreads", "true"),
+    ];
+    let (boot, counts, sections) = tokio::join!(
+        client.call("client.userBoot", &boot_params),
+        client.call("client.counts", &count_params),
+        client.call("users.channelSections.list", &[]),
+    );
+    let boot = boot?;
+    // Counts and sections make the sidebar better, but the client works without them.
+    let counts = counts.unwrap_or_default();
+    let sections = sections.unwrap_or_default();
+    let mut channels = channels(&boot["channels"]);
+    let ims = channels_iter(&boot["ims"]).map(|mut im| {
+        im.is_member = true;
+        im
+    });
+    channels.extend(ims);
+    let mut users: Vec<User> = users(&boot["users"]);
+    users.extend(User::from_json(&boot["self"]));
+    let prefs = &boot["prefs"];
+    let mut muted: Vec<Id> = prefs["muted_channels"]
+        .as_str()
+        .unwrap_or_default()
+        .split(',')
+        .filter(|id| !id.is_empty())
+        .map(Id::new)
+        .collect();
+    // Slack keeps this preference as JSON inside a string.
+    if let Some(all) = prefs["all_notifications_prefs"].as_str()
+        && let Ok(all) = serde_json::from_str::<Value>(all)
+    {
+        for (id, channel) in all["channels"].as_object().into_iter().flatten() {
+            if channel["muted"] == true && !muted.iter().any(|muted| **muted == **id) {
+                muted.push(Id::new(id));
+            }
+        }
+    }
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let team = &boot["team"];
+    Ok(Boot {
+        me: Id::new(boot["self"]["id"].as_str().unwrap_or_default()),
+        team: Team {
+            id: Id::new(team["id"].as_str().unwrap_or_default()),
+            name: text(&team["name"]),
+            domain: text(&team["domain"]),
+            icon: team["icon"]["image_132"]
+                .as_str()
+                .or_else(|| team["icon"]["image_88"].as_str())
+                .map(str::to_owned),
+        },
+        channels,
+        users,
+        sections: self::sections(&sections),
+        muted,
+        threads_unread: counts["threads"]["has_unreads"] == true,
+        thread_mentions: counts["threads"]["mention_count"].as_u64().unwrap_or(0) as u32,
+        counts: self::counts(counts),
+    })
+}
+
+fn channels_iter(value: &Value) -> impl Iterator<Item = Channel> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Channel::from_json)
+}
+
+fn channels(value: &Value) -> Vec<Channel> {
+    channels_iter(value).collect()
+}
+
+fn users(value: &Value) -> Vec<User> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(User::from_json)
+        .collect()
+}
+
+fn counts(mut value: Value) -> Vec<Count> {
+    let mut out = Vec::new();
+    for kind in ["channels", "mpims", "ims"] {
+        out.extend(decode_each::<Count>(value[kind].take()));
+    }
+    out
+}
+
+/// Slack sends sections as a linked list. This puts them in order.
+fn sections(value: &Value) -> Vec<Section> {
+    let raw = value["channel_sections"].as_array();
+    let raw: Vec<&Value> = raw.into_iter().flatten().collect();
+    let id = |section: &Value| section["channel_section_id"].as_str().map(str::to_owned);
+    fn next(section: &Value) -> Option<&str> {
+        section["next_channel_section_id"].as_str()
+    }
+    let targets: FxHashSet<&str> = raw.iter().copied().filter_map(next).collect();
+    let mut order: Vec<&Value> = Vec::with_capacity(raw.len());
+    let mut current = raw
+        .iter()
+        .copied()
+        .find(|section| id(section).is_some_and(|id| !targets.contains(id.as_str())));
+    while let Some(section) = current
+        && order.len() < raw.len()
+    {
+        order.push(section);
+        current = next(section)
+            .and_then(|next| raw.iter().copied().find(|s| id(s).as_deref() == Some(next)));
+    }
+    for section in &raw {
+        if !order.iter().any(|known| id(known) == id(section)) {
+            order.push(section);
+        }
+    }
+    order
+        .into_iter()
+        .map(|section| Section {
+            id: id(section).unwrap_or_default(),
+            kind: section["type"].as_str().unwrap_or_default().to_owned(),
+            name: section["name"].as_str().unwrap_or_default().to_owned(),
+            emoji: section["emoji"].as_str().unwrap_or_default().to_owned(),
+            channels: decode_each(section["channel_ids_page"]["channel_ids"].clone()),
+        })
+        .collect()
+}
+
+// ---- requests ----
+
+async fn execute(client: Client, cmd: Cmd, out: Out) {
+    let failed = |what: &'static str, error: Error| Event::Failed { what, error };
+    match cmd {
+        Cmd::History { channel, before } => {
+            let limit = PAGE.to_string();
+            let latest = before.map(|ts| ts.to_string());
+            let mut params = vec![("channel", channel.as_str()), ("limit", limit.as_str())];
+            if let Some(latest) = &latest {
+                params.push(("latest", latest));
+            }
+            out.send(match client.call("conversations.history", &params).await {
+                Ok(page) => {
+                    let mut messages = Message::list_from_json(&page["messages"]);
+                    messages.reverse();
+                    Event::History {
+                        channel,
+                        messages,
+                        has_more: page["has_more"] == true,
+                        before,
+                        around: None,
+                    }
+                }
+                Err(error) => Event::HistoryFailed { channel, error },
+            });
+        }
+        Cmd::HistoryAround { channel, ts } => {
+            let limit = (PAGE / 2).to_string();
+            let at = ts.to_string();
+            let older = [
+                ("channel", channel.as_str()),
+                ("limit", &limit),
+                ("latest", &at),
+                ("inclusive", "true"),
+            ];
+            let newer = [
+                ("channel", channel.as_str()),
+                ("limit", &limit),
+                ("oldest", &at),
+            ];
+            let (older, newer) = tokio::join!(
+                client.call("conversations.history", &older),
+                client.call("conversations.history", &newer),
+            );
+            out.send(match (older, newer) {
+                (Ok(older), Ok(newer)) => {
+                    let mut messages = Message::list_from_json(&newer["messages"]);
+                    messages.extend(Message::list_from_json(&older["messages"]));
+                    messages.sort_by_key(|message| message.ts);
+                    messages.dedup_by_key(|message| message.ts);
+                    Event::History {
+                        channel,
+                        messages,
+                        has_more: older["has_more"] == true,
+                        before: None,
+                        around: (newer["has_more"] == true).then_some(ts),
+                    }
+                }
+                (Err(error), _) | (_, Err(error)) => Event::HistoryFailed { channel, error },
+            });
+        }
+        Cmd::Thread { channel, root } => {
+            let ts = root.to_string();
+            let mut messages = Vec::new();
+            let mut cursor = String::new();
+            loop {
+                let mut params = vec![
+                    ("channel", channel.as_str()),
+                    ("ts", ts.as_str()),
+                    ("limit", "200"),
+                ];
+                if !cursor.is_empty() {
+                    params.push(("cursor", cursor.as_str()));
+                }
+                match client.call("conversations.replies", &params).await {
+                    Ok(page) => {
+                        messages.extend(Message::list_from_json(&page["messages"]));
+                        cursor = next_cursor(&page);
+                        // The reader sees the first page at once; the rest replaces it.
+                        out.send(Event::Thread {
+                            channel: channel.clone(),
+                            root,
+                            messages: messages.clone(),
+                        });
+                        if cursor.is_empty() || page["has_more"] != true {
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        out.send(Event::ThreadFailed {
+                            channel,
+                            root,
+                            error,
+                        });
+                        return;
+                    }
+                }
+            }
+        }
+        Cmd::ChannelInfo(channel) => {
+            let params = [
+                ("channel", channel.as_str()),
+                ("include_num_members", "true"),
+            ];
+            if let Ok(info) = client.call("conversations.info", &params).await
+                && let Some(channel) = Channel::from_json(&info["channel"])
+            {
+                out.send(Event::Channel(Box::new(channel)));
+            }
+        }
+        Cmd::Members(channel) => {
+            let params = [("channel", channel.as_str()), ("limit", "200")];
+            if let Ok(page) = client.call("conversations.members", &params).await {
+                out.send(Event::Members {
+                    channel,
+                    users: decode_each(page["members"].clone()),
+                });
+            }
+        }
+        Cmd::AllChannels => {
+            let mut cursor = String::new();
+            loop {
+                let mut params = vec![
+                    ("limit", "200"),
+                    ("types", "public_channel"),
+                    ("exclude_archived", "true"),
+                ];
+                if !cursor.is_empty() {
+                    params.push(("cursor", cursor.as_str()));
+                }
+                match client.call("conversations.list", &params).await {
+                    Ok(page) => {
+                        out.send(Event::Channels(channels(&page["channels"])));
+                        cursor = next_cursor(&page);
+                        if cursor.is_empty() {
+                            return;
+                        }
+                    }
+                    Err(error) => return out.send(failed("list the channels", error)),
+                }
+            }
+        }
+        Cmd::Threads => {
+            let now = Ts::now().to_string();
+            let params = [("limit", "20"), ("current_ts", now.as_str())];
+            match client.call("subscriptions.thread.getView", &params).await {
+                Ok(view) => {
+                    let threads = view["threads"].as_array();
+                    let threads = threads.into_iter().flatten().filter_map(|thread| {
+                        let unread = &thread["unread_replies"];
+                        let unread_count = unread
+                            .as_array()
+                            .map_or_else(|| unread.as_u64().unwrap_or(0), |list| list.len() as u64);
+                        let mut replies = Message::list_from_json(&thread["latest_replies"]);
+                        replies.extend(Message::list_from_json(unread));
+                        replies.sort_by_key(|message| message.ts);
+                        replies.dedup_by_key(|message| message.ts);
+                        Some(ThreadPreview {
+                            channel: Id::new(thread["root_msg"]["channel"].as_str()?),
+                            root: Arc::new(Message::from_json(&thread["root_msg"])?),
+                            replies,
+                            unread: unread_count as u32,
+                        })
+                    });
+                    out.send(Event::Threads(threads.collect()));
+                }
+                Err(error) => out.send(failed("load your threads", error)),
+            }
+        }
+        Cmd::Search(query) => {
+            let params = [
+                ("query", query.as_str()),
+                ("count", "40"),
+                ("sort", "timestamp"),
+            ];
+            let result = client.call("search.messages", &params).await.map(|found| {
+                let matches = found["messages"]["matches"].as_array();
+                matches
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|hit| {
+                        Some(SearchHit {
+                            channel: Id::new(hit["channel"]["id"].as_str()?),
+                            channel_name: hit["channel"]["name"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned(),
+                            message: Arc::new(Message::from_json(hit)?),
+                        })
+                    })
+                    .collect()
+            });
+            out.send(Event::Search { query, result });
+        }
+        Cmd::Edit { channel, ts, text } => {
+            let ts = ts.to_string();
+            let params = [("channel", channel.as_str()), ("ts", &ts), ("text", &text)];
+            if let Err(error) = client.call("chat.update", &params).await {
+                out.send(failed("edit the message", error));
+            }
+        }
+        Cmd::Delete { channel, ts } => {
+            let ts = ts.to_string();
+            let params = [("channel", channel.as_str()), ("ts", &ts)];
+            if let Err(error) = client.call("chat.delete", &params).await {
+                out.send(failed("delete the message", error));
+            }
+        }
+        Cmd::React {
+            channel,
+            ts,
+            name,
+            add,
+        } => {
+            let ts = ts.to_string();
+            let method = if add {
+                "reactions.add"
+            } else {
+                "reactions.remove"
+            };
+            let params = [
+                ("channel", channel.as_str()),
+                ("timestamp", &ts),
+                ("name", &name),
+            ];
+            match client.call(method, &params).await {
+                Ok(_) => {}
+                // Another of the user's clients already did it.
+                Err(Error::Slack(code)) if matches!(&*code, "already_reacted" | "no_reaction") => {}
+                Err(error) => out.send(failed("change the reaction", error)),
+            }
+        }
+        Cmd::Mark { channel, ts } => {
+            let ts = ts.to_string();
+            let params = [("channel", channel.as_str()), ("ts", &ts)];
+            // The next mark repairs a lost one, so a failure needs no message.
+            client.call("conversations.mark", &params).await.ok();
+        }
+        Cmd::MarkThread { channel, root, ts } => {
+            let (root, ts) = (root.to_string(), ts.to_string());
+            let params = [
+                ("channel", channel.as_str()),
+                ("thread_ts", &root),
+                ("ts", &ts),
+                ("read", "true"),
+            ];
+            client.call("subscriptions.thread.mark", &params).await.ok();
+        }
+        Cmd::Join(channel) => {
+            match client
+                .call("conversations.join", &[("channel", &channel)])
+                .await
+            {
+                Ok(joined) => {
+                    if let Some(mut channel) = Channel::from_json(&joined["channel"]) {
+                        channel.is_member = true;
+                        out.send(Event::Channel(Box::new(channel)));
+                    }
+                }
+                Err(error) => out.send(failed("join the channel", error)),
+            }
+        }
+        Cmd::Leave(channel) => {
+            match client
+                .call("conversations.leave", &[("channel", &channel)])
+                .await
+            {
+                Ok(_) => out.send(Event::ChannelGone(channel)),
+                Err(error) => out.send(failed("leave the channel", error)),
+            }
+        }
+        Cmd::OpenDm(people) => {
+            let ids: Vec<&str> = people.iter().map(Id::as_str).collect();
+            let ids = ids.join(",");
+            let params = [("users", ids.as_str()), ("return_im", "true")];
+            match client.call("conversations.open", &params).await {
+                Ok(opened) => {
+                    if let Some(mut channel) = Channel::from_json(&opened["channel"]) {
+                        channel.is_member = true;
+                        channel.is_open = true;
+                        let id = channel.id.clone();
+                        out.send(Event::Channel(Box::new(channel)));
+                        out.send(Event::DmOpened(id));
+                    }
+                }
+                Err(error) => out.send(failed("open the conversation", error)),
+            }
+        }
+        Cmd::SetStatus { emoji, text } => {
+            let emoji = if emoji.is_empty() {
+                String::new()
+            } else {
+                format!(":{emoji}:")
+            };
+            let profile = json!({"status_emoji": emoji, "status_text": body::escape(&text), "status_expiration": 0});
+            let profile = profile.to_string();
+            if let Err(error) = client
+                .call("users.profile.set", &[("profile", &profile)])
+                .await
+            {
+                out.send(failed("set your status", error));
+            }
+        }
+        Cmd::SetAway(away) => {
+            let presence = if away { "away" } else { "auto" };
+            if let Err(error) = client
+                .call("users.setPresence", &[("presence", presence)])
+                .await
+            {
+                out.send(failed("change your presence", error));
+            }
+        }
+        Cmd::Upload {
+            channel,
+            thread,
+            comment,
+            files,
+        } => {
+            let mut read = Vec::with_capacity(files.len());
+            for (name, path) in files {
+                match tokio::fs::read(&path).await {
+                    Ok(bytes) => read.push((name, bytes)),
+                    Err(error) => {
+                        let error = Error::Network(format!("{}: {error}", path.display()));
+                        return out.send(failed("read the file", error));
+                    }
+                }
+            }
+            let thread = thread.map(|ts| ts.to_string());
+            if let Err(error) = client
+                .upload(&channel, thread.as_deref(), &comment, read)
+                .await
+            {
+                out.send(failed("upload the file", error));
+            }
+        }
+        Cmd::Call { id, method, params } => {
+            let params: Vec<_> = params
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect();
+            let result = client.call(&method, &params).await;
+            out.send(Event::Called { id, result });
+        }
+        Cmd::Fetch { id, fetch } => {
+            let result = client.fetch(fetch).await;
+            out.send(Event::Fetched { id, result });
+        }
+        // `run` handles these before it calls this function.
+        Cmd::Send(_)
+        | Cmd::Users(_)
+        | Cmd::Typing { .. }
+        | Cmd::WatchPresence(_)
+        | Cmd::Reconnect => {}
+    }
+}
+
+fn next_cursor(page: &Value) -> String {
+    page["response_metadata"]["next_cursor"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Sends one message at a time, so that messages arrive in the order the user wrote them.
+async fn sender(client: Client, mut queue: UnboundedReceiver<Outgoing>, out: Out) {
+    while let Some(message) = queue.recv().await {
+        let thread = message.thread.map(|ts| ts.to_string());
+        let mut params = vec![
+            ("channel", message.channel.as_str()),
+            ("text", message.text.as_str()),
+            ("client_msg_id", message.client_msg_id.as_str()),
+            ("unfurl_links", "true"),
+        ];
+        if let Some(thread) = &thread {
+            params.push(("thread_ts", thread));
+            if message.broadcast {
+                params.push(("reply_broadcast", "true"));
+            }
+        }
+        let result = client
+            .call("chat.postMessage", &params)
+            .await
+            .and_then(|sent| {
+                let mut body = sent["message"].clone();
+                body["ts"] = sent["ts"].clone();
+                Message::from_json(&body)
+                    .map(Arc::new)
+                    .ok_or_else(|| Error::Slack("no_message_returned".into()))
+            });
+        out.send(Event::Sent {
+            channel: message.channel,
+            thread: message.thread,
+            client_msg_id: message.client_msg_id,
+            result,
+        });
+    }
+}
+
+/// Gathers the user IDs that one frame asks for and loads them in as few calls as possible.
+async fn user_loader(client: Client, mut queue: UnboundedReceiver<Vec<Id>>, out: Out) {
+    let mut seen: FxHashSet<Id> = FxHashSet::default();
+    while let Some(first) = queue.recv().await {
+        let mut wanted: Vec<Id> = first;
+        sleep(Duration::from_millis(8)).await;
+        while let Ok(more) = queue.try_recv() {
+            wanted.extend(more);
+        }
+        wanted.retain(|id| seen.insert(id.clone()));
+        for chunk in wanted.chunks(USERS_PER_CALL) {
+            let client = client.clone();
+            let out = out.clone();
+            let chunk = chunk.to_vec();
+            tokio::spawn(async move {
+                let ids: Vec<&str> = chunk.iter().map(Id::as_str).collect();
+                let ids = ids.join(",");
+                let mut found = match client.call("users.info", &[("users", &ids)]).await {
+                    Ok(page) => users(&page["users"]),
+                    Err(_) => Vec::new(),
+                };
+                if found.is_empty() {
+                    for id in &chunk {
+                        if let Ok(info) = client.call("users.info", &[("user", id)]).await {
+                            found.extend(User::from_json(&info["user"]));
+                        }
+                    }
+                }
+                if !found.is_empty() {
+                    out.send(Event::Users(found));
+                }
+            });
+        }
+    }
+}
+
+// ---- live events ----
+
+/// What the socket task takes from the rest of the engine.
+enum Signal {
+    Frame(Value),
+    Presence(Vec<Id>),
+    Reconnect,
+}
+
+const PING_EVERY: Duration = Duration::from_secs(15);
+/// A socket this quiet is dead, even where the system still calls it open.
+const SILENCE_LIMIT: Duration = Duration::from_secs(40);
+
+async fn socket(client: Client, mut frames: UnboundedReceiver<Signal>, out: Out) {
+    let mut first = true;
+    let mut wait = Duration::from_millis(500);
+    let mut presence: Vec<Id> = Vec::new();
+    loop {
+        let opened = Instant::now();
+        match listen(&client, &mut frames, &mut presence, &out, &mut first).await {
+            Ok(()) => wait = Duration::from_millis(200),
+            Err(error) if error.is_signed_out() => {
+                out.send(Event::SignedOut(error.to_string()));
+                return;
+            }
+            Err(_) if opened.elapsed() > Duration::from_secs(60) => {
+                wait = Duration::from_millis(500);
+            }
+            Err(_) => {}
+        }
+        out.send(Event::Disconnected { retry_in: wait });
+        let deadline = Instant::now() + wait;
+        // A reconnect request ends the wait.
+        while let Ok(frame) = tokio::time::timeout_at(deadline, frames.recv()).await {
+            match frame {
+                Some(Signal::Presence(ids)) => presence = ids,
+                Some(Signal::Reconnect) => break,
+                Some(Signal::Frame(_)) => {}
+                None => return,
+            }
+        }
+        wait = (wait * 2).min(Duration::from_secs(30));
+    }
+}
+
+async fn listen(
+    client: &Client,
+    frames: &mut UnboundedReceiver<Signal>,
+    presence: &mut Vec<Id>,
+    out: &Out,
+    first: &mut bool,
+) -> Result<(), Error> {
+    let network = |error: tungstenite::Error| Error::Network(error.to_string());
+    let params = [("batch_presence_aware", "1"), ("presence_sub", "true")];
+    let connect = client.call("rtm.connect", &params).await?;
+    let url = connect["url"].as_str().unwrap_or_default();
+    let mut request = tungstenite::client::IntoClientRequest::into_client_request(url)
+        .map_err(|error| Error::Network(error.to_string()))?;
+    let cookie = format!("d={}", client.session().cookie);
+    for (name, value) in [
+        ("Cookie", cookie.as_str()),
+        ("User-Agent", crate::client::USER_AGENT),
+    ] {
+        if let Ok(value) = value.parse() {
+            request.headers_mut().insert(name, value);
+        }
+    }
+    let (mut stream, _) = timeout(
+        Duration::from_secs(15),
+        tokio_tungstenite::connect_async(request),
+    )
+    .await
+    .map_err(|_| Error::Network("the socket timed out".into()))?
+    .map_err(network)?;
+    let text = |frame: Value| tungstenite::Message::text(frame.to_string());
+    let subscribe = |ids: &[Id]| text(json!({"type": "presence_sub", "ids": ids}));
+    let mut ping = tokio::time::interval(PING_EVERY);
+    let mut heard = Instant::now();
+    let mut ping_id = 0u64;
+    loop {
+        tokio::select! {
+            incoming = stream.next() => {
+                heard = Instant::now();
+                let frame = match incoming {
+                    Some(Ok(frame)) => frame,
+                    Some(Err(error)) => return Err(network(error)),
+                    None => return Err(Error::Network("Slack closed the socket".into())),
+                };
+                let tungstenite::Message::Text(frame) = frame else { continue };
+                let Ok(value) = serde_json::from_str::<Value>(&frame) else { continue };
+                match value["type"].as_str().unwrap_or_default() {
+                    "hello" => {
+                        out.send(Event::Connected { first: std::mem::take(first) });
+                        if !presence.is_empty() {
+                            stream.send(subscribe(presence)).await.map_err(network)?;
+                        }
+                        refresh_counts(client.clone(), out.clone());
+                    }
+                    "goodbye" => return Ok(()),
+                    _ => {
+                        if let Some(event) = live_event(&value) {
+                            out.send(event);
+                        }
+                    }
+                }
+            }
+            frame = frames.recv() => match frame {
+                Some(Signal::Frame(frame)) => stream.send(text(frame)).await.map_err(network)?,
+                Some(Signal::Presence(ids)) => {
+                    if ids != *presence {
+                        *presence = ids;
+                        stream.send(subscribe(presence)).await.map_err(network)?;
+                    }
+                }
+                Some(Signal::Reconnect) | None => return Ok(()),
+            },
+            _ = ping.tick() => {
+                if heard.elapsed() > SILENCE_LIMIT {
+                    return Err(Error::Network("Slack stopped answering".into()));
+                }
+                ping_id += 1;
+                stream.send(text(json!({"type": "ping", "id": ping_id}))).await.map_err(network)?;
+            }
+        }
+    }
+}
+
+fn refresh_counts(client: Client, out: Out) {
+    tokio::spawn(async move {
+        let params = [
+            ("thread_counts_by_channel", "true"),
+            ("include_all_unreads", "true"),
+        ];
+        if let Ok(value) = client.call("client.counts", &params).await {
+            out.send(Event::Counts(counts(value)));
+        }
+    });
+}
+
+/// Decodes a socket event. `None` means that Taut has no use for it.
+pub fn live_event(value: &Value) -> Option<Event> {
+    let id = |key: &str| value[key].as_str().map(Id::new);
+    let ts = |value: &Value| value.as_str().and_then(Ts::parse);
+    let kind = value["type"].as_str()?;
+    Some(match kind {
+        "message" => {
+            let channel = id("channel")?;
+            match value["subtype"].as_str() {
+                Some("message_changed" | "message_replied") => Event::Changed {
+                    channel,
+                    message: Arc::new(Message::from_json(&value["message"])?),
+                },
+                Some("message_deleted") => Event::Deleted {
+                    channel,
+                    ts: ts(&value["deleted_ts"])?,
+                },
+                _ => Event::Message {
+                    channel,
+                    message: Arc::new(Message::from_json(value)?),
+                },
+            }
+        }
+        "reaction_added" | "reaction_removed" => Event::Reaction {
+            channel: Id::new(value["item"]["channel"].as_str()?),
+            ts: ts(&value["item"]["ts"])?,
+            name: value["reaction"].as_str()?.to_owned(),
+            user: id("user")?,
+            added: kind == "reaction_added",
+        },
+        "user_typing" => Event::Typing {
+            channel: id("channel")?,
+            thread: ts(&value["thread_ts"]),
+            user: id("user")?,
+        },
+        "presence_change" => {
+            let mut users: Vec<Id> = decode_each(value["users"].clone());
+            users.extend(id("user"));
+            Event::Presence {
+                users,
+                active: value["presence"] == "active",
+            }
+        }
+        "channel_marked" | "group_marked" | "im_marked" | "mpim_marked" => Event::Marked {
+            channel: id("channel")?,
+            ts: ts(&value["ts"])?,
+            mentions: value["mention_count_display"]
+                .as_u64()
+                .or_else(|| value["mention_count"].as_u64())
+                .unwrap_or(0) as u32,
+            unread: value["unread_count_display"].as_u64().unwrap_or(0) > 0,
+        },
+        "thread_marked" => Event::ThreadMarked {
+            channel: Id::new(value["subscription"]["channel"].as_str()?),
+            root: ts(&value["subscription"]["thread_ts"])?,
+            ts: ts(&value["subscription"]["last_read"])?,
+        },
+        "thread_subscribed" | "thread_unsubscribed" => Event::ThreadSubscribed {
+            channel: Id::new(value["subscription"]["channel"].as_str()?),
+            root: ts(&value["subscription"]["thread_ts"])?,
+            on: kind == "thread_subscribed",
+        },
+        "user_change" | "team_join" | "user_profile_changed" | "user_status_changed" => {
+            Event::Users(vec![User::from_json(&value["user"])?])
+        }
+        "channel_created" | "channel_joined" | "group_joined" | "im_created" | "mpim_joined" => {
+            let mut channel = Channel::from_json(&value["channel"])?;
+            channel.is_member = kind != "channel_created" || channel.is_member;
+            Event::Channel(Box::new(channel))
+        }
+        "channel_left" | "group_left" | "channel_deleted" | "group_deleted" | "channel_archive"
+        | "group_archive" | "im_close" | "mpim_close" => Event::ChannelGone(id("channel")?),
+        "member_joined_channel" | "member_left_channel" => Event::Joined {
+            channel: id("channel")?,
+            user: id("user")?,
+            joined: kind == "member_joined_channel",
+        },
+        "emoji_changed" if value["subtype"] == "add" => Event::Emoji(
+            std::iter::once((
+                value["name"].as_str()?.to_owned(),
+                value["value"].as_str()?.to_owned(),
+            ))
+            .collect(),
+        ),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sections_follow_the_linked_list() {
+        let value = json!({"channel_sections": [
+            {"channel_section_id": "B", "next_channel_section_id": "C", "name": "b", "type": "standard"},
+            {"channel_section_id": "C", "next_channel_section_id": null, "name": "c", "type": "standard"},
+            {"channel_section_id": "A", "next_channel_section_id": "B", "name": "a", "type": "standard",
+             "channel_ids_page": {"channel_ids": ["C1", "C2"]}},
+        ]});
+        let names: Vec<_> = sections(&value)
+            .into_iter()
+            .map(|section| section.name)
+            .collect();
+        assert_eq!(names, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_section_loop_ends() {
+        let value = json!({"channel_sections": [
+            {"channel_section_id": "A", "next_channel_section_id": "B", "name": "a"},
+            {"channel_section_id": "B", "next_channel_section_id": "A", "name": "b"},
+        ]});
+        assert_eq!(sections(&value).len(), 2);
+    }
+}

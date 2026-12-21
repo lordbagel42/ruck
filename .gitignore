@@ -12,3 +12,5 @@ desktop/native/
 desktop/sounds/
 .env
 .claude/worktrees/
+
+native/target/

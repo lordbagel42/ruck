@@ -1,12 +1,13 @@
 //! The messages of a conversation.
 
+pub mod body;
 pub mod thread;
 
 use std::borrow::Cow;
 
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Tx, col, row, text};
 use taut_slack::engine::Event;
-use taut_slack::{Id, Ts, body};
+use taut_slack::{Id, Ts};
 
 use crate::state::State;
 use crate::{theme, ui};
@@ -60,7 +61,6 @@ fn message(s: &State, channel: &Id, at: usize) -> El {
     let Some(message) = message else { return row() };
     let id = message.user.clone().unwrap_or_default();
     let user = s.store().user(&id).cloned();
-    let content = body::plain_text(&message.body, |_| "@".to_owned());
     row()
         .w_full()
         .px(20.0)
@@ -77,12 +77,6 @@ fn message(s: &State, channel: &Id, at: usize) -> El {
                         .font(theme::BODY_BOLD)
                         .color(theme::STRONG),
                 )
-                .child(
-                    text(content)
-                        .font(theme::BODY)
-                        .color(theme::TEXT)
-                        .w_full()
-                        .wrap(),
-                ),
+                .children(body::view(s, &message.body)),
         )
 }

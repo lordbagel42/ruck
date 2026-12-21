@@ -21,6 +21,9 @@ pub fn insert(s: &mut State, text: &str, _: &mut Tx) {
     s.composer.text.insert(text);
 }
 
+/// Starts to edit one of the user's own messages.
+pub fn edit(_: &mut State, _: &Id, _: Ts, _: &mut Tx) {}
+
 /// The message box of a conversation, or of a thread in it.
 pub fn view(s: &State, channel: &Id, thread: Option<Ts>, _: &mut Cx<State>) -> El {
     let target = channel.clone();

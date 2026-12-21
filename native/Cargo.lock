@@ -1860,7 +1860,6 @@ dependencies = [
  "psychoscript",
  "rune",
  "rune-core",
- "rune-fs-watch",
  "serde",
  "serde_json",
 ]
@@ -2528,8 +2527,10 @@ version = "0.1.0"
 dependencies = [
  "regex",
  "rune",
+ "rune-fs-watch",
  "rune-psychoscript",
  "rustc-hash",
+ "serde",
  "serde_json",
  "taut-slack",
 ]

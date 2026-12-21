@@ -9,8 +9,10 @@ publish.workspace = true
 [dependencies]
 regex.workspace = true
 rune.workspace = true
-rune-psychoscript = { workspace = true, features = ["serde", "watch"] }
+rune-fs-watch.workspace = true
+rune-psychoscript = { workspace = true, features = ["serde"] }
 rustc-hash.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 taut-slack.workspace = true
 

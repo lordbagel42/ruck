@@ -319,7 +319,7 @@ impl Attachment {
                 .map(body::unescape)
         };
         let blocks = match value["message_blocks"].as_array() {
-            Some(quoted) => &quoted
+            Some(quoted) => quoted
                 .first()
                 .map_or(&Value::Null, |first| &first["message"]["blocks"]),
             None => &value["blocks"],

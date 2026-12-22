@@ -113,11 +113,17 @@ const CTRL: rune::Mods = rune::Mods {
 
 fn window() -> Window {
     let mut window = Window::new();
-    // Names come after the first page.
+    // Names and messages come in any order.
     window.until("people have names", |s| {
         !s.store()
             .find_users("ada", 1, &Default::default())
             .is_empty()
+    });
+    window.until("the page has messages", |s| {
+        let channel = s.shared.open.borrow().channel.clone();
+        let store = s.store();
+        let timeline = channel.and_then(|channel| store.timeline(&channel));
+        timeline.is_some_and(|timeline| !timeline.messages.is_empty())
     });
     window.click("composer");
     window

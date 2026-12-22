@@ -27,6 +27,7 @@ rune-notify = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290de
 
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
+flate2 = "1"
 futures-util = "0.3"
 keyring = "4.2"
 regex = "1"

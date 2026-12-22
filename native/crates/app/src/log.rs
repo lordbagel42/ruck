@@ -1,16 +1,19 @@
 //! What the app tells the log. See [`trace`] for what may be in it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use rune::{Key, KeyEvent, PointerButton, PointerEvent, Tx};
 use taut_slack::Id;
 use taut_slack::model::ChannelKind;
+use taut_slack::otel::{self, Context, Span};
 use taut_slack::trace;
 
 use crate::launch::Launch;
 use crate::persist::Prefs;
 use crate::state::{Page, Pane, State};
+use crate::update;
 
 /// How often the log gets the numbers of [`Pace`].
 const EVERY: Duration = Duration::from_secs(60);
@@ -25,7 +28,16 @@ struct Pace {
     started: bool,
 }
 
+/// How long after a press or a key its work can still begin.
+const ACTION: Duration = Duration::from_secs(1);
+
+const MOST_UNSEEN: usize = 200;
+
 thread_local! {
+    /// The last thing that the user did, and when.
+    static ACTED: Cell<Option<(Context, Instant)>> = const { Cell::new(None) };
+    /// What the next view shows for the first time.
+    static UNSEEN: RefCell<Vec<Span>> = const { RefCell::new(Vec::new()) };
     static PACE: RefCell<Pace> = RefCell::new(Pace {
         since: Instant::now(),
         views: 0,
@@ -37,7 +49,7 @@ thread_local! {
 
 /// Starts the log. What happens on a test workspace goes to a server only if `TAUT_SERVER` names
 /// one.
-pub fn start(launch: &Launch, folder: Option<PathBuf>, prefs: &Prefs) {
+pub fn start(launch: &Launch, folder: Option<PathBuf>, prefs: &mut Prefs) {
     let real = launch.mock.is_none() && launch.session.is_none();
     let quiet = cfg!(test) || rune::is_headless();
     let named = std::env::var_os("TAUT_SERVER").is_some();
@@ -45,11 +57,80 @@ pub fn start(launch: &Launch, folder: Option<PathBuf>, prefs: &Prefs) {
         return;
     }
     trace::share(prefs.shares_log);
-    trace::upload(trace::server(None), folder);
+    trace::upload(trace::server(None), folder.clone());
+    if prefs.shares_log {
+        if prefs.report_key.is_empty() {
+            prefs.report_key = trace::key();
+        }
+        let folder = folder.map(|folder| folder.with_file_name("traces"));
+        let key = prefs.report_key.clone();
+        otel::start(trace::server(None), key, folder, update::version());
+    }
+}
+
+/// Notes a press or a key. What it causes belongs to it.
+pub fn acted(name: &'static str, about: impl FnOnce(&mut Span)) {
+    if otel::on() {
+        let mut span = otel::root(name);
+        about(&mut span);
+        ACTED.set(Some((span.context(), Instant::now())));
+    }
+}
+
+/// Notes a key that does something. Those that write are not here, because a password is also
+/// written.
+pub fn key(s: &State, event: &KeyEvent) {
+    let writes = matches!(event.key, Key::Text(_)) && !event.mods.cmd && !event.mods.ctrl;
+    if s.engine.is_some() && !writes {
+        acted("key", |span| {
+            span.debug("key", &event.key).debug("with", &event.mods);
+        });
+    }
+}
+
+/// Notes a press of the mouse, with the parts under it.
+pub fn press(s: &mut State, _: PointerButton, at: PointerEvent, tx: &mut Tx) {
+    if !otel::on() || s.engine.is_none() {
+        return;
+    }
+    let mut span = otel::root("press");
+    ACTED.set(Some((span.context(), Instant::now())));
+    tx.elements_at(at.window_x, at.window_y, move |_: &mut State, found, _| {
+        let part = found.iter().find(|part| part.key().is_some());
+        span.set("part", part.map(|part| part.path()));
+    });
+}
+
+/// What a command of the UI belongs to: the work that runs now, or else what the user just did.
+pub fn cause() -> Context {
+    let current = otel::current();
+    let acted = ACTED.get().filter(|_| current.is_none());
+    let acted = acted.filter(|(_, at)| at.elapsed() < ACTION);
+    acted.map_or(current, |(context, _)| context)
+}
+
+/// Applies an event, as a part of what caused it. The span ends when a view shows the change.
+pub fn change<T>(cause: Context, work: impl FnOnce() -> T) -> T {
+    if !otel::on() {
+        return work();
+    }
+    let start = Instant::now();
+    let mut span = otel::child(cause, "until it shows");
+    let done = span.run(work);
+    span.set("applied_us", start.elapsed().as_micros() as u64);
+    UNSEEN.with_borrow_mut(|unseen| {
+        // A window that is hidden draws nothing for a long time.
+        if unseen.len() == MOST_UNSEEN {
+            unseen.clear();
+        }
+        unseen.push(span);
+    });
+    done
 }
 
 /// Runs after each view with the time that it took.
 pub fn drew(s: &State, took: Duration) {
+    UNSEEN.with_borrow_mut(Vec::clear);
     PACE.with_borrow_mut(|pace| {
         pace.views += 1;
         pace.total += took;

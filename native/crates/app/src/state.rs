@@ -261,7 +261,7 @@ impl State {
         let files = Files::new(folder);
         let mut saved = files.settings();
         crate::downloads::restore(&mut saved.app.downloads);
-        log::start(&launch, log_folder, &saved.app);
+        log::start(&launch, log_folder, &mut saved.app);
         let shared = Rc::new(Shared::new(Rc::default()));
         shared.storage.borrow_mut().data = files.storage();
         let pictures = Rc::new(Pictures::default());
@@ -383,7 +383,7 @@ impl State {
 
     pub fn send(&self, cmd: impl Into<Option<Cmd>>) {
         if let (Some(engine), Some(cmd)) = (&self.engine, cmd.into()) {
-            engine.send(cmd);
+            log::cause().run(|| engine.send(cmd));
         }
     }
 
@@ -506,8 +506,8 @@ impl State {
         self.started.tell(self.launch.times);
         log::tick();
         let mut changed = self.plugins.poll(now, tx);
-        while let Some(event) = self.engine.as_ref().and_then(Engine::poll) {
-            self.apply(event, tx);
+        while let Some((event, cause)) = self.engine.as_ref().and_then(Engine::next) {
+            log::change(cause, || self.apply(event, tx));
             changed = true;
         }
         changed |= self.poll_sides(tx);

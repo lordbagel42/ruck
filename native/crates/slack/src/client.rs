@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::model::AVATARS;
+use crate::otel::{self, Span};
 use crate::proof::{self, Kept, Key};
 use crate::{Id, guard, magic, report, trace};
 
@@ -282,6 +283,14 @@ impl Pass {
         format!("d={}{}", self.cookie, more.collect::<String>())
     }
 
+    /// Keeps the cookies out of the traces.
+    fn hide(&self) {
+        otel::secret(&self.cookie);
+        for (_, value) in self.cookies.iter().flatten() {
+            otel::secret(value);
+        }
+    }
+
     /// Takes over the cookies of an answer. Only those that the scripts of a page cannot read are
     /// for the session. The others count visits.
     pub fn learn(&mut self, head: &HeaderMap) {
@@ -353,6 +362,11 @@ impl Client {
             cookies: session.cookies.clone(),
             key: session.key.clone(),
         };
+        pass.hide();
+        otel::secret(&session.token);
+        if let Some(workspace) = &session.workspace {
+            otel::secret(&workspace.token);
+        }
         Ok(Self {
             http: Arc::new(Mutex::new(pass.http()?)),
             renewed: tokio::sync::watch::channel(0).0,
@@ -469,6 +483,7 @@ impl Client {
             pass.key = None;
         }
         if *pass != before {
+            pass.hide();
             self.changed.notify_one();
         }
     }
@@ -573,7 +588,9 @@ impl Client {
         form.push(("token", token));
         form.extend_from_slice(params);
         let request = || self.http().post(url.clone()).form(&form);
-        self.ask(method, plugin, request).await
+        let mut span = otel::span(method.to_owned());
+        span.set("parameters", Pairs(params));
+        self.ask(method, plugin, span, request).await
     }
 
     /// Sends a request and reads its answer. It waits where Slack asks for a pause.
@@ -581,6 +598,7 @@ impl Client {
         &self,
         method: &str,
         plugin: bool,
+        mut span: Span,
         request: impl Fn() -> reqwest::RequestBuilder,
     ) -> Result<Value, Error> {
         let pauses = || self.pauses.lock().unwrap_or_else(PoisonError::into_inner);
@@ -596,7 +614,11 @@ impl Client {
             if let Some(until) = &turn {
                 let left = until.saturating_duration_since(Instant::now());
                 if left > LONGEST_PAUSE {
+                    span.fail(LIMITED);
                     return Err(Error::Slack(LIMITED.into()));
+                }
+                if !left.is_zero() {
+                    span.set("waited_ms", left.as_millis() as u64);
                 }
                 tokio::time::sleep(left).await;
             }
@@ -607,7 +629,8 @@ impl Client {
                 match self.send(request(), true).await {
                     Ok(response) => {
                         let wait = retry_after(&response);
-                        (true, wait, answer(method, plugin, start, response).await)
+                        let answer = answer(method, plugin, start, response, &mut span);
+                        (true, wait, answer.await)
                     }
                     Err((reached, error)) => {
                         fails(if reached {
@@ -626,6 +649,10 @@ impl Client {
                     (true, None, Err(Error::Network("the connection was lost".into())))
                 }
             };
+            span.set("attempt", attempt + 1);
+            if let Err(error) = &result {
+                span.fail(error);
+            }
             let lost = match &result {
                 Err(Error::Network(_)) => true,
                 Err(Error::Slack(code)) => BROKEN.contains(&code.as_str()),
@@ -688,7 +715,9 @@ impl Client {
                 .timeout(UPLOAD_LIMIT)
                 .multipart(form)
         };
-        self.ask(method, false, request).await
+        let mut span = otel::span(method.to_owned());
+        span.set("parameters", Pairs(params)).set("file", &name);
+        self.ask(method, false, span, request).await
     }
 
     /// Searches the workspace's people or channels, as Slack's own client does. `what` is `users`
@@ -744,6 +773,8 @@ impl Client {
         if !self.owns(&url) {
             return Err(Error::Network("Slack gave an address outside Slack".into()));
         }
+        let mut span = otel::span(what.to_owned());
+        span.set("parameters", &args);
         args["token"] = self.session.token.as_str().into();
         if self.for_organization() {
             // Slack's client names the token of an organization in both places.
@@ -756,7 +787,7 @@ impl Client {
                 .header("Content-Type", "text/plain;charset=UTF-8")
                 .body(body.clone())
         };
-        self.ask(what, plugin, request).await
+        self.ask(what, plugin, span, request).await
     }
 
     /// Calls a method for a plugin or a view, or looks up what `edge` knows if the name has a slash.
@@ -872,11 +903,21 @@ impl Client {
             request = request.bearer_auth(&self.session.token);
         }
         let start = Instant::now();
+        let mut span = otel::span("file");
+        span.set("url", url.as_str()).set("from", from);
         let sent = async { self.send(request, true).await.map_err(|(_, error)| error) };
-        let response = still(sent).await.inspect_err(|_| {
+        let response = still(sent).await.inspect_err(|error| {
+            span.fail(error);
             trace::request("file", None, Some("no_answer"), start, 0);
         })?;
         let status = response.status();
+        span.set("status", status.as_u16());
+        span.set("bytes", response.content_length());
+        let kind = response.headers().get("Content-Type");
+        span.set("type", kind.and_then(|kind| kind.to_str().ok()));
+        if !status.is_success() {
+            span.fail(format!("HTTP {status}"));
+        }
         // The time until the first bytes, with the size that the server tells.
         let size = response.content_length().unwrap_or(0);
         trace::request("file", Some(status.as_u16()), None, start, size);
@@ -1343,6 +1384,15 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
     Some(Duration::from_secs(seconds.max(1)))
 }
 
+/// Parameters as the fields of one object.
+struct Pairs<'a, K, V>(&'a [(K, V)]);
+
+impl<K: serde::Serialize, V: serde::Serialize> serde::Serialize for Pairs<'_, K, V> {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_map(self.0.iter().map(|(key, value)| (key, value)))
+    }
+}
+
 /// The name of a method for a report. A plugin can ask for one with any name, such as a word of a
 /// message.
 fn named(method: &str, plugin: bool) -> &str {
@@ -1355,10 +1405,15 @@ async fn answer(
     plugin: bool,
     start: Instant,
     response: reqwest::Response,
+    span: &mut Span,
 ) -> Result<Value, Error> {
     let status = response.status();
+    span.set("status", status.as_u16());
+    span.set("answered_ms", start.elapsed().as_millis() as u64);
     let body = response.bytes().await?;
     let value: Value = serde_json::from_slice(&body).unwrap_or_default();
+    span.set("bytes", body.len());
+    span.json("answer", &body, !value.is_null());
     let what = named(method, plugin);
     let (code, size) = (value["error"].as_str(), body.len() as u64);
     trace::request(what, Some(status.as_u16()), code, start, size);

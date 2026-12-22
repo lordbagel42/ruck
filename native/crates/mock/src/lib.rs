@@ -249,6 +249,12 @@ impl Mock {
         log.clone()
     }
 
+    /// The batches of traces that came, as gzip.
+    pub fn traces(&self) -> Vec<Vec<u8>> {
+        let traces = self.state.traces.lock().unwrap_or_else(|p| p.into_inner());
+        traces.iter().map(|batch| batch.to_vec()).collect()
+    }
+
     /// The bug reports that came, each with its screenshot or no bytes.
     pub fn reports(&self) -> Vec<(serde_json::Value, Vec<u8>)> {
         let reports = self.state.reports.lock().unwrap_or_else(|p| p.into_inner());

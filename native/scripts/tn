@@ -1,0 +1,530 @@
+#!/usr/bin/env python3
+"""Reads the traces and bug reports of Taut from tn.raygen.dev.
+
+One action of the user, or one message of the socket, is one trace. It holds the command, each
+request to Slack with its answer, the events and the change that shows. Traces come only from
+devices that raygen trusts, within 10 seconds, and stay for 30 days. All times are UTC.
+
+The key is in TAUT_ADMIN_KEY. What this reads is private: never put it into Git or a public place.
+"""
+
+import argparse
+import concurrent.futures
+import contextlib
+import datetime
+import gzip
+import json
+import os
+import pathlib
+import re
+import signal
+import sqlite3
+import statistics
+import sys
+import time
+import urllib.error
+import urllib.request
+
+SERVER = os.environ.get("TAUT_SERVER", "https://tn.raygen.dev")
+# How long an app keeps what happened before it sends it.
+DELAY = 60
+KEPT = 30 * 86400
+SCHEMA = """
+create table if not exists batches (name text primary key);
+create table if not exists sources (session text, version text, platform text, build text,
+  lost integer, at integer);
+create table if not exists spans (span text primary key, trace text, parent text, session text,
+  kind text, name text, at integer, us integer, error text, attributes text);
+create index if not exists spans_trace on spans (trace);
+create index if not exists spans_at on spans (at);
+"""
+
+
+def ask(path, method="GET"):
+    key = os.environ.get("TAUT_ADMIN_KEY")
+    if not key:
+        sys.exit("tn: set TAUT_ADMIN_KEY. In an orb, it is a secret of raygen's.")
+    headers = {"Authorization": f"Bearer {key}", "User-Agent": "tn"}
+    request = urllib.request.Request(f"{SERVER}/v1/{path}", method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as answer:
+            return answer.read()
+    except urllib.error.HTTPError as error:
+        sys.exit(f"tn: {method} {path}: {error.code} {error.read().decode(errors='replace')}")
+    except urllib.error.URLError as error:
+        sys.exit(f"tn: no answer from {SERVER}: {error.reason}")
+
+
+# ---- the copy on this computer ----
+
+
+def database():
+    folder = os.environ.get("XDG_CACHE_HOME") or pathlib.Path.home() / ".cache"
+    # Each server has its own, so a test does not mix with what is real.
+    name = re.sub(r"\W+", "-", SERVER)
+    path = pathlib.Path(folder) / "taut-traces" / f"{name}.sqlite"
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    db = sqlite3.connect(path, timeout=30)
+    db.row_factory = sqlite3.Row
+    db.executescript(SCHEMA)
+    return db
+
+
+def hour(seconds):
+    return datetime.datetime.fromtimestamp(seconds, datetime.UTC).strftime("%Y-%m-%dT%H")
+
+
+def names(since, until, kept):
+    """The batches at the server that can have something from between two times."""
+    after = f"{hour(since)}/{int(since * 1000)}"
+    while True:
+        page = json.loads(ask(f"traces?after={after}{'&kept' if kept else ''}"))
+        for batch in page["batches"]:
+            after = batch["name"]
+            if int(after[14:27]) > (until + DELAY) * 1000:
+                return
+            yield after
+        if not page["more"]:
+            return
+
+
+def sync(db, since, until):
+    """Gets what the server has from between two times. Returns how many batches were new."""
+    known = {row[0] for row in db.execute("select name from batches")}
+    wanted = {name for kept in (False, True) for name in names(since, until, kept)} - known
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        got = pool.map(lambda name: (name, ask(f"traces/{name}")), sorted(wanted))
+        for count, (name, batch) in enumerate(got, 1):
+            if sys.stderr.isatty() and len(wanted) > 20:
+                print(f"\rbatch {count} of {len(wanted)}", end="", file=sys.stderr)
+            keep(db, name, batch)
+        if sys.stderr.isatty() and len(wanted) > 20:
+            print(file=sys.stderr)
+    db.commit()
+    return len(wanted)
+
+
+def keep(db, name, batch):
+    source = {}
+    for line in gzip.decompress(batch).decode().splitlines():
+        try:
+            line = json.loads(line)
+        except ValueError:
+            print(f"tn: {name} has a line that is not JSON", file=sys.stderr)
+            continue
+        if line["kind"] == "source":
+            source = line
+            about = [line.get(key) for key in ("session", "version", "platform", "build", "lost")]
+            db.execute("insert into sources values (?,?,?,?,?,?)", [*about, int(name[14:27])])
+            continue
+        about = [line.get(key) for key in ("span", "trace", "parent")]
+        what = [line.get(key) for key in ("kind", "name", "at", "us", "error")]
+        attributes = json.dumps(line["attributes"], ensure_ascii=False)
+        row = [*about, source.get("session"), *what, attributes]
+        db.execute("insert or ignore into spans values (?,?,?,?,?,?,?,?,?,?)", row)
+    db.execute("insert or ignore into batches values (?)", [name])
+
+
+# ---- what the user asks for ----
+
+
+def duration(text):
+    found = re.fullmatch(r"(\d+)([smhd])", text)
+    if not found:
+        raise argparse.ArgumentTypeError("write 30s, 15m, 2h or 7d")
+    return int(found[1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[found[2]]
+
+
+def moment(text):
+    """A time such as 2026-12-22T17:30, or 17:30 for today, in UTC."""
+    if re.fullmatch(r"\d\d?:\d\d(:\d\d)?", text):
+        text = f"{hour(time.time())[:10]}T{text.zfill(5)}"
+    try:
+        at = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("write 2026-12-22T17:30, or 17:30 for today") from None
+    return (at if at.tzinfo else at.replace(tzinfo=datetime.UTC)).timestamp()
+
+
+def span_of(args):
+    until = args.until or time.time()
+    return args.since or until - args.range, until
+
+
+def chosen(args, since, until):
+    """The conditions of `find`, `tail` and `stats` in SQL."""
+    where, values = ["at between ? and ?"], [int(since * 1e6), int(until * 1e6)]
+
+    def add(condition, *more):
+        where.append(condition)
+        values.extend(more)
+
+    for word in args.text:
+        add("(instr(lower(attributes), lower(?)) or instr(lower(name), lower(?)) "
+            "or instr(lower(error), lower(?)))", word, word, word)
+    if args.name:
+        add("name glob ?", args.name)
+    if args.error:
+        add("error is not null")
+    if args.min_ms:
+        add("us >= ?", args.min_ms * 1000)
+    if args.session:
+        add("session glob ?", args.session + "*")
+    if args.status:
+        add("attributes ->> 'status' = ?", args.status)
+    return " and ".join(where), values
+
+
+# ---- how it looks ----
+
+COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def paint(code, text):
+    return f"\033[{code}m{text}\033[0m" if COLOR else text
+
+
+def clock(us, day=False):
+    at = datetime.datetime.fromtimestamp(us / 1e6, datetime.UTC)
+    return at.strftime("%Y-%m-%d %H:%M:%S" if day else "%H:%M:%S.%f")[: None if day else -3]
+
+
+def took(us):
+    if us >= 1e6:
+        return f"{us / 1e6:.2f}s"
+    return f"{us / 1000:.0f}ms" if us >= 10_000 else f"{us / 1000:.1f}ms"
+
+
+def short(value, most):
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    text = re.sub(r"\s+", " ", text)
+    return text if len(text) <= most else text[: most - 1] + "…"
+
+
+def about(row, most=150):
+    """The parts of a span that say the most, on one line."""
+    values = json.loads(row["attributes"])
+    # Here the name says already what it is, and an answer is long.
+    alone = [str(values.pop(key)) for key in ("status", "command", "event", "key") if key in values]
+    values.pop("answer", None)
+    more = [
+        f"{key}={short(value, 100)}" for key, value in values.items() if value not in (None, "", {})
+    ]
+    error = paint("31", f"! {row['error']}  ") if row["error"] else ""
+    return error + short("  ".join(alone + more), most)
+
+
+def show(row):
+    name = short(row["name"], 28)
+    print(
+        clock(row["at"]), f"{took(row['us']) if row['kind'] == 'span' else '':>8}",
+        paint("36", f"{name:28}"), paint("2", row["span"][:8]), about(row), flush=True,
+    )
+
+
+def plain(row):
+    row = dict(row)
+    if "attributes" in row:
+        row["attributes"] = json.loads(row["attributes"])
+    return row
+
+
+def table(rows):
+    rows = [[str("" if cell is None else cell) for cell in row] for row in rows]
+    wide = [max(map(len, column)) for column in zip(*rows, strict=True)]
+    for at, row in enumerate(rows):
+        line = "  ".join(cell.ljust(size) for cell, size in zip(row, wide, strict=True)).rstrip()
+        print(paint("2", line) if at == 0 else line)
+
+
+def out(args, rows, else_):
+    if args.json:
+        for row in rows:
+            print(json.dumps(plain(row), ensure_ascii=False))
+    else:
+        else_()
+
+
+# ---- commands ----
+
+
+def sessions(args, db):
+    since, until = span_of(args)
+    sync(db, since, until)
+    rows = db.execute(
+        """select p.session, min(p.at) as start, max(p.at) as end, count(*) as spans,
+          count(p.error) as errors, s.version, s.build, s.platform, s.lost
+        from spans p left join (select session, version, build, platform, sum(lost) as lost
+          from sources group by session) s using (session)
+        where p.at between ? and ? group by p.session order by start""",
+        [int(since * 1e6), int(until * 1e6)],
+    ).fetchall()
+    out(args, rows, lambda: table(
+        [["session", "first", "last", "spans", "errors", "lost", "build", "platform"]]
+        + [[r["session"][:8], clock(r["start"], True), clock(r["end"], True), r["spans"],
+            r["errors"], r["lost"], r["build"], r["platform"]] for r in rows]))
+
+
+def find(args, db):
+    since, until = span_of(args)
+    sync(db, since, until)
+    where, values = chosen(args, since, until)
+    count = db.execute(f"select count(*) from spans where {where}", values).fetchone()[0]
+    rows = db.execute(
+        f"select * from spans where {where} order by at desc limit ?", [*values, args.limit]
+    ).fetchall()[::-1]
+
+    def lines():
+        for row in rows:
+            show(row)
+        if count > len(rows):
+            print(f"The newest {len(rows)} of {count}. --limit shows more.", file=sys.stderr)
+        if not rows:
+            print("Nothing. Is --range long enough? `tn sessions` says what there is.",
+                  file=sys.stderr)
+
+    out(args, rows, lines)
+
+
+def tail(args, db):
+    seen = None
+    while True:
+        until = time.time()
+        # A batch can be late, and a long span comes only at its end.
+        sync(db, until - 300, until)
+        where, values = chosen(args, until - 300, until)
+        rows = db.execute(f"select * from spans where {where} order by at", values).fetchall()
+        fresh = [row for row in rows if seen is not None and row["span"] not in seen]
+        seen = (seen or set()) | {row["span"] for row in rows}
+        out(args, fresh, lambda fresh=fresh: [show(row) for row in fresh])
+        sys.stdout.flush()
+        time.sleep(5)
+
+
+def stats(args, db):
+    since, until = span_of(args)
+    sync(db, since, until)
+    where, values = chosen(args, since, until)
+    by_name = {}
+    for row in db.execute(
+        f"select name, us, error from spans where kind = 'span' and {where} order by us", values
+    ):
+        by_name.setdefault(row["name"], []).append(row)
+    rows = []
+    for name, all_ in by_name.items():
+        times = statistics.quantiles([row["us"] for row in all_] * 2, n=100, method="inclusive")
+        errors = sum(row["error"] is not None for row in all_)
+        rows.append({"name": name, "count": len(all_), "errors": errors, "p50_us": times[49],
+                     "p95_us": times[94], "p99_us": times[98], "max_us": all_[-1]["us"]})
+    rows.sort(key=lambda row: -row["count"])
+    parts = ("p50_us", "p95_us", "p99_us", "max_us")
+    out(args, rows, lambda: table(
+        [["name", "count", "errors", "p50", "p95", "p99", "max"]]
+        + [[r["name"], r["count"], r["errors"], *(took(r[key]) for key in parts)] for r in rows]))
+
+
+def look_up(args, db):
+    """A span or a trace by the start of its ID."""
+    if not re.fullmatch(r"[0-9a-f]{4,32}", args.id):
+        sys.exit("tn: that is not the ID of a span or a trace")
+    # A span can be here while the rest of its trace is not.
+    for since in (3600, args.range):
+        until = args.until or time.time()
+        sync(db, args.since or until - since, until)
+        found = db.execute(
+            "select * from spans where span glob ?1 or trace glob ?1 order by at", [args.id + "*"]
+        ).fetchall()
+        if found:
+            break
+    else:
+        sys.exit("tn: no such span. A longer --range looks further back.")
+    one = next((row for row in found if row["span"].startswith(args.id)), found[0])
+    if len({row["trace"] for row in found}) > 1:
+        sys.exit("tn: more than one trace starts like this, so write more of the ID")
+    return one
+
+
+def trace(args, db):
+    one = look_up(args, db)
+    rows = db.execute("select * from spans where trace = ? order by at", [one["trace"]]).fetchall()
+
+    def tree():
+        start = rows[0]["at"]
+        print(f"trace {one['trace']}  session {one['session'][:8]}  {clock(start, True)}")
+        spans = {row["span"] for row in rows}
+        below = {}
+        for row in rows:
+            # One without its parent stands at the top, so nothing is left out.
+            below.setdefault(row["parent"] if row["parent"] in spans else None, []).append(row)
+
+        def branch(parent, depth):
+            for row in below.get(parent, []):
+                name = "  " * depth + row["name"]
+                mark = paint("1", " ◀") if row["span"] == args.id else ""
+                print(
+                    f"{'+' + took(row['at'] - start):>9}",
+                    f"{took(row['us']) if row['kind'] == 'span' else '':>8}",
+                    paint("36", f"{name:36}"), paint("2", row["span"][:8]), about(row) + mark,
+                )
+                branch(row["span"], depth + 1)
+
+        branch(None, 0)
+
+    out(args, rows, tree)
+
+
+def span(args, db):
+    one = plain(look_up(args, db))
+    if args.json:
+        print(json.dumps(one, ensure_ascii=False))
+        return
+    attributes = one.pop("attributes")
+    one["at"] = clock(one["at"], True) + clock(one["at"])[8:]
+    one["us"] = took(one["us"])
+    for key, value in one.items():
+        if value is not None:
+            print(f"{key:8} {value}")
+    print()
+    for key, value in attributes.items():
+        text = value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=False)
+        if len(text) > 4000 and not args.full:
+            text = f"{text[:4000]}\n… {len(text)} characters, --full shows all"
+        print(f"{paint('36', key)}: {text}")
+
+
+def reports(args, _):
+    rows = json.loads(ask("reports"))
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False))
+        return
+    table(
+        [["report", "received", "trusted", "agent", "session", "platform", "description"]]
+        + [[r["id"][:8], r["received"][:19].replace("T", " "), "yes" if r["trusted"] else "",
+            "yes" if r["called"] else "", r["session"][:8], r["platform"],
+            short(r["description"], 70)] for r in rows])
+
+
+def full_report(id_):
+    if len(id_) == 36:
+        return id_
+    found = [row["id"] for row in json.loads(ask("reports")) if row["id"].startswith(id_)]
+    if len(found) != 1:
+        sys.exit(f"tn: {len(found)} of the newest reports start with {id_}")
+    return found[0]
+
+
+def report(args, db):
+    id_ = full_report(args.id)
+    one = json.loads(ask(f"reports/{id_}"))
+    if args.screenshot:
+        pathlib.Path(args.screenshot).write_bytes(ask(f"reports/{id_}/screenshot"))
+    until = moment(one["until"])
+    since = until - args.range
+    sync(db, since - DELAY, max(until, moment(one["received"])) + DELAY)
+    rows = db.execute(
+        "select * from spans where session = ? and at between ? and ? order by at",
+        [one["session"], int(since * 1e6), int(until * 1e6)],
+    ).fetchall()
+    if args.json:
+        print(json.dumps({**one, "spans": [plain(row) for row in rows]}, ensure_ascii=False))
+        return
+    print(f"report {id_}\n{one['description']}\n")
+    for key in ("received", "until", "session", "version", "platform", "page", "element"):
+        print(f"{key:9} {short(one[key], 300)}")
+    print(f"snapshot  {short(sorted(one['snapshot'] or {}), 300)} (--json shows it)")
+    if one["screenshot"] and not args.screenshot:
+        print("picture   --screenshot FILE.png saves it")
+    print(f"\nThe {args.range} seconds before it, {len(rows)} spans:" if rows else
+          "\nThere are no traces of this time, so here is the short log:")
+    for row in rows:
+        show(row)
+    for entry in [] if rows else one["entries"]:
+        print(clock(entry.pop("at") * 1000), entry.pop("kind"), short(entry, 200))
+
+
+def trust(args, _):
+    id_ = full_report(args.id)
+    ask(f"reports/{id_}/trust", "DELETE" if args.off else "PUT")
+    print("Taut no longer trusts this device." if args.off else
+          "Taut now trusts this device. It sends traces within an hour, or after its next start.")
+
+
+def sql(args, db):
+    since, until = span_of(args)
+    sync(db, since, until)
+    db.commit()
+    db.execute("pragma query_only = on")
+    try:
+        rows = db.execute(args.query).fetchall()
+    except sqlite3.Error as error:
+        sys.exit(f"tn: {error}")
+    if rows:
+        out(args, rows, lambda: table(
+            [rows[0].keys()] + [[short(cell, 120) if isinstance(cell, str) else cell
+                                 for cell in row] for row in rows]))
+
+
+def main():
+    # It ends quietly when `head` has enough.
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    json_ = argparse.ArgumentParser(add_help=False)
+    json_.add_argument("--json", action="store_true", help="all fields, one JSON object a line")
+
+    def when(default):
+        parser = argparse.ArgumentParser(add_help=False, parents=[json_])
+        parser.add_argument("--range", type=duration, default=duration(default),
+                            help=f"how far back, such as 15m, 2h or 7d (default {default})")
+        parser.add_argument("--from", dest="since", type=moment, metavar="TIME",
+                            help="from a time in UTC, such as 17:30 or 2026-12-22T17:30")
+        parser.add_argument("--to", dest="until", type=moment, metavar="TIME")
+        return parser
+
+    which = argparse.ArgumentParser(add_help=False)
+    which.add_argument("text", nargs="*", help="each of these is in the name, error or attributes")
+    which.add_argument("--name", help="the name of the span; * stands for anything")
+    which.add_argument("--error", action="store_true", help="only what failed")
+    which.add_argument("--status", type=int, help="the HTTP status of the answer")
+    which.add_argument("--min-ms", type=int, help="only what took this long")
+    which.add_argument("--session", help="the start of its ID")
+
+    parser = argparse.ArgumentParser(prog="tn", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+
+    def command(run, help_, *parents, name=None):
+        made = commands.add_parser(name or run.__name__, help=help_, description=help_,
+                                   parents=parents)
+        made.set_defaults(run=run)
+        return made
+
+    command(sessions, "the runs of the app", when("1d"))
+    command(find, "spans by text, name, status, time or duration", when("1h"), which).add_argument(
+        "--limit", type=int, default=100)
+    command(tail, "the same, live", json_, which)
+    command(stats, "count, errors and percentiles by name", when("1h"), which)
+    command(trace, "a whole trace as a tree, by the ID of it or of a span", when("7d")
+            ).add_argument("id")
+    one = command(span, "one span with its parameters and its whole answer", when("7d"))
+    one.add_argument("id")
+    one.add_argument("--full", action="store_true", help="also long values")
+    command(reports, "the newest bug reports", json_)
+    one = command(report, "a bug report with the traces from before it", json_)
+    one.add_argument("id")
+    one.add_argument("--range", type=duration, default=30, help="how long before it (default 30s)")
+    one.add_argument("--screenshot", metavar="FILE", help="save its picture here")
+    one = command(trust, "let the device that sent a report send traces and start agents")
+    one.add_argument("id")
+    one.add_argument("--off", action="store_true", help="no longer")
+    command(sql, "SQL on the tables spans and sources, for all else", when("1d")
+            ).add_argument("query")
+
+    args = parser.parse_args()
+    with contextlib.closing(database()) as db, contextlib.suppress(KeyboardInterrupt):
+        old = time.time() - KEPT
+        db.execute("delete from spans where at < ?", [int(old * 1e6)])
+        db.execute("delete from batches where name < ?", [hour(old)])
+        args.run(args, db)
+
+
+if __name__ == "__main__":
+    main()

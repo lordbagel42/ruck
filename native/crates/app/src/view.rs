@@ -694,7 +694,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let start = std::time::Instant::now();
     let view = draw(s, cx);
     log::drew(s, start.elapsed());
-    view.motion(Spring::NONE)
+    view.on_any_press(log::press)
+        .motion(Spring::NONE)
         .hover_motion_within(Spring::NONE, Spring::NONE)
         .instant_changes()
 }

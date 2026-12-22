@@ -208,6 +208,7 @@ impl Report {
         done: impl FnOnce(Result<String, String>) + Send + 'static,
     ) {
         self.screenshot = picture.is_some();
+        crate::otel::hurry();
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -398,6 +399,9 @@ pub fn error(source: &'static str, place: &str) {
 /// Lets the log go to the server, or keeps it here.
 pub fn share(on: bool) {
     let before = SHARED.swap(on, Ordering::Relaxed);
+    if !on {
+        crate::otel::stop();
+    }
     if before && !on {
         let folder = log().folder.clone();
         // What waits there was written while the user let it go.
@@ -451,7 +455,8 @@ async fn send_log(http: &reqwest::Client, to: &str, folder: Option<PathBuf>) {
         }
         let rest = log().rest();
         if let Some((last, body)) = rest
-            && post(body).await
+            // The traces say all of this and more.
+            && (crate::otel::trusted() || post(body).await)
         {
             log().sent = last;
         }
@@ -462,6 +467,7 @@ async fn send_log(http: &reqwest::Client, to: &str, folder: Option<PathBuf>) {
 /// Keeps the rest of the log for the next run, when the app closes.
 pub fn finish() {
     log().save();
+    crate::otel::save();
 }
 
 /// Tells where the user is now.
@@ -503,6 +509,10 @@ pub fn watch_panics() {
             log.add(now(), What::Error { source, place });
             log.save();
         }
+        crate::otel::event("panic", |span| {
+            span.fail(info);
+        });
+        crate::otel::save();
         before(info);
     }));
 }

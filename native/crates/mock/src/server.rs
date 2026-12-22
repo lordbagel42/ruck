@@ -64,6 +64,8 @@ pub struct State {
     pub(crate) reports: Arc<Mutex<Reports>>,
     /// What came to the log, each batch as it is.
     pub(crate) log: Arc<Mutex<Vec<Value>>>,
+    /// The batches of traces, compressed as they came. This server trusts every device.
+    pub(crate) traces: Arc<Mutex<Vec<Bytes>>>,
 }
 
 type Reports = BTreeMap<String, (Value, Vec<u8>)>;
@@ -92,6 +94,7 @@ impl State {
             bound: Arc::default(),
             reports: Arc::default(),
             log: Arc::default(),
+            traces: Arc::default(),
         }
     }
 
@@ -163,6 +166,8 @@ pub async fn serve(listener: tokio::net::TcpListener, state: State) {
         .route("/files/{id}/{name}", get(file))
         .route("/public/{kind}/{name}", get(public))
         .route("/v1/log", post(log))
+        .route("/v1/device", get(device))
+        .route("/v1/traces/{session}/{number}", put(traces))
         .route("/v1/reports", post(report))
         .route("/v1/reports/{id}/screenshot", put(screenshot))
         .route("/mock/{action}", post(control))
@@ -2757,6 +2762,16 @@ fn drawn(kind: &str, name: &str) -> Vec<u8> {
 async fn log(Shared(state): Shared<State>, Json(batch): Json<Value>) -> StatusCode {
     let mut log = state.log.lock().unwrap_or_else(|p| p.into_inner());
     log.push(batch);
+    StatusCode::NO_CONTENT
+}
+
+async fn device() -> Json<Value> {
+    Json(json!({"traces": true}))
+}
+
+async fn traces(Shared(state): Shared<State>, batch: Bytes) -> StatusCode {
+    let mut traces = state.traces.lock().unwrap_or_else(|p| p.into_inner());
+    traces.push(batch);
     StatusCode::NO_CONTENT
 }
 

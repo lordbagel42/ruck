@@ -11,7 +11,7 @@ use crate::emoji_picker::{self, Target};
 use crate::overlay::{self, Overlay};
 use crate::state::{Page, Pane, State, Tab};
 use crate::{
-    chrome, desktop, details, directory, feedback, lists, menus, messages, profile, search,
+    chrome, desktop, details, directory, feedback, lists, log, menus, messages, profile, search,
     settings, shortcuts, sidebar, simple, switcher, unreads,
 };
 
@@ -28,6 +28,7 @@ pub fn name(key: &str) -> String {
 
 /// Keys that work wherever the focus is. Runs before the focused part sees them.
 pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    log::key(s, event);
     // This comes first, because the bug can be in the sign-in form or in a dialog.
     if feedback::is_open(s) {
         return false;

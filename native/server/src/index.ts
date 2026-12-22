@@ -1,15 +1,18 @@
 import { type NeonQueryFunction, neon } from '@neondatabase/serverless'
 
 /**
- * Taut's own server: the log of the app, bug reports and updates. The shapes of the JSON are in
- * `crates/slack/src/trace.rs`.
+ * Taut's own server: the log of the app, traces, bug reports and updates. The shapes of the JSON
+ * are in `crates/slack/src/trace.rs`, and those of the traces in `otel.rs` beside it.
  */
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+const HOUR = /^\d{4}-\d\d-\d\dT\d\d$/
+const BATCH = /^\d{13}-[0-9a-f-]{36}-\d{1,9}\.gz$/
 const PLATFORM = /^[a-z0-9]+-[a-z0-9_]+$/
 const KINDS = ['request', 'problem', 'page', 'error', 'measure']
 const MOST_JSON = 2 << 20
 const MOST_PICTURE = 10 << 20
+const MOST_TRACES = 32 << 20
 const MOST_ENTRIES = 2000
 /** The most agents that reports start in a day, so that a fault does not start hundreds. */
 const MOST_AGENTS = 20
@@ -126,6 +129,94 @@ async function log(
 const sha256 = (text: string) =>
   crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
 
+/** The file that says that Taut's owner trusts a device. A look at it does not wake the database. */
+const marker = (reporter: string) => `devices/${reporter}`
+
+async function sender(request: Request): Promise<string | null> {
+  const key = request.headers.get('Taut-Key')
+  return key ? new Uint8Array(await sha256(key)).toHex() : null
+}
+
+async function isTrusted(reporter: string | null, env: Env): Promise<boolean> {
+  return reporter !== null && (await env.FILES.head(marker(reporter))) !== null
+}
+
+/** Trusts the device that sent a report, or no longer does. */
+async function trust(id: string, on: boolean, env: Env): Promise<Response> {
+  const sql = neon(env.DATABASE_URL)
+  const [found] = await sql`select reporter from reports where id = ${id}`
+  if (!found?.reporter) throw new Refused(404, 'no device sent this')
+  const { reporter } = found
+  if (on) {
+    await sql`insert into reporters values (${reporter}) on conflict do nothing`
+    await env.FILES.put(marker(reporter), '')
+  } else {
+    await env.FILES.delete(marker(reporter))
+    await sql`delete from reporters where reporter = ${reporter}`
+  }
+  return new Response(null, { status: 204 })
+}
+
+const hour = (ms: number) => new Date(ms).toISOString().slice(0, 13)
+
+/**
+ * Keeps a batch of traces, which hold messages and names, so only from a device that is trusted.
+ * The bucket deletes what is under `traces/` after 30 days.
+ */
+async function traces(
+  session: string,
+  number: string,
+  request: Request,
+  env: Env
+): Promise<Response> {
+  if (!(await isTrusted(await sender(request), env)))
+    throw new Refused(403, 'not trusted')
+  const at = Number(new URL(request.url).searchParams.get('at'))
+  // Years with 13 digits in Unix milliseconds, so that names sort by time.
+  check(Number.isSafeInteger(at) && at >= 1e12 && at < 1e13, 'time')
+  check(UUID.test(session) && /^\d{1,9}$/.test(number), 'name')
+  const batch = await read(request, MOST_TRACES)
+  check(batch[0] === 0x1f && batch[1] === 0x8b, 'batch')
+  await env.FILES.put(`traces/${hour(at)}/${at}-${session}-${number}.gz`, batch)
+  return new Response(null, { status: 204 })
+}
+
+/** Copies the traces from around a report to `kept/`, which the bucket does not delete. */
+async function keepTraces(session: string, to: number, env: Env) {
+  // The app sends the last ones beside the report.
+  await scheduler.wait(10_000)
+  const [from, end] = [to - 600_000, Date.now()]
+  for (const prefix of new Set([hour(from), hour(to), hour(end)])) {
+    let cursor: string | undefined
+    do {
+      const list = await env.FILES.list({ prefix: `traces/${prefix}/`, cursor })
+      cursor = list.truncated ? list.cursor : undefined
+      for (const { key } of list.objects) {
+        const name = key.slice(`traces/${prefix}/`.length)
+        const at = Number(name.slice(0, 13))
+        if (at < from || at > end || !name.includes(session)) continue
+        const batch = await env.FILES.get(key)
+        if (batch) await env.FILES.put(`kept/${prefix}/${name}`, batch.body)
+      }
+    } while (cursor)
+  }
+}
+
+/** The names of batches in order of time, after one that the reader knows. */
+async function listTraces(request: Request, env: Env): Promise<Response> {
+  const { searchParams } = new URL(request.url)
+  const prefix = searchParams.has('kept') ? 'kept/' : 'traces/'
+  const { objects, truncated } = await env.FILES.list({
+    prefix,
+    startAfter: prefix + (searchParams.get('after') ?? ''),
+  })
+  const batches = objects.map(({ key, size }) => ({
+    name: key.slice(prefix.length),
+    size,
+  }))
+  return Response.json({ batches, more: truncated })
+}
+
 /**
  * Tells Amp of a report, so that an agent looks into it. Anybody can send a report, and an agent
  * has secrets, so this is only for devices in `reporters`. Amp gets the ID and nothing else.
@@ -184,8 +275,7 @@ async function report(
   check(Number.isSafeInteger(from) && Number.isSafeInteger(to), 'time')
   check(typeof cut === 'boolean', 'context')
   const all = rows(body.source, entries)
-  const key = request.headers.get('Taut-Key')
-  const reporter = key && new Uint8Array(await sha256(key)).toHex()
+  const reporter = await sender(request)
   const sql = neon(env.DATABASE_URL)
   await sql.transaction([
     ...keep(sql, all),
@@ -195,10 +285,12 @@ async function report(
       values (${id}, ${all.session}, ${description}, ${JSON.stringify(page)}::jsonb,
         ${element === null ? null : JSON.stringify(element)}::jsonb, ${screenshot},
         to_timestamp(${from}::bigint / 1000.0), to_timestamp(${to}::bigint / 1000.0), ${cut},
-        ${reporter || null}, ${snapshot && JSON.stringify(snapshot)}::jsonb)
+        ${reporter}, ${snapshot && JSON.stringify(snapshot)}::jsonb)
       on conflict do nothing`,
   ])
   ctx.waitUntil(call(id, sql, env))
+  if (await isTrusted(reporter, env))
+    ctx.waitUntil(keepTraces(all.session, to as number, env))
   return Response.json({ id }, { status: 202 })
 }
 
@@ -226,6 +318,17 @@ async function isAdmin(request: Request, env: Env): Promise<boolean> {
     sha256(`Bearer ${env.ADMIN_KEY}`),
   ])
   return crypto.subtle.timingSafeEqual(a, b)
+}
+
+/** The newest reports, without what happened before them. */
+async function listReports(env: Env): Promise<Response> {
+  const sql = neon(env.DATABASE_URL)
+  return Response.json(
+    await sql`select r.id, r.session, r.received, r.description, r.until, r.called,
+        s.version, s.platform, r.reporter in (select reporter from reporters) as trusted
+      from reports r join sessions s on s.id = r.session
+      order by r.received desc limit 100`
+  )
 }
 
 /** A report with what happened before it, for the person or the agent that looks into it. */
@@ -281,8 +384,24 @@ async function answer(
       )
   }
   if (first !== 'v1' || more.length > 0) throw new Refused(404, 'not found')
+  if (reads && second === 'device' && !third)
+    return Response.json({
+      traces: await isTrusted(await sender(request), env),
+    })
   if (reads) {
     if (!(await isAdmin(request, env))) throw new Refused(401, 'not allowed')
+    if (second === 'traces' && !third) return listTraces(request, env)
+    if (second === 'traces' && third && fourth) {
+      if (!HOUR.test(third) || !BATCH.test(fourth))
+        throw new Refused(404, 'not found')
+      const name = `${third}/${fourth}`
+      return (
+        (await file(`traces/${name}`, env, false)) ??
+        (await file(`kept/${name}`, env, false)) ??
+        new Response(null, { status: 404 })
+      )
+    }
+    if (second === 'reports' && !third) return listReports(env)
     if (second !== 'reports' || !third || !UUID.test(third))
       throw new Refused(404, 'not found')
     if (!fourth) return readReport(third, env)
@@ -293,6 +412,11 @@ async function answer(
       )
     throw new Refused(404, 'not found')
   }
+  if (second === 'reports' && third && UUID.test(third) && fourth === 'trust') {
+    if (!(await isAdmin(request, env))) throw new Refused(401, 'not allowed')
+    if (request.method === 'PUT' || request.method === 'DELETE')
+      return trust(third, request.method === 'PUT', env)
+  }
   const { success } = await env.LIMIT.limit({
     key: request.headers.get('CF-Connecting-IP') ?? '',
   })
@@ -301,6 +425,8 @@ async function answer(
     if (second === 'log') return log(request, env, ctx)
     if (second === 'reports') return report(request, env, ctx)
   }
+  if (request.method === 'PUT' && second === 'traces' && third && fourth)
+    return traces(third, fourth, request, env)
   if (
     request.method === 'PUT' &&
     second === 'reports' &&

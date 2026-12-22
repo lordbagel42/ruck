@@ -39,8 +39,8 @@ alter table reports add column if not exists called timestamptz;
 -- The state of the app at the click, `Snapshot` in `trace.rs`. Older builds send none.
 alter table reports add column if not exists snapshot jsonb;
 
--- The devices whose reports start an agent. To add the one that sent a report:
---   insert into reporters select reporter from reports where id = '...' on conflict do nothing;
+-- The devices whose reports start an agent and whose traces the server takes. `scripts/tn trust`
+-- adds the one that sent a report. Each also has a file `devices/{reporter}` in the bucket.
 create table if not exists reporters (
   reporter text primary key,
   added timestamptz not null default now()

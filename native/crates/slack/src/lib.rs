@@ -15,6 +15,7 @@ pub mod lists;
 pub mod magic;
 pub mod markdown;
 pub mod model;
+pub mod otel;
 pub mod proof;
 pub mod report;
 pub mod store;

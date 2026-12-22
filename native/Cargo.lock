@@ -5518,10 +5518,12 @@ name = "taut-slack"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "futures-util",
  "keyring",
  "prost",
  "pulldown-cmark",
+ "regex",
  "reqwest",
  "ring",
  "rustc-hash 2.1.5",

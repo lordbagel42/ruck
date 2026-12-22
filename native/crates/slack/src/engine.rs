@@ -26,6 +26,7 @@ use crate::model::{
     Extras, Message, SearchHit, Section, Team, ThreadPreview, ThreadsState, User, Usergroup, View,
     decode_each,
 };
+use crate::otel::{self, Context, Span};
 use crate::{guard, report, trace};
 
 pub const PAGE: usize = 60;
@@ -592,12 +593,16 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 /// Sends events to the UI thread and wakes it.
 #[derive(Clone)]
 struct Out {
-    events: mpsc::Sender<Event>,
+    events: mpsc::Sender<(Event, Context)>,
     waker: Waker,
 }
 
 impl Out {
     fn send(&self, event: Event) {
+        otel::event("event", |span| {
+            span.debug("event", &event);
+        });
+        let event = (event, otel::current());
         // The receiver is gone only while the engine shuts down.
         if self.events.send(event).is_ok() {
             (self.waker)();
@@ -606,8 +611,8 @@ impl Out {
 }
 
 pub struct Engine {
-    cmds: UnboundedSender<Cmd>,
-    events: mpsc::Receiver<Event>,
+    cmds: UnboundedSender<(Cmd, Span)>,
+    events: mpsc::Receiver<(Event, Context)>,
     client: Client,
     runtime: Option<tokio::runtime::Runtime>,
 }
@@ -641,18 +646,26 @@ impl Engine {
     }
 
     pub fn send(&self, cmd: Cmd) {
+        let mut span = otel::span("command");
+        span.debug("command", &cmd);
         // The task ends only with the runtime, which this engine owns.
-        self.cmds.send(cmd).ok();
+        self.cmds.send((cmd, span)).ok();
     }
 
     /// The next waiting event. Never blocks.
     pub fn poll(&self) -> Option<Event> {
+        self.next().map(|(event, _)| event)
+    }
+
+    /// The same with the span that it belongs to.
+    pub fn next(&self) -> Option<(Event, Context)> {
         self.events.try_recv().ok()
     }
 
     /// Waits for an event. For tests and command-line tools.
     pub fn wait(&self, limit: Duration) -> Option<Event> {
-        self.events.recv_timeout(limit).ok()
+        let next = self.events.recv_timeout(limit).ok();
+        next.map(|(event, _)| event)
     }
 
     pub fn client(&self) -> &Client {
@@ -675,22 +688,22 @@ impl Drop for Engine {
     }
 }
 
-async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
+async fn run(client: Client, mut cmds: UnboundedReceiver<(Cmd, Span)>, out: Out) {
     let (socket_tx, socket_rx) = unbounded_channel();
     let (send_tx, send_rx) = unbounded_channel();
     let (find_tx, find_rx) = unbounded_channel();
     let (canvas_tx, canvas_rx) = unbounded_channel();
     // The socket opens beside the first requests, so nothing is missed between the two.
-    tokio::spawn(socket(client.clone(), socket_rx, out.clone()));
-    tokio::spawn(sender(client.clone(), send_rx, out.clone()));
-    tokio::spawn({
+    otel::spawn(socket(client.clone(), socket_rx, out.clone()));
+    otel::spawn(sender(client.clone(), send_rx, out.clone()));
+    otel::spawn({
         let (client, out) = (client.clone(), out.clone());
         async move {
             let reason = client.session_ended().await;
             out.send(Event::SignedOut(reason.to_string()));
         }
     });
-    tokio::spawn({
+    otel::spawn({
         let (client, out) = (client.clone(), out.clone());
         async move {
             loop {
@@ -699,24 +712,29 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
             }
         }
     });
-    tokio::spawn(finder(
+    otel::spawn(finder(
         client.clone(),
         find_rx,
         socket_tx.clone(),
         out.clone(),
     ));
-    tokio::spawn(canvas_writer(client.clone(), canvas_rx, out.clone()));
+    otel::spawn(canvas_writer(client.clone(), canvas_rx, out.clone()));
     // The newest command for each thing that commands change.
     let mut running: FxHashMap<String, tokio::task::JoinHandle<()>> = FxHashMap::default();
     let hurry = Arc::new(tokio::sync::Notify::new());
-    tokio::spawn(boot(client.clone(), out.clone(), hurry.clone()));
-    while let Some(cmd) = cmds.recv().await {
+    let span = otel::root("start");
+    let first = boot(client.clone(), out.clone(), hurry.clone());
+    tokio::spawn(otel::within(span.context(), async move {
+        first.await;
+        drop(span);
+    }));
+    while let Some((cmd, span)) = cmds.recv().await {
         match cmd {
             Cmd::Send(message) => {
-                send_tx.send(message).ok();
+                send_tx.send((message, span)).ok();
             }
             Cmd::Find(ids) => {
-                find_tx.send(ids).ok();
+                find_tx.send((ids, span)).ok();
             }
             Cmd::Typing { channel, thread } => {
                 let mut frame = json!({"type": "user_typing", "channel": channel});
@@ -743,13 +761,17 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
             other => {
                 let target = other.target();
                 let work = execute(client.clone(), other, out.clone());
+                let work = otel::within(span.context(), async move {
+                    work.await;
+                    drop(span);
+                });
                 let Some(target) = target else {
-                    tokio::spawn(work);
+                    otel::spawn(work);
                     continue;
                 };
                 running.retain(|_, task| !task.is_finished());
                 let before = running.remove(&target);
-                let task = tokio::spawn(async move {
+                let task = otel::spawn(async move {
                     if let Some(before) = before {
                         before.await.ok();
                     }
@@ -2114,20 +2136,20 @@ fn next_cursor(page: &Value) -> String {
 }
 
 /// Sends the messages of each conversation one after the other, in the order the user wrote them.
-async fn sender(client: Client, mut queue: UnboundedReceiver<Outgoing>, out: Out) {
-    let mut lanes: FxHashMap<Id, UnboundedSender<Outgoing>> = FxHashMap::default();
-    while let Some(message) = queue.recv().await {
+async fn sender(client: Client, mut queue: UnboundedReceiver<(Outgoing, Span)>, out: Out) {
+    let mut lanes: FxHashMap<Id, UnboundedSender<(Outgoing, Span)>> = FxHashMap::default();
+    while let Some((message, span)) = queue.recv().await {
         let lane = lanes.entry(message.channel.clone()).or_insert_with(|| {
             let (lane, queue) = unbounded_channel();
-            tokio::spawn(send_in_order(client.clone(), queue, out.clone()));
+            otel::spawn(send_in_order(client.clone(), queue, out.clone()));
             lane
         });
-        lane.send(message).ok();
+        lane.send((message, span)).ok();
     }
 }
 
-async fn send_in_order(client: Client, mut queue: UnboundedReceiver<Outgoing>, out: Out) {
-    while let Some(message) = queue.recv().await {
+async fn send_in_order(client: Client, mut queue: UnboundedReceiver<(Outgoing, Span)>, out: Out) {
+    while let Some((message, span)) = queue.recv().await {
         let thread = message.thread.map(|ts| ts.to_string());
         let blocks = message
             .body
@@ -2166,8 +2188,7 @@ async fn send_in_order(client: Client, mut queue: UnboundedReceiver<Outgoing>, o
                 params.push(("reply_broadcast", "true"));
             }
         }
-        let result = client
-            .call("chat.postMessage", &params)
+        let result = otel::within(span.context(), client.call("chat.postMessage", &params))
             .await
             .and_then(|sent| {
                 let mut body = sent["message"].clone();
@@ -2176,24 +2197,25 @@ async fn send_in_order(client: Client, mut queue: UnboundedReceiver<Outgoing>, o
                     .map(Arc::new)
                     .ok_or_else(|| Error::Slack("no_message_returned".into()))
             });
-        let ended = |message: Outgoing, result| {
-            out.send(Event::Sent {
+        let ended = |message: Outgoing, span: Span, result| {
+            let sent = Event::Sent {
                 channel: message.channel,
                 thread: message.thread,
                 client_msg_id: message.client_msg_id,
                 result,
-            });
+            };
+            span.run(|| out.send(sent));
         };
         let lost = match &result {
             Err(error @ Error::Network(_)) => Some(error.clone()),
             _ => None,
         };
-        ended(message, result);
+        ended(message, span, result);
         // What the user wrote after a message that got lost must not arrive before it.
         while let Some(error) = &lost
-            && let Ok(message) = queue.try_recv()
+            && let Ok((message, span)) = queue.try_recv()
         {
-            ended(message, Err(error.clone()));
+            ended(message, span, Err(error.clone()));
         }
     }
 }
@@ -2230,94 +2252,97 @@ fn passes(error: &Error) -> bool {
 /// Gathers the users, channels and companies that one frame asks for and loads them in as few calls as possible.
 async fn finder(
     client: Client,
-    mut queue: UnboundedReceiver<Vec<Id>>,
+    mut queue: UnboundedReceiver<(Vec<Id>, Span)>,
     socket: UnboundedSender<Signal>,
     out: Out,
 ) {
     let mut seen: FxHashSet<Id> = FxHashSet::default();
-    while let Some(first) = queue.recv().await {
-        let mut wanted: Vec<Id> = first;
+    while let Some((mut wanted, span)) = queue.recv().await {
         sleep(Duration::from_millis(8)).await;
-        while let Ok(more) = queue.try_recv() {
+        while let Ok((more, mut joins)) = queue.try_recv() {
             wanted.extend(more);
+            joins.set("joins", span.context());
         }
         wanted.retain(|id| seen.insert(id.clone()));
-        let mut take = |first: &[char]| -> Vec<Id> {
-            wanted.extract_if(.., |id| id.starts_with(first)).collect()
-        };
-        let (companies, groups, emoji) = (take(&['T', 'E']), take(&['S']), take(&[':']));
-        for ids in companies.chunks(USERS_PER_CALL) {
-            let (client, out, ids) = (client.clone(), out.clone(), ids.join(","));
-            tokio::spawn(async move {
-                let params = [
-                    ("teams", ids.as_str()),
-                    ("include_unlisted_if_admin", "false"),
-                ];
-                if let Ok(found) = client.call("team.info", &params).await {
-                    for company in found["teams"].as_array().into_iter().flatten() {
-                        out.send(Event::Company(Team::from_json(company)));
-                    }
+        span.run(|| find(&client, wanted, &socket, &out));
+    }
+}
+
+fn find(client: &Client, mut wanted: Vec<Id>, socket: &UnboundedSender<Signal>, out: &Out) {
+    let mut take =
+        |first: &[char]| -> Vec<Id> { wanted.extract_if(.., |id| id.starts_with(first)).collect() };
+    let (companies, groups, emoji) = (take(&['T', 'E']), take(&['S']), take(&[':']));
+    for ids in companies.chunks(USERS_PER_CALL) {
+        let (client, out, ids) = (client.clone(), out.clone(), ids.join(","));
+        otel::spawn(async move {
+            let params = [
+                ("teams", ids.as_str()),
+                ("include_unlisted_if_admin", "false"),
+            ];
+            if let Ok(found) = client.call("team.info", &params).await {
+                for company in found["teams"].as_array().into_iter().flatten() {
+                    out.send(Event::Company(Team::from_json(company)));
                 }
-            });
-        }
-        for ids in groups.chunks(USERS_PER_CALL) {
-            let (client, out, args) = (client.clone(), out.clone(), json!({"ids": ids}));
-            tokio::spawn(async move {
-                let found = found(&client, "usergroups/info", args).await;
-                out.send(Event::Usergroups(usergroups(&found["results"])));
-            });
-        }
-        for names in emoji.chunks(USERS_PER_CALL) {
-            let names: Value = names
-                .iter()
-                .map(|name| (name.trim_start_matches(':').to_owned(), json!(0)))
-                .collect();
-            let (client, out) = (client.clone(), out.clone());
-            tokio::spawn(async move {
-                let args = json!({"updated_ids": names});
-                let found = found(&client, "emojis/info", args).await;
-                out.send(Event::Emoji(custom_emoji(&found["results"])));
-            });
-        }
-        let is_channel = |id: &Id| id.starts_with(['C', 'G']);
-        wanted.sort_by_key(is_channel);
-        let (people, channels) = wanted.split_at(wanted.partition_point(|id| !is_channel(id)));
-        // Records of lists have IDs too, and nobody can look them up here.
-        let is_person = |id: &&Id| id.starts_with(['U', 'W']);
-        let people: Vec<Id> = people.iter().filter(is_person).cloned().collect();
-        if !people.is_empty() {
-            socket.send(Signal::People(people.clone())).ok();
-        }
-        let chunks = people.chunks(USERS_PER_CALL);
-        for chunk in chunks.chain(channels.chunks(USERS_PER_CALL)) {
-            let client = client.clone();
-            let out = out.clone();
-            let chunk = chunk.to_vec();
-            let channels = is_channel(&chunk[0]);
-            tokio::spawn(async move {
-                // Zero asks for each person even where Slack has not changed them.
-                let ids: Value = chunk.iter().map(|id| (id.to_string(), json!(0))).collect();
-                if channels {
-                    // Slack leaves out the ones that the user may not see.
-                    let args = json!({"check_membership": true, "updated_ids": ids});
-                    let page = found(&client, "channels/info", args).await;
-                    out.send(Event::Channels(directory_channels(&page)));
-                    return;
-                }
-                let args = json!({"check_interaction": true, "include_profile_only_users": true, "updated_ids": ids});
-                let page = found(&client, "users/info", args).await;
-                let answer = &page["results"];
-                let found = users(answer);
-                let mut nobody = chunk;
-                nobody.retain(|id| answer.is_array() && !found.iter().any(|user| user.id == *id));
-                if !nobody.is_empty() {
-                    out.send(Event::Nobody(nobody));
-                }
-                if !found.is_empty() {
-                    out.send(Event::Users(found));
-                }
-            });
-        }
+            }
+        });
+    }
+    for ids in groups.chunks(USERS_PER_CALL) {
+        let (client, out, args) = (client.clone(), out.clone(), json!({"ids": ids}));
+        otel::spawn(async move {
+            let found = found(&client, "usergroups/info", args).await;
+            out.send(Event::Usergroups(usergroups(&found["results"])));
+        });
+    }
+    for names in emoji.chunks(USERS_PER_CALL) {
+        let names: Value = names
+            .iter()
+            .map(|name| (name.trim_start_matches(':').to_owned(), json!(0)))
+            .collect();
+        let (client, out) = (client.clone(), out.clone());
+        otel::spawn(async move {
+            let args = json!({"updated_ids": names});
+            let found = found(&client, "emojis/info", args).await;
+            out.send(Event::Emoji(custom_emoji(&found["results"])));
+        });
+    }
+    let is_channel = |id: &Id| id.starts_with(['C', 'G']);
+    wanted.sort_by_key(is_channel);
+    let (people, channels) = wanted.split_at(wanted.partition_point(|id| !is_channel(id)));
+    // Records of lists have IDs too, and nobody can look them up here.
+    let is_person = |id: &&Id| id.starts_with(['U', 'W']);
+    let people: Vec<Id> = people.iter().filter(is_person).cloned().collect();
+    if !people.is_empty() {
+        socket.send(Signal::People(people.clone())).ok();
+    }
+    let chunks = people.chunks(USERS_PER_CALL);
+    for chunk in chunks.chain(channels.chunks(USERS_PER_CALL)) {
+        let client = client.clone();
+        let out = out.clone();
+        let chunk = chunk.to_vec();
+        let channels = is_channel(&chunk[0]);
+        otel::spawn(async move {
+            // Zero asks for each person even where Slack has not changed them.
+            let ids: Value = chunk.iter().map(|id| (id.to_string(), json!(0))).collect();
+            if channels {
+                // Slack leaves out the ones that the user may not see.
+                let args = json!({"check_membership": true, "updated_ids": ids});
+                let page = found(&client, "channels/info", args).await;
+                out.send(Event::Channels(directory_channels(&page)));
+                return;
+            }
+            let args = json!({"check_interaction": true, "include_profile_only_users": true, "updated_ids": ids});
+            let page = found(&client, "users/info", args).await;
+            let answer = &page["results"];
+            let found = users(answer);
+            let mut nobody = chunk;
+            nobody.retain(|id| answer.is_array() && !found.iter().any(|user| user.id == *id));
+            if !nobody.is_empty() {
+                out.send(Event::Nobody(nobody));
+            }
+            if !found.is_empty() {
+                out.send(Event::Users(found));
+            }
+        });
     }
 }
 
@@ -2668,7 +2693,15 @@ async fn listen(
                     report::note("socket", "cannot_be_read");
                     continue;
                 };
-                match value["type"].as_str().unwrap_or_default() {
+                let kind = value["type"].as_str().unwrap_or_default();
+                // Many of them come, and they say nothing.
+                let mut span = match kind {
+                    "pong" => Span::none(),
+                    _ => otel::root("socket"),
+                };
+                span.set("type", kind).json("message", frame.as_bytes(), true);
+                let handled = otel::within(span.context(), async {
+                match kind {
                     "error" => {
                         let error = &value["error"];
                         let code = error["code"].as_i64().unwrap_or(0);
@@ -2676,7 +2709,7 @@ async fn listen(
                         let limits = ["rate_limited", "ratelimited", "Ratelimited", "backend_overloaded"];
                         if error["msg"].as_str().is_some_and(|msg| limits.contains(&msg)) {
                             let pause = error["retry_after"].as_u64().map(Duration::from_secs);
-                            return Ok(End::Limited(pause.unwrap_or(LIMITED_FOR)));
+                            return Ok::<_, Error>(Some(End::Limited(pause.unwrap_or(LIMITED_FOR))));
                         }
                     }
                     "hello" => {
@@ -2685,14 +2718,14 @@ async fn listen(
                         if first {
                             refresh_counts(client.clone(), out.clone());
                         } else {
-                            tokio::spawn(boot_again(client.clone(), out.clone()));
+                            otel::spawn(boot_again(client.clone(), out.clone()));
                         }
                         for frame in watched.all() {
                             stream.send(text(frame)).await.map_err(network)?;
                         }
-                        tokio::spawn(refresh_huddles(client.clone(), out.clone()));
+                        otel::spawn(refresh_huddles(client.clone(), out.clone()));
                     }
-                    "goodbye" => return Ok(End::Closed),
+                    "goodbye" => return Ok(Some(End::Closed)),
                     "file_created" => {
                         if let Some(id) = value["file_id"].as_str() {
                             // Nobody listens while no upload runs.
@@ -2701,7 +2734,7 @@ async fn listen(
                     }
                     // These events say too little, so the list loads again.
                     kind if kind.starts_with("channel_section") => {
-                        tokio::spawn(refresh_sections(client.clone(), out.clone()));
+                        otel::spawn(refresh_sections(client.clone(), out.clone()));
                     }
                     // The event names only the person.
                     "user_change" | "user_profile_changed" | "user_status_changed"
@@ -2709,7 +2742,7 @@ async fn listen(
                     {
                         let user = &value["user"];
                         if let Some(id) = user["id"].as_str().or(user.as_str()) {
-                            tokio::spawn(user_info(client.clone(), Id::new(id), out.clone()));
+                            otel::spawn(user_info(client.clone(), Id::new(id), out.clone()));
                         }
                     }
                     // The event names only a part of what changed.
@@ -2717,7 +2750,7 @@ async fn listen(
                         let one = value["channel"].as_str().into_iter();
                         let more = value["channels"].as_array().into_iter().flatten();
                         for id in one.chain(more.filter_map(Value::as_str)) {
-                            tokio::spawn(channel_info(client.clone(), Id::new(id), out.clone()));
+                            otel::spawn(channel_info(client.clone(), Id::new(id), out.clone()));
                         }
                     }
                     _ => {
@@ -2726,12 +2759,17 @@ async fn listen(
                         if matches!(line, "channel_topic" | "channel_purpose" | "channel_name")
                             && let Some(id) = value["channel"].as_str()
                         {
-                            tokio::spawn(channel_info(client.clone(), Id::new(id), out.clone()));
+                            otel::spawn(channel_info(client.clone(), Id::new(id), out.clone()));
                         }
                         if let Some(event) = live_event(&value) {
                             out.send(event);
                         }
                     }
+                }
+                Ok(None)
+                });
+                if let Some(end) = handled.await? {
+                    return Ok(end);
                 }
             }
             frame = frames.recv() => match frame {
@@ -2800,7 +2838,7 @@ async fn refresh_sections(client: Client, out: Out) {
 }
 
 fn refresh_counts(client: Client, out: Out) {
-    tokio::spawn(async move {
+    otel::spawn(async move {
         if let Ok(value) = client.call("client.counts", &COUNT_PARAMS).await {
             out.send(Event::Counts(counts(value)));
         }

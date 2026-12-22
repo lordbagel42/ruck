@@ -8,10 +8,12 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 keyring.workspace = true
 prost.workspace = true
 pulldown-cmark.workspace = true
+regex.workspace = true
 reqwest.workspace = true
 ring.workspace = true
 rustc-hash.workspace = true

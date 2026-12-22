@@ -47,7 +47,7 @@ const CHANNELS: &[(&str, &str, &str)] = &[
     (
         "general",
         "Announcements and everything that has no better home",
-        "Be kind. Ship things.",
+        ":blob-yay: Be kind. Ask <@UADA> in <#C0003SHIP|ship>. <https://example.com|Ship things>.",
     ),
     ("random", "Anything at all", ""),
     (

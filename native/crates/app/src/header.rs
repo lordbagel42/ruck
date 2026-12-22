@@ -482,18 +482,28 @@ fn about(s: &State, channel: &Channel) -> El {
     if channel.topic.is_empty() {
         return line;
     }
-    let topic = body::plain(
+    let content = taut_slack::body::mrkdwn(&channel.topic);
+    let topic = body::plain(s, &content);
+    let shown = body::preview(
         s,
-        &taut_slack::body::mrkdwn(&taut_slack::body::escape(&channel.topic)),
-    );
+        "",
+        &content,
+        body::Paint {
+            style: theme::LABEL,
+            color: theme::muted(),
+            jumbo: false,
+            ..body::Paint::default()
+        },
+    )
+    .truncate();
     let id = channel.id.clone();
     line.key("topic")
         .role("button")
         .label(format!("Topic: {topic}"))
-        .help_when_truncated(topic.clone())
+        .help_when_truncated(topic)
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State, tx: &mut Tx| details::open(s, &id, details::Tab::About, tx))
-        .child(quiet(topic))
+        .child(shown)
 }
 
 /// A few faces and how many people there are.
@@ -539,4 +549,27 @@ fn members(s: &State, channel: &Channel) -> Option<El> {
                     .color(theme::muted()),
             ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testing::Window;
+
+    #[test]
+    fn a_topic_resolves_slack_markup_and_still_opens_details() {
+        let mut window = Window::new();
+        window.until("the topic's user loads", |s| {
+            s.store().user("UADA").is_some()
+        });
+        window.frame();
+        window
+            .rt
+            .find_by_role(
+                "button",
+                "Topic: :blob-yay: Be kind. Ask @ada in #ship. Ship things.",
+            )
+            .expect("the topic shows names and link labels");
+        window.click("topic");
+        assert!(window.rt.find("details-dialog").is_some());
+    }
 }

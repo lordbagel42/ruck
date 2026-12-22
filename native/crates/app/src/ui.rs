@@ -787,6 +787,36 @@ pub fn pill(key: impl IntoMemoKey, label: &str, on: bool) -> El {
     pill.child(text(label).font(theme::LABEL).color(color))
 }
 
+/// A filter over a list of results, as in Slack's search. `drops` marks a menu.
+pub fn chip(key: impl IntoMemoKey, icon: Option<Icon>, label: &str, on: bool, drops: bool) -> El {
+    let color = if on { theme::bg() } else { theme::text() };
+    let chip = row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(28.0)
+        .px(9.0)
+        .gap(6.0)
+        .center_y()
+        .radius(8.0);
+    let chip = if on {
+        chip.fill(theme::link())
+    } else {
+        chip.border(1.0, theme::border()).hover_fill(theme::hover())
+    };
+    let chip = chip
+        .children(icon.map(|icon| icon.el(16.0, color)))
+        .child(text(label).font(theme::LABEL_BOLD).color(color));
+    if drops {
+        chip.child(Icon::Down.el(14.0, color))
+    } else {
+        chip.a11y_selected(on)
+    }
+}
+
 /// A ring that turns while something starts.
 pub fn spinner(size: f32, color: Color) -> El {
     static RING: rune::Icon = rune::Icon {

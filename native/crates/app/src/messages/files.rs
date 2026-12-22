@@ -458,21 +458,24 @@ fn kind_name(file: &File) -> String {
     }
 }
 
-fn card(s: &State, file: &File, width: f32) -> El {
+/// The coloured square with the icon of a kind of file.
+pub fn tile(file: &File) -> El {
     let (color, icon) = kind(file);
+    el().size(36.0, 36.0)
+        .center()
+        .radius(8.0)
+        .fill(color)
+        .child(icon.el(20.0, theme::white(1.0)))
+}
+
+fn card(s: &State, file: &File, width: f32) -> El {
     let opened = file.clone();
     let head = row()
         .w_full()
         .padding(12.0)
         .gap(12.0)
         .items_center()
-        .child(
-            el().size(36.0, 36.0)
-                .center()
-                .radius(8.0)
-                .fill(color)
-                .child(icon.el(20.0, theme::white(1.0))),
-        )
+        .child(tile(file))
         .child(
             col()
                 .grow(1.0)

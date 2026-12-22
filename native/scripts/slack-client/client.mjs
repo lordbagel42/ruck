@@ -2,11 +2,12 @@
 // No request reaches Slack's API and no cookie leaves this machine: only static files from the CDN
 // and the client's HTML page load from the network.
 //
-//   slack-client [--light] [--size WxH] [--css SELECTOR] [--tree SELECTOR] [--steps FILE.mjs] [--log] OUT_DIR [SCENE...]
+//   slack-client [--light] [--size WxH] [--css SELECTOR] [--tree SELECTOR] [--steps FILE.mjs] [--log] [--calls REGEX] OUT_DIR [SCENE...]
 //
 // Without a scene it takes all of them. --css prints the computed style and box of each match.
 // --tree prints what a match holds: the box, fill, border, corners and text of each element.
 // --steps runs the file's default function with the Playwright page.
+// --calls prints the parameters of every call to a method that fits.
 
 import { execSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -28,6 +29,7 @@ const {
     css: { type: 'string' },
     tree: { type: 'string' },
     steps: { type: 'string' },
+    calls: { type: 'string' },
   },
 })
 const [width, height] = opt.size.split('x').map(Number)
@@ -175,8 +177,9 @@ await context.route('**/*', async (route) => {
       } catch {
         form = Object.fromEntries(new URLSearchParams(body))
       }
+    if (opt.calls && new RegExp(opt.calls).test(method))
+      console.log('CALL', method, JSON.stringify({ ...form, token: undefined }))
     form.token = 'xoxc-mock-' + ME
-    let text
     const real = await fetch(`${MOCK}/api/${method}`, {
       method: 'POST',
       headers: {
@@ -218,6 +221,8 @@ await context.route('**/*', async (route) => {
     try {
       body = JSON.parse(req.postData() ?? '{}')
     } catch {}
+    if (opt.calls && new RegExp(opt.calls).test('~' + what))
+      console.log('CALL', '~' + what, JSON.stringify({ ...body, token: undefined }))
     body.token = 'xoxc-mock-' + ME
     let json = await fetch(`${MOCK}/cache/${TEAM}/${what}`, {
       method: 'POST',

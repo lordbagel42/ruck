@@ -37,6 +37,14 @@ fn weekday(secs: i64) -> &'static str {
     lang::open().weekday(day(secs))
 }
 
+/// `today`, `yesterday` or `on March 4`, inside a sentence.
+pub fn near(secs: i64) -> String {
+    match relative(secs, today()) {
+        Some(name) => name.to_lowercase(),
+        None => format!("on {}", month_day(secs)),
+    }
+}
+
 /// `Today`, or `Tuesday, March 4th`, for the line between two days.
 pub fn divider(secs: i64, today: i64) -> String {
     if let Some(name) = relative(secs, today) {

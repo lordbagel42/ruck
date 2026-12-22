@@ -163,16 +163,77 @@ fn a_search_narrows_down_and_opens_a_message() {
     window.until("results", |s| s.search.found() > Some(0));
     window.click("filter-from");
     window.press(Key::Down);
-    window.press(Key::Down);
     window.press(Key::Enter);
     assert_eq!(window.rt.state.search.query(), "shader from:me");
     window.until("the answer", |s| s.search.found().is_some());
-    window.click("filter-from");
-    window.press(Key::Down);
+    // The menu is still open on the same line.
     window.press(Key::Enter);
+    assert_eq!(window.rt.state.search.query(), "shader");
+    window.press(Key::Escape);
     window.until("results", |s| s.search.found() > Some(0));
     window.frame();
     assert!(shown(&window, "rosa"));
+}
+
+fn tick(window: &mut Window, label: &str) {
+    window.rt.click_by_role("menuitemcheckbox", label);
+    window.frame();
+}
+
+#[test]
+fn a_search_menu_stays_open_for_more_than_one_person() {
+    let mut window = Window::new();
+    window.press_with(key('g'), CTRL);
+    window.write("the");
+    window.press(Key::Enter);
+    window.until("results", |s| s.search.found() > Some(0));
+    let all = window.rt.state.search.found();
+    window.click("filter-from");
+    tick(&mut window, "ada");
+    window.until("one person", |s| {
+        s.search.found().is_some_and(|n| Some(n) < all)
+    });
+    let one = window.rt.state.search.found();
+    // The menu is still there. A second person means either of them.
+    tick(&mut window, "leo");
+    window.until("two people", |s| s.search.found() > one);
+    assert!(window.rt.state.search.found() < all);
+    window.press(Key::Escape);
+    window.click("filter-reset");
+    window.until("everyone", |s| s.search.found() == all);
+}
+
+#[test]
+fn files_come_by_kind_owner_and_name() {
+    let mut window = Window::new();
+    window.run(|s, tx| s.open_tab(crate::state::Tab::Files, tx));
+    let wait = |window: &mut Window, what: &str, holds: &dyn Fn(&[String]) -> bool| {
+        for _ in 0..500 {
+            window.frame();
+            if holds(&texts(window)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("waited for {what}");
+    };
+    let has = |texts: &[String], name: &str| texts.iter().any(|text| text == name);
+    wait(&mut window, "files", &|texts| has(texts, "zine-layout.pdf"));
+    // Pictures are not among the usual kinds.
+    assert!(!has(&texts(&window), "loading.gif"));
+    window.click("files-kinds");
+    tick(&mut window, "Images");
+    wait(&mut window, "pictures", &|texts| has(texts, "loading.gif"));
+    window.press(Key::Escape);
+    window.click("find-file");
+    window.write("zine");
+    wait(&mut window, "the name", &|texts| {
+        has(texts, "zine-layout.pdf") && !has(texts, "loading.gif")
+    });
+    window.click("files-mine");
+    wait(&mut window, "no file of the user", &|texts| {
+        has(texts, "No files found")
+    });
 }
 
 #[test]

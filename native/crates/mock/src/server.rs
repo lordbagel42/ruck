@@ -1059,16 +1059,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             state.change(|world| world.react(channel, at, me, name, method == "reactions.add"))?;
             Ok(json!({}))
         }
-        "search.messages" => {
-            let page = text("page").parse().unwrap_or(1).max(1);
-            Ok(search(
-                &state.lock(),
-                me,
-                need("query")?,
-                page,
-                text("sort_dir") == "asc",
-            ))
-        }
+        "search.modules.messages" => Ok(search(&state.lock(), me, need("query")?, params)),
         "subscriptions.thread.getView" => {
             let world = state.lock();
             let mut found = threads(&world, me);
@@ -1124,20 +1115,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             let info = world.file_info.get(need("file")?).ok_or("file_not_found")?;
             Ok(json!({"file": info, "comments": []}))
         }
-        "search.files" => {
-            let query = need("query")?.to_lowercase();
-            let words: Vec<_> = query
-                .split_whitespace()
-                .filter(|word| !word.contains(':'))
-                .collect();
-            let world = state.lock();
-            let named = |file: &&Value| {
-                let title = file["title"].as_str().unwrap_or_default().to_lowercase();
-                words.iter().all(|word| title.contains(word))
-            };
-            let files: Vec<_> = world.file_info.values().filter(named).cloned().collect();
-            Ok(json!({"files": {"total": files.len(), "matches": files}}))
-        }
+        "search.modules.files" => Ok(search_files(&state.lock(), me, text("query"), params)),
         "files.list" => {
             let world = state.lock();
             let types = text("types");
@@ -1561,7 +1539,6 @@ fn threads(world: &World, me: &str) -> Vec<Value> {
     out
 }
 
-/// Finds messages that hold every word. Understands `from:@name`, `in:#name` and `in:@name`.
 /// Whether a message passes a filter of a search, such as `has:link`.
 fn fits(message: &Value, at: u64, name: &str, value: &str) -> bool {
     let some = |key: &str| message[key].as_array().is_some_and(|list| !list.is_empty());
@@ -1587,6 +1564,11 @@ fn fits(message: &Value, at: u64, name: &str, value: &str) -> bool {
         ("has", "file") => some("files"),
         ("has", "reaction") => some("reactions"),
         ("has", "pin") => some("pinned_to"),
+        ("has", value) if value.len() > 2 && value.starts_with(':') => {
+            let name = value.trim_matches(':');
+            let list = message["reactions"].as_array().into_iter().flatten();
+            list.into_iter().any(|one| one["name"] == name)
+        }
         ("is", "thread") => !message["thread_ts"].is_null(),
         ("on", _) => day().is_some_and(|day| sent == day),
         ("after", _) => day().is_some_and(|day| sent > day),
@@ -1595,40 +1577,127 @@ fn fits(message: &Value, at: u64, name: &str, value: &str) -> bool {
     }
 }
 
-fn search(world: &World, me: &str, query: &str, page: usize, oldest: bool) -> Value {
+/// Whether a file is of a kind, in the words that a search has for them.
+fn is_kind(file: &Value, kind: &str) -> bool {
+    let type_of = file["filetype"].as_str().unwrap_or_default();
+    let mime = file["mimetype"].as_str().unwrap_or_default();
+    match kind {
+        "all" => true,
+        "lists" | "list" => type_of == "list",
+        "canvases" | "canvas" | "spaces" | "quip" => matches!(type_of, "quip" | "canvas"),
+        "images" => mime.starts_with("image/"),
+        "videos" => mime.starts_with("video/"),
+        "audio" => mime.starts_with("audio/"),
+        "pdfs" => type_of == "pdf",
+        "emails" => type_of == "email",
+        "spreadsheets" => matches!(type_of, "csv" | "xls" | "xlsx" | "gsheet"),
+        "presentations" => matches!(type_of, "ppt" | "pptx" | "key" | "gpres"),
+        "documents" => matches!(
+            type_of,
+            "doc" | "docx" | "text" | "markdown" | "gdoc" | "rtf"
+        ),
+        "snippets" => file["mode"] == "snippet",
+        _ => false,
+    }
+}
+
+/// Finds files by their title, with the filters `type:`, `from:` and `in:`.
+fn search_files(world: &World, me: &str, query: &str, params: &Params) -> Value {
     let query = query.to_lowercase();
-    let mut words = Vec::new();
-    let mut filters = Vec::new();
-    let (mut from, mut inside) = (None, None);
+    let text = |name: &str| params.get(name).map_or("", String::as_str);
+    let (mut kinds, mut from, mut inside, mut words) = (vec![], vec![], vec![], vec![]);
     for word in query.split_whitespace() {
-        if let Some(name) = word.strip_prefix("from:") {
-            let name = if name == "me" {
-                "you"
-            } else {
-                name.trim_start_matches('@')
-            };
-            from = world
-                .users
-                .iter()
-                .find(|(id, user)| {
-                    user["name"] == name || format!("<@{}>", id.to_lowercase()) == name
-                })
-                .map(|(id, _)| id.as_str())
-                .or(Some(""));
-        } else if let Some(name) = word.strip_prefix("in:") {
-            inside = Some(name);
-        } else if let Some((name, value)) = word
-            .split_once(':')
-            .filter(|(name, _)| ["on", "after", "before", "has", "is"].contains(name))
-        {
-            filters.push((name, value));
-        } else {
-            words.push(word);
+        match word.split_once(':') {
+            Some(("type", kind)) => kinds.push(kind),
+            Some(("from" | "creator", name)) => from.push(name.trim_start_matches('@')),
+            Some(("in", name)) => inside.push(name.trim_start_matches('#')),
+            Some(_) => {}
+            None => words.push(word),
+        }
+    }
+    let mut files: Vec<&Value> = world.file_info.values().collect();
+    files.retain(|file| {
+        // The words of a recording are a file that nobody shared.
+        if file["user"].is_null() {
+            return false;
+        }
+        let title = file["title"].as_str().unwrap_or_default().to_lowercase();
+        let user = file["user"].as_str().unwrap_or_default();
+        let handle = world
+            .users
+            .get(user)
+            .map_or(&Value::Null, |user| &user["name"]);
+        let channels = file["channels"].as_array().into_iter().flatten();
+        let mut names = channels
+            .filter_map(|id| world.channels.get(id.as_str()?))
+            .map(|channel| &channel.info["name"]);
+        (kinds.is_empty() || kinds.iter().any(|kind| is_kind(file, kind)))
+            && (from.is_empty()
+                || from
+                    .iter()
+                    .any(|name| handle == name || *name == "me" && user == me))
+            && (inside.is_empty() || names.any(|name| inside.iter().any(|one| name == one)))
+            && (text("shared_with_you") != "1" || user != me)
+            && words.iter().all(|word| title.contains(word))
+    });
+    files.sort_by_key(|file| (file["created"].as_u64(), file["id"].as_str()));
+    if text("sort_dir") != "asc" {
+        files.reverse();
+    }
+    let total = files.len();
+    let page = text("page").parse().unwrap_or(1).max(1);
+    let count = text("count").parse().unwrap_or(20);
+    let items: Vec<_> = files
+        .into_iter()
+        .skip((page - 1) * count)
+        .take(count)
+        .collect();
+    json!({
+        "module": "files",
+        "query": query,
+        "items": items,
+        "pagination": {
+            "total_count": total,
+            "page": page,
+            "per_page": count,
+            "page_count": total.div_ceil(count.max(1)),
+        },
+    })
+}
+
+/// Finds messages that hold every word. Understands `from:@name`, `with:@name`, `in:#name`,
+/// `in:@name` and what [`fits`] knows. More than one of `from:` or `in:` means any of them.
+fn search(world: &World, me: &str, query: &str, params: &Params) -> Value {
+    let query = query.to_lowercase();
+    let text = |name: &str| params.get(name).map_or("", String::as_str);
+    let page = text("page").parse().unwrap_or(1).max(1);
+    let count = text("count").parse().unwrap_or(20);
+    let on = |name: &str| matches!(text(name), "1" | "true");
+    let person = |name: &str| {
+        let handle = name.trim_start_matches('@');
+        let handle = if handle == "me" { "you" } else { handle };
+        let mut users = world.users.iter();
+        let found = users.find(|(id, user)| {
+            user["name"] == handle || format!("<@{}>", id.to_lowercase()) == name
+        });
+        found.map_or("", |(id, _)| id.as_str())
+    };
+    let (mut words, mut filters) = (Vec::new(), Vec::new());
+    let (mut from, mut inside, mut with) = (Vec::new(), Vec::new(), Vec::new());
+    for word in query.split_whitespace() {
+        match word.split_once(':') {
+            Some(("from", name)) => from.push(person(name)),
+            Some(("with", name)) => with.push(person(name)),
+            Some(("in", name)) => inside.push(name),
+            Some((name @ ("on" | "after" | "before" | "has" | "is" | "hasmy"), value)) => {
+                filters.push((name, value));
+            }
+            _ => words.push(word),
         }
     }
     let mut hits: Vec<(u64, Value)> = Vec::new();
     for (id, channel) in &world.channels {
-        let named = |name: &str| match name.strip_prefix('@') {
+        let named = |name: &&str| match name.strip_prefix('@') {
             Some(handle) => {
                 channel.info["is_im"] == true
                     && channel.members.iter().any(|user| {
@@ -1637,38 +1706,77 @@ fn search(world: &World, me: &str, query: &str, page: usize, oldest: bool) -> Va
             }
             None => channel.info["name"] == name.trim_start_matches('#'),
         };
-        if !channel.members.contains(me) || inside.is_some_and(|name| !named(name)) {
+        let public = channel.info["is_private"] != true
+            && channel.info["is_im"] != true
+            && channel.info["is_mpim"] != true;
+        let open = channel.members.contains(me) || public && !on("search_only_my_channels");
+        if !open || !inside.is_empty() && !inside.iter().any(named) {
             continue;
         }
         for (at, message) in &channel.messages {
             let text = message["text"].as_str().unwrap_or_default().to_lowercase();
-            let known = from.is_none_or(|from| message["user"] == from);
-            let fits = filters
-                .iter()
-                .all(|(name, value)| fits(message, *at, name, value));
-            if known
-                && fits
+            let author = message["user"].as_str().unwrap_or_default();
+            let bot = !message["bot_id"].is_null()
+                || world
+                    .users
+                    .get(author)
+                    .is_some_and(|user| user["is_bot"] == true);
+            let there = |user: &&str| {
+                author == *user
+                    || text.contains(&format!("<@{}>", user.to_lowercase()))
+                    || channel.info["is_im"] == true && channel.members.contains(*user)
+            };
+            let fits = filters.iter().all(|(name, value)| match (*name, *value) {
+                ("is", "dm") => channel.info["is_im"] == true || channel.info["is_mpim"] == true,
+                ("is", "saved") => world
+                    .saved
+                    .iter()
+                    .any(|(user, channel, ts)| user == me && channel == id && ts == at),
+                ("hasmy", value) => {
+                    let list = message["reactions"].as_array().into_iter().flatten();
+                    list.into_iter().any(|one| {
+                        let mine = one["users"].as_array().into_iter().flatten();
+                        one["name"] == value.trim_matches(':') && mine.into_iter().any(|u| u == me)
+                    })
+                }
+                _ => fits(message, *at, name, value),
+            });
+            if fits
+                && !(bot && on("search_exclude_bots"))
+                && (from.is_empty() || from.contains(&author))
+                && with.iter().all(there)
                 && message["subtype"].is_null()
-                && words.iter().all(|word| text.contains(word))
+                && words
+                    .iter()
+                    .all(|word| text.contains(word.trim_matches('"')))
             {
-                let mut hit = message.clone();
-                hit["channel"] = json!({"id": id, "name": channel.info["name"]});
+                let hit = json!({
+                    "iid": format!("{id}-{at}"),
+                    "channel": channel.info,
+                    "messages": [message],
+                });
                 hits.push((*at, hit));
             }
         }
     }
     hits.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    if oldest {
+    if text("sort_dir") == "asc" {
         hits.reverse();
     }
     let total = hits.len();
-    let matches: Vec<_> = hits
-        .into_iter()
-        .skip((page - 1) * 40)
-        .take(40)
-        .map(|(_, hit)| hit)
-        .collect();
-    json!({"messages": {"total": total, "matches": matches}})
+    let items = hits.into_iter().skip((page - 1) * count).take(count);
+    let items: Vec<_> = items.map(|(_, hit)| hit).collect();
+    json!({
+        "module": "messages",
+        "query": query,
+        "items": items,
+        "pagination": {
+            "total_count": total,
+            "page": page,
+            "per_page": count,
+            "page_count": total.div_ceil(count.max(1)),
+        },
+    })
 }
 
 /// The other side of a conversation answers, so that a direct message is not a dead end.

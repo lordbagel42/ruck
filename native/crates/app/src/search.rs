@@ -5,18 +5,21 @@ use std::ops::Range;
 use rune::{Align, Cx, El, Side, Tx, col, el, row, text};
 use taut_slack::Id;
 use taut_slack::engine::{Cmd, Event};
-use taut_slack::model::{Message, SearchHit};
+use taut_slack::model::{ChannelKind, Message, SearchHit};
 use taut_slack::store::Load;
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body::{self, Paint};
+use crate::messages::when;
 use crate::state::{Page, State};
 use crate::switcher::{self, Target};
-use crate::{details, directory, files, theme, times, ui};
+use crate::{details, directory, emoji_picker, files, settings, theme, times, ui};
 
 /// How many searches the search window offers again.
 const REMEMBERED: usize = 10;
+/// How many people or conversations a filter offers.
+const OFFERED: usize = 8;
 
 #[derive(Default)]
 pub struct Ui {
@@ -28,6 +31,11 @@ pub struct Ui {
     pages: u32,
     load: Load,
     more: bool,
+    /// Whether Slack leaves out what only means about the same.
+    exact: bool,
+    /// Who wrote the results and where, to offer as filters. They stay while filters change.
+    people: Vec<Id>,
+    places: Vec<Id>,
     files: files::List,
 }
 
@@ -39,6 +47,32 @@ enum Tab {
     People,
     Channels,
 }
+
+impl Tab {
+    const ALL: [Self; 4] = [Self::Messages, Self::Files, Self::People, Self::Channels];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Messages => "Messages",
+            Self::Files => "Files",
+            Self::People => "People",
+            Self::Channels => "Channels",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Messages => Icon::Bubble,
+            Self::Files => Icon::Files,
+            Self::People => Icon::Person,
+            Self::Channels => Icon::Hash,
+        }
+    }
+}
+
+/// Slack's settings for what every search leaves out.
+const NO_BOTS: &str = "search_exclude_bots";
+const MY_CHANNELS: &str = "search_only_my_channels";
 
 /// Slack's setting for the last order that the user picked.
 const LAST_SORT: &str = "search_sort";
@@ -122,16 +156,26 @@ pub fn scope(s: &State, channel: &Id) -> String {
 }
 
 pub fn open(s: &mut State, query: &str, tx: &mut Tx) {
-    let sort = Sort::first(s);
+    // Another search from the results keeps what the user chose there.
+    let here = s.page == Page::Search;
+    let sort = if here { s.search.sort } else { Sort::first(s) };
+    let same = here && words(query) == words(&s.search.query);
+    let (people, places) = if same {
+        let ui = &mut s.search;
+        (
+            std::mem::take(&mut ui.people),
+            std::mem::take(&mut ui.places),
+        )
+    } else {
+        Default::default()
+    };
     s.search = Ui {
+        people,
+        places,
         query: query.to_owned(),
-        // Another search from the results stays on the tab.
-        tab: if s.page == Page::Search {
-            s.search.tab
-        } else {
-            Tab::default()
-        },
+        tab: if here { s.search.tab } else { Tab::default() },
         sort,
+        exact: s.search.exact && here,
         load: Load::Loading,
         files: files::List::loading(),
         ..Ui::default()
@@ -159,6 +203,21 @@ pub fn open_files(s: &mut State, query: &str, tx: &mut Tx) {
     s.search.tab = Tab::Files;
 }
 
+/// What a search leaves out besides its words.
+fn only(s: &State) -> Vec<(&'static str, String)> {
+    let store = s.store();
+    let mut only: Vec<_> = [NO_BOTS, MY_CHANNELS]
+        .into_iter()
+        .filter(|name| store.pref_on(name, false))
+        .map(|name| (name, "1".to_owned()))
+        .collect();
+    if s.search.exact {
+        only.push(("search_exact_matches_only", "1".to_owned()));
+        only.push(("query_rewrite_disabled", "0".to_owned()));
+    }
+    only
+}
+
 fn ask(s: &State, page: u32) {
     let (sort, direction) = s.search.sort.params();
     s.send(Cmd::Search {
@@ -166,26 +225,41 @@ fn ask(s: &State, page: u32) {
         page,
         sort,
         direction,
+        only: only(s),
     });
 }
 
 fn ask_files(s: &mut State) {
     let (sort, direction) = s.search.sort.params();
     let query = s.search.query.clone();
-    let params = vec![
+    let mut params = vec![
+        ("module", "files".to_owned()),
         ("query", query.clone()),
         ("count", "60".into()),
         ("sort", sort.into()),
         ("sort_dir", direction.into()),
+        ("search_context", "desktop_files_tab".into()),
     ];
-    s.ask("search.files", params, move |s, result, _| {
+    params.extend(only(s));
+    s.ask("search.modules.files", params, move |s, result, _| {
         if s.search.query == query {
-            s.search.files.land(result.map(|mut found| {
-                let files = found["files"]["matches"].take();
-                serde_json::json!({"files": files})
-            }));
+            s.search.files.land(result);
         }
     });
+}
+
+/// Searches again for the same words, after something else changed.
+fn again(s: &mut State, tx: &mut Tx) {
+    let query = s.search.query.clone();
+    open(s, &query, tx);
+}
+
+/// Adds messages with a reaction to the search. `mine` is for a reaction of the user.
+pub fn with_reaction(s: &mut State, name: &str, mine: bool, tx: &mut Tx) {
+    let filter = reaction(name, mine);
+    if !has(&s.search.query, &filter) {
+        toggle(s, Of::Results, &filter, tx);
+    }
 }
 
 /// A search answer arrived.
@@ -211,6 +285,21 @@ pub fn landed(s: &mut State, event: &Event) {
             let hits = found.hits.iter().cloned();
             let shown = hits.filter(|hit| !hidden.split(',').any(|id| id == &*hit.channel));
             s.search.hits.extend(shown);
+            let ui = &mut s.search;
+            for hit in &ui.hits {
+                let author = hit.message.user.as_ref();
+                for (list, id) in [
+                    (&mut ui.people, author),
+                    (&mut ui.places, Some(&hit.channel)),
+                ] {
+                    if let Some(id) = id
+                        && list.len() < OFFERED
+                        && !list.contains(id)
+                    {
+                        list.push(id.clone());
+                    }
+                }
+            }
             s.search.total = found.total;
             s.search.pages = *page;
             s.search.load = Load::Ready;
@@ -225,9 +314,9 @@ pub fn landed(s: &mut State, event: &Event) {
 
 /// The words that a search uses to narrow itself down.
 const DATES: [&str; 4] = ["on:", "after:", "before:", "during:"];
-const HAS: [&str; 2] = ["has:", "is:"];
-const ALL: [&str; 10] = [
-    "from:", "in:", "with:", "to:", "on:", "after:", "before:", "during:", "has:", "is:",
+const ALL: [&str; 13] = [
+    "from:", "in:", "with:", "to:", "on:", "after:", "before:", "during:", "has:", "is:", "hasmy:",
+    "type:", "creator:",
 ];
 
 fn is_part(word: &str, names: &[&str]) -> bool {
@@ -235,7 +324,7 @@ fn is_part(word: &str, names: &[&str]) -> bool {
 }
 
 /// The search without its filters.
-fn words(query: &str) -> String {
+pub fn words(query: &str) -> String {
     let words = query.split_whitespace().filter(|word| !is_part(word, &ALL));
     words.collect::<Vec<_>>().join(" ")
 }
@@ -276,20 +365,54 @@ fn with(query: &str, names: &[&str], filter: &str) -> String {
     rest.chain(filter).collect::<Vec<_>>().join(" ")
 }
 
-fn choice(
-    s: &State,
-    label: impl Into<String>,
-    names: &'static [&'static str],
-    filter: impl Into<String>,
-) -> Row {
+/// Whose filters a menu changes.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Of {
+    Results,
+    Files,
+}
+
+impl Of {
+    fn query(self, s: &State) -> &str {
+        match self {
+            Self::Results => &s.search.query,
+            Self::Files => s.files_page.filters(),
+        }
+    }
+
+    fn change(self, s: &mut State, query: &str, tx: &mut Tx) {
+        match self {
+            Self::Results => open(s, query, tx),
+            Self::Files => files::filter(s, query),
+        }
+    }
+}
+
+pub fn has(query: &str, filter: &str) -> bool {
+    query.split_whitespace().any(|word| word == filter)
+}
+
+/// The search with one more filter, or without it where it is there.
+fn flipped(query: &str, filter: &str) -> String {
+    let mut words: Vec<&str> = query.split_whitespace().collect();
+    if has(query, filter) {
+        words.retain(|word| *word != filter);
+    } else {
+        words.push(filter);
+    }
+    words.join(" ")
+}
+
+fn toggle(s: &mut State, of: Of, filter: &str, tx: &mut Tx) {
+    let query = flipped(of.query(s), filter);
+    of.change(s, &query, tx);
+}
+
+/// A checkbox for one filter.
+fn tick(s: &State, of: Of, label: impl Into<String>, filter: impl Into<String>) -> Item {
     let filter = filter.into();
-    let on = part(&s.search.query, names).unwrap_or_default() == filter;
-    Item::plain(label, move |s, tx| {
-        let query = with(&s.search.query, names, &filter);
-        open(s, &query, tx);
-    })
-    .checked(on)
-    .into()
+    let on = has(of.query(s), &filter);
+    Item::plain(label, move |s, tx| toggle(s, of, &filter, tx)).tick(on)
 }
 
 /// Opens the search window to type the rest of a filter.
@@ -301,182 +424,360 @@ fn ask_more(label: &str, name: &'static str) -> Row {
     .into()
 }
 
-fn from_rows(s: &State) -> Vec<Row> {
-    let mut rows = vec![
-        choice(s, "Anyone", &["from:"], ""),
-        choice(s, "You", &["from:"], "from:me"),
-    ];
-    let mut seen: Vec<Id> = Vec::new();
-    for user in s
-        .search
-        .hits
-        .iter()
-        .filter_map(|hit| hit.message.user.clone())
+/// The user's own name in a filter.
+pub fn me(s: &State) -> String {
+    let store = s.store();
+    let me = store.user(&store.me);
+    me.map_or_else(String::new, |me| format!("@{}", me.handle))
+}
+
+/// The people of the results, the last conversations and the search itself.
+pub fn people_rows(s: &State, of: Of, name: &'static str) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let own = if name == "from:" { "me".into() } else { me(s) };
+    rows.push(tick(s, of, "You", format!("{name}{own}")).into());
+    let mut handles: Vec<(String, String)> = Vec::new();
     {
-        if seen.len() < 8 && !seen.contains(&user) && user != s.store().me {
-            seen.push(user);
+        let store = s.store();
+        let mut add = |user: &Id| {
+            if let Some(user) = store.user(user)
+                && user.id != store.me
+                && handles.len() < OFFERED + 1
+                && !handles.iter().any(|(handle, _)| *handle == user.handle)
+            {
+                handles.push((user.handle.clone(), user.name().to_owned()));
+            }
+        };
+        let picked = of.query(s).split_whitespace();
+        for handle in picked.filter_map(|word| word.strip_prefix(name)?.strip_prefix('@')) {
+            if let Some(user) = store.users().find(|user| user.handle == handle) {
+                add(&user.id);
+            }
+        }
+        match of {
+            Of::Results => s.search.people.iter().for_each(&mut add),
+            Of::Files => s.files_page.owners().for_each(&mut add),
+        }
+        for channel in s.recent.iter().filter_map(|id| store.channel(id)) {
+            channel.user.iter().for_each(&mut add);
         }
     }
-    for user in seen {
-        let handle = s.store().user(&user).map(|user| user.handle.clone());
-        if let Some(handle) = handle {
-            let name = s.user_name(&user).to_string();
-            rows.push(choice(s, name, &["from:"], format!("from:@{handle}")));
-        }
+    for (handle, label) in handles {
+        rows.push(tick(s, of, label, format!("{name}@{handle}")).into());
     }
-    rows.push(Row::Line);
-    rows.push(ask_more("Someone else…", "from:"));
+    if of == Of::Results {
+        rows.push(Row::Line);
+        rows.push(ask_more("Someone else…", name));
+    }
     rows
 }
 
-fn in_rows(s: &State) -> Vec<Row> {
-    let mut rows = vec![choice(s, "Anywhere", &["in:"], "")];
-    let found = s.search.hits.iter().map(|hit| &hit.channel);
+pub fn in_rows(s: &State, of: Of) -> Vec<Row> {
+    let picked: Vec<Id> = {
+        let store = s.store();
+        let words = of.query(s).split_whitespace();
+        let names = words.filter_map(|word| word.strip_prefix("in:#"));
+        names
+            .filter_map(|name| store.channels().find(|channel| channel.name == name))
+            .map(|channel| channel.id.clone())
+            .collect()
+    };
+    let found: &[Id] = if of == Of::Results {
+        &s.search.places
+    } else {
+        &[]
+    };
     let mut seen: Vec<Id> = Vec::new();
-    for channel in found.chain(&s.recent) {
-        if seen.len() < 8 && !seen.contains(channel) && s.store().channel(channel).is_some() {
+    for channel in picked.iter().chain(found).chain(&s.recent) {
+        if seen.len() < OFFERED + 1
+            && !seen.contains(channel)
+            && s.store().channel(channel).is_some()
+        {
             seen.push(channel.clone());
         }
     }
-    for channel in seen {
-        let name = ui::place_name(s, &channel);
-        let filter = format!("in:{}", place(s, &channel));
-        rows.push(choice(s, name, &["in:"], filter));
+    let mut rows: Vec<Row> = seen
+        .iter()
+        .map(|channel| {
+            let filter = format!("in:{}", place(s, channel));
+            tick(s, of, ui::place_name(s, channel), filter).into()
+        })
+        .collect();
+    if of == Of::Results {
+        rows.push(Row::Line);
+        rows.push(ask_more("Somewhere else…", "in:"));
     }
-    rows.push(Row::Line);
-    rows.push(ask_more("Somewhere else…", "in:"));
     rows
 }
 
-fn date_rows(s: &State) -> Vec<Row> {
-    let today = times::day_of(times::now());
-    let day = |back: i64| {
-        let (year, month, day) = times::date(today - back);
-        format!("{year}-{month:02}-{day:02}")
+/// The day `back` days ago, as filters write it.
+fn day(back: i64) -> String {
+    let (year, month, day) = times::date(times::day_of(times::now()) - back);
+    format!("{year}-{month:02}-{day:02}")
+}
+
+/// Slack leaves the day itself out.
+pub fn last_week() -> String {
+    format!("after:{}", day(8))
+}
+
+pub fn date_rows(s: &State, of: Of) -> Vec<Row> {
+    let choice = |label: &str, filter: String| {
+        let on = part(of.query(s), &DATES).unwrap_or_default() == filter;
+        Item::plain(label, move |s, tx| {
+            let query = with(of.query(s), &DATES, &filter);
+            of.change(s, &query, tx);
+        })
+        .checked(on)
+        .into()
     };
-    vec![
-        choice(s, "Any time", &DATES, ""),
-        choice(s, "Today", &DATES, format!("on:{}", day(0))),
-        choice(s, "Yesterday", &DATES, format!("on:{}", day(1))),
-        // Slack leaves the day itself out.
-        choice(s, "Last 7 days", &DATES, format!("after:{}", day(8))),
-        choice(s, "Last 30 days", &DATES, format!("after:{}", day(31))),
-        choice(s, "Last 3 months", &DATES, format!("after:{}", day(91))),
-        Row::Line,
-        ask_more("Before a date…", "before:"),
-        ask_more("After a date…", "after:"),
-    ]
+    let mut rows = vec![
+        choice("Any time", String::new()),
+        choice("Today", format!("on:{}", day(0))),
+        choice("Yesterday", format!("on:{}", day(1))),
+        choice("Last 7 days", last_week()),
+        choice("Last 30 days", format!("after:{}", day(31))),
+        choice("Last 3 months", format!("after:{}", day(91))),
+        choice("Last 12 months", format!("after:{}", day(366))),
+    ];
+    if of == Of::Results {
+        rows.extend([
+            Row::Line,
+            ask_more("On a date…", "on:"),
+            ask_more("Before a date…", "before:"),
+            ask_more("After a date…", "after:"),
+        ]);
+    }
+    rows
 }
 
-fn has_rows(s: &State) -> Vec<Row> {
-    vec![
-        choice(s, "Anything", &HAS, ""),
-        choice(s, "Links", &HAS, "has:link"),
-        choice(s, "Files", &HAS, "has:file"),
-        choice(s, "Reactions", &HAS, "has:reaction"),
-        choice(s, "Pins", &HAS, "has:pin"),
-        Row::Line,
-        choice(s, "In a thread", &HAS, "is:thread"),
-        choice(s, "Saved for later", &HAS, "is:saved"),
-    ]
+/// Slack's words for the kinds of files in a search.
+const TYPES: [(&str, &str); 12] = [
+    ("Lists", "lists"),
+    ("Canvases & Posts", "canvases"),
+    ("Documents", "documents"),
+    ("Emails", "emails"),
+    ("Images", "images"),
+    ("PDFs", "pdfs"),
+    ("Presentations", "presentations"),
+    ("Snippets", "snippets"),
+    ("Spreadsheets", "spreadsheets"),
+    ("Audio", "audio"),
+    ("Videos", "videos"),
+    ("Huddle AI Notes", "huddle_notes"),
+];
+
+fn type_rows(s: &State) -> Vec<Row> {
+    let rows =
+        TYPES.map(|(label, kind)| tick(s, Of::Results, label, format!("type:{kind}")).into());
+    rows.into()
 }
 
-fn filter(
+fn reaction(name: &str, mine: bool) -> String {
+    format!("{}::{name}:", if mine { "hasmy" } else { "has" })
+}
+
+fn reaction_rows(s: &State) -> Vec<Row> {
+    let usual = emoji_picker::frequent(&s.store(), 3);
+    let mut rows = Vec::new();
+    for mine in [true, false] {
+        if !mine {
+            rows.push(Row::Line);
+            rows.push(Row::Heading("From anyone".into()));
+        }
+        let start = if mine { "hasmy::" } else { "has::" };
+        let words = s.search.query.split_whitespace();
+        let picked = words.filter_map(|word| word.strip_prefix(start)?.strip_suffix(':'));
+        let mut names: Vec<String> = picked.map(str::to_owned).collect();
+        names.extend(
+            usual
+                .iter()
+                .filter(|name| !names.contains(name))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        rows.extend(names.iter().map(|name| {
+            let glyph = taut_slack::emoji::unicode(name);
+            let label =
+                glyph.map_or_else(|| format!(":{name}:"), |glyph| format!("{glyph}  :{name}:"));
+            tick(s, Of::Results, label, reaction(name, mine)).into()
+        }));
+        rows.push(
+            Item::plain("More reactions", move |s, tx| {
+                emoji_picker::open(s, emoji_picker::Target::Search { mine }, "filter-more", tx);
+            })
+            .into(),
+        );
+    }
+    rows
+}
+
+/// How many of these filters the search has, for the end of a line.
+fn many(s: &State, names: &[&str]) -> String {
+    let words = s.search.query.split_whitespace();
+    match words.filter(|word| is_part(word, names)).count() {
+        0 => String::new(),
+        count => count.to_string(),
+    }
+}
+
+fn more_rows(s: &State) -> Vec<Row> {
+    let saved = |label: &str, name: &'static str| {
+        let on = s.store().pref_on(name, false);
+        Item::plain(label, move |s, tx| {
+            settings::set(s, name, if on { "false" } else { "true" });
+            again(s, tx);
+        })
+        .tick(on)
+    };
+    let mut rows = vec![
+        Row::Heading("Saved preferences".into()),
+        saved("Exclude bot messages", NO_BOTS).into(),
+        saved("Only my channels", MY_CHANNELS).into(),
+        Row::Line,
+    ];
+    let dates = Item::more("Date", |s| date_rows(s, Of::Results))
+        .icon(Icon::Calendar)
+        .keys(
+            part(&s.search.query, &DATES)
+                .map_or("", |part| part.split_once(':').map_or("", |(_, date)| date)),
+        );
+    let types = Item::more("File type", type_rows)
+        .icon(Icon::File)
+        .keys(many(s, &["type:"]));
+    let exact = Item::plain("Exact matches only", |s, tx| {
+        s.search.exact = !s.search.exact;
+        again(s, tx);
+    });
+    let holds = |s: &State| {
+        let rows = [
+            ("File", "has:file"),
+            ("Link", "has:link"),
+            ("Action", "has:action"),
+        ];
+        rows.map(|(label, filter)| tick(s, Of::Results, label, filter).into())
+            .into()
+    };
+    let is = |s: &State| {
+        let rows = [
+            ("A direct message", "is:dm"),
+            ("In a thread", "is:thread"),
+            ("Saved", "is:saved"),
+            ("Pinned", "has:pin"),
+            ("In Activity", "in:activity"),
+        ];
+        rows.map(|(label, filter)| tick(s, Of::Results, label, filter).into())
+            .into()
+    };
+    rows.extend([
+        Row::Heading("Results".into()),
+        exact.tick(s.search.exact).into(),
+        Row::Line,
+        Item::more("With people", |s| people_rows(s, Of::Results, "with:"))
+            .icon(Icon::Person)
+            .keys(many(s, &["with:"]))
+            .into(),
+        Item::more("Message has", holds)
+            .icon(Icon::Bubble)
+            .keys(many(s, &["has:file", "has:link", "has:action"]))
+            .into(),
+        Item::more("Message is", is)
+            .icon(Icon::Bubble)
+            .keys(many(s, &["is:", "has:pin", "in:activity"]))
+            .into(),
+        dates.into(),
+        types.into(),
+        Item::more("Reactions", reaction_rows)
+            .icon(Icon::Smile)
+            .keys(many(s, &["hasmy:", "has::"]))
+            .into(),
+    ]);
+    rows
+}
+
+/// A chip that opens a menu.
+fn menu_chip(
+    key: &'static str,
+    icon: Option<Icon>,
+    label: &str,
+    on: bool,
+    rows: impl Fn(&State) -> Vec<Row> + Copy + 'static,
+) -> El {
+    ui::chip(key, icon, label, on, true).on_press(move |s: &mut State, tx: &mut Tx| {
+        menus::show_ticks(s, rows, key, Align::Start, tx);
+    })
+}
+
+/// The chip of a filter that can have more than one value.
+fn many_chip(
     s: &State,
     key: &'static str,
-    label: &'static str,
-    names: &'static [&'static str],
+    icon: Option<Icon>,
+    label: &str,
+    name: &'static str,
     rows: fn(&State) -> Vec<Row>,
 ) -> El {
-    let now = part(&s.search.query, names);
-    let label = match now.and_then(|part| part.split_once(':')) {
-        Some((_, value)) => format!("{label}: {value}"),
-        None => label.to_owned(),
+    let words = s.search.query.split_whitespace();
+    let mut now = words.filter_map(|word| word.strip_prefix(name));
+    let label = match (now.next(), now.count()) {
+        (None, _) => label.to_owned(),
+        (Some(one), 0) => format!("{label}: {one}"),
+        (Some(_), more) => format!("{label}: {}", more + 1),
     };
-    ui::pill(key, &label, now.is_some())
-        .child(Icon::Down.el(14.0, theme::muted()))
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            menus::show(s, rows(s), [0.0; 2], tx);
-            menus::beside(s, key, Side::Bottom, Align::Start);
-        })
+    let on = many(s, &[name]) != "";
+    menu_chip(key, icon, &label, on, rows)
 }
 
 // ---- the page ----
 
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let ui = &s.search;
-    let people = found(s, Tab::People);
-    let channels = found(s, Tab::Channels);
-    let tab = |key: &'static str, label: &str, count: Option<usize>, icon: Icon, tab: Tab| {
-        let label = match count {
-            Some(count) => format!("{label} {count}"),
-            None => label.to_owned(),
-        };
-        ui::page_tab(key, &label, icon, ui.tab == tab)
-            .on_press(move |s: &mut State| s.search.tab = tab)
-    };
-    let tabs = row()
-        .role("tablist")
+    let title = row()
         .w_full()
-        .h(37.0)
-        .px(16.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .child(tab(
-            "search-messages",
-            "Messages",
-            ui.found(),
-            Icon::BubbleFilled,
-            Tab::Messages,
-        ))
-        .child(tab(
-            "search-files",
-            "Files",
-            ui.files.count(),
-            Icon::Files,
-            Tab::Files,
-        ))
-        .child(tab(
-            "search-people",
-            "People",
-            Some(people.len()),
-            Icon::Person,
-            Tab::People,
-        ))
-        .child(tab(
-            "search-channels",
-            "Channels",
-            Some(channels.len()),
-            Icon::Hash,
-            Tab::Channels,
-        ));
+        .h(56.0)
+        .px(26.0)
+        .gap(5.0)
+        .center_y()
+        .child(
+            text(if words(&ui.query).is_empty() {
+                "Results"
+            } else {
+                "Results for:"
+            })
+            .font(theme::SUBTITLE)
+            .color(theme::muted()),
+        )
+        .child(
+            text(words(&ui.query))
+                .role("heading")
+                .font(theme::TITLE)
+                .color(theme::text())
+                .shrink()
+                .truncate(),
+        );
     let page = col()
         .key("search")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(ui::page_title(&format!("Search: {}", ui.query)))
-        .child(tabs);
+        .child(title)
+        .child(filters(s))
+        .child(order(s));
     match ui.tab {
-        Tab::Messages => messages(s, page.child(filters(s))),
-        Tab::Files => {
-            page.child(filters(s))
-                .child(
-                    ui::scroller("found-files")
-                        .grow(1.0)
-                        .pb(16.0)
-                        .child(ui.files.view(
-                            s,
-                            "No files turned up",
-                            "Use other words, or remove a filter.",
-                        )),
-                )
-        }
+        Tab::Messages => messages(s, page),
+        Tab::Files => page.child(
+            ui::scroller("found-files")
+                .grow(1.0)
+                .px(26.0)
+                .pb(16.0)
+                .child(ui.files.cards(
+                    s,
+                    "Nothing turned up",
+                    "Use other words, or remove a filter.",
+                )),
+        ),
         Tab::People | Tab::Channels => {
-            let list = if ui.tab == Tab::People {
-                people
-            } else {
-                channels
-            };
+            let list = found(s, ui.tab);
             if list.is_empty() {
                 return page.child(ui::notice(
                     Icon::Search,
@@ -488,8 +789,32 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                 Target::User(id) => details::person(s, id).px(20.0),
                 Target::Channel(id) => directory::channel(s, id, at == 0),
             });
-            page.child(ui::scroller("found-names").grow(1.0).py(8.0).children(rows))
+            page.child(
+                ui::scroller("found-names")
+                    .grow(1.0)
+                    .px(6.0)
+                    .pb(8.0)
+                    .children(rows),
+            )
         }
+    }
+}
+
+/// `980`, or `5.4k`.
+fn short(count: usize) -> String {
+    if count < 1000 {
+        count.to_string()
+    } else {
+        format!("{:.1}k", count as f64 / 1000.0)
+    }
+}
+
+/// How many results a kind has, where that is known.
+fn count(s: &State, tab: Tab) -> Option<usize> {
+    match tab {
+        Tab::Messages => s.search.found(),
+        Tab::Files => s.search.files.count(),
+        Tab::People | Tab::Channels => Some(found(s, tab).len()),
     }
 }
 
@@ -525,36 +850,166 @@ fn found(s: &State, tab: Tab) -> Vec<Target> {
 }
 
 fn filters(s: &State) -> El {
-    row()
+    let query = &s.search.query;
+    let now = s.search.tab;
+    let kinds = move |s: &State| {
+        let rows = Tab::ALL.map(|tab| {
+            Item::plain(tab.label(), move |s, _| s.search.tab = tab)
+                .icon(tab.icon())
+                .keys(count(s, tab).map_or_else(String::new, short))
+                .checked(s.search.tab == tab)
+                .into()
+        });
+        rows.into()
+    };
+    let line = row()
         .w_full()
-        .px(20.0)
-        .py(12.0)
+        .px(26.0)
         .gap(8.0)
         .center_y()
         .flex_wrap()
-        .child(filter(s, "filter-from", "From", &["from:"], from_rows))
-        .child(filter(s, "filter-in", "In", &["in:"], in_rows))
-        .child(filter(s, "filter-date", "Date", &DATES, date_rows))
-        .child(filter(s, "filter-has", "Has", &HAS, has_rows))
-        .child(rune::spacer())
+        .child(menu_chip(
+            "search-kind",
+            Some(now.icon()),
+            now.label(),
+            false,
+            kinds,
+        ));
+    if matches!(now, Tab::People | Tab::Channels) {
+        return line;
+    }
+    let from = |s: &State| people_rows(s, Of::Results, "from:");
+    let inside = |s: &State| in_rows(s, Of::Results);
+    let people = Some(Icon::Person);
+    let line = line
+        .child(many_chip(s, "filter-from", people, "From", "from:", from))
+        .child(many_chip(
+            s,
+            "filter-in",
+            Some(Icon::Hash),
+            "In",
+            "in:",
+            inside,
+        ));
+    let flag = |key: &'static str, icon: Icon, label: &str, filter: String| {
+        ui::chip(key, Some(icon), label, has(query, &filter), false)
+            .on_press(move |s: &mut State, tx: &mut Tx| toggle(s, Of::Results, &filter, tx))
+    };
+    let line = if now == Tab::Messages {
+        let week = last_week();
+        let last = ui::chip(
+            "filter-week",
+            Some(Icon::Calendar),
+            "Last 7 days",
+            has(query, &week),
+            false,
+        );
+        let mine = format!("with:{}", me(s));
+        line.child(el().w(1.0).h(24.0).mx(3.0).fill(theme::border()))
+            .child(flag("filter-me", Icon::Person, "Includes me", mine))
+            .child(flag(
+                "filter-link",
+                Icon::Link,
+                "Has a link",
+                "has:link".into(),
+            ))
+            .child(flag(
+                "filter-thread",
+                Icon::Thread,
+                "Threads only",
+                "is:thread".into(),
+            ))
+            .child(last.on_press(move |s: &mut State, tx: &mut Tx| {
+                let gone = has(&s.search.query, &week);
+                let query = with(&s.search.query, &DATES, if gone { "" } else { &week });
+                open(s, &query, tx);
+            }))
+            .child(menu_chip(
+                "filter-more",
+                Some(Icon::Filter),
+                "More",
+                false,
+                more_rows,
+            ))
+    } else {
+        let mine = s.store().pref_on(MY_CHANNELS, false);
+        let date = part(query, &DATES).is_some();
+        let dates = |s: &State| date_rows(s, Of::Results);
+        line.child(many_chip(
+            s,
+            "filter-type",
+            None,
+            "File type",
+            "type:",
+            type_rows,
+        ))
+        .child(menu_chip("filter-date", None, "Date", date, dates))
         .child(
-            ui::drop_pill("search-sort", s.search.sort.label()).on_press(
-                |s: &mut State, tx: &mut Tx| {
-                    let rows = Sort::ALL.map(|sort| {
-                        Item::plain(sort.label(), move |s, tx| {
-                            s.search.sort = sort;
-                            crate::settings::set(s, LAST_SORT, sort.name());
-                            let query = s.search.query.clone();
-                            open(s, &query, tx);
-                        })
-                        .checked(s.search.sort == sort)
-                        .into()
-                    });
-                    menus::show(s, rows.into(), [0.0; 2], tx);
-                    menus::beside(s, "search-sort", Side::Bottom, Align::End);
+            ui::chip("filter-mine", None, "Only my channels", mine, false).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    settings::set(s, MY_CHANNELS, if mine { "false" } else { "true" });
+                    again(s, tx);
                 },
             ),
         )
+    };
+    let changed = *query != words(query) || s.search.exact;
+    line.children(changed.then(|| {
+        ui::link("filter-reset", "Reset").on_press(|s: &mut State, tx: &mut Tx| {
+            s.search.exact = false;
+            let query = words(&s.search.query);
+            open(s, &query, tx);
+        })
+    }))
+}
+
+/// The line that says in which order the results are, and how many there are.
+fn order(s: &State) -> El {
+    let quiet = |label: String| text(label).font(theme::LABEL).color(theme::muted());
+    let place = col().w_full().px(26.0).pt(10.0).pb(12.0).gap(3.0);
+    let count = count(s, s.search.tab).filter(|count| *count > 0);
+    let count = count.map(|count| quiet(ui::count(count, "result")));
+    if matches!(s.search.tab, Tab::People | Tab::Channels) {
+        return place.children(count);
+    }
+    let label = |sort: Sort| match sort {
+        Sort::Relevant => "Most relevant (default)",
+        sort => sort.label(),
+    };
+    let button = row()
+        .key("search-sort")
+        .role("button")
+        .label(format!("Sorted by {}", label(s.search.sort)))
+        .focusable(true)
+        .press_on_return()
+        .cursor(rune::Cursor::Pointer)
+        .gap(4.0)
+        .center_y()
+        .child(
+            text(label(s.search.sort))
+                .font(theme::LABEL_BOLD)
+                .color(theme::link()),
+        )
+        .child(Icon::Down.el(14.0, theme::link()))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            let rows = Sort::ALL.map(|sort| {
+                Item::plain(label(sort), move |s, tx| {
+                    settings::set(s, LAST_SORT, sort.name());
+                    s.search.sort = sort;
+                    again(s, tx);
+                })
+                .checked(s.search.sort == sort)
+                .into()
+            });
+            menus::show(s, rows.into(), [0.0; 2], tx);
+            menus::beside(s, "search-sort", Side::Bottom, Align::Start);
+        });
+    let line = row()
+        .gap(4.0)
+        .center_y()
+        .child(quiet("Sorted by".into()))
+        .child(button);
+    place.child(line).children(count)
 }
 
 fn messages(s: &State, page: El) -> El {
@@ -582,7 +1037,7 @@ fn messages(s: &State, page: El) -> El {
             page.child(
                 ui::scroller("results")
                     .grow(1.0)
-                    .px(20.0)
+                    .px(26.0)
                     .pb(24.0)
                     .gap(8.0)
                     .children(
@@ -612,29 +1067,36 @@ fn messages(s: &State, page: El) -> El {
 /// `name` is what Slack calls the channel, for one that the store does not know.
 pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
     let (channel, ts) = (channel.clone(), message.ts);
+    let thread = message.thread_ts.filter(|root| *root != ts);
     let place = {
-        let store = s.store();
-        match store.channel(&channel) {
+        let known = s.store().channel(&channel).cloned();
+        match known {
             Some(known) if known.is_dm() => {
-                drop(store);
-                s.channel_name(&channel).to_string()
+                format!("Direct Message with {}", s.channel_name(&channel))
             }
-            Some(_) => {
-                drop(store);
-                format!("# {}", s.channel_name(&channel))
+            Some(known) => {
+                let mark = if known.kind == ChannelKind::Private {
+                    ""
+                } else {
+                    "# "
+                };
+                format!("{mark}{}", s.channel_name(&channel))
             }
             // Slack names a direct message by the ID of the person.
-            None if name.is_empty() || store.user(name).is_some() => "Direct message".to_owned(),
+            None if name.is_empty() || s.store().user(name).is_some() => "Direct Message".into(),
             None => format!("# {name}"),
         }
     };
-    let (thread, open) = (
-        message.thread_ts.filter(|root| *root != ts),
-        channel.clone(),
-    );
+    let place = match thread {
+        Some(_) => format!("Thread in {place}"),
+        None => place,
+    };
+    let open = channel.clone();
     let author = ui::author(s, message);
     let user = message.user.as_ref();
-    col()
+    let quiet = |words: String| text(words).font(theme::LABEL).color(theme::muted());
+    let when = when::short(ts.secs(), s.store().prefs.hours_24);
+    row()
         .key(format!("result-{channel}-{ts}"))
         .role("link")
         .label(format!("{author} in {place}"))
@@ -642,12 +1104,14 @@ pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
         .press_on_return()
         .cursor(rune::Cursor::Pointer)
         .w_full()
-        .radius(8.0)
+        .radius(12.0)
         .border(1.0, theme::border())
+        .fill(theme::raised())
         .px(16.0)
-        .py(12.0)
+        .py(14.0)
         .gap(8.0)
-        .hover_fill(theme::raised())
+        .items_start()
+        .hover_border(theme::edge())
         .on_press(move |s: &mut State, tx: &mut Tx| match thread {
             Some(root) => {
                 s.open_channel(&open, tx);
@@ -655,55 +1119,48 @@ pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
             }
             None => s.open_message(&open, ts, tx),
         })
+        .child(match (&message.icon_url, user) {
+            (Some(url), _) => ui::picture(&s.pictures, url, 36.0),
+            (None, Some(user)) => {
+                ui::avatar(&s.pictures, s.store().user(user).map(|user| &**user), 36.0)
+            }
+            (None, None) => el().size(36.0, 36.0).radius(8.0).fill(theme::raised()),
+        })
         .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
+            col()
+                .grow(1.0)
+                .shrink()
                 .child(
-                    text(place)
-                        .font(theme::LABEL_BOLD)
-                        .color(theme::muted())
-                        .shrink()
-                        .truncate(),
-                )
-                .children(thread.map(|_| text("Thread").font(theme::LABEL).color(theme::faint())))
-                .child(rune::spacer())
-                .child(text(ui::when(ts)).font(theme::SMALL).color(theme::faint())),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .items_start()
-                .child(match (&message.icon_url, user) {
-                    (Some(url), _) => ui::picture(&s.pictures, url, 36.0),
-                    (None, Some(user)) => {
-                        ui::avatar(&s.pictures, s.store().user(user).map(|user| &**user), 36.0)
-                    }
-                    (None, None) => el().size(36.0, 36.0).radius(8.0).fill(theme::raised()),
-                })
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
+                    row()
+                        .w_full()
+                        .gap(5.0)
+                        .center_y()
                         .child(text(author).font(theme::NAME).color(theme::text()))
-                        .children(body::draw(
-                            s,
-                            &message.body,
-                            Paint {
-                                found: s.page == Page::Search,
-                                ..Paint::default()
-                            },
-                        ))
-                        .children(message.files.iter().map(|file| {
-                            text(file.label().to_owned())
-                                .font(theme::LABEL)
-                                .color(theme::link())
-                                .truncate()
-                        })),
-                ),
+                        .child(quiet(place).shrink().truncate())
+                        .child(rune::spacer())
+                        .child(quiet(when)),
+                )
+                .children(body::draw(
+                    s,
+                    &message.body,
+                    Paint {
+                        found: s.page == Page::Search,
+                        ..Paint::default()
+                    },
+                ))
+                .children(message.files.iter().map(|file| {
+                    text(file.label().to_owned())
+                        .font(theme::LABEL)
+                        .color(theme::link())
+                        .truncate()
+                })),
         )
+}
+
+/// The results with the menu of filters open, for a picture of it.
+pub fn scene(s: &mut State, tx: &mut Tx) {
+    open(s, "the has:link", tx);
+    menus::show_ticks(s, more_rows, "filter-more", Align::Start, tx);
 }
 
 #[cfg(test)]

@@ -31,6 +31,11 @@ pub const SCENES: &[Scene] = &[
     ("search", |s| {
         s.scene = Some(|s, tx| search::open(s, "the", tx));
     }),
+    ("search-more", |s| s.scene = Some(search::scene)),
+    ("search-files", |s| {
+        s.scene = Some(|s, tx| search::open_files(s, "a", tx));
+    }),
+    ("files-types", |s| s.scene = Some(files::scene)),
     ("search-idle", |s| {
         s.scene = Some(|s, tx| switcher::open_search(s, "", tx));
     }),

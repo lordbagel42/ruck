@@ -620,6 +620,12 @@ impl State {
             Tab::Later => later::open(self),
             Tab::Tools => workflows::open(self, tx),
         }
+        // The results of a search have no list beside them.
+        if self.page == Page::Search
+            && let Some(channel) = self.recent.first().cloned()
+        {
+            self.open_channel(&channel, tx);
+        }
         // In a narrow window the tab's list has no other place.
         self.sidebar.drawer = sidebar::is_narrow(self);
         if self.prefs.simple {

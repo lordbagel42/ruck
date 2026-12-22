@@ -125,6 +125,8 @@ pub enum Cmd {
         sort: &'static str,
         /// `asc` or `desc`.
         direction: &'static str,
+        /// Other parameters, such as `search_exclude_bots`.
+        only: Vec<(&'static str, String)>,
     },
     /// Loads the people whose names match.
     FindUsers {
@@ -1319,33 +1321,37 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             page,
             sort,
             direction,
+            only,
         } => {
             let number = page.to_string();
-            let params = [
+            let mut params = vec![
+                ("module", "messages"),
                 ("query", query.as_str()),
                 ("count", "40"),
                 ("page", number.as_str()),
                 ("sort", sort),
                 ("sort_dir", direction),
+                ("extra_message_data", "1"),
+                ("no_user_profile", "1"),
+                ("search_context", "desktop_messages_tab"),
             ];
-            let result = client.call("search.messages", &params).await.map(|found| {
-                let total = found["messages"]["total"].as_u64().unwrap_or(0) as u32;
-                let matches = found["messages"]["matches"].as_array();
-                let hits = matches
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|hit| {
-                        Some(SearchHit {
-                            channel: Id::new(hit["channel"]["id"].as_str()?),
-                            channel_name: hit["channel"]["name"]
-                                .as_str()
-                                .unwrap_or_default()
-                                .to_owned(),
-                            message: Arc::new(Message::from_json(hit)?),
-                        })
+            params.extend(only.iter().map(|(name, value)| (*name, value.as_str())));
+            let found = client.call("search.modules.messages", &params).await;
+            let result = found.map(|found| {
+                let total = found["pagination"]["total_count"].as_u64().unwrap_or(0) as u32;
+                let hits = found["items"].as_array().into_iter().flatten();
+                let hits = hits.filter_map(|hit| {
+                    let channel = &hit["channel"];
+                    Some(SearchHit {
+                        channel: Id::new(channel["id"].as_str()?),
+                        channel_name: channel["name"].as_str().unwrap_or_default().to_owned(),
+                        message: Arc::new(Message::from_json(&hit["messages"][0])?),
                     })
-                    .collect();
-                Found { hits, total }
+                });
+                Found {
+                    hits: hits.collect(),
+                    total,
+                }
             });
             out.send(Event::Search {
                 query,

@@ -82,7 +82,7 @@ pub fn search_field(s: &State) -> El {
     let label = if query.is_empty() {
         format!("Search {team}")
     } else {
-        query.clone()
+        format!("Search: {query}")
     };
     row()
         .key("top-search")
@@ -105,7 +105,11 @@ pub fn search_field(s: &State) -> El {
             let query = query.clone();
             move |s: &mut State, tx: &mut Tx| switcher::open_search(s, &query, tx)
         })
-        .child(Icon::Search.el(16.0, chrome.plate(0.8)))
+        .child(if query.is_empty() {
+            Icon::Search.el(16.0, chrome.plate(0.8))
+        } else {
+            el().w(1.0)
+        })
         .child(
             text(label)
                 .font(theme::LABEL)
@@ -199,7 +203,8 @@ pub fn rail(s: &State) -> El {
                icons: [Icon; 2],
                count: u32,
                dot: bool| {
-        let here = s.tab == tab;
+        // As in Slack, the results of a search belong to no tab.
+        let here = s.tab == tab && s.page != Page::Search;
         let icon = icons[usize::from(here)];
         let button = tab_button(s, key, label, icon, here);
         let mark = if count > 0 && !compact {

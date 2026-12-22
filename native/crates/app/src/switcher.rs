@@ -308,15 +308,46 @@ pub fn matching(s: &State, query: &str, allow: impl Fn(&Target) -> bool) -> Vec<
         .collect()
 }
 
-const FILTERS: [(&str, &str); 7] = [
-    ("from:", "Messages from a person"),
-    ("in:", "Messages in a channel or DM"),
-    ("has:link", "Messages with a link"),
-    ("has:pin", "Pinned messages"),
-    ("is:thread", "Messages in threads"),
-    ("before:", "Messages before a date"),
-    ("after:", "Messages after a date"),
+const FILTERS: [(&str, &str); 11] = [
+    ("from:", "From someone"),
+    ("with:", "Includes someone"),
+    ("in:", "In a channel or DM"),
+    ("has:", "Message has a link, pin, reaction or file"),
+    ("is:", "Message is saved, in a thread or in a DM"),
+    ("type:", "File type"),
+    ("hasmy:", "My reaction"),
+    ("on:", "On a date"),
+    ("before:", "Before a date"),
+    ("after:", "After a date"),
+    ("during:", "During a month or year"),
 ];
+
+/// The filters that most searches need, where the text does not have them yet.
+fn quick(s: &State, text: &str) -> Vec<Row> {
+    let mut found = Vec::new();
+    if let Page::Channel(channel) = &s.page {
+        let store = s.store();
+        let direct = store.channel(channel).is_some_and(|one| one.is_dm());
+        let label = if direct {
+            "In this DM"
+        } else {
+            "In this channel"
+        };
+        drop(store);
+        found.push((search::scope(s, channel).trim().to_owned(), label));
+    }
+    found.extend([
+        ("from:me".to_owned(), "From me"),
+        (format!("with:{}", search::me(s)), "Includes me"),
+        ("has:link".to_owned(), "Has a link"),
+        ("is:thread".to_owned(), "Threads only"),
+        (search::last_week(), "Last 7 days"),
+    ]);
+    found.retain(|(filter, _)| !search::has(text, filter));
+    let rows = found.into_iter();
+    rows.map(|(filter, label)| Row::Complete(format!("{filter} "), None, label))
+        .collect()
+}
 
 fn rows(s: &State) -> Rc<[Row]> {
     let text = s.switcher.edit.text.trim_start().to_owned();
@@ -360,6 +391,11 @@ fn rows(s: &State) -> Rc<[Row]> {
         }));
     } else if text.trim().is_empty() {
         idle(s, &mut rows);
+    } else if text.ends_with(' ') && search::words(&text).is_empty() {
+        // Only filters so far, as in a search that began in a conversation.
+        rows.push(search);
+        rows.push(Row::Head("Quick filters"));
+        rows.extend(quick(s, &text));
     } else {
         let mut found = matching(s, &query, |_| true).into_iter().map(Row::Go);
         // The return key jumps in one mode and searches in the other.
@@ -385,7 +421,9 @@ fn rows(s: &State) -> Rc<[Row]> {
 /// What the window offers before the user types.
 fn idle(s: &State, rows: &mut Vec<Row>) {
     if s.switcher.extra == Some(Extra::Filters) {
-        rows.push(Row::Head("Filters"));
+        rows.push(Row::Head("Quick filters"));
+        rows.extend(quick(s, ""));
+        rows.push(Row::Head("More options"));
         rows.extend(FILTERS.map(|(name, detail)| Row::Complete(name.to_owned(), None, detail)));
         return;
     }
@@ -581,7 +619,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let left = (left - 24.0).min(cx.window_width() - width - 8.0).max(8.0);
     let placeholder = match s.switcher.mode {
         Mode::Jump => "Jump to a channel, person or message",
-        Mode::Search => "Search across people, channels, files and more",
+        Mode::Search => "Search across people, channels, files, workflows, and more",
     };
     let extra = |key: &'static str, label: &str, icon: Icon, extra: Extra| {
         let on = s.switcher.extra == Some(extra);

@@ -268,6 +268,7 @@ fn threads_users_and_search() {
         page: 1,
         sort: "timestamp",
         direction: "desc",
+        only: Vec::new(),
     });
     let end = Instant::now() + LIMIT;
     loop {

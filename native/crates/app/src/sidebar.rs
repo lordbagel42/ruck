@@ -346,7 +346,8 @@ pub fn width(s: &State) -> f32 {
 
 /// The sidebar beside the page.
 pub fn docked(s: &State) -> Option<El> {
-    is_docked(s).then(|| {
+    // As in Slack, the results of a search take its place.
+    (is_docked(s) && s.page != Page::Search).then(|| {
         let edge = chrome::edge("sidebar-edge", "Sidebar width", 1.0, width, |s, width| {
             let width = width.clamp(MIN_WIDTH, 600.0).round();
             if matches!(s.tab, Tab::Home | Tab::Files | Tab::Tools) {

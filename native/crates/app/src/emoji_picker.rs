@@ -49,6 +49,10 @@ pub enum Target {
     Field,
     /// A reaction for everyone in the huddle.
     Huddle,
+    /// Searches for messages with the reaction. `mine` is for one of the user's own.
+    Search {
+        mine: bool,
+    },
 }
 
 enum Line {
@@ -246,7 +250,10 @@ fn pick(s: &mut State, at: usize, tx: &mut Tx) {
     };
     let target = s.emoji_picker.target.clone();
     // Shift keeps the picker open for more, as in Slack.
-    let once = matches!(target, Target::Status | Target::Section | Target::Field);
+    let once = matches!(
+        target,
+        Target::Status | Target::Section | Target::Field | Target::Search { .. }
+    );
     let stay = tx.mods().shift && !once;
     if !stay {
         overlay::close(s, tx);
@@ -272,6 +279,7 @@ fn pick(s: &mut State, at: usize, tx: &mut Tx) {
         Target::Section => s.sections.emoji = name,
         Target::Field => crate::lists::set_field_emoji(s, name),
         Target::Huddle => crate::huddle::react(s, &name),
+        Target::Search { mine } => crate::search::with_reaction(s, &name, mine, tx),
     }
 }
 

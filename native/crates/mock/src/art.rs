@@ -211,33 +211,72 @@ fn crc32(bytes: &[u8]) -> u32 {
 pub fn spinner() -> Vec<u8> {
     const SIZE: u16 = 64;
     const FRAMES: u32 = 16;
+    // Clear, then three blues.
+    let inks = [
+        [0; 3],
+        [0x1d, 0x4e, 0x89],
+        [0x36, 0xc5, 0xf0],
+        [0xd8, 0xf4, 0xff],
+    ];
+    moving([SIZE; 2], inks, FRAMES, true, |frame, x, y| {
+        let turn = frame as f32 / FRAMES as f32;
+        let half = f32::from(SIZE) / 2.0;
+        let (x, y) = (x + 0.5 - half, y + 0.5 - half);
+        if !(17.0..29.0).contains(&x.hypot(y)) {
+            return 0;
+        }
+        let angle = (y.atan2(x) / std::f32::consts::TAU - turn).rem_euclid(1.0);
+        1 + (angle * 3.0) as u32
+    })
+}
+
+/// A ball that jumps over the ground, in place of the films that people pick.
+pub fn jump(seed: &str, width: u16, height: u16) -> Vec<u8> {
+    const FRAMES: u32 = 12;
+    let ink = |part: &str| {
+        let hue = (hash(&format!("{seed}{part}")) % 360) as f32 / 360.0;
+        hsl(hue, 0.55, 0.6).map(|part| (part * 255.0) as u8)
+    };
+    let inks = [ink("sky"), ink("ground"), [0xff; 3], [0x1d, 0x1c, 0x1d]];
+    let (wide, high) = (f32::from(width), f32::from(height));
+    let radius = wide.min(high) * 0.16;
+    moving([width, height], inks, FRAMES, false, |frame, x, y| {
+        let time = frame as f32 / FRAMES as f32;
+        let up = (time * std::f32::consts::TAU / 2.0).sin();
+        let ground = high * 0.8;
+        let far = (x - wide / 2.0).hypot(y - (ground - radius - up * high * 0.4));
+        if far < radius - 3.0 {
+            2
+        } else if far < radius {
+            3
+        } else {
+            u32::from(y > ground)
+        }
+    })
+}
+
+/// A GIF with four colours. The first one is clear if `clear` says so.
+fn moving(
+    [width, height]: [u16; 2],
+    inks: [[u8; 3]; 4],
+    frames: u32,
+    clear: bool,
+    pixel: impl Fn(u32, f32, f32) -> u32,
+) -> Vec<u8> {
     let mut out = b"GIF89a".to_vec();
-    out.extend(SIZE.to_le_bytes());
-    out.extend(SIZE.to_le_bytes());
-    // Four colours: clear, then three blues.
+    out.extend(width.to_le_bytes());
+    out.extend(height.to_le_bytes());
     out.extend([0b1000_0001, 0, 0]);
-    out.extend([
-        0, 0, 0, 0x1d, 0x4e, 0x89, 0x36, 0xc5, 0xf0, 0xd8, 0xf4, 0xff,
-    ]);
+    out.extend(inks.concat());
     out.extend(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00");
-    for frame in 0..FRAMES {
-        out.extend([0x21, 0xf9, 4, 0b0000_1001, 5, 0, 0, 0]);
+    for frame in 0..frames {
+        let clear = 0b0000_1000 | u8::from(clear);
+        out.extend([0x21, 0xf9, 4, clear, 5, 0, 0, 0]);
         out.push(0x2c);
         out.extend([0; 4]);
-        out.extend(SIZE.to_le_bytes());
-        out.extend(SIZE.to_le_bytes());
+        out.extend(width.to_le_bytes());
+        out.extend(height.to_le_bytes());
         out.push(0);
-        let turn = frame as f32 / FRAMES as f32;
-        let pixels = (0..u32::from(SIZE) * u32::from(SIZE)).map(|index| {
-            let half = f32::from(SIZE) / 2.0;
-            let x = (index % u32::from(SIZE)) as f32 + 0.5 - half;
-            let y = (index / u32::from(SIZE)) as f32 + 0.5 - half;
-            if !(17.0..29.0).contains(&x.hypot(y)) {
-                return 0;
-            }
-            let angle = (y.atan2(x) / std::f32::consts::TAU - turn).rem_euclid(1.0);
-            1 + (angle * 3.0) as u32
-        });
         // Every code is 3 bits; a clear code before the table grows keeps it so.
         let (mut bits, mut used, mut data) = (0u32, 0, Vec::new());
         let mut push = |code: u32| {
@@ -249,11 +288,12 @@ pub fn spinner() -> Vec<u8> {
                 used -= 8;
             }
         };
-        for (index, pixel) in pixels.enumerate() {
+        let wide = usize::from(width);
+        for index in 0..wide * usize::from(height) {
             if index % 2 == 0 {
                 push(4);
             }
-            push(pixel);
+            push(pixel(frame, (index % wide) as f32, (index / wide) as f32));
         }
         push(5);
         push(0);

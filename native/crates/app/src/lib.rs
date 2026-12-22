@@ -22,6 +22,7 @@ mod drafts;
 mod emoji_add;
 mod emoji_picker;
 mod files;
+mod gifs;
 mod header;
 mod help;
 mod huddle;

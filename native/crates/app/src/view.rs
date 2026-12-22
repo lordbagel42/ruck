@@ -293,6 +293,7 @@ pub const SCENES: &[Scene] = &[
     ("huddle-audio-only", |s| {
         s.scene = Some(huddle::scenes::audio_only)
     }),
+    ("huddle-gifs", |s| s.scene = Some(huddle::scenes::gifs)),
     ("huddle-themes", |s| s.scene = Some(huddle::scenes::themes)),
     ("huddle-effects", |s| {
         s.scene = Some(huddle::scenes::effects)

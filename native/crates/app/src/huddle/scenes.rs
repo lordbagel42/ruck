@@ -147,6 +147,9 @@ pub fn marks(s: &mut State, tx: &mut Tx) {
     pose(s, tx, |s, tx| {
         set_sticker(s, RAISED_HAND, tx);
         react(s, "tada", tx);
+        if let Some(live) = &mut s.huddle.live {
+            live.pins.push("UWREN".into());
+        }
     });
 }
 
@@ -176,6 +179,21 @@ pub fn health(s: &mut State, tx: &mut Tx) {
 fn section(s: &mut State, section: Section, tx: &mut Tx) {
     panels::open(s, Panel::Health, tx);
     s.huddle.checkup.section = Some(section);
+}
+
+/// The picker behind the smiley shows the GIFs, and Ada sent one.
+pub fn gifs(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, tx| {
+        let url = s.store().team.icon.clone().unwrap_or_default();
+        let base = url.split("/public/").next().unwrap_or_default().to_owned();
+        if let Some(live) = &mut s.huddle.live {
+            let url = format!("{base}/public/gif/ada-440x320.gif");
+            super::show_gif(live, &"UADA".into(), &url, tx.clock());
+        }
+        s.huddle.mood = moods::Mood::Gifs;
+        let target = emoji_picker::Target::Huddle;
+        emoji_picker::open(s, target, "huddle-emoji", tx);
+    });
 }
 
 /// The picker behind the smiley shows the effects.

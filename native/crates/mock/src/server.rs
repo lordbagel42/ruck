@@ -427,6 +427,12 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 Ok(json!({}))
             })
         }
+        "gif.featured" | "gif.search" => {
+            let words = text("query").trim().to_lowercase();
+            let gifs = if words == "nothing" { 0 } else { 50 };
+            let gifs: Vec<Value> = (0..gifs).map(|at| gif(&state.base, &words, at)).collect();
+            Ok(json!({"gifs": gifs}))
+        }
         "emoji.list" => Ok(json!({"emoji": state.lock().emoji})),
         "users.info" => {
             let world = state.lock();
@@ -1920,6 +1926,28 @@ async fn file(
     (StatusCode::PARTIAL_CONTENT, kind, range, bytes).into_response()
 }
 
+/// One film that a search for `words` finds.
+fn gif(base: &str, words: &str, at: usize) -> Value {
+    let words = if words.is_empty() { "popular" } else { words };
+    let slug: String = words.chars().filter(char::is_ascii_alphanumeric).collect();
+    let (wide, high) = [(220, 220), (220, 124), (165, 220), (220, 160)][at % 4];
+    let form = |scale: u32| {
+        let (wide, high) = (wide * scale, high * scale);
+        json!({
+            "url": format!("{base}/public/gif/{slug}-{at}-{wide}x{high}.gif"),
+            "dims": [wide, high],
+            "size": wide * high * 5,
+        })
+    };
+    json!({
+        "id": format!("{slug}{at}"),
+        "content_description": format!("{words} {}", at + 1),
+        "media_formats": {
+            "tinygif": form(1), "tinygifpreview": form(1), "gif": form(2), "gifpreview": form(2),
+        },
+    })
+}
+
 /// The first and last byte that a request asks for, where it asks for a part.
 fn part(headers: &HeaderMap, total: usize) -> Option<(usize, usize)> {
     let range = headers.get(header::RANGE)?.to_str().ok()?;
@@ -1936,6 +1964,15 @@ async fn public(Path((kind, name)): Path<(String, String)>) -> Response {
         "avatar" => art::avatar(stem),
         "emoji" if name.ends_with(".gif") => art::spinner(),
         "emoji" => art::emoji(stem),
+        // `cat-3-220x140` is a film of that size.
+        "gif" => {
+            let sides = stem
+                .rsplit_once('-')
+                .and_then(|(_, size)| size.split_once('x'));
+            let side = |text: &str| text.parse().unwrap_or(100_u16).clamp(1, 640);
+            let (wide, high) = sides.map_or((220, 140), |(w, h)| (side(w), side(h)));
+            art::jump(stem, wide, high)
+        }
         "scene" if name.ends_with(".gif") => art::spinner(),
         "scene" => art::scene(stem, 320, 200),
         "gradient" => art::gradient(stem, 320, 200),

@@ -846,6 +846,7 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
                 .map(str::to_owned),
             no_audio_clips: team["prefs"]["allow_audio_clips"] == false,
             no_video_clips: team["prefs"]["allow_video_clips"] == false,
+            gifs: team["prefs"]["allow_native_gif_picker"] == true,
         },
         channels,
         users,

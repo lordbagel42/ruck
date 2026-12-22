@@ -99,6 +99,39 @@ fn the_buttons_of_the_window_work() {
     assert!(window.rt.state.huddle.live.is_none());
 }
 
+#[test]
+fn a_pinned_person_comes_first() {
+    let mut window = inside();
+    for user in ["UADA", "UWREN"] {
+        come(&window, user, Voice::Silence, true);
+    }
+    window.until("both are here", |s| count(s) == 3);
+    turn(&mut window);
+    let order = |window: &Window| -> Vec<String> {
+        let s = &window.rt.state;
+        let faces = super::window::faces(s, s.huddle.live.as_ref().unwrap(), None);
+        let user = |face| match face {
+            super::window::Face::Person { user, .. } => user.to_string(),
+            super::window::Face::Screen(_) => "screen".to_owned(),
+        };
+        faces.into_iter().map(user).collect()
+    };
+    let last = order(&window).pop().unwrap();
+    window.run(|s, tx| {
+        let rows = super::window::tile_rows(s, &last.as_str().into());
+        crate::menus::show(s, rows, [0.0; 2], tx);
+    });
+    // The last line of the menu.
+    window.click("menu-0-2");
+    assert_eq!(order(&window)[..2], ["U0ME".to_owned(), last.clone()]);
+    window.click(&format!("huddle-pin-{last}"));
+    assert_eq!(
+        order(&window).pop(),
+        Some(last),
+        "it is not pinned any more"
+    );
+}
+
 /// The texts of the toasts that show now.
 fn news(s: &State) -> String {
     crate::overlay::news(s)
@@ -383,6 +416,42 @@ fn the_connection_panel_measures_and_helps() {
     window.click("huddle-help-back");
     window.click("huddle-signal");
     assert!(window.rt.state.huddle.checkup.section.is_none());
+}
+
+#[test]
+fn a_gif_goes_to_everyone_and_comes_from_others() {
+    let mut window = inside();
+    come(&window, "UADA", Voice::Silence, true);
+    window.until("ada is here", |s| count(s) == 2);
+    turn(&mut window);
+    window.click("huddle-emoji");
+    window.click("huddle-mood-GIFs");
+    window.until("the popular ones", |s| !crate::gifs::urls(s).is_empty());
+    window.click("gif-search");
+    window.write("cat");
+    window.until("cats", |s| {
+        let urls = crate::gifs::urls(s);
+        !urls.is_empty() && urls.iter().all(|url| url.contains("/cat-"))
+    });
+    let second = crate::gifs::urls(&window.rt.state).swap_remove(1);
+    window.click("gif-1");
+    assert!(window.rt.state.overlay.is_none(), "the picker closes");
+    let kind = taut_slack::huddles::ReactionKind::Gif;
+    let from_ada = second.replace("cat", "dog");
+    let peer = Peer::react("", &from_ada, kind);
+    let mock = window.rt.state.mock.as_ref().unwrap();
+    mock.tell("UADA", MOMENTS, &peer.write());
+    window.until("ada's film", |s| {
+        let live = s.huddle.live.as_ref().unwrap();
+        live.reactions.len() == 2
+    });
+    let live = window.rt.state.huddle.live.as_ref().unwrap();
+    let shown: Vec<_> = live
+        .reactions
+        .iter()
+        .map(|reaction| (&*reaction.user, reaction.gif, reaction.emoji.clone()))
+        .collect();
+    assert_eq!(shown, [("U0ME", true, second), ("UADA", true, from_ada)]);
 }
 
 #[test]

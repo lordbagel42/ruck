@@ -748,6 +748,16 @@ pub fn pill(key: impl IntoMemoKey, label: &str, on: bool) -> El {
     pill.child(text(label).font(theme::LABEL).color(color))
 }
 
+/// A ring that turns while something starts.
+pub fn spinner(size: f32, color: Color) -> El {
+    static RING: rune::Icon = rune::Icon {
+        name: "taut-spinner",
+        view: 24.0,
+        body: r#"<path d="M12 2.5a9.5 9.5 0 0 1 9.5 9.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="1s" repeatCount="indefinite"/></path>"#,
+    };
+    rune::icon(&RING, size).color(color).role("status")
+}
+
 /// Grey lines in place of a list that loads.
 pub fn loading(label: &str) -> El {
     col()

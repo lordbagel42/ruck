@@ -23,7 +23,7 @@ use crate::persist::{self, Files, Prefs, Workspaces};
 use crate::sides::Side;
 use crate::{
     activity, blocks, canvas, channel_tabs, compose, composer, create, details, directory, dms,
-    documents, drafts, emoji_add, emoji_picker, files, huddle, invite, later, lists, menus,
+    documents, drafts, emoji_add, emoji_picker, files, gifs, huddle, invite, later, lists, menus,
     messages, notify, overlay, plugin_ui, profile, search, sections, settings, sidebar, sign_in,
     switcher, times, unreads, workflows,
 };
@@ -132,6 +132,7 @@ pub struct State {
     pub composer: composer::Ui,
     pub drafts: drafts::Ui,
     pub files_page: files::Ui,
+    pub gifs: gifs::Ui,
     pub huddle: huddle::Ui,
     pub later: later::Ui,
     pub lists: lists::Ui,
@@ -251,6 +252,7 @@ impl State {
             composer: composer::Ui::default(),
             drafts: drafts::Ui::default(),
             files_page: files::Ui::default(),
+            gifs: gifs::Ui::default(),
             huddle: huddle::Ui::default(),
             later: later::Ui::default(),
             lists: lists::Ui::default(),
@@ -397,6 +399,7 @@ impl State {
         changed |= canvas::tick(self, now, tx);
         changed |= lists::tick(self);
         changed |= huddle::tick(self, now, tx);
+        gifs::tick(self, now);
         let expiry = {
             let mut store = self.store_mut();
             store.expire_typing(Instant::now())

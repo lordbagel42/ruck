@@ -141,6 +141,8 @@ pub struct Live {
     /// The user's own sticker.
     pub sticker: Option<String>,
     pub hides_self: bool,
+    /// The people that the user pinned to the first tiles.
+    pub pins: Vec<Id>,
     pub page: usize,
     pub videos: video::Videos,
     pub health: Option<taut_huddle::Health>,
@@ -170,7 +172,9 @@ pub struct Person {
 pub struct Reaction {
     pub id: u64,
     pub user: Id,
+    /// The name of an emoji, or the address of a GIF.
     pub emoji: String,
+    pub gif: bool,
     until: f64,
 }
 
@@ -333,6 +337,7 @@ fn go_in(s: &mut State, channel: &Id, tx: &mut Tx) {
         tab: None,
         sticker: None,
         hides_self: false,
+        pins: Vec::new(),
         page: 0,
         videos: video::Videos::default(),
         health: None,
@@ -827,6 +832,12 @@ fn told(s: &mut State, from: &Id, peer: &Peer, now: f64) -> bool {
         return true;
     }
     if let Some(reaction) = &peer.reaction
+        && reaction.kind == ReactionKind::Gif as i32
+    {
+        show_gif(live, from, &reaction.emoji, now);
+        return true;
+    }
+    if let Some(reaction) = &peer.reaction
         && reaction.kind == ReactionKind::Standard as i32
     {
         react_from(live, from, &reaction.emoji, now);
@@ -900,10 +911,19 @@ fn react_from(live: &mut Live, user: &Id, emoji: &str, now: f64) {
         id: live.count,
         user: user.clone(),
         emoji: emoji.trim_matches(':').to_owned(),
+        gif: false,
         until: now + REACTION,
     });
     if live.reactions.len() > 8 {
         live.reactions.remove(0);
+    }
+}
+
+/// Shows a GIF over the person's tile, and small among the reactions.
+fn show_gif(live: &mut Live, user: &Id, url: &str, now: f64) {
+    react_from(live, user, url, now);
+    if let Some(reaction) = live.reactions.last_mut() {
+        reaction.gif = true;
     }
 }
 

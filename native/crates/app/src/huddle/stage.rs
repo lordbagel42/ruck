@@ -120,18 +120,18 @@ pub fn set_full(s: &mut State, full: bool, tx: &mut Tx) {
 
 /// The video in its own shape, in the middle of a place.
 fn picture(live: &Live, place: &Arc<Place>, [wide, high]: [f32; 2], radius: f32) -> El {
+    // The words stay until the video covers them.
+    let waits = (!place.is_live()).then(|| {
+        text("Waiting for the screen…")
+            .role("status")
+            .font(theme::BODY)
+            .color(theme::muted())
+    });
+    let area = el().size(wide, high).center().children(waits);
     let Some((w, h)) = place.size() else {
         // The call sends the video once a view shows its place.
         let film = place.el(wide, high, live.videos.scale.get(), SurfaceFit::Fit);
-        let waits = text("Waiting for the screen…")
-            .role("status")
-            .font(theme::BODY)
-            .color(theme::muted());
-        return el()
-            .size(wide, high)
-            .center()
-            .child(film.pin(Some(0.0), Some(0.0), None, None))
-            .child(waits);
+        return area.child(film.pin(Some(0.0), Some(0.0), None, None));
     };
     let fits = (wide / w).min(high / h);
     let (w, h) = (w * fits, h * fits);
@@ -143,7 +143,7 @@ fn picture(live: &Live, place: &Arc<Place>, [wide, high]: [f32; 2], radius: f32)
         .el(w, h, live.videos.scale.get(), SurfaceFit::Fill)
         .radius(radius)
         .clip_rounded(radius);
-    el().size(wide, high).clip_soft(0.0).child(film.pin(
+    area.clip_soft(0.0).child(film.pin(
         Some((wide - w) / 2.0 + look.pan[0]),
         Some((high - h) / 2.0 + look.pan[1]),
         None,

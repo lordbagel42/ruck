@@ -39,6 +39,9 @@ pub struct Team {
     pub no_audio_clips: bool,
     #[serde(default)]
     pub no_video_clips: bool,
+    /// The workspace permits Slack's GIF search.
+    #[serde(default)]
+    pub gifs: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

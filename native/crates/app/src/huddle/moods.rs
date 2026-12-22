@@ -5,6 +5,7 @@ use rune::{El, Spring, SpringPair, Transition, Tx, col, el, row, spacer, text};
 use taut_slack::huddles::{self, Peer, ReactionKind};
 
 use super::Live;
+use crate::gifs::{self, Gif};
 use crate::icons::Icon;
 use crate::messages::body;
 use crate::overlay;
@@ -34,6 +35,7 @@ pub enum Mood {
     #[default]
     Reactions,
     Effects,
+    Gifs,
 }
 
 /// Things that fly over the window.
@@ -43,13 +45,21 @@ pub struct Effect {
     pub until: f64,
 }
 
-/// Puts Slack's tabs over the emoji, whose list comes in `emoji`.
-pub fn picker(s: &State, picker: El, emoji: impl FnOnce() -> Vec<El>) -> El {
+/// The part that was open last shows again.
+pub fn opened(s: &mut State, tx: &mut Tx) {
+    if s.huddle.mood == Mood::Gifs {
+        super::at_home(s, |s| gifs::open(s, send_gif, tx));
+    }
+}
+
+/// Puts Slack's tabs over the emoji, whose list comes in `emoji`. `low` is for the small window.
+pub fn picker(s: &State, picker: El, low: bool, emoji: impl FnOnce() -> Vec<El>) -> El {
     let now = s.huddle.mood;
     let tab = |mood: Mood, label: &str| {
         ui::tab(format!("huddle-mood-{label}"), label, mood == now).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 s.huddle.mood = mood;
+                opened(s, tx);
                 tx.instant();
             },
         )
@@ -70,16 +80,18 @@ pub fn picker(s: &State, picker: El, emoji: impl FnOnce() -> Vec<El>) -> El {
                 .items_end()
                 .gap(4.0)
                 .child(tab(Mood::Reactions, "Reactions"))
-                .child(tab(Mood::Effects, "Effects")),
+                .child(tab(Mood::Effects, "Effects"))
+                .children(gifs::are_on(s).then(|| tab(Mood::Gifs, "GIFs"))),
         )
         .child(spacer())
         .child(row().h_full().center_y().child(
             ui::icon_button("huddle-mood-close", "Close", Icon::Close).on_press(overlay::close),
         ));
-    let picker = picker.h(303.0).child(head);
+    let picker = picker.h(if low { 243.0 } else { 303.0 }).child(head);
     match now {
         Mood::Reactions => picker.children(emoji()),
         Mood::Effects => picker.child(effects(s)),
+        Mood::Gifs => picker.children(gifs::view(s)),
     }
 }
 
@@ -119,6 +131,19 @@ fn effects(s: &State) -> El {
                 .justify_center()
                 .children(line.iter().map(button))
         }))
+}
+
+/// Shows a GIF to everyone.
+pub fn send_gif(s: &mut State, gif: &Gif, tx: &mut Tx) {
+    overlay::close(s, tx);
+    let now = tx.clock();
+    if let Some(live) = &mut s.huddle.live {
+        let me = live.me.clone();
+        let peer = Peer::react(&live.attendee, &gif.url, ReactionKind::Gif);
+        live.tell(huddles::MOMENTS, &peer);
+        super::show_gif(live, &me, &gif.url, now);
+        tx.wake_at(now + super::REACTION);
+    }
 }
 
 /// Shows an effect to everyone.

@@ -280,10 +280,10 @@ fn camera(s: &State, scale: f32) -> El {
         .el(side, side, scale, SurfaceFit::Fill)
         .radius(4.0)
         .clip_rounded(4.0);
-    let state = match (&preview.problem, preview.place.size()) {
-        (Some(why), _) => Some(why.as_str()),
-        (None, None) => Some("Starting the camera…"),
-        (None, Some(_)) => None,
+    let state = match &preview.problem {
+        Some(why) => Some(why.as_str()),
+        None if preview.place.is_live() => None,
+        None => Some("Starting the camera…"),
     };
     let on = s
         .huddle
@@ -304,7 +304,6 @@ fn camera(s: &State, scale: f32) -> El {
         el().size(side, side)
             .radius(4.0)
             .fill(theme::surface())
-            .child(film)
             .children(state.map(|state| {
                 el().px(12.0)
                     .py(12.0)
@@ -317,7 +316,8 @@ fn camera(s: &State, scale: f32) -> El {
                             .color(theme::muted())
                             .wrap(),
                     )
-            })),
+            }))
+            .children(preview.problem.is_none().then_some(film)),
     )
     .child(
         text("Camera source")

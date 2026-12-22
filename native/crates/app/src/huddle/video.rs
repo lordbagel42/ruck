@@ -40,6 +40,8 @@ pub struct Place {
     /// Whether the views must hear about a new shape.
     reshaped: AtomicBool,
     count: AtomicU64,
+    /// Whether the window drew a picture. It first builds what draws videos, for up to 2 seconds.
+    live: AtomicBool,
     waker: Option<Waker>,
 }
 
@@ -54,6 +56,7 @@ impl Place {
             size: AtomicU64::new(0),
             reshaped: AtomicBool::new(false),
             count: AtomicU64::new(0),
+            live: AtomicBool::new(false),
             waker,
         })
     }
@@ -69,7 +72,12 @@ impl Place {
         (size != 0).then_some(((size >> 32) as f32, size as u32 as f32))
     }
 
-    /// Whether the shape changed since the last question.
+    /// Whether a view can count on the video to cover what is below it.
+    pub fn is_live(&self) -> bool {
+        self.live.load(Relaxed)
+    }
+
+    /// Whether the views must change since the last question.
     pub fn is_reshaped(&self) -> bool {
         self.reshaped.swap(false, Relaxed)
     }
@@ -148,7 +156,11 @@ impl Show for Place {
         let old = self.size.swap(size, Relaxed);
         // Only the shape matters to the views.
         let shape = |size: u64| (size >> 32) as f32 / (size as u32).max(1) as f32;
-        if old == 0 || (shape(old) - shape(size)).abs() > 0.01 {
+        let first = !self.is_live() && self.surface.counts().1 > 0;
+        if first {
+            self.live.store(true, Relaxed);
+        }
+        if first || old == 0 || (shape(old) - shape(size)).abs() > 0.01 {
             self.reshaped.store(true, Relaxed);
             self.wake();
         }

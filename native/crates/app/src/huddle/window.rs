@@ -158,15 +158,25 @@ fn title(s: &State, live: &Live, large: bool) -> El {
         Link::Good if large => super::people_count(live.people.len()),
         Link::Good => String::new(),
     };
+    let size = ui::plain_button(
+        "huddle-size",
+        if large { "Make small" } else { "Make large" },
+    )
+    .size(26.0, 24.0)
+    .hover_fill(chrome.plate(0.1))
+    .child(if large { Icon::Shrink } else { Icon::Grow }.el(19.0, chrome.plate(0.75)))
+    .on_press(move |_: &mut State, tx: &mut Tx| super::resize(!large, tx));
+    // The system draws its three buttons over the left side on macOS. Slack keeps both sides free
+    // there, with the title in the middle.
     row()
         .key("huddle-title")
         .w_full()
         .h(TITLE)
-        // The system draws its three buttons there on macOS.
-        .pl(if MAC { 80.0 } else { 27.0 })
-        .pr(20.0)
+        .pl(if MAC { 86.0 } else { 27.0 })
+        .pr(if MAC { 86.0 } else { 20.0 })
         .center_y()
         .window_drag()
+        .children(MAC.then(spacer))
         .child(Icon::Headphones.el(14.0, chrome.on_window).mr(3.0))
         .child(
             text(name(s, &live.channel))
@@ -185,16 +195,11 @@ fn title(s: &State, live: &Live, large: bool) -> El {
                 .ml(8.0)
         }))
         .child(spacer())
-        .child(
-            ui::plain_button(
-                "huddle-size",
-                if large { "Make small" } else { "Make large" },
-            )
-            .size(26.0, 24.0)
-            .hover_fill(chrome.plate(0.1))
-            .child(if large { Icon::Shrink } else { Icon::Grow }.el(19.0, chrome.plate(0.75)))
-            .on_press(move |_: &mut State, tx: &mut Tx| super::resize(!large, tx)),
-        )
+        .child(if MAC {
+            size.pin(None, Some((TITLE - 24.0) / 2.0), Some(20.0), None)
+        } else {
+            size
+        })
 }
 
 // ---- the people ----
@@ -226,12 +231,29 @@ pub enum Face {
     Screen(Option<u32>),
 }
 
+/// The place among the tiles, as in Slack's client. Equal people keep the order in which they came.
+fn rank(live: &Live, user: &Id) -> u8 {
+    if *user == live.me {
+        0
+    } else if live.pins.contains(user) {
+        1
+    } else if live.sticker_of(user) == Some(super::RAISED_HAND) {
+        2
+    } else if live.videos.camera_of(user, &live.me).is_some() {
+        3
+    } else {
+        4
+    }
+}
+
 /// Everyone and everything in the huddle, but not the screen that shows large.
 pub fn faces(s: &State, live: &Live, large: Option<Option<u32>>) -> Vec<Face> {
     let store = s.store();
     let mut out = stage::others(live, &store.me, large);
     let alone = live.people.len() == 1;
-    for person in &live.people {
+    let mut people: Vec<_> = live.people.iter().collect();
+    people.sort_by_key(|person| rank(live, &person.user));
+    for person in people {
         if live.hides_self && person.user == store.me && !alone {
             continue;
         }
@@ -372,19 +394,30 @@ fn tiles(s: &State, live: &Live, large: bool, width: f32, height: f32) -> El {
 
 /// The person's camera, or else their picture.
 pub fn face(s: &State, live: &Live, user: &Id, size: f32, radius: f32) -> El {
-    let camera = live.videos.camera_of(user, &s.store().me);
+    let camera = live.videos.camera_of(user, &live.me);
     let camera = camera.filter(|_| !live.audio_only);
-    let film = camera.map(|place| place.el(size, size, live.videos.scale.get(), SurfaceFit::Fill));
     // The call sends the video once a view shows its place, so the place is there from the start.
-    if let Some(film) = film
-        .as_ref()
-        .filter(|_| camera.is_some_and(|place| place.size().is_some()))
-    {
-        return film.clone().radius(radius).clip_rounded(radius);
-    }
-    let store = s.store();
-    let user = store.user(user).map(|user| &**user);
-    ui::avatar(&s.pictures, user, size).radius(radius)
+    let film = camera.map(|place| {
+        let scale = live.videos.scale.get();
+        let film = place.el(size, size, scale, SurfaceFit::Fill);
+        film.radius(radius).clip_rounded(radius)
+    });
+    let avatar = {
+        let store = s.store();
+        let user = store.user(user).map(|user| &**user);
+        ui::avatar(&s.pictures, user, size).radius(radius)
+    };
+    let whole = |el: El| el.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    let starts = *user == live.me && camera.is_some_and(|place| !place.is_live());
+    let spinner = starts.then(|| {
+        let spinner = ui::spinner(if size < 80.0 { 24.0 } else { 56.0 }, theme::WHITE);
+        whole(el().center().child(spinner.label("Starting the camera")))
+    });
+    // The avatar stays below, because the window can need a moment to draw its first video.
+    el().size(size, size)
+        .child(avatar)
+        .children(spinner.map(|spinner| spinner.key("huddle-starts")))
+        .children(film.map(|film| whole(film).key("huddle-film")))
 }
 
 pub fn tile(s: &State, live: &Live, face: &Face, size: f32, radius: f32) -> El {
@@ -478,31 +511,92 @@ fn person(
                     .child(text(word).font(theme::SMALL_BOLD).color(theme::WHITE)),
             )
     });
-    let sticker = live.sticker_of(user).map(|emoji| {
-        let word = super::panels::STICKERS
-            .iter()
-            .find(|(known, _)| *known == taut_slack::emoji::split_tone(emoji).0)
-            .map(|(_, word)| *word);
-        let pill = row()
-            .key(format!("huddle-sticker-{user}"))
+    // The newest GIF of the person covers the tile once it is there.
+    let gif = live.reactions.iter().rev();
+    let gif = gif.filter(|reaction| reaction.gif && reaction.user == *user);
+    let gif = gif.map(|reaction| reaction.emoji.as_str()).find(|url| {
+        let picture = s.pictures.get(url);
+        picture.is_some_and(|picture| picture.size().is_some())
+    });
+    let gif = gif.map(|url| {
+        let label = el()
+            .px(8.0)
+            .py(4.0)
+            .radius(8.0)
+            .fill(theme::BLACK)
+            .child(text("GIF").font(theme::BODY_BOLD).color(theme::WHITE));
+        el().child(film(s, url, SurfaceFit::Fit).size(size, size))
+            .key(format!("huddle-gif-{user}"))
             .role("img")
-            .label(word.unwrap_or(emoji))
-            .center()
-            .fill(theme::bg())
-            .border(1.0, theme::border())
-            .child(body::emoji(s, emoji, if large { 20.0 } else { 18.0 }));
-        if large {
-            pill.h(32.0)
-                .px(10.0)
-                .gap(4.0)
-                .radius(16.0)
-                .children(word.map(|word| text(word).font(theme::LABEL_BOLD).color(theme::text())))
-                .pin(Some(8.0), Some(8.0), None, None)
+            .label(format!("A GIF from {name}"))
+            .radius(radius)
+            .clip_rounded(radius)
+            .fill(theme::BLACK)
+            .child(label.pin(Some(8.0), Some(8.0), None, None))
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+    });
+    let sticker = live
+        .sticker_of(user)
+        .filter(|_| gif.is_none())
+        .map(|emoji| {
+            let word = super::panels::STICKERS
+                .iter()
+                .find(|(known, _)| *known == taut_slack::emoji::split_tone(emoji).0)
+                .map(|(_, word)| *word);
+            let pill = row()
+                .key(format!("huddle-sticker-{user}"))
+                .role("img")
+                .label(word.unwrap_or(emoji))
+                .center()
+                .fill(theme::bg())
+                .border(1.0, theme::border())
+                .child(body::emoji(s, emoji, if large { 20.0 } else { 18.0 }));
+            if large {
+                pill.h(32.0)
+                    .px(10.0)
+                    .gap(4.0)
+                    .radius(16.0)
+                    .children(
+                        word.map(|word| text(word).font(theme::LABEL_BOLD).color(theme::text())),
+                    )
+                    .pin(Some(8.0), Some(8.0), None, None)
+            } else {
+                pill.size(32.0, 28.0)
+                    .radius(14.0)
+                    .pin(Some(4.0), Some(4.0), None, None)
+            }
+        });
+    let pin = live.pins.contains(user).then(|| {
+        let (high, wide, edge) = if large {
+            (28.0, 40.0, 8.0)
         } else {
-            pill.size(32.0, 28.0)
-                .radius(14.0)
-                .pin(Some(4.0), Some(4.0), None, None)
-        }
+            (24.0, 32.0, 4.0)
+        };
+        let to = user.clone();
+        let icon = || {
+            el().w(wide)
+                .center()
+                .child(Icon::Pin.el(16.0, theme::BLACK))
+        };
+        let word = text("Pinned").font(theme::LABEL_BOLD).color(theme::BLACK);
+        let long = row()
+            .h(high)
+            .pr(12.0)
+            .center_y()
+            .radius(high / 2.0)
+            .fill(theme::WHITE)
+            .child(icon())
+            .child(word)
+            .group_opacity(0.0, 1.0)
+            .pin(None, Some(0.0), Some(0.0), None);
+        ui::plain_button(format!("huddle-pin-{user}"), "Unpin")
+            .size(wide, high)
+            .radius(high / 2.0)
+            .fill(theme::WHITE)
+            .child(icon())
+            .child(long)
+            .on_press(move |s: &mut State, _: &mut Tx| toggle_pin(s, &to))
+            .pin(None, None, Some(edge), Some(edge))
     });
     let key = format!("huddle-tile-{user}");
     let (one, two, spot) = (
@@ -539,10 +633,12 @@ fn person(
         .size(size, size)
         .radius(radius)
         .child(picture)
+        .children(gif)
         .children(mark)
         .children(label)
         .children(word)
         .children(sticker)
+        .children(pin)
         .children(more)
         .on_secondary_press(move |s: &mut State, at, tx| {
             let rows = tile_rows(s, &two);
@@ -558,7 +654,7 @@ fn person(
 }
 
 /// What the user can do with a person in the huddle.
-fn tile_rows(s: &State, user: &Id) -> Vec<Row> {
+pub fn tile_rows(s: &State, user: &Id) -> Vec<Row> {
     let (me, muted, hidden) = s
         .huddle
         .live
@@ -602,7 +698,7 @@ fn tile_rows(s: &State, user: &Id) -> Vec<Row> {
     if !muted {
         let to = user.clone();
         rows.push(
-            Item::plain("Ask to mute", move |s, tx| {
+            Item::plain("Mute microphone", move |s, tx| {
                 super::ask_to_mute(s, &to);
                 let name = super::at_home(s, |s| s.user_name(&to)).unwrap_or_default();
                 s.toast(format!("{name} was asked to mute"), tx);
@@ -610,7 +706,34 @@ fn tile_rows(s: &State, user: &Id) -> Vec<Row> {
             .into(),
         );
     }
+    let pinned = s.huddle.live.as_ref();
+    let pinned = pinned.is_some_and(|live| live.pins.contains(user));
+    let label = if pinned {
+        "Unpin participant"
+    } else {
+        "Pin participant"
+    };
+    let to = user.clone();
+    rows.push(Item::plain(label, move |s, _| toggle_pin(s, &to)).into());
     rows
+}
+
+/// Keeps a person among the first tiles, or no longer. Only this window knows.
+fn toggle_pin(s: &mut State, user: &Id) {
+    let Some(live) = &mut s.huddle.live else {
+        return;
+    };
+    match live.pins.iter().position(|pin| pin == user) {
+        Some(at) => drop(live.pins.remove(at)),
+        None => live.pins.push(user.clone()),
+    }
+}
+
+fn film(s: &State, url: &str, fit: SurfaceFit) -> El {
+    match s.pictures.get(url) {
+        Some(picture) => el().pixels_fit(picture.pixels(), fit),
+        None => el(),
+    }
 }
 
 /// The reactions of the last seconds, the newest at the bottom.
@@ -631,7 +754,11 @@ fn bubbles(s: &State, live: &Live) -> El {
         row()
             .key(format!("huddle-reaction-{}", reaction.id))
             .role("status")
-            .label(format!("{name} reacted with {}", reaction.emoji))
+            .label(if reaction.gif {
+                format!("{name} reacted with a GIF")
+            } else {
+                format!("{name} reacted with {}", reaction.emoji)
+            })
             .h(30.0)
             .px(9.0)
             .gap(5.0)
@@ -640,7 +767,10 @@ fn bubbles(s: &State, live: &Live) -> El {
             .fill(fill)
             .shadow(1.0, 3.0, theme::shadow())
             .child(text(name.to_string()).font(theme::LABEL_BOLD).color(ink))
-            .child(body::emoji(s, &reaction.emoji, 21.0))
+            .child(match reaction.gif {
+                true => film(s, &reaction.emoji, SurfaceFit::Fill).size(22.0, 22.0),
+                false => body::emoji(s, &reaction.emoji, 21.0),
+            })
     };
     col()
         .key("huddle-reactions")

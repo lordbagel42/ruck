@@ -98,6 +98,9 @@ pub fn open(s: &mut State, target: Target, anchor: impl Into<String>, tx: &mut T
         ..Ui::default()
     };
     list(s);
+    if s.emoji_picker.target == Target::Huddle {
+        crate::huddle::moods::opened(s, tx);
+    }
     overlay::push(s, Overlay::EmojiPicker);
 }
 
@@ -414,7 +417,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(theme::bg())
         .clip_rounded(8.0);
     if ui.target == Target::Huddle {
-        return crate::huddle::moods::picker(s, picker, || vec![search(s), grid(s), footer(s)]);
+        let low = cx.window_height() < 500.0;
+        return crate::huddle::moods::picker(s, picker, low, || {
+            vec![search(s), grid(s), footer(s)]
+        });
     }
     picker
         .child(tabs(ui))

@@ -169,6 +169,10 @@ pub fn landed(s: &mut State, event: &Event) {
             }
         }
         Event::Draft(draft) => take(s, draft),
+        Event::DraftBack(draft) => {
+            s.composer.sync.dropped.remove(&draft.id);
+            take(s, draft);
+        }
         Event::DraftGone(id) => {
             let mut boxes = s.composer.drafts.iter();
             let here = boxes.find(|(_, draft)| {

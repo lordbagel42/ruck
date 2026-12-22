@@ -972,13 +972,13 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             }
             state.change(|world| {
                 let id = if new {
-                    format!("Dr{:06}", world.drafts.len() + world.uploads.len() + 1)
+                    format!("Dr{:X}", crate::world::now())
                 } else {
                     need("draft_id")?.to_owned()
                 };
                 let key = (me.to_owned(), id.clone());
-                if !new && !world.drafts.contains_key(&key) {
-                    return Err("draft_not_found");
+                if !new {
+                    newer_draft(world, &key, text("client_last_updated_ts"))?;
                 }
                 let draft = json!({
                     "id": id, "user_id": me, "team_id": world.team["id"], "blocks": blocks,
@@ -1005,6 +1005,8 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         "drafts.delete" => {
             let id = need("draft_id")?.to_owned();
             state.change(|world| {
+                let key = (me.to_owned(), id.clone());
+                newer_draft(world, &key, text("client_last_updated_ts"))?;
                 let gone = world.drafts.remove(&(me.to_owned(), id.clone()));
                 world.outbox.push(Broadcast {
                     audience: Audience::User(me.into()),
@@ -2999,5 +3001,18 @@ fn typed(value: &str) -> Value {
         "true" => true.into(),
         "false" => false.into(),
         text => text.into(),
+    }
+}
+
+/// Refuses a change of a draft that is older than the one that the server has. The client gives
+/// its time in milliseconds.
+fn newer_draft(world: &World, key: &(String, String), at: &str) -> Result<(), &'static str> {
+    let draft = world.drafts.get(key).ok_or("draft_not_found")?;
+    let known = draft["last_updated_ts"].as_str().unwrap_or_default();
+    let known = crate::world::micros(known).unwrap_or(0) as f64 / 1000.0;
+    match at.parse::<f64>() {
+        Ok(at) if at >= known.floor() => Ok(()),
+        Ok(_) => Err("draft_has_conflict"),
+        Err(_) => Err("invalid_arguments"),
     }
 }

@@ -506,6 +506,8 @@ pub enum Event {
     Drafts(Vec<Draft>),
     /// Slack keeps this draft now, or keeps this change of it.
     Draft(Box<Draft>),
+    /// A draft that the user deleted here stays, because another device changed it.
+    DraftBack(Box<Draft>),
     /// A draft was sent or deleted.
     DraftGone(String),
     /// Another client changed one of the user's settings.
@@ -1160,6 +1162,37 @@ async fn until_heard(client: &Client, method: &str, params: &[(&str, &str)]) {
     }
 }
 
+/// Changes or deletes a draft. Slack refuses that where it knows a change after the time that the
+/// request says, which is in milliseconds. `over` is the version that the user decided against.
+async fn change_draft(
+    client: &Client,
+    method: &str,
+    params: &[(&str, &str)],
+    over: Option<&Draft>,
+) -> Result<Value, Error> {
+    let known = over.and_then(|over| over.updated.parse::<f64>().ok());
+    let known = known.map_or(0.0, |secs| secs * 1000.0 + 1.0);
+    let at = (Ts::now().0 as f64 / 1000.0).floor().max(known.ceil());
+    let at = at.to_string();
+    let mut params = params.to_vec();
+    params.push(("client_last_updated_ts", &at));
+    client.call(method, &params).await
+}
+
+fn is_conflict(error: &Error) -> bool {
+    matches!(error, Error::Slack(code) if code == "draft_has_conflict")
+}
+
+/// A draft as Slack has it now.
+async fn newest(client: &Client, id: &str) -> Result<Option<Draft>, Error> {
+    let params = [("is_active", "true"), ("limit", "100")];
+    let found = client.call("drafts.list", &params).await?;
+    let mut drafts = found["drafts"].as_array().into_iter().flatten();
+    Ok(drafts
+        .find(|draft| draft["id"] == id)
+        .and_then(Draft::from_json))
+}
+
 async fn execute(client: Client, cmd: Cmd, out: Out) {
     let failed = |what: &'static str, error: Error| Event::Failed { what, error };
     match cmd {
@@ -1721,13 +1754,26 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 "drafts.create"
             } else {
                 params.push(("draft_id", &draft.id));
-                params.push(("client_last_updated_ts", &draft.updated));
                 "drafts.update"
             };
             if draft.at > 0 {
                 params.push(("date_scheduled", &at));
             }
-            match client.call(method, &params).await {
+            let saved = if draft.id.is_empty() {
+                client.call(method, &params).await
+            } else {
+                // The user writes in it now, so it is newer than what Slack has.
+                match change_draft(&client, method, &params, None).await {
+                    Err(error) if is_conflict(&error) => match newest(&client, &draft.id).await {
+                        Ok(Some(newest)) => {
+                            change_draft(&client, method, &params, Some(&newest)).await
+                        }
+                        _ => Err(error),
+                    },
+                    saved => saved,
+                }
+            };
+            match saved {
                 Ok(saved) => {
                     if let Some(draft) = Draft::from_json(&saved["draft"]) {
                         out.send(Event::Draft(Box::new(draft)));
@@ -1742,11 +1788,22 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             }
         }
         Cmd::DropDraft(draft) => {
-            let params = [
-                ("draft_id", draft.id.as_str()),
-                ("client_last_updated_ts", draft.updated.as_str()),
-            ];
-            if let Err(error) = client.call("drafts.delete", &params).await
+            let params = [("draft_id", draft.id.as_str())];
+            let mut done = change_draft(&client, "drafts.delete", &params, None).await;
+            if done.as_ref().is_err_and(is_conflict) {
+                done = match newest(&client, &draft.id).await {
+                    Ok(None) => return,
+                    // Another device wrote something else in it, which nobody sent.
+                    Ok(Some(newest)) if !newest.says(&draft) => {
+                        return out.send(Event::DraftBack(Box::new(newest)));
+                    }
+                    Ok(Some(newest)) => {
+                        change_draft(&client, "drafts.delete", &params, Some(&newest)).await
+                    }
+                    Err(error) => Err(error),
+                };
+            }
+            if let Err(error) = done
                 && !matches!(&error, Error::Slack(code) if code == "draft_not_found")
             {
                 out.send(Event::Draft(draft));

@@ -2125,7 +2125,7 @@ impl Store {
                 self.drafts = drafts;
                 self.drafts.sort_by(|a, b| b.updated.cmp(&a.updated));
             }
-            Event::Draft(draft) => {
+            Event::Draft(draft) | Event::DraftBack(draft) => {
                 self.drafts.retain(|known| known.id != draft.id);
                 self.drafts.insert(0, *draft);
             }

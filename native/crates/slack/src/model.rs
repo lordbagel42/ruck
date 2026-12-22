@@ -1311,11 +1311,17 @@ pub struct Draft {
     /// When Slack sends it, in Unix seconds. 0 for a plain draft.
     pub at: i64,
     pub extras: Extras,
-    /// Slack takes a change only with the time of the newest one.
+    /// When Slack last took a change, in seconds.
     pub updated: String,
 }
 
 impl Draft {
+    /// Whether another version of it says the same.
+    pub fn says(&self, other: &Self) -> bool {
+        self.updated == other.updated
+            || self.body == other.body && self.extras.is_like(&other.extras)
+    }
+
     pub fn from_json(value: &Value) -> Option<Self> {
         let to = &value["destinations"][0];
         let gone = value["is_deleted"] == true || value["is_sent"] == true;

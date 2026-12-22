@@ -613,3 +613,48 @@ fn canvases_and_gifs_go_with_a_message() {
         })
     });
 }
+
+#[test]
+fn a_sent_draft_does_not_come_back_after_a_conflict() {
+    let mut window = window();
+    let saved = |s: &State| s.store().drafts.iter().any(|draft| draft.at == 0);
+    let own = |window: &Window| window.rt.state.mock.as_ref().unwrap().drafts();
+    window.write("first");
+    window.until("the draft is saved", saved);
+    // Slack knows a newer time than this device.
+    window.rt.state.mock.as_ref().unwrap().change_drafts(None);
+    window.write(" more");
+    window.until("the change is saved", |s| {
+        let store = s.store();
+        let mut drafts = store.drafts.iter();
+        drafts.any(|draft| crate::messages::body::plain(s, &draft.body) == "first more")
+    });
+    window.rt.state.mock.as_ref().unwrap().change_drafts(None);
+    sends(&mut window, "first more");
+    let mut turns = 0;
+    while !own(&window).is_empty() {
+        window.frame();
+        turns += 1;
+        assert!(turns < 500, "Slack still has {:?}", own(&window));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(typed(&window), "");
+
+    // What another device wrote in the meantime stays.
+    window.write("second");
+    window.until("the next draft is saved", saved);
+    window
+        .rt
+        .state
+        .mock
+        .as_ref()
+        .unwrap()
+        .change_drafts(Some("from the phone"));
+    sends(&mut window, "second");
+    window.until("the other words are here", |s| {
+        let store = s.store();
+        let mut drafts = store.drafts.iter();
+        drafts.any(|draft| crate::messages::body::plain(s, &draft.body) == "from the phone")
+    });
+    assert_eq!(typed(&window), "from the phone");
+}

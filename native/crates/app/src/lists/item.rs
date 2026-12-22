@@ -559,7 +559,7 @@ pub fn link(s: &State, list: &Id, record: Option<&str>) -> String {
     let base = s.engine.as_ref().map_or(String::new(), |engine| {
         engine.client().session().base_url.clone()
     });
-    let team = s.store().team.id.clone();
+    let team = s.store().team.workspace().clone();
     let mut link = format!("{base}/lists/{team}/{list}");
     if let Some(record) = record {
         link.push_str(&format!("?record_id={record}"));

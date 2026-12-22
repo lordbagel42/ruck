@@ -198,7 +198,12 @@ declare module 'taut' {
 
   /** `muted`, `red`, `orange`, `green`, `blue`, or `#rrggbb`. */
   export type Color =
-    'muted' | 'red' | 'orange' | 'green' | 'blue' | `#${string}`
+    | 'muted'
+    | 'red'
+    | 'orange'
+    | 'green'
+    | 'blue'
+    | `#${string}`
 
   /** A small label beside a name. Text alone is a muted label. */
   export type Tag =
@@ -604,7 +609,14 @@ declare module 'taut' {
 
   /** What a function that draws can return. */
   export type Node =
-    Element | string | number | boolean | null | undefined | void | Node[]
+    | Element
+    | string
+    | number
+    | boolean
+    | null
+    | undefined
+    | void
+    | Node[]
 
   export interface Element {
     readonly __element: unique symbol

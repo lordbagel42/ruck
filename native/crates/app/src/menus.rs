@@ -13,7 +13,8 @@ use crate::overlay::{self, Confirm, Overlay, Run};
 use crate::state::{Page, Pane, State};
 use crate::{
     blocks, composer, details, emoji_picker, header, messages, profile, search, sections, settings,
-    switcher, theme, times, ui,
+    switcher, theme, times,
+    ui::{self, Look},
 };
 
 /// What the open menu acts on.
@@ -1071,7 +1072,10 @@ fn organize(s: &State, channel: &Id, ts: Ts, pin: bool) -> Vec<Row> {
         let at = channel.clone();
         rows.push(
             Item::new(place, Icon::Pin, move |s, _| {
-                let cmd = s.store_mut().pin(&at, ts, !pinned);
+                if pinned {
+                    return overlay::push(s, Overlay::Unpin(at.clone(), ts));
+                }
+                let cmd = s.store_mut().pin(&at, ts, true);
                 s.send(cmd);
             })
             .keys("P")
@@ -1149,6 +1153,36 @@ pub fn confirm_delete(s: &mut State, channel: &Id, ts: Ts) {
             }),
         },
     );
+}
+
+/// Asks before it takes a message out of the pins, because everybody in the channel sees them.
+pub fn unpin_view(s: &State, channel: &Id, ts: Ts) -> El {
+    let message = s.store().message(channel, ts).cloned();
+    let quoted = message.map(|message| composer::forward::quoted(s, channel, &message));
+    let question = text("Are you sure you want to remove this pinned item?")
+        .font(theme::BODY)
+        .color(theme::text())
+        .w_full()
+        .wrap();
+    let channel = channel.clone();
+    ui::modal(
+        "unpin",
+        "Remove pinned item",
+        520.0,
+        std::iter::once(question).chain(quoted).collect(),
+        vec![
+            ui::button("unpin-cancel", "Cancel", Look::Plain).on_press(overlay::close),
+            ui::button("unpin-ok", "Remove Pinned Item", Look::Primary)
+                .autofocus()
+                .default_button()
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    overlay::close(s, tx);
+                    let cmd = s.store_mut().pin(&channel, ts, false);
+                    s.send(cmd);
+                }),
+        ],
+        overlay::close,
+    )
 }
 
 fn person(s: &State, id: &Id) -> Vec<Row> {

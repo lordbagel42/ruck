@@ -56,7 +56,7 @@ pub fn pill(s: &State, item: &Inline) -> Option<(String, String)> {
         }
         Inline::Usergroup { id, handle: sent } => {
             let store = s.store();
-            let known = store.usergroups.iter().find(|group| group.id == *id);
+            let known = store.usergroup(id);
             let handle = known.map(|group| group.handle.as_str());
             let handle = handle.or(sent.as_deref()).unwrap_or("group");
             (
@@ -76,6 +76,49 @@ pub fn pill(s: &State, item: &Inline) -> Option<(String, String)> {
         }
         _ => return None,
     })
+}
+
+/// Finds the custom emoji that Taut did not know yet when the user wrote them.
+pub fn with_emoji(s: &State, mut content: Body) -> Body {
+    let store = s.store();
+    let split = |items: &mut Vec<Inline>| {
+        let old = std::mem::take(items);
+        for item in old {
+            let Inline::Text(text, style) = &item else {
+                items.push(item);
+                continue;
+            };
+            if style.has(Style::CODE) || !text.contains(':') {
+                items.push(item);
+                continue;
+            }
+            let (mut plain, mut at) = (0, 0);
+            while let Some(open) = text[at..].find(':').map(|open| at + open) {
+                let name = text[open + 1..].split(':').next().unwrap_or_default();
+                let end = open + 1 + name.len();
+                if end < text.len() && store.emoji.contains_key(name) {
+                    if open > plain {
+                        items.push(Inline::Text(text[plain..open].to_owned(), *style));
+                    }
+                    items.push(Inline::Emoji(name.to_owned()));
+                    (plain, at) = (end + 1, end + 1);
+                } else {
+                    at = open + 1;
+                }
+            }
+            if plain < text.len() {
+                items.push(Inline::Text(text[plain..].to_owned(), *style));
+            }
+        }
+    };
+    for block in &mut content {
+        match block {
+            Block::Text(items) | Block::Quote(items) => split(items),
+            Block::List { items, .. } => items.iter_mut().for_each(split),
+            _ => {}
+        }
+    }
+    content
 }
 
 /// What a pill stands for.

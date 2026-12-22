@@ -72,7 +72,7 @@ fn fitting(name: &str) -> String {
 
 fn taken(s: &State) -> Option<String> {
     let name = fitting(&s.emoji_add.name.text);
-    let known = s.store().emoji.contains_key(&*name) || emoji::get(&name).is_some();
+    let known = s.store().custom_emoji(&name).is_some() || emoji::get(&name).is_some();
     known.then_some(name)
 }
 

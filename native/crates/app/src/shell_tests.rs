@@ -742,6 +742,11 @@ fn the_sidebar_moves_what_the_user_picked() {
         section(s, "Apps") == names(&["Slackbot", "deploy_bot"])
     });
     let page = window.rt.state.page.clone();
+    // The keys pass "Leave inactive channels" by until it has something to offer.
+    window.run(|s, _| crate::sweep::load(s));
+    window.until("there are inactive channels", |s| {
+        !crate::sweep::is_empty(s)
+    });
     window.run(crate::sections::open_settings);
     // Filter, Leave, Edit.
     for _ in 0..3 {

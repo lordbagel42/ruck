@@ -1037,7 +1037,7 @@ pub fn waits(s: &State) -> El {
             .child(
                 ui::button("workflow-browser", "Open in browser", Look::Plain).on_press(
                     move |s: &mut State, tx: &mut Tx| {
-                        let team = s.store().team.id.clone();
+                        let team = s.store().team.workspace().clone();
                         let url =
                             format!("https://app.slack.com/workflow-builder/{team}/workflow/{id}");
                         s.open_url(&url, tx);

@@ -389,7 +389,9 @@ fn pick(s: &mut State, tab: Tab, tx: &mut Tx) {
             }
             ask(s, 1);
         }
-        Tab::Groups => {}
+        Tab::Groups => s.send(Cmd::FindGroups {
+            query: String::new(),
+        }),
     }
     if s.page != Page::Browse {
         s.go(Page::Browse, tx);

@@ -602,7 +602,7 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
     };
     if typed.contains(&tx.input_cause()) {
         let known = |s: &State, name: &str| {
-            taut_slack::emoji::unicode(name).is_some() || s.store().emoji.contains_key(name)
+            taut_slack::emoji::unicode(name).is_some() || s.store().custom_emoji(name).is_some()
         };
         let name = s.composer.text(spot).and_then(rules::shortcode);
         let emoji = name.filter(|(_, name)| known(s, name));
@@ -1065,6 +1065,7 @@ pub fn send_draft(s: &mut State, draft: &taut_slack::model::Draft, tx: &mut Tx) 
 
 /// Gives the plugins their say, then sends.
 fn send(s: &mut State, spot: &Spot, content: Body, tx: &mut Tx) {
+    let content = draft::with_emoji(s, content);
     let written = body::to_mrkdwn(&content);
     let more = s.composer.drafts.get(spot).map(Draft::outgoing);
     match s
@@ -1560,7 +1561,7 @@ pub fn picture(s: &State, name: &str) -> Option<rune::InlineImage> {
     if taut_slack::emoji::unicode(name).is_some() {
         return None;
     }
-    let url = s.store().emoji.get(name).cloned()?;
+    let url = s.store().custom_emoji(name).cloned()?;
     let image = s.pictures.get(&url)?;
     Some(rune::InlineImage::new(image.pixels().clone(), 22.0, 16.0, 6.0).label(format!(":{name}:")))
 }

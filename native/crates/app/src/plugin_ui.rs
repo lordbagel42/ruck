@@ -328,7 +328,7 @@ fn build_emoji(name: &str, size: f32, shared: &Shared, pictures: &Pictures) -> E
             style.line_height = size * 1.2;
             return text(glyph).font(style);
         }
-        let Some(url) = store.emoji.get(&name) else {
+        let Some(url) = store.custom_emoji(&name) else {
             break;
         };
         if let Some(other) = url.strip_prefix("alias:") {

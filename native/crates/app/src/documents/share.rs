@@ -197,20 +197,17 @@ fn look_for(s: &mut State, id: Id, people: Vec<Id>, mut channels: Vec<Id>) {
     };
     let params = vec![
         ("channel", channel.to_string()),
-        ("limit", "1000".to_owned()),
+        ("users", json!(people).to_string()),
+        ("as_admin", "false".to_owned()),
     ];
-    s.ask("conversations.members", params, move |s, answer, _| {
+    s.ask("channels/membership", params, move |s, answer, _| {
+        // A wrong question is worse than none.
         let Ok(answer) = answer else { return };
-        let more = answer["response_metadata"]["next_cursor"].as_str();
-        if more.is_some_and(|more| !more.is_empty()) {
-            // Too many to tell. A wrong question is worse than none.
-            return;
-        }
-        let members = answer["members"].as_array().into_iter().flatten();
-        let members: Vec<&str> = members.filter_map(|id| id.as_str()).collect();
+        let outside = answer["non_members"].as_array().into_iter().flatten();
+        let outside: Vec<&str> = outside.filter_map(|id| id.as_str()).collect();
         let others = people
             .into_iter()
-            .filter(|user| !members.contains(&user.as_str()));
+            .filter(|user| outside.contains(&user.as_str()));
         let others = others.collect();
         look_for(s, id, others, channels);
     });

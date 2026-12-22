@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 
 use crate::body::{Body, Inline};
 use crate::client::Error;
+use crate::emoji;
 use crate::engine::{Cmd, Event, Outgoing, PAGE};
 use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
@@ -259,10 +260,24 @@ pub struct SidebarSection {
     pub muted: Vec<Id>,
 }
 
+/// How much of the list of all custom emoji is here. A workspace can have tens of thousands.
+#[derive(Default)]
+enum Pages {
+    #[default]
+    Before,
+    /// The next page starts at this marker.
+    Next(String),
+    /// With the number of emoji before it.
+    Loading(usize),
+    All,
+}
+
 #[derive(Default)]
 pub struct Store {
     pub me: Id,
     pub team: Team,
+    /// The user set themselves to away, at the time of the start.
+    pub is_away: bool,
     pub booted: bool,
     pub connected: bool,
     /// The conversations in the views, which keep all their messages.
@@ -270,6 +285,7 @@ pub struct Store {
     /// The conversations and threads in windows of their own.
     pub held: Vec<(Id, Option<Ts>)>,
     pub emoji: CustomEmoji,
+    emoji_pages: Pages,
     pub threads: Vec<ThreadPreview>,
     pub threads_loaded: bool,
     /// Slack has older threads than these.
@@ -413,6 +429,41 @@ impl Store {
         {
             wake();
         }
+    }
+
+    /// The address of a custom emoji, or `alias:` and another name.
+    pub fn custom_emoji(&self, name: &str) -> Option<&String> {
+        let found = self.emoji.get(name);
+        // Text can have colons for other reasons, as in `10:30:45` and `https://a:80:`.
+        let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '+' | '\'');
+        let fits = name.len() <= 100 && name.chars().all(plain);
+        if found.is_none()
+            && fits
+            && name.contains(char::is_alphabetic)
+            && emoji::get(name).is_none()
+        {
+            self.want(&format!(":{name}"));
+        }
+        found
+    }
+
+    /// Asks for more of all custom emoji, unless they are all here or on their way.
+    pub fn more_emoji(&mut self) -> Option<Cmd> {
+        let marker = match &self.emoji_pages {
+            Pages::Before => None,
+            Pages::Next(marker) => Some(marker.clone()),
+            Pages::Loading(_) | Pages::All => return None,
+        };
+        self.emoji_pages = Pages::Loading(self.emoji.len());
+        Some(Cmd::MoreEmoji(marker))
+    }
+
+    pub fn usergroup(&self, id: &str) -> Option<&Usergroup> {
+        let group = self.usergroups.iter().find(|group| *group.id == *id);
+        if group.is_none() {
+            self.want(id);
+        }
+        group
     }
 
     /// Another company. Slack tells about it later where it is not known yet.
@@ -1571,8 +1622,28 @@ impl Store {
             }
             Event::Disconnected { .. } => self.connected = false,
             Event::Emoji(emoji) => {
-                self.emoji.extend(emoji);
-                self.names_version += 1;
+                for (name, value) in emoji {
+                    if self.emoji.get(&name) != Some(&value) {
+                        self.emoji.insert(name, value);
+                        self.names_version += 1;
+                    }
+                }
+            }
+            Event::EmojiPage(next) => {
+                // A page that brought nothing new ends the list too.
+                let known = matches!(self.emoji_pages, Pages::Loading(before) if before == self.emoji.len());
+                self.emoji_pages = match next {
+                    Some(next) if !known => Pages::Next(next),
+                    _ => Pages::All,
+                };
+            }
+            Event::MemberCount { channel, count } => {
+                if let Some(channel) = self.channels.get_mut(&channel)
+                    && channel.members != Some(count)
+                {
+                    channel.members = Some(count);
+                    self.detail_version += 1;
+                }
             }
             Event::Users(users) => {
                 for user in users {
@@ -1816,7 +1887,16 @@ impl Store {
                 }
             },
             Event::Usergroups(groups) => {
-                self.usergroups = groups;
+                for group in groups {
+                    let known = self
+                        .usergroups
+                        .iter_mut()
+                        .find(|known| known.id == group.id);
+                    match known {
+                        Some(known) => *known = group,
+                        None => self.usergroups.push(group),
+                    }
+                }
                 self.names_version += 1;
             }
             Event::Commands(commands, actions) => {
@@ -1876,6 +1956,7 @@ impl Store {
     fn boot(&mut self, boot: Boot) {
         self.me = boot.me;
         self.team = boot.team;
+        self.is_away = boot.is_away;
         self.sections = boot.sections;
         self.muted = boot.muted.into_iter().collect();
         self.channel_prefs = boot.channel_prefs;

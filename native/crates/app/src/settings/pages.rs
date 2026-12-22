@@ -4,7 +4,7 @@ use rune::{Cx, El, Tx, col, el, row, text};
 
 use super::{
     Check, Choice, Part, Setting, accounts, appearance, check, devices, explained, field, holds,
-    inverse, option, parts, plugins, select, set, small, verbosity, words,
+    inverse, option, parts, plugins, report, select, set, small, verbosity, words,
 };
 use crate::icons::Icon;
 use crate::messages::when;
@@ -1638,6 +1638,13 @@ const ADVANCED: &[Part] = &[
         "Send me occasional surveys",
         "We’re always working to make Slack better, and we’d love your thoughts.",
     ),
+    Part::Line,
+    Part::Head("What Slack refused"),
+    Part::Text(
+        "~A report for the people who make Taut. It has the names of Slack’s methods, the error codes, how often and when. It has no messages, names, tokens or cookies.~",
+    ),
+    Part::Gap(10.0),
+    Part::Own(report::view),
 ];
 
 /// The channels that a search leaves out.

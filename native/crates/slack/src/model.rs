@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::body::{self, Block, Body, Inline};
 use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
+use crate::report;
 
 /// Reads a value and treats `null` and a wrong type as the default. Slack's responses mix both in.
 fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(
@@ -22,7 +23,13 @@ pub(crate) fn decode_each<T: serde::de::DeserializeOwned>(value: Value) -> Vec<T
     match value {
         Value::Array(items) => items
             .into_iter()
-            .filter_map(|item| serde_json::from_value(item).ok())
+            .filter_map(|item| {
+                let decoded = serde_json::from_value(item).ok();
+                if decoded.is_none() {
+                    report::unread::<T>();
+                }
+                decoded
+            })
             .collect(),
         _ => Vec::new(),
     }
@@ -45,6 +52,9 @@ pub struct Team {
     /// The workspace shows who reports to whom.
     #[serde(default)]
     pub org_chart: bool,
+    /// The user's own workspace, where this is an organization with several ones.
+    #[serde(default)]
+    pub workspace: Id,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -101,6 +111,16 @@ impl Team {
             gifs: value["prefs"]["allow_native_gif_picker"] == true,
             org_chart: value["prefs"]["atlas_profiles_access"] == "everyone"
                 && value["prefs"]["atlas_org_charts_access"] == "everyone_except_guest_external",
+            workspace: Id::default(),
+        }
+    }
+
+    /// Where the user makes something that belongs to one workspace, such as a channel.
+    pub fn workspace(&self) -> &Id {
+        if self.workspace.is_empty() {
+            &self.id
+        } else {
+            &self.workspace
         }
     }
 }
@@ -847,7 +867,13 @@ impl Message {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|message| Self::from_json(message).map(Arc::new))
+            .filter_map(|message| {
+                let decoded = Self::from_json(message).map(Arc::new);
+                if decoded.is_none() {
+                    report::unread::<Self>();
+                }
+                decoded
+            })
             .collect()
     }
 }
@@ -1037,6 +1063,8 @@ pub type ChannelPrefs = FxHashMap<Id, serde_json::Map<String, Value>>;
 pub struct Boot {
     pub me: Id,
     pub team: Team,
+    /// The user set themselves to away.
+    pub is_away: bool,
     pub channels: Vec<Channel>,
     pub users: Vec<User>,
     pub sections: Vec<Section>,

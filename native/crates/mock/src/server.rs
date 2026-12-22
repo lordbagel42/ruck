@@ -19,6 +19,7 @@ use tokio::time::sleep;
 
 use crate::art::{self, Rng};
 use crate::canvas::Canvas;
+use crate::enterprise::Org;
 use crate::requests::Record;
 use crate::seed::CHATTER;
 use crate::world::{Audience, Broadcast, Content, World, micros, now, ts};
@@ -51,10 +52,11 @@ pub struct State {
     record: Arc<Mutex<Record>>,
     pub(crate) meetings: crate::chime::Meetings,
     pub(crate) guests: Arc<Mutex<Vec<crate::chime::Guest>>>,
+    org: Option<Arc<Org>>,
 }
 
 impl State {
-    pub fn new(world: Arc<Mutex<World>>, base: String) -> Self {
+    pub fn new(world: Arc<Mutex<World>>, base: String, org: Option<Org>) -> Self {
         Self {
             world,
             base,
@@ -66,6 +68,7 @@ impl State {
             record: Arc::default(),
             meetings: Default::default(),
             guests: Arc::default(),
+            org: org.map(Arc::new),
         }
     }
 
@@ -77,6 +80,19 @@ impl State {
 
     pub(crate) fn record(&self) -> MutexGuard<'_, Record> {
         self.record.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn has_org(&self) -> bool {
+        self.org.is_some()
+    }
+
+    /// The user of a token, and whether the token is for all of the organization.
+    fn who(&self, token: &str) -> Option<(String, bool)> {
+        let user = token.strip_prefix("xoxc-mock-")?;
+        match user.strip_prefix("org-") {
+            Some(user) => self.org.as_ref().map(|_| (user.to_owned(), true)),
+            None => Some((user.to_owned(), false)),
+        }
     }
 
     /// Runs a change and sends the events it caused.
@@ -94,6 +110,7 @@ impl State {
 pub async fn serve(listener: tokio::net::TcpListener, state: State) {
     let app = Router::new()
         .route("/", get(page))
+        .route("/ssb/redirect", get(page))
         .route("/api/{method}", any(api))
         .route("/cache/{team}/{*what}", post(edge))
         .route("/rtm", get(socket))
@@ -125,11 +142,22 @@ async fn page(Shared(state): Shared<State>, headers: HeaderMap) -> Html<String> 
         .unwrap_or_default()
         .to_owned();
     let user = cookie(&headers).and_then(|cookie| cookie.strip_prefix("xoxd-mock-"));
+    let user = user.filter(|user| state.lock().users.contains_key(*user));
     Html(match user {
-        Some(user) => format!(
-            "<!doctype html><title>{name}</title><script>var boot_data = {{\"api_token\":\"xoxc-mock-{user}\"}};</script>"
-        ),
-        None => "<!doctype html><title>Sign in</title>".to_owned(),
+        Some(user) => {
+            let mut data = json!({"team_id": state.lock().team["id"]});
+            if let Some(org) = &state.org {
+                data = org.page(user);
+            }
+            data["api_token"] = format!("xoxc-mock-{user}").into();
+            format!("<!doctype html><title>{name}</title><script>var boot_data = {data};</script>")
+        }
+        // The page for signing in has more fields. These tell why a client sees it.
+        None => {
+            let data = r#"{"loggedInTeams":[],"isSigninRateLimited":false}"#;
+            let data = data.replace('"', "&quot;");
+            format!("<!doctype html><title>Sign in</title><div data-props=\"{data}\"></div>")
+        }
     })
 }
 
@@ -147,6 +175,11 @@ async fn api(
     match boundary(&headers) {
         Some(boundary) => params.extend(parts(&state, &body, boundary)),
         None => params.extend(form(&body)),
+    }
+    if let Some(org) = &state.org {
+        for value in params.values_mut() {
+            *value = org.read(value);
+        }
     }
     if !headers.contains_key(UNSEEN) {
         let params: serde_json::Map<_, _> = params
@@ -175,21 +208,29 @@ async fn api(
             return Json(json!({"ok": false, "error": fault.error})).into_response();
         }
     }
-    let user = params
-        .get("token")
-        .and_then(|token| token.strip_prefix("xoxc-mock-"))
-        .map(str::to_owned);
+    let who = params.get("token").and_then(|token| state.who(token));
+    let whole = who.as_ref().is_some_and(|(_, whole)| *whole);
+    let user = who.map(|(user, _)| user);
     // Slack rejects a browser token without its cookie, so this does too.
     let signed_in = user.as_deref().is_some_and(|user| {
         cookie(&headers) == Some(&format!("xoxd-mock-{user}"))
             && state.lock().users.contains_key(user)
     });
-    let answer = match user {
-        Some(user) if signed_in => call(&state, &method, &user, &params),
+    let org = state.org.as_deref();
+    let refused = org.and_then(|org| org.refuses(&method, whole, &params));
+    let answer = match (user, refused) {
+        (Some(_), Some(refused)) if signed_in => Err(refused),
+        (Some(user), _) if signed_in => call(&state, &method, &user, &params),
         _ => Err("invalid_auth"),
     };
     Json(match answer {
         Ok(mut value) => {
+            if let Some(org) = org {
+                if whole {
+                    org.whole(&method, &mut value);
+                }
+                org.show(&mut value);
+            }
             // A method can refuse and still say more than an error code.
             if value["ok"] != json!(false) {
                 value["ok"] = json!(true);
@@ -378,6 +419,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 .collect();
             Ok(json!({"channels": out, "sections": {"channel_sections": sections, "entities": []}}))
         }
+        "experiments.getByUser" => Ok(json!({"assignments": {}})),
         "api.getFlannelHttpUrl" => Ok(json!({
             "url": format!("{}/cache/{}", state.base, state.lock().team["id"].as_str().unwrap_or_default()), "ttl_seconds": 86_400,
         })),
@@ -710,6 +752,16 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             out["channel"] = info;
             Ok(out)
         }
+        // The versions of the channels that a client has. It gets the ones that are newer.
+        "conversations.genericInfo" => {
+            let world = state.lock();
+            let wanted: Value =
+                serde_json::from_str(need("updated_channels")?).map_err(|_| "invalid_arguments")?;
+            let wanted = wanted.as_object().into_iter().flatten().map(|(id, _)| id);
+            let seen = wanted.filter(|id| visible(&world, id).is_ok());
+            let channels: Vec<_> = seen.filter_map(|id| world.channel_info(me, id)).collect();
+            Ok(json!({"channels": channels, "unchanged_channel_ids": []}))
+        }
         "conversations.members" => {
             let world = state.lock();
             let channel = need("channel")?;
@@ -913,6 +965,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             let gone = state.change(|world| world.email_token.take());
             gone.map(|_| json!({})).ok_or("no_emailtoken")
         }
+        "search.team" => Ok(json!({"items": usergroups(), "next_cursor_mark": ""})),
         "usergroups.list" => Ok(json!({"usergroups": usergroups()})),
         "subteams.info" => {
             let wanted: Vec<&str> = need("usergroups")?.split(',').collect();
@@ -1480,22 +1533,35 @@ async fn edge(
     headers: HeaderMap,
     body: Bytes,
 ) -> Json<Value> {
+    let text = String::from_utf8_lossy(&body).into_owned();
+    let Some(org) = &state.org else {
+        return lookup(&state, &what, &headers, &text);
+    };
+    // Slack's client always sends it. That Slack needs it is a guess.
+    if !text.contains("\"enterprise_token\"") {
+        return Json(json!({"ok": false, "error": "invalid_auth"}));
+    }
+    let Json(mut answer) = lookup(&state, &what, &headers, &org.read(&text));
+    org.show(&mut answer);
+    Json(answer)
+}
+
+fn lookup(state: &State, what: &str, headers: &HeaderMap, body: &str) -> Json<Value> {
     let refuse = |error: &str| Json(json!({"ok": false, "error": error}));
-    let Ok(input) = serde_json::from_slice::<Value>(&body) else {
+    let Ok(input) = serde_json::from_str::<Value>(body) else {
         return refuse("invalid_json");
     };
     if let Some(input) = input.as_object() {
-        state.record().add(&what, input);
+        state.record().add(what, input);
     }
-    let user = input["token"]
-        .as_str()
-        .and_then(|token| token.strip_prefix("xoxc-mock-"))
-        .unwrap_or_default();
+    let who = input["token"].as_str().and_then(|token| state.who(token));
+    let user = who.map(|(user, _)| user).unwrap_or_default();
+    let user = user.as_str();
     let world = state.lock();
-    if cookie(&headers) != Some(&format!("xoxd-mock-{user}")) || !world.users.contains_key(user) {
+    if cookie(headers) != Some(&format!("xoxd-mock-{user}")) || !world.users.contains_key(user) {
         return refuse("invalid_auth");
     }
-    if let "huddles/list" | "huddles/info" = what.as_str() {
+    if let "huddles/list" | "huddles/info" = what {
         let channels = input["channel_ids"].as_array().map(Vec::as_slice);
         return Json(json!({"ok": true, "huddles": world.huddles(user, channels)}));
     }
@@ -1506,10 +1572,10 @@ async fn edge(
             .as_str()
             .is_some_and(|text| text.to_lowercase().contains(&query))
     };
-    if let Some(answer) = world.connect_find(&what, &input) {
+    if let Some(answer) = world.connect_find(what, &input) {
         return Json(answer);
     }
-    let found: Vec<Value> = match what.as_str() {
+    let found: Vec<Value> = match what {
         "users/info" => wanted()
             .filter_map(|(id, _)| world.users.get(id).cloned())
             .collect(),
@@ -1544,11 +1610,9 @@ async fn edge(
             };
             let users = world.users.iter().filter(|(id, _)| member(id));
             let mut users: Vec<Value> = users.map(|(_, user)| user.clone()).collect();
-            if input["channels"].is_array() {
-                users
-            } else {
+            {
                 // Small pages, so that a test workspace has more than one.
-                const PAGE: usize = 12;
+                let page = if input["channels"].is_array() { 20 } else { 12 };
                 users.sort_by_key(|user| {
                     let shown = user["profile"]["display_name"].as_str();
                     let shown = shown.filter(|name| !name.is_empty());
@@ -1556,8 +1620,8 @@ async fn edge(
                 });
                 let from = input["marker"].as_str().and_then(|at| at.parse().ok());
                 let from: usize = from.unwrap_or(0);
-                let next = Some(from + PAGE).filter(|next| *next < users.len());
-                let page: Vec<Value> = users.into_iter().skip(from).take(PAGE).collect();
+                let next = Some(from + page).filter(|next| *next < users.len());
+                let page: Vec<Value> = users.into_iter().skip(from).take(page).collect();
                 let next = next.map(|next| next.to_string()).unwrap_or_default();
                 return Json(json!({"ok": true, "results": page, "next_marker": next}));
             }
@@ -2270,11 +2334,8 @@ async fn socket(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    let user = params
-        .get("token")
-        .and_then(|token| token.strip_prefix("xoxc-mock-"))
-        .unwrap_or_default()
-        .to_owned();
+    let who = params.get("token").and_then(|token| state.who(token));
+    let user = who.map(|(user, _)| user).unwrap_or_default();
     if cookie(&headers) != Some(&format!("xoxd-mock-{user}")) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -2295,7 +2356,13 @@ async fn connected(state: State, user: String, socket: WebSocket) {
     let mut presence: BTreeSet<String> = BTreeSet::new();
     // The people and lists whose changes this client asked for.
     let mut watched: BTreeSet<String> = BTreeSet::from([user.clone()]);
-    let text = |value: Value| Frame::text(value.to_string());
+    let org = state.org.clone();
+    let text = |mut value: Value| {
+        if let Some(org) = &org {
+            org.show(&mut value);
+        }
+        Frame::text(value.to_string())
+    };
     if sink.send(text(json!({"type": "hello"}))).await.is_err() {
         return;
     }
@@ -2332,7 +2399,11 @@ async fn connected(state: State, user: String, socket: WebSocket) {
             frame = stream.next() => {
                 let Some(Ok(frame)) = frame else { break };
                 let Frame::Text(frame) = frame else { continue };
-                let Ok(frame) = serde_json::from_str::<Value>(&frame) else { continue };
+                let frame = match &org {
+                    Some(org) => serde_json::from_str::<Value>(&org.read(&frame)),
+                    None => serde_json::from_str::<Value>(&frame),
+                };
+                let Ok(frame) = frame else { continue };
                 let kind = frame["type"].as_str().unwrap_or_default();
                 if let (Some(fields), true) = (frame.as_object(), kind != "ping") {
                     state.record().add(&format!("socket {kind}"), fields);
@@ -2411,7 +2482,11 @@ async fn file(
     }
     let canvas = state.lock().canvases.get(&id).map(Canvas::html);
     if let Some(html) = canvas {
-        return Html(html).into_response();
+        let mut html = Value::String(html);
+        if let Some(org) = &state.org {
+            org.show(&mut html);
+        }
+        return Html(html.as_str().unwrap_or_default().to_owned()).into_response();
     }
     let content = state.lock().files.get(&id).cloned();
     let bytes = match content {

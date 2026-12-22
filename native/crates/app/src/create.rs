@@ -64,7 +64,14 @@ fn save(s: &mut State, _: &mut Tx) {
     let name = clean(&s.create.name.text);
     s.create.busy = true;
     s.create.error = None;
-    let params = vec![("name", name), ("is_private", s.create.private.to_string())];
+    let mut params = vec![("name", name), ("is_private", s.create.private.to_string())];
+    let workspace = {
+        let store = s.store();
+        let workspace = store.team.workspace();
+        (*workspace != store.team.id).then(|| workspace.to_string())
+    };
+    // An organization has to know which of its workspaces gets the channel.
+    params.extend(workspace.map(|id| ("team_id", id)));
     s.ask("conversations.create", params, |s, result, tx| {
         s.create.busy = false;
         match result {
@@ -84,11 +91,11 @@ fn save(s: &mut State, _: &mut Tx) {
                 // Slack's words are about the name.
                 back(s, tx);
                 s.create.error = Some(match error.as_str() {
-                    e if e.contains("name_taken") => "A channel has this name already.".into(),
-                    e if e.contains("invalid_name") => {
+                    e if e.contains("name taken") => "A channel has this name already.".into(),
+                    e if e.contains("invalid name") => {
                         "Use only letters, numbers, hyphens and underscores.".into()
                     }
-                    e if e.contains("restricted_action") => {
+                    e if e.contains("restricted action") => {
                         "This workspace does not let you make channels.".into()
                     }
                     _ => error,

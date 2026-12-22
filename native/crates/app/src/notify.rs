@@ -37,7 +37,7 @@ pub fn paused_until(s: &State) -> Option<String> {
 
 /// Asks Slack whether the user paused notifications.
 pub fn load(s: &mut State) {
-    let params = Vec::new();
+    let params = vec![("user", s.store().me.to_string())];
     s.ask("dnd.info", params, |s, result, _| {
         if let Ok(info) = result {
             keep(s, &info);

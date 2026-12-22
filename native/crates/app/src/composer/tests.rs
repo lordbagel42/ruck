@@ -515,4 +515,12 @@ fn one_letter_reaches_an_action_inside_a_submenu() {
         assert!(crate::menus::message_key(s, &channel, ts, "p", tx));
     });
     assert!(pinned(&window.rt.state).2);
+    // Everybody sees the pins, so taking one away asks first.
+    window.run(|s, tx| {
+        assert!(crate::menus::message_key(s, &channel, ts, "p", tx));
+    });
+    assert!(pinned(&window.rt.state).2);
+    window.click("unpin-ok");
+    assert!(!pinned(&window.rt.state).2);
+    assert!(window.rt.state.overlay.is_none());
 }

@@ -66,8 +66,8 @@ fn list(s: &State) -> Rc<[Id]> {
         .filter(|channel| !s.dms.unread_only || store.is_unread(channel))
         .filter(|channel| {
             let user = channel.user.as_ref().and_then(|id| store.user(id));
-            let outside = channel.is_external
-                || user.is_some_and(|user| user.is_from_outside(&store.team.id));
+            let outside =
+                channel.is_external || user.is_some_and(|user| user.is_from_outside(&store.home()));
             match s.dms.who {
                 Who::Everyone => true,
                 Who::Inside => !outside,

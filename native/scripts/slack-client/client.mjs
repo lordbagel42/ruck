@@ -10,6 +10,8 @@
 // --steps runs the file's default function with the Playwright page.
 // --calls prints the parameters of every call to a method that fits.
 // --acts does what acts.mjs says, and writes the requests of each act.
+// ENTERPRISE=1 is for a taut-mock with --enterprise. It prints the token of each method, and what
+// the mock refused.
 
 import { execSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -61,6 +63,16 @@ fs.mkdirSync(outDir, { recursive: true })
 const MOCK = process.env.MOCK ?? 'http://127.0.0.1:4040',
   TEAM = 'T0MOCK0001',
   ME = 'U0ME'
+// Slack's client keeps an entry for the organization beside the ones of its workspaces.
+const enterprise = process.env.ENTERPRISE && {
+  id: 'E0MOCK0001',
+  name: 'Test Organization',
+  url: 'https://test-organization.enterprise.slack.com/',
+  domain: 'test-organization',
+  token: 'xoxc-mock-org-' + ME,
+  enterprise_api_token: 'xoxc-mock-org-' + ME,
+  user_id: 'W0ME',
+}
 // Answers name the mock's address, which the page must see as Slack's.
 const out = (s) =>
   s
@@ -109,12 +121,24 @@ await context.addCookies([
   },
 ])
 const seen = {}
+const tokens = new Set()
 await context.addInitScript(
-  ([TEAM, ME, LC, theme]) => {
+  ([TEAM, ME, LC, theme, enterprise]) => {
+    const icon = { image_default: true }
+    const whole = enterprise && {
+      [enterprise.id]: { user_locale: 'en-US', icon, ...enterprise },
+    }
+    const inside = enterprise && {
+      enterprise_id: enterprise.id,
+      enterprise_name: enterprise.name,
+      enterprise_api_token: enterprise.token,
+      user_id: enterprise.user_id,
+    }
     localStorage.setItem(
       'localConfig_v2',
       JSON.stringify({
         teams: {
+          ...whole,
           [TEAM]: {
             id: TEAM,
             name: 'Test Workspace',
@@ -123,12 +147,13 @@ await context.addInitScript(
             token: 'xoxc-mock-' + ME,
             user_id: ME,
             user_locale: 'en-US',
-            icon: { image_default: true },
+            icon,
             color: '#4a154b',
+            ...inside,
           },
         },
-        orderedTeamIds: [TEAM],
-        lastActiveTeamId: TEAM,
+        orderedTeamIds: [enterprise?.id ?? TEAM],
+        lastActiveTeamId: enterprise?.id ?? TEAM,
         isTeamsMigrated: true,
         lc: LC,
         lastFetched: Date.now(),
@@ -136,7 +161,7 @@ await context.addInitScript(
     )
     localStorage.setItem('slack-client-theme', theme)
   },
-  [TEAM, ME, LC, opt.light ? 'light' : 'dark']
+  [TEAM, ME, LC, opt.light ? 'light' : 'dark', enterprise]
 )
 await context.route('**/*', async (route) => {
   const req = route.request(),
@@ -185,7 +210,8 @@ await context.route('**/*', async (route) => {
       }
     if (opt.calls && new RegExp(opt.calls).test(method))
       console.log('CALL', method, JSON.stringify({ ...form, token: undefined }))
-    form.token = 'xoxc-mock-' + ME
+    const token = (enterprise && form.token) || 'xoxc-mock-' + ME
+    form.token = token
     // A form with files goes on as it is.
     const kind = req.headers()['content-type'] ?? ''
     const files = kind.includes('form-data') && body.includes('filename="')
@@ -193,7 +219,7 @@ await context.route('**/*', async (route) => {
       method: 'POST',
       headers: {
         cookie: 'd=xoxd-mock-' + ME,
-        authorization: 'Bearer xoxc-mock-' + ME,
+        authorization: 'Bearer ' + token,
         'content-type': files ? kind : 'application/x-www-form-urlencoded',
       },
       body: files
@@ -206,6 +232,11 @@ await context.route('**/*', async (route) => {
           ),
     })
     let json = await real.json().catch(() => ({ ok: false }))
+    if (enterprise) {
+      const kind = token.includes('-org-') ? 'organization' : 'workspace'
+      const refused = /restricted|not_an/.test(json.error) ? json.error : ''
+      tokens.add(`${method} ${kind} ${refused}`)
+    }
     const known = json.ok && !stubs[method]
     if (stubs[method])
       json = await stubs[method](json, JSON.parse(JSON.stringify(form)))
@@ -238,8 +269,11 @@ await context.route('**/*', async (route) => {
         '~' + what,
         JSON.stringify({ ...body, token: undefined })
       )
-    body.token = 'xoxc-mock-' + ME
-    let json = await fetch(`${MOCK}/cache/${TEAM}/${what}`, {
+    body.token = (enterprise && body.token) || 'xoxc-mock-' + ME
+    const place = enterprise ? url.pathname.split('/')[2] : TEAM
+    if (enterprise)
+      tokens.add(`~${what} ${body.token.includes('-org-')} ${place}`)
+    let json = await fetch(`${MOCK}/cache/${place}/${what}`, {
       method: 'POST',
       headers: { cookie: 'd=xoxd-mock-' + ME },
       body: JSON.stringify(body),
@@ -285,7 +319,7 @@ await context.route('**/*', async (route) => {
 })
 await context.routeWebSocket(/slack\.com/, (ws) => {
   const params = new URL(ws.url()).searchParams
-  params.set('token', 'xoxc-mock-' + ME)
+  if (!enterprise) params.set('token', 'xoxc-mock-' + ME)
   const real = new WebSocket(`${MOCK.replace('http', 'ws')}/rtm?${params}`, {
     headers: { cookie: 'd=xoxd-mock-' + ME },
   })
@@ -471,4 +505,5 @@ if (opt.log) {
     console.log(v.known.padEnd(6), k, v.n, v.known === 'mock' ? '' : v.form)
   for (const [k, n] of errors) console.log('ERR', n, k)
 }
+if (tokens.size) console.log([...tokens].sort().join('\n'))
 await browser.close()

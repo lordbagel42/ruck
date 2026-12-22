@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use rune::Tx;
 use taut_mock::Mock;
-use taut_slack::client::{Error, Session};
+use taut_slack::client::{Error, Session, WorkspaceToken};
 use taut_slack::engine::{Cmd, Event};
 use taut_slack::model::Message;
 use taut_slack::{Engine, Id};
@@ -117,11 +117,25 @@ pub struct Kept {
 /// The session of the default user of a test workspace.
 pub fn test_session(mock: &Mock) -> Session {
     let me = mock.me();
-    Session {
+    let plain = Session {
         base_url: mock.url(),
         token: Mock::token(&me),
         cookie: Mock::cookie(&me),
         ..Session::default()
+    };
+    // What a sign-in to a workspace of an organization finds.
+    match mock.organization() {
+        Some((organization, id)) => Session {
+            token: Mock::org_token(&me),
+            enterprise: Some(organization.to_owned()),
+            team: Some(organization.to_owned()),
+            workspace: Some(WorkspaceToken {
+                id,
+                token: plain.token.clone(),
+            }),
+            ..plain
+        },
+        None => plain,
     }
 }
 

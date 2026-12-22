@@ -23,9 +23,12 @@ use crate::model::{
     AppAction, Boot, Channel, ChannelPrefs, Command, Count, CustomEmoji, Draft, Message, SearchHit,
     Section, Team, ThreadPreview, User, Usergroup, View, decode_each,
 };
+use crate::report;
 
 pub const PAGE: usize = 60;
 const USERS_PER_CALL: usize = 100;
+/// What Slack's client asks for when the user looks for an emoji.
+const EMOJI_PER_CALL: u32 = 250;
 
 /// Text the user is sending.
 #[derive(Clone, Debug, Default)]
@@ -106,9 +109,12 @@ pub enum Cmd {
         channel: Id,
         root: Ts,
     },
-    /// Loads users and channels by their IDs.
+    /// Loads users, channels, user groups and companies by their IDs, and custom emoji by their
+    /// names with a `:` in front.
     Find(Vec<Id>),
+    /// Loads a channel again, with the number of its people.
     ChannelInfo(Id),
+    CountMembers(Id),
     Members(Id),
     Threads {
         before: Option<Ts>,
@@ -134,6 +140,16 @@ pub enum Cmd {
     FindChannels {
         query: String,
     },
+    /// Loads the user groups whose names match, or the first ones of all.
+    FindGroups {
+        query: String,
+    },
+    /// Loads the custom emoji whose names match.
+    FindEmoji {
+        query: String,
+    },
+    /// Loads the next custom emoji of all, from the marker of the page before.
+    MoreEmoji(Option<String>),
     Mute {
         channel: Id,
         on: bool,
@@ -277,9 +293,11 @@ pub enum Cmd {
         name: String,
         text: String,
     },
-    /// Any Web API method, for plugins.
+    /// Any Web API method, for plugins and for views.
     Call {
         id: u64,
+        /// A plugin chose the name of the method, so it may hold anything.
+        plugin: bool,
         method: String,
         params: Vec<(String, String)>,
     },
@@ -341,6 +359,8 @@ pub enum Event {
     },
     SignedOut(String),
     Emoji(CustomEmoji),
+    /// A page of all custom emoji came. This is the marker of the next one.
+    EmojiPage(Option<String>),
     Users(Vec<User>),
     /// Another company, whose people write here.
     Company(Team),
@@ -355,6 +375,10 @@ pub enum Event {
     Members {
         channel: Id,
         users: Vec<Id>,
+    },
+    MemberCount {
+        channel: Id,
+        count: u32,
     },
     History {
         channel: Id,
@@ -765,24 +789,9 @@ async fn boot(client: Client, out: Out, hurry: Arc<tokio::sync::Notify>) {
             }
         }
     }
-    if let Ok(value) = client.call("emoji.list", &[]).await {
-        let emoji = value["emoji"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(name, url)| Some((name.clone(), url.as_str()?.to_owned())))
-            .collect();
-        out.send(Event::Emoji(emoji));
-    }
-    let params = [("include_count", "true")];
-    if let Ok(value) = client.call("usergroups.list", &params).await {
-        let groups = value["usergroups"].as_array().into_iter().flatten();
-        let groups = groups.filter_map(Usergroup::from_json).collect();
-        out.send(Event::Usergroups(groups));
-    }
     load_commands(&client, &out).await;
     if let Ok(found) = client.call("experiments.getByUser", &[]).await {
-        let on = found["experiments"][MUTE_EXPERIMENT]["group"] == "on";
+        let on = found["assignments"][MUTE_EXPERIMENT]["group"] == "on";
         out.send(Event::Pref(MUTE_EXPERIMENT.into(), on.into()));
     }
 }
@@ -865,10 +874,17 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
         .flatten()
         .filter_map(|(name, count)| Some((name.clone(), count.as_u64()? as u32)))
         .collect();
-    let team = &boot["team"];
+    let mut team = Team::from_json(&boot["team"]);
+    if team.id.starts_with('E') {
+        // The workspace that the user signed in to, or the first one of the organization.
+        let known = client.session().workspace.as_ref().map(|one| &*one.id);
+        let first = || boot["workspaces"][0]["id"].as_str();
+        team.workspace = known.or_else(first).map(Id::new).unwrap_or_default();
+    }
     Ok(Boot {
         me: Id::new(boot["self"]["id"].as_str().unwrap_or_default()),
-        team: Team::from_json(team),
+        team,
+        is_away: boot["self"]["manual_presence"] == "away",
         channels,
         users,
         sections: self::sections(&listed["sections"]),
@@ -957,6 +973,22 @@ fn users(value: &Value) -> Vec<User> {
         .flatten()
         .filter_map(User::from_json)
         .collect()
+}
+
+fn usergroups(value: &Value) -> Vec<Usergroup> {
+    let groups = value.as_array().into_iter().flatten();
+    groups.filter_map(Usergroup::from_json).collect()
+}
+
+/// Custom emoji as the edge service sends them: a list of names with their pictures.
+fn custom_emoji(value: &Value) -> CustomEmoji {
+    let emoji = value.as_array().into_iter().flatten().filter_map(|one| {
+        Some((
+            one["name"].as_str()?.to_owned(),
+            one["value"].as_str()?.to_owned(),
+        ))
+    });
+    emoji.collect()
 }
 
 fn counts(mut value: Value) -> Vec<Count> {
@@ -1231,13 +1263,38 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 }
             }
         }
-        Cmd::ChannelInfo(channel) => channel_info(client, channel, out).await,
+        Cmd::ChannelInfo(channel) => {
+            channel_info(client.clone(), channel.clone(), out.clone()).await;
+            count_members(&client, channel, &out).await;
+        }
+        Cmd::CountMembers(channel) => count_members(&client, channel, &out).await,
         Cmd::Members(channel) => {
-            let params = [("channel", channel.as_str()), ("limit", "200")];
-            if let Ok(page) = client.call("conversations.members", &params).await {
+            // The lists of people in the app do not need more. A search finds the others.
+            const PAGES: usize = 2;
+            let (mut ids, mut marker) = (Vec::new(), Value::Null);
+            for _ in 0..PAGES {
+                let mut args = json!({
+                    "channels": [channel], "count": USERS_PER_CALL, "filter": "everyone",
+                    "present_first": true,
+                });
+                if !marker.is_null() {
+                    args["marker"] = marker.take();
+                }
+                let Ok(mut page) = client.edge("users/list", args).await else {
+                    break;
+                };
+                let found = users(&page["results"]);
+                ids.extend(found.iter().map(|user| user.id.clone()));
+                out.send(Event::Users(found));
+                marker = page["next_marker"].take();
+                if marker.as_str().is_none_or(str::is_empty) {
+                    break;
+                }
+            }
+            if !ids.is_empty() {
                 out.send(Event::Members {
                     channel,
-                    users: decode_each(page["members"].clone()),
+                    users: ids,
                 });
             }
         }
@@ -1327,6 +1384,48 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             if let Ok(found) = client.find("channels", &query).await {
                 out.send(Event::Channels(channels(&found)));
             }
+        }
+        Cmd::FindGroups { query } => {
+            let found = if query.is_empty() {
+                let query = json!({"type": "and", "clauses": [
+                    {"type": "is", "value": "group"}, {"type": "external", "value": false},
+                ]});
+                let query = query.to_string();
+                let params = [
+                    ("query", query.as_str()),
+                    ("count", "100"),
+                    ("sort", "real_name"),
+                    ("sort_dir", "asc"),
+                    ("include_users", "false"),
+                ];
+                let found = client.call("search.team", &params).await;
+                found.map(|found| usergroups(&found["items"]))
+            } else {
+                let args = json!({"query": query, "count": 25, "org_wide": true});
+                let found = client.edge("usergroups/search", args).await;
+                found.map(|found| usergroups(&found["results"]))
+            };
+            if let Ok(found) = found {
+                out.send(Event::Usergroups(found));
+            }
+        }
+        Cmd::FindEmoji { query } => {
+            let args = json!({"query": query, "count": EMOJI_PER_CALL});
+            if let Ok(found) = client.edge("emojis/search", args).await {
+                out.send(Event::Emoji(custom_emoji(&found["results"])));
+            }
+        }
+        Cmd::MoreEmoji(marker) => {
+            let mut args = json!({"count": EMOJI_PER_CALL});
+            if let Some(marker) = marker {
+                args["marker"] = marker.into();
+            }
+            // A failure ends the list. The search still finds the others.
+            let page = client.edge("emojis/list", args).await.unwrap_or_default();
+            out.send(Event::Emoji(custom_emoji(&page["results"])));
+            let next = page["next_marker"].as_str();
+            let next = next.filter(|next| !next.is_empty()).map(str::to_owned);
+            out.send(Event::EmojiPage(next));
         }
         Cmd::Sections => refresh_sections(client, out).await,
         Cmd::Mute { channel, on } => {
@@ -1844,12 +1943,17 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 Err(error) => out.send(failed(what, error)),
             }
         }
-        Cmd::Call { id, method, params } => {
+        Cmd::Call {
+            id,
+            plugin,
+            method,
+            params,
+        } => {
             let params: Vec<_> = params
                 .iter()
                 .map(|(key, value)| (key.as_str(), value.as_str()))
                 .collect();
-            let result = client.call_for_plugin(&method, &params).await;
+            let result = client.call_for_plugin(&method, &params, plugin).await;
             out.send(Event::Called { id, result });
         }
         Cmd::CallAccount { id, method, params } => {
@@ -2043,12 +2147,42 @@ async fn finder(
             wanted.extend(more);
         }
         wanted.retain(|id| seen.insert(id.clone()));
-        for id in wanted.extract_if(.., |id| id.starts_with(['T', 'E'])) {
+        let mut take = |first: &[char]| -> Vec<Id> {
+            wanted.extract_if(.., |id| id.starts_with(first)).collect()
+        };
+        let (companies, groups, emoji) = (take(&['T', 'E']), take(&['S']), take(&[':']));
+        for ids in companies.chunks(USERS_PER_CALL) {
+            let (client, out, ids) = (client.clone(), out.clone(), ids.join(","));
+            tokio::spawn(async move {
+                let params = [
+                    ("teams", ids.as_str()),
+                    ("include_unlisted_if_admin", "false"),
+                ];
+                if let Ok(found) = client.call("team.info", &params).await {
+                    for company in found["teams"].as_array().into_iter().flatten() {
+                        out.send(Event::Company(Team::from_json(company)));
+                    }
+                }
+            });
+        }
+        for ids in groups.chunks(USERS_PER_CALL) {
+            let (client, out, args) = (client.clone(), out.clone(), json!({"ids": ids}));
+            tokio::spawn(async move {
+                if let Ok(found) = client.edge("usergroups/info", args).await {
+                    out.send(Event::Usergroups(usergroups(&found["results"])));
+                }
+            });
+        }
+        for names in emoji.chunks(USERS_PER_CALL) {
+            let names: Value = names
+                .iter()
+                .map(|name| (name.trim_start_matches(':').to_owned(), json!(0)))
+                .collect();
             let (client, out) = (client.clone(), out.clone());
             tokio::spawn(async move {
-                if let Ok(info) = client.call("team.info", &[("team", &id)]).await {
-                    let company = Team::from_json(&info["team"]);
-                    out.send(Event::Company(Team { id, ..company }));
+                let args = json!({"updated_ids": names});
+                if let Ok(found) = client.edge("emojis/info", args).await {
+                    out.send(Event::Emoji(custom_emoji(&found["results"])));
                 }
             });
         }
@@ -2245,16 +2379,16 @@ async fn socket(client: Client, mut frames: UnboundedReceiver<Signal>, out: Out)
     let mut watched = Watched::default();
     loop {
         let opened = Instant::now();
-        match listen(&client, &mut frames, &mut watched, &out, &mut first).await {
-            Ok(()) => wait = Duration::from_millis(200),
-            Err(error) if error.is_signed_out() => {
-                out.send(Event::SignedOut(error.to_string()));
-                return;
-            }
-            Err(_) if opened.elapsed() > Duration::from_secs(60) => {
-                wait = Duration::from_millis(500);
-            }
-            Err(_) => {}
+        let result = listen(&client, &mut frames, &mut watched, &out, &mut first).await;
+        if let Err(error) = &result
+            && error.is_signed_out()
+        {
+            out.send(Event::SignedOut(error.to_string()));
+            return;
+        }
+        // A socket that closes soon after it opened must not open again and again.
+        if opened.elapsed() > Duration::from_secs(60) {
+            wait = Duration::from_millis(500);
         }
         out.send(Event::Disconnected { retry_in: wait });
         let deadline = Instant::now() + wait;
@@ -2352,7 +2486,12 @@ async fn listen(
     )
     .await
     .map_err(|_| Error::Network("the socket timed out".into()))?
-    .map_err(network)?;
+    .map_err(|error| {
+        if let tungstenite::Error::Http(refused) = &error {
+            report::note("socket", &format!("http_{}", refused.status().as_u16()));
+        }
+        network(error)
+    })?;
     let text = |frame: Value| tungstenite::Message::text(frame.to_string());
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut heard = Instant::now();
@@ -2367,8 +2506,16 @@ async fn listen(
                     None => return Err(Error::Network("Slack closed the socket".into())),
                 };
                 let tungstenite::Message::Text(frame) = frame else { continue };
-                let Ok(value) = serde_json::from_str::<Value>(&frame) else { continue };
+                let Ok(value) = serde_json::from_str::<Value>(&frame) else {
+                    report::note("socket", "cannot_be_read");
+                    continue;
+                };
                 match value["type"].as_str().unwrap_or_default() {
+                    "error" => {
+                        let error = &value["error"];
+                        let code = error["code"].as_i64().unwrap_or(0);
+                        report::note("socket", &format!("error_{code}"));
+                    }
                     "hello" => {
                         out.send(Event::Connected { first: std::mem::take(first) });
                         for frame in watched.all() {
@@ -2431,14 +2578,25 @@ async fn listen(
 }
 
 async fn channel_info(client: Client, channel: Id, out: Out) {
-    let params = [
-        ("channel", channel.as_str()),
-        ("include_num_members", "true"),
-    ];
-    if let Ok(info) = client.call("conversations.info", &params).await
-        && let Some(channel) = Channel::from_json(&info["channel"])
+    // Zero asks for the channel even where Slack has not changed it.
+    let wanted = json!({channel.as_str(): 0}).to_string();
+    let params = [("updated_channels", wanted.as_str())];
+    if let Ok(found) = client.call("conversations.genericInfo", &params).await {
+        for channel in channels(&found["channels"]) {
+            out.send(Event::Channel(Box::new(channel)));
+        }
+    }
+}
+
+async fn count_members(client: &Client, channel: Id, out: &Out) {
+    let args = json!({"channel": channel, "as_admin": false});
+    if let Ok(found) = client.edge("users/counts", args).await
+        && let Some(count) = found["counts"]["everyone"].as_u64()
     {
-        out.send(Event::Channel(Box::new(channel)));
+        out.send(Event::MemberCount {
+            channel,
+            count: count as u32,
+        });
     }
 }
 
@@ -2578,6 +2736,11 @@ pub fn live_event(value: &Value) -> Option<Event> {
                 value["value"].as_str()?.to_owned(),
             ))
             .collect(),
+        ),
+        "subteam_created" | "subteam_updated" => Event::Usergroups(
+            Usergroup::from_json(&value["subteam"])
+                .into_iter()
+                .collect(),
         ),
         "sh_room_join" | "sh_room_leave" | "sh_room_update" => {
             let mut huddle = Huddle::from_json(&value["room"])?;

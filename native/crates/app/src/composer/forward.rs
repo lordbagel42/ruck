@@ -4,6 +4,7 @@ use rune::{Cx, El, Tx, col, row, spacer, text};
 use serde_json::json;
 use taut_slack::body::{self, Block, Inline, Style};
 use taut_slack::engine::Cmd;
+use taut_slack::model::Message;
 use taut_slack::{Id, Ts, store};
 
 use crate::overlay::{self, Overlay};
@@ -148,6 +149,44 @@ fn send(s: &mut State, tx: &mut Tx) {
     s.toast(format!("{done} {name}"), tx);
 }
 
+/// A message in a window that is about it: who wrote it, the first lines, where and when.
+pub fn quoted(s: &State, channel: &Id, message: &Message) -> El {
+    let name = ui::author(s, message);
+    let words = messages::body::plain(s, &message.body);
+    let user = message.user.as_ref();
+    let user = user.and_then(|id| s.store().user(id).cloned());
+    col()
+        .w_full()
+        .padding(12.0)
+        .gap(4.0)
+        .radius(8.0)
+        .border(1.0, theme::border())
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(ui::avatar(&s.pictures, user.as_deref(), 20.0))
+                .child(text(name).font(theme::NAME).color(theme::text())),
+        )
+        .child(
+            text(words)
+                .font(theme::BODY)
+                .color(theme::body())
+                .w_full()
+                .wrap()
+                .max_lines(4),
+        )
+        .child(
+            text(format!(
+                "Posted in {} | {}",
+                ui::place_name(s, channel),
+                ui::when(message.ts)
+            ))
+            .font(theme::LABEL)
+            .color(theme::muted()),
+        )
+}
+
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let ui = &s.composer.forward;
     if let Some(user) = &ui.contact {
@@ -160,42 +199,8 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             .map_or_else(col, |(title, url)| window(ui, s, None, title, url));
     };
     let message = s.store().message(channel, *ts).cloned();
-    let preview = message.as_ref().map(|message| {
-        let name = ui::author(s, message);
-        let words = messages::body::plain(s, &message.body);
-        let user = message.user.as_ref();
-        let user = user.and_then(|id| s.store().user(id).cloned());
-        col()
-            .w_full()
-            .padding(12.0)
-            .gap(4.0)
-            .radius(8.0)
-            .border(1.0, theme::border())
-            .child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(ui::avatar(&s.pictures, user.as_deref(), 20.0))
-                    .child(text(name).font(theme::NAME).color(theme::text())),
-            )
-            .child(
-                text(words)
-                    .font(theme::BODY)
-                    .color(theme::body())
-                    .w_full()
-                    .wrap()
-                    .max_lines(4),
-            )
-            .child(
-                text(format!(
-                    "Posted in {} | {}",
-                    ui::place_name(s, channel),
-                    ui::when(*ts)
-                ))
-                .font(theme::LABEL)
-                .color(theme::muted()),
-            )
-    });
+    let preview = message.as_ref();
+    let preview = preview.map(|message| quoted(s, channel, message));
     let link = message.map(|message| menus::link(s, channel, Some(&message)));
     let title = "Forward this message";
     window(ui, s, preview, title, &link.unwrap_or_default())

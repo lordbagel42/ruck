@@ -237,7 +237,8 @@ pub fn update(s: &mut State, field: &Field, tx: &mut Tx) {
     let choices = find(s, field, kind, &query, &near);
     let version = s.store().names_version;
     let ui = &mut s.composer.complete;
-    let asks = matches!(kind, Kind::People | Kind::Channels) && query.chars().count() >= 2;
+    let asks =
+        matches!(kind, Kind::People | Kind::Channels | Kind::Emoji) && query.chars().count() >= 2;
     if asks && query != ui.asked {
         let due = tx.clock() + REST;
         ui.ask = Some((due, kind, query.clone()));
@@ -264,7 +265,13 @@ pub fn tick(s: &mut State, now: f64) -> bool {
         ui.asked.clone_from(&query);
         s.send(match kind {
             Kind::Channels => Cmd::FindChannels { query },
-            _ => Cmd::FindUsers { query },
+            Kind::Emoji => Cmd::FindEmoji { query },
+            _ => {
+                s.send(Cmd::FindGroups {
+                    query: query.clone(),
+                });
+                Cmd::FindUsers { query }
+            }
         });
     }
     let version = s.store().names_version;
@@ -685,7 +692,7 @@ fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
                     )
             }
             Inline::Usergroup { id, .. } => {
-                let group = store.usergroups.iter().find(|group| group.id == *id);
+                let group = store.usergroup(id);
                 let group = group.cloned().unwrap_or_default();
                 let count = ui::count(group.count as usize, "member");
                 line.child(icon(Icon::People))

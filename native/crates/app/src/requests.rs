@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use rune::{Key, Mods, Tx};
 use serde_json::Value;
-use taut_slack::Ts;
+use taut_mock::Mock;
 use taut_slack::engine::{Cmd, Source};
+use taut_slack::{Id, Ts};
 
 use crate::menus::{self, Target};
 use crate::state::{Page, State, Tab};
@@ -86,18 +87,8 @@ const KNOWN: &[(&str, &str)] = &[
          to matter for free workspaces only",
     ),
     (
-        "conversations.info",
-        "Taut reads the number of members here, and Slack’s client in users/counts. Not checked: \
-         whether Slack answers this for a token of the client in each workspace",
-    ),
-    (
         "conversations.mark.reason",
         "Not checked: it seems to be for statistics",
-    ),
-    (
-        "conversations.members",
-        "Taut reads all IDs, and Slack’s client pages through users/list. Not checked: whether \
-         Slack answers this for a token of the client in each workspace",
     ),
     (
         "conversations.replies.",
@@ -109,6 +100,10 @@ const KNOWN: &[(&str, &str)] = &[
          sent draft_id, broadcast, from_share_modal, skip_dlp_user_warning and an empty unfurl. \
          The names for threads and several files are from the code of Slack’s client, and no act \
          shows them",
+    ),
+    (
+        "conversations.genericInfo",
+        "The code of Slack’s client asks for a channel so. No act of the record needs it",
     ),
     (
         "drafts.create.blocks",
@@ -123,10 +118,6 @@ const KNOWN: &[(&str, &str)] = &[
     (
         "externalTeams/",
         "Taut asks for the tab of other organizations early. Not checked: when Slack’s client does",
-    ),
-    (
-        "files.info.",
-        "Not checked: they seem to be for the comments that files had",
     ),
     (
         "lists.records.list",
@@ -151,16 +142,17 @@ const KNOWN: &[(&str, &str)] = &[
         "It is for the list that Activity loads",
     ),
     (
+        "users/list.",
+        "Taut shows people, apps and bots in one list. The record sorts by name and loads people \
+         and apps one after the other",
+    ),
+    (
         "users.prefs.setNotifications.",
         "Taut sends the form for one setting. Slack’s client has both forms",
     ),
     (
         "files.collections.update.is_collapsed",
         "The code of Slack’s client saves it so. Not checked: why the record has no request for it",
-    ),
-    (
-        "team.info.team",
-        "The public API has it. Slack’s client asks for several with teams",
     ),
     (
         "users.profile.set.profile",
@@ -244,12 +236,15 @@ fn act(window: &mut Window, name: &str) -> Option<()> {
         ctrl: true,
         ..Mods::NONE
     };
+    // Her ID starts with `W` in an organization.
+    let known = window.rt.state.store().user("UADA").is_some();
+    let ada: Id = if known { "UADA" } else { "WADA" }.into();
     match name {
         "open-channel" => {
             open(window, "ship");
         }
         "open-dm" => {
-            let ada = window.rt.state.direct_with(&["UADA".into()]).expect("a DM");
+            let ada = window.rt.state.direct_with(&[ada]).expect("a DM");
             window.run(|s, tx| s.open_channel(&ada, tx));
         }
         "open-thread" => {
@@ -285,6 +280,7 @@ fn act(window: &mut Window, name: &str) -> Option<()> {
         }
         "unpin" => {
             message(window, "docs sprint", &["Organize", "Un-pin from channel"]);
+            window.click("unpin-ok");
         }
         "save" => {
             message(window, "docs sprint", &["Save for later"]);
@@ -378,7 +374,7 @@ fn act(window: &mut Window, name: &str) -> Option<()> {
         "dms" => window.run(|s, tx| s.open_tab(Tab::Dms, tx)),
         "files" => window.run(crate::files::open),
         "later" => window.run(|s, _| later::open(s)),
-        "profile" => window.run(|s, tx| s.open_profile(&"UADA".into(), tx)),
+        "profile" => window.run(|s, tx| s.open_profile(&ada, tx)),
         "channel-details" => details_of(window, details::Tab::About),
         "channel-members" => details_of(window, details::Tab::Members),
         "channel-settings" => details_of(window, details::Tab::Settings),
@@ -520,6 +516,18 @@ fn add(asked: &mut Asked, request: &Value) {
     }
 }
 
+/// Ends an act, so that the next one starts in #general.
+fn go_back(window: &mut Window) {
+    window.run(|s: &mut State, tx: &mut Tx| {
+        while s.overlay.is_some() {
+            crate::overlay::close(s, tx);
+        }
+        s.open_pane(None, tx);
+        s.open_channel(&GENERAL.into(), tx);
+    });
+    assert!(matches!(&window.rt.state.page, Page::Channel(_)));
+}
+
 fn mock_requests(window: &Window) -> Vec<Value> {
     window.rt.state.mock.as_ref().expect("a mock").requests()
 }
@@ -613,14 +621,7 @@ fn requests_are_like_the_ones_of_slacks_client() {
         for method in theirs.keys().filter(|method| !ours.contains_key(*method)) {
             println!("  (only Slack asks {method})");
         }
-        window.run(|s: &mut State, tx: &mut Tx| {
-            while s.overlay.is_some() {
-                crate::overlay::close(s, tx);
-            }
-            s.open_pane(None, tx);
-            s.open_channel(&GENERAL.into(), tx);
-        });
-        assert!(matches!(&window.rt.state.page, Page::Channel(_)));
+        go_back(&mut window);
     }
     let problems: Vec<_> = problems.into_iter().collect();
     assert!(
@@ -632,4 +633,72 @@ fn requests_are_like_the_ones_of_slacks_client() {
         !only.is_empty() || unused.is_empty(),
         "these differences are gone, so KNOWN can let go of them: {unused:?}"
     );
+}
+
+/// The start of a window on a mock, with every request it made until it rests.
+fn start(organization: bool) -> (Window, Mock, Vec<Value>) {
+    let mock = Mock::start(&taut_mock::Options {
+        chatter: false,
+        enterprise: organization,
+        ..taut_mock::Options::default()
+    })
+    .expect("a mock");
+    mock.requests();
+    let mut session = crate::connection::test_session(&mock);
+    // Then only the token of the organization is there, and nothing can be asked with another one.
+    session.workspace = None;
+    let mut window = Window::with_session(session);
+    rest(&mut window);
+    rest(&mut window);
+    let asked = mock.requests();
+    (window, mock, asked)
+}
+
+#[test]
+fn the_start_asks_for_less_than_the_one_of_slacks_client() {
+    let slack = std::fs::read_to_string(SLACK).expect("a record");
+    let slack: Vec<Value> = serde_json::from_str(&slack).expect("a record");
+    let slack = slack.iter().find(|act| act["act"] == "start");
+    // The record has each request once, so Slack's client sends at least this many.
+    let slack = slack.expect("a start")["requests"].as_array().map(Vec::len);
+    let slack = slack.expect("requests");
+    for organization in [false, true] {
+        let (_window, _mock, asked) = start(organization);
+        let mut count = BTreeMap::<&str, u32>::new();
+        for request in &asked {
+            *count
+                .entry(request["method"].as_str().unwrap_or_default())
+                .or_default() += 1;
+        }
+        println!("Taut {}, Slack at least {slack}: {count:?}", asked.len());
+        assert!(asked.len() < slack, "{count:?}");
+        // One for each kind of thing. More of the same method is a sign of a loop.
+        assert!(count.values().all(|times| *times <= 4), "{count:?}");
+    }
+}
+
+/// Does all acts in an organization whose token cannot use what [`taut_mock`] refuses it.
+#[test]
+#[ignore = "takes minutes; run it after a change of what we send"]
+fn no_act_needs_what_an_organization_refuses() {
+    let slack = std::fs::read_to_string(SLACK).expect("a record");
+    let slack: Vec<Value> = serde_json::from_str(&slack).expect("a record");
+    let only = std::env::var("ACTS").unwrap_or_default();
+    let (mut window, _mock, _) = start(true);
+    for act in &slack {
+        let name = act["act"].as_str().expect("a name");
+        if name == "start" || !only.is_empty() && !only.split(',').any(|one| one == name) {
+            continue;
+        }
+        rest(&mut window);
+        self::act(&mut window, name);
+        rest(&mut window);
+        rest(&mut window);
+        let refused = taut_slack::report::problems();
+        println!("{name}: {refused:?}");
+        go_back(&mut window);
+    }
+    let refused = taut_slack::report::problems();
+    let refused = refused.iter().filter(|p| p.code.ends_with("_restricted"));
+    assert_eq!(refused.map(|p| &*p.what).collect::<Vec<_>>(), [""; 0]);
 }

@@ -23,7 +23,7 @@ fn session(mock: &Mock, user: &str) -> Session {
         base_url: mock.url(),
         token: Mock::token(user),
         cookie: Mock::cookie(user),
-        enterprise: None,
+        ..Session::default()
     }
 }
 
@@ -39,7 +39,7 @@ impl App {
             store: Store::default(),
         };
         app.until("the workspace loads", |app| {
-            app.store.booted && app.store.connected && !app.store.emoji.is_empty()
+            app.store.booted && app.store.connected
         });
         app
     }
@@ -129,7 +129,7 @@ fn a_plugin_never_sees_a_credential() {
         let client = app.engine.client().clone();
         wait(&app, async move {
             let params: Vec<_> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            client.call_for_plugin(method, &params).await
+            client.call_for_plugin(method, &params, true).await
         })
     };
     let general = || ("channel", "C0001GENERAL".to_owned());

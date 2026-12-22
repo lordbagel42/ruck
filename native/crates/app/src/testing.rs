@@ -67,13 +67,17 @@ impl Window {
     /// uses is what the app uses.
     #[cfg(target_os = "linux")]
     pub fn connected(url: &str) -> Self {
+        Self::with_session(Session {
+            base_url: url.to_owned(),
+            token: Mock::token(ME),
+            cookie: Mock::cookie(ME),
+            ..Session::default()
+        })
+    }
+
+    pub fn with_session(session: Session) -> Self {
         let app = crate::app(Launch {
-            session: Some(Session {
-                base_url: url.to_owned(),
-                token: Mock::token(ME),
-                cookie: Mock::cookie(ME),
-                ..Session::default()
-            }),
+            session: Some(session),
             ..Launch::default()
         });
         let mut window = Self {

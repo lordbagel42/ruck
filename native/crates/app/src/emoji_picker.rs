@@ -7,6 +7,7 @@ use rune::{
     Align, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, row, spacer,
     text, text_input,
 };
+use taut_slack::engine::Cmd;
 use taut_slack::store::rank_inside;
 use taut_slack::{Id, Store, Ts, emoji};
 
@@ -29,6 +30,8 @@ const TIGHT_CODES: rune::TextStyle = rune::TextStyle {
     line_height: 15.0,
     ..theme::LABEL
 };
+/// How long the user rests before the network is asked, in seconds.
+const REST: f64 = 0.15;
 const FREQUENT: usize = COLUMNS * 3;
 const CUSTOM: &str = "Custom";
 const FREQUENTLY: &str = "Frequently Used";
@@ -98,6 +101,12 @@ pub struct Ui {
     /// The first line in view, which decides the current category.
     top: usize,
     tones: bool,
+    /// The last lines are in view, so more emoji may come.
+    at_end: bool,
+    /// The words that wait for the user to rest, and until when.
+    ask: Option<(String, f64)>,
+    /// What the list was made from.
+    names_version: u64,
 }
 
 /// The categories, with their names and icons as Slack shows them.
@@ -163,7 +172,7 @@ pub fn frequent(store: &Store, limit: usize) -> Vec<String> {
 }
 
 fn exists(store: &Store, name: &str) -> bool {
-    emoji::get(emoji::split_tone(name).0).is_some() || store.emoji.contains_key(name)
+    emoji::get(emoji::split_tone(name).0).is_some() || store.custom_emoji(name).is_some()
 }
 
 /// How well a name fits. The names of custom emoji often have no word breaks, so the middle counts.
@@ -214,11 +223,50 @@ pub fn find(store: &Store, query: &str, limit: usize) -> Vec<String> {
         .collect()
 }
 
+/// The words of the search, as Slack knows the names.
+fn words(s: &State) -> String {
+    let words = s.emoji_picker.query.text.trim().trim_matches(':');
+    words.to_lowercase().replace(' ', "_")
+}
+
+/// Asks for the emoji that the user looks for, and shows what came. Returns whether the list
+/// changed.
+pub fn tick(s: &mut State, now: f64) -> bool {
+    if !matches!(s.overlay, Some(Overlay::EmojiPicker)) {
+        return false;
+    }
+    let ui = &mut s.emoji_picker;
+    if let Some((query, _)) = ui.ask.take_if(|(_, due)| *due <= now) {
+        s.send(Cmd::FindEmoji { query });
+    }
+    if s.emoji_picker.at_end && s.emoji_picker.query.text.is_empty() {
+        let more = s.store_mut().more_emoji();
+        s.send(more);
+    }
+    if s.emoji_picker.names_version == s.store().names_version {
+        return false;
+    }
+    let (active, walks, top) = {
+        let ui = &s.emoji_picker;
+        let active = ui.active.and_then(|at| ui.names.get(at)).cloned();
+        (active, ui.walks, ui.top)
+    };
+    list(s);
+    let ui = &mut s.emoji_picker;
+    ui.top = top;
+    if let Some(at) = active.and_then(|name| ui.names.iter().position(|known| *known == name)) {
+        ui.active = Some(at);
+        ui.walks = walks;
+    }
+    true
+}
+
 /// Lays the emoji out in lines, for the current search.
 fn list(s: &mut State) {
     let query = s.emoji_picker.query.text.trim().to_owned();
     let mut names = Vec::new();
     let mut lines = Vec::new();
+    let names_version = s.store().names_version;
     {
         let store = s.store();
         let mut section = |title, found: &mut dyn Iterator<Item = String>| {
@@ -260,6 +308,7 @@ fn list(s: &mut State) {
     ui.top = 0;
     ui.names = names;
     ui.lines = lines;
+    ui.names_version = names_version;
     ui.version += 1;
 }
 
@@ -525,6 +574,10 @@ fn search(s: &State) -> El {
             .on_edit_opt(|s: &mut State| Some(&mut s.emoji_picker.query))
             .on_input_change(|s: &mut State, tx: &mut Tx| {
                 list(s);
+                let query = words(s);
+                let due = tx.clock() + REST;
+                s.emoji_picker.ask = (!query.is_empty()).then_some((query, due));
+                tx.wake_at(due);
                 tx.scroll_to_instant("emoji-list", 0.0, 0.0);
             })
             .on_input_key(on_key),
@@ -560,6 +613,7 @@ fn grid(s: &State) -> El {
             let before = category(&s.emoji_picker);
             // A title that is half out of view still counts.
             s.emoji_picker.top = rows.start;
+            s.emoji_picker.at_end = rows.end + 8 >= s.emoji_picker.lines.len();
             before != category(&s.emoji_picker)
         });
     col()

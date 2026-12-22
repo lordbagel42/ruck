@@ -126,7 +126,7 @@ pub fn create(s: &mut State, _: &mut Tx) {
     }
     s.builder.busy = true;
     s.overlay = None;
-    let team = s.store().team.id.to_string();
+    let team = s.store().team.workspace().to_string();
     let params = vec![
         ("title", "Untitled Workflow".to_owned()),
         ("description", "A brand new workflow".to_owned()),

@@ -1,4 +1,4 @@
-//! `taut-mock [--port N] [--messages N] [--seed N] [--quiet] [--second] [--rush N]`
+//! `taut-mock [--port N] [--messages N] [--seed N] [--quiet] [--second] [--enterprise] [--rush N]`
 
 use taut_mock::{Mock, Options};
 
@@ -21,9 +21,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--rush" => options.rush = u32::try_from(number()?)?,
             "--quiet" => options.chatter = false,
             "--second" => options.second = true,
+            "--enterprise" => options.enterprise = true,
             _ => {
                 println!(
-                    "usage: taut-mock [--port N] [--messages N] [--seed N] [--quiet] [--second] [--rush N]"
+                    "usage: taut-mock [--port N] [--messages N] [--seed N] [--quiet] [--second] [--enterprise] [--rush N]"
                 );
                 return Ok(());
             }
@@ -33,6 +34,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let me = mock.me();
     println!("Test workspace: {}", mock.url());
     println!("Token:  {}", Mock::token(&me));
+    if options.enterprise {
+        println!("Token for the organization: {}", Mock::org_token(&me));
+    }
     println!("Cookie: {}", Mock::cookie(&me));
     println!("Client: taut --connect {} --user {me}", mock.url());
     loop {

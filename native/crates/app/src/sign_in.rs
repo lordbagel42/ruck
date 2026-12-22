@@ -4,12 +4,13 @@ use std::sync::mpsc::{self, TryRecvError};
 
 use rune::{Cursor, Cx, El, TextEdit, Tx, col, el, row, text};
 use taut_slack::client::{Error, Session, sign_in, sign_in_with_token};
+use taut_slack::report;
 
 use crate::chrome::workspace_icon;
 use crate::icons::Icon;
 use crate::state::State;
 use crate::ui::{Look, button};
-use crate::{theme, ui};
+use crate::{settings, theme, ui};
 
 #[derive(Default)]
 pub struct Ui {
@@ -58,22 +59,12 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
         Ok(Err(error)) => {
             s.sign_in.answer = None;
-            s.sign_in.error = Some(explain(&error));
+            s.sign_in.error = Some(error.to_string());
         }
         Err(TryRecvError::Empty) => return false,
         Err(TryRecvError::Disconnected) => s.sign_in.answer = None,
     }
     true
-}
-
-fn explain(error: &Error) -> String {
-    match error {
-        error if error.is_signed_out() => {
-            "Slack did not accept this. Copy the values again from a browser where you are signed in."
-                .to_owned()
-        }
-        error => error.to_string(),
-    }
 }
 
 fn submit(s: &mut State, _: &mut Tx) {
@@ -326,6 +317,12 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                     .on_press(|s: &mut State| {
                         s.sign_in.with_token = !s.sign_in.with_token;
                         s.sign_in.error = None;
+                    }),
+                )
+                .children(
+                    // The preferences, which have it too, are behind the sign-in.
+                    (form.error.is_some() && !report::problems().is_empty()).then(|| {
+                        link("copy-report", "Copy a report").on_press(settings::report::copy)
                     }),
                 )
                 .child(

@@ -171,7 +171,7 @@ pub fn link(s: &State, id: &Id) -> String {
         let engine = s.engine.as_ref();
         let base = engine.map(|engine| engine.client().session().base_url.clone());
         let base = base.unwrap_or_default();
-        format!("{base}/docs/{}/{id}", s.store().team.id)
+        format!("{base}/docs/{}/{id}", s.store().team.workspace())
     })
 }
 

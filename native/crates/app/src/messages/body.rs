@@ -745,7 +745,7 @@ pub fn line(s: &State, words: &str, style: TextStyle, color: Color) -> El {
     while let Some(start) = rest.find(':') {
         let (before, after) = rest.split_at(start + 1);
         let name = after.split_once(':').map(|(name, _)| name);
-        match name.filter(|name| s.store().emoji.contains_key(*name)) {
+        match name.filter(|name| s.store().custom_emoji(name).is_some()) {
             Some(name) => {
                 run.push(&before[..start]);
                 run.emoji(name);
@@ -915,7 +915,7 @@ fn custom_emoji(s: &State, name: &str) -> Option<String> {
     let store = s.store();
     let mut name = name.split("::").next().unwrap_or(name);
     for _ in 0..4 {
-        let url = store.emoji.get(name)?;
+        let url = store.custom_emoji(name)?;
         match url.strip_prefix("alias:") {
             Some(other) => name = other,
             None => return Some(url.clone()),
@@ -928,7 +928,8 @@ fn custom_emoji(s: &State, name: &str) -> Option<String> {
 fn standard_emoji(s: &State, name: &str) -> Option<String> {
     emoji::unicode(name).or_else(|| {
         let store = s.store();
-        emoji::unicode(store.emoji.get(name)?.strip_prefix("alias:")?)
+        let name = emoji::split_tone(name).0;
+        emoji::unicode(store.custom_emoji(name)?.strip_prefix("alias:")?)
     })
 }
 

@@ -408,6 +408,7 @@ impl State {
         let id = self.expect(then);
         self.send(Cmd::Call {
             id,
+            plugin: false,
             method: method.to_owned(),
             params: params
                 .into_iter()
@@ -501,6 +502,7 @@ impl State {
         settings::sync(self, tx);
         changed |= overlay::tick(self, now, tx);
         changed |= composer::tick(self, now, tx);
+        changed |= emoji_picker::tick(self, now);
         changed |= canvas::tick(self, now, tx);
         changed |= lists::tick(self);
         changed |= settings::tick(self);
@@ -639,6 +641,7 @@ impl State {
                 method,
                 params,
             } => self.send(Cmd::Call {
+                plugin: true,
                 id: request,
                 method,
                 params,
@@ -1026,6 +1029,14 @@ impl State {
         notify::clear(self, channel);
         let cmd = self.store_mut().open(channel);
         self.send(cmd);
+        let uncounted = {
+            let store = self.store();
+            let known = store.channel(channel);
+            known.is_some_and(|known| !known.is_dm() && known.members.is_none())
+        };
+        if uncounted {
+            self.send(Cmd::CountMembers(channel.clone()));
+        }
         self.show_channel(channel, tx);
     }
 

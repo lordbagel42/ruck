@@ -12,6 +12,7 @@ mod chime;
 mod collections;
 mod connect;
 mod documents;
+mod enterprise;
 mod huddles;
 mod list_history;
 mod lists;
@@ -43,6 +44,8 @@ pub struct Options {
     pub now: Option<u64>,
     /// Another, smaller workspace, for a client that is in two of them.
     pub second: bool,
+    /// The workspace belongs to an Enterprise organization.
+    pub enterprise: bool,
 }
 
 impl Default for Options {
@@ -55,6 +58,7 @@ impl Default for Options {
             rush: 0,
             now: None,
             second: false,
+            enterprise: false,
         }
     }
 }
@@ -86,7 +90,8 @@ impl Mock {
             },
             &base,
         );
-        let state = server::State::new(Arc::new(Mutex::new(world)), base);
+        let org = options.enterprise.then(|| enterprise::Org::new(&world));
+        let state = server::State::new(Arc::new(Mutex::new(world)), base, org);
         if options.chatter {
             runtime.spawn(server::chatter(state.clone(), options.seed));
             runtime.spawn(chime::company(state.clone()));
@@ -214,6 +219,14 @@ impl Mock {
         self.state.record().take()
     }
 
+    /// The organization that the workspace belongs to, and the ID of the workspace.
+    pub fn organization(&self) -> Option<(&'static str, String)> {
+        let team = || self.state.lock().team["id"].as_str().map(str::to_owned);
+        self.state
+            .has_org()
+            .then(|| Some((enterprise::ORG, team()?)))?
+    }
+
     /// The user that a client signs in as by default.
     pub fn me(&self) -> String {
         self.state.lock().me.clone()
@@ -222,6 +235,11 @@ impl Mock {
     /// The token for a user. Every user of the workspace has one.
     pub fn token(user: &str) -> String {
         format!("xoxc-mock-{user}")
+    }
+
+    /// The token for a user that is for all of the organization.
+    pub fn org_token(user: &str) -> String {
+        format!("xoxc-mock-org-{user}")
     }
 
     /// The `d` cookie for a user.

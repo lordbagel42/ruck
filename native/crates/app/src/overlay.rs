@@ -61,6 +61,8 @@ pub enum Overlay {
     Ask(Confirm, String),
     /// The same with a box that stops the question for good.
     Prompt(Confirm, Never),
+    /// Asks before it takes a message out of the pins.
+    Unpin(Id, Ts),
     /// A window that an app opened.
     App,
     /// The list of a control in an app's block.
@@ -342,6 +344,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Confirm(confirm) => confirm_view(s, confirm, "Cancel", None),
         Overlay::Ask(confirm, cancel) => confirm_view(s, confirm, cancel, None),
         Overlay::Prompt(confirm, never) => confirm_view(s, confirm, never.cancel, Some(never)),
+        Overlay::Unpin(channel, ts) => menus::unpin_view(s, channel, *ts),
         Overlay::App => blocks::window(s, cx),
         Overlay::AppList => blocks::list_view(s, cx),
         Overlay::Link => composer::link::view(s, cx),

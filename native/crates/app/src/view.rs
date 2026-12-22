@@ -275,6 +275,15 @@ pub const SCENES: &[Scene] = &[
             }
         });
     }),
+    ("unpin", |s| {
+        s.scene = Some(|s, _| {
+            let Some(channel) = s.here() else { return };
+            let newest = s.store().newest(&channel).map(|message| message.ts);
+            if let Some(ts) = newest {
+                overlay::push(s, Overlay::Unpin(channel, ts));
+            }
+        });
+    }),
     ("workspaces", |s| {
         s.scene = Some(|s, _| s.overlay = Some(Overlay::Switch));
     }),

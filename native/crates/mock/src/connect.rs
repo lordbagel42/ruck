@@ -131,6 +131,46 @@ impl World {
                     known.map(|id| (id.to_owned(), count.clone())).collect();
                 Some(json!({"ok": true, "counts": counts, "next_marker": ""}))
             }
+            "channels/membership" => {
+                let members = &self.channels.get(input["channel"].as_str()?)?.members;
+                let users = input["users"].as_array()?.iter();
+                let (inside, outside): (Vec<_>, Vec<_>) =
+                    users.partition(|user| user.as_str().is_some_and(|id| members.contains(id)));
+                Some(json!({"ok": true, "members": inside, "non_members": outside}))
+            }
+            "users/counts" => {
+                let members = &self.channels.get(input["channel"].as_str()?)?.members;
+                let people = members
+                    .iter()
+                    .filter(|id| self.users[*id]["is_bot"] != true);
+                let counts = json!({"everyone": members.len(), "people": people.count()});
+                Some(json!({"ok": true, "counts": counts}))
+            }
+            "emojis/info" | "emojis/list" | "emojis/search" => {
+                let wanted = input["updated_ids"].as_object();
+                let mut names: Vec<_> = self.emoji.iter().collect();
+                names.retain(|(name, _)| {
+                    wanted.is_none_or(|wanted| wanted.contains_key(*name)) && name.contains(&*query)
+                });
+                names.sort_unstable();
+                // Small pages, so that a test workspace has more than one.
+                let from = input["marker"].as_str().and_then(|at| at.parse().ok());
+                let from: usize = from.unwrap_or(0);
+                let most = if what == "emojis/list" { 5 } else { usize::MAX };
+                let next = Some(from.saturating_add(most)).filter(|next| *next < names.len());
+                let page = names.into_iter().skip(from).take(most);
+                let page = page.map(
+                    |(name, value)| json!({"name": name, "value": value, "updated": 1_700_000_000}),
+                );
+                let failed = wanted.into_iter().flatten().map(|(name, _)| name);
+                let failed: Vec<_> = failed
+                    .filter(|name| !self.emoji.contains_key(*name))
+                    .collect();
+                let next = next.map(|next| next.to_string()).unwrap_or_default();
+                Some(
+                    json!({"ok": true, "results": page.collect::<Vec<_>>(), "failed_ids": failed, "next_marker": next}),
+                )
+            }
             _ => None,
         }
     }
@@ -138,9 +178,10 @@ impl World {
     pub fn connect_call(&mut self, me: &str, method: &str, params: &Params) -> Answer {
         let text = |key: &str| params.get(key).map_or("", String::as_str);
         if method == "team.info" {
-            let known = TEAMS.iter().any(|(id, ..)| *id == text("team"));
-            let team = known.then(|| team(self.connect_base(), text("team")));
-            return team.map_or(Err("team_not_found"), |team| Ok(json!({"team": team})));
+            let wanted = text("teams").split(',');
+            let known = wanted.filter(|wanted| TEAMS.iter().any(|(id, ..)| id == wanted));
+            let teams: Vec<_> = known.map(|id| team(self.connect_base(), id)).collect();
+            return Ok(json!({"teams": teams}));
         }
         if method == "connectInvites.list" {
             let mine = if me == ME {

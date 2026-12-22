@@ -399,11 +399,7 @@ export default [
     },
     files,
   ],
-  [
-    'close-file-section',
-    (page) => line(page, 'Drawings').click(),
-    files,
-  ],
+  ['close-file-section', (page) => line(page, 'Drawings').click(), files],
   [
     'delete-file-section',
     section('Drawings', 'Delete', (page) => button(page, 'Confirm')),

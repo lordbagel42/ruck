@@ -4,7 +4,7 @@ A Slack client in Rust: the UI is [Rune](https://github.com/anomalyco/rune), plu
 
 ## Run it without Slack
 
-`taut-mock` answers Slack's Web API and socket with a seeded workspace, so the app runs its real code and nobody signs in. Never ask for a Slack account to test something. `--mock` also connects a second, small workspace that is not open; `taut-mock --second` serves only that one.
+`taut-mock` answers Slack's Web API and socket with a seeded workspace, so the app runs its real code and nobody signs in. Never ask for a Slack account to test something. `--mock` also connects a second, small workspace that is not open; `taut-mock --second` serves only that one. With `--enterprise`, `taut` and `taut-mock` put the workspace into an Enterprise organization: IDs with `W` and `E`, a token for the organization beside the one for the workspace, and methods that refuse one of the two. `crates/mock/src/enterprise.rs` says which refusals people report and which are a guess.
 
 ```sh
 .agents/setup                                   # once, from the repository root
@@ -54,7 +54,7 @@ When Slack does something the mock does not, teach the mock first.
 The goal is a close copy of Slack's current desktop client in its dark theme, and every feature it has. Do not design your own look.
 
 - `native/scripts/slack-reference TEXT` prints the rules of Slack's live stylesheet whose selector contains `TEXT`. Take sizes, spacing, radii, colours and states from it. Colours are `--dt_color-*` tokens in `.sk-client-theme--dark`.
-- `native/scripts/slack-client/slack-client OUT_DIR [SCENE...]` photographs Slack's real client on the same mock workspace: 41 views in 2 minutes, or one in 10 seconds. It needs `taut-mock` on port 4040. No sign-in, and no request reaches Slack's API. Scenes are in `scenes.mjs`. Make our snapshot at the same size and put the two side by side before you call a view done.
+- `native/scripts/slack-client/slack-client OUT_DIR [SCENE...]` photographs Slack's real client on the same mock workspace: 41 views in 2 minutes, or one in 10 seconds. It needs `taut-mock` on port 4040. No sign-in, and no request reaches Slack's API. Scenes are in `scenes.mjs`. Make our snapshot at the same size and put the two side by side before you call a view done. With `MOCK` at a `taut-mock --enterprise` and `ENTERPRISE=1`, it signs in to the organization, and prints the token that each method got and what the mock refused.
 - `--css SELECTOR` prints the computed style and box of an element, `--steps FILE.mjs` drives the page with Playwright, `--light` and `--size WxH` change the look, `--log` lists each API call and which ones the mock lacks. Add missing answers to the mock when our app needs them, else to `stubs.mjs`.
 - `native/scripts/compare-requests [ACT...]` does the acts of `acts.mjs` in Taut and compares the requests with a record of Slack's client. Run it after a change of what we send. It fails for a difference that `KNOWN` in `crates/app/src/requests.rs` does not explain. `--record` makes the record again. Add an act for each new kind of request. The mock accepts what Slack may not, so the record shows what Slack's client sends, and not what Slack allows.
 - The files belong to Slack. Read values from them. Never commit them, their icons or their pictures: draw icons that match in shape and weight.

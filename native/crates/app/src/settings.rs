@@ -11,6 +11,7 @@ mod effects;
 mod email;
 mod pages;
 mod plugins;
+pub mod report;
 mod verbosity;
 
 use rune::{
@@ -86,7 +87,7 @@ fn go(s: &mut State, page: &str) {
 pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
     effects::read_out(s, event, tx);
     if matches!(event, Event::Boot(_)) {
-        effects::booted(s);
+        effects::booted(s, tx);
     }
     let changed = match event {
         Event::Boot(_) => true,

@@ -23,15 +23,10 @@ pub fn sync(s: &mut State, tx: &mut Tx) {
 }
 
 /// The workspace is there.
-pub fn booted(s: &mut State) {
+pub fn booted(s: &mut State, tx: &mut Tx) {
     follow_zone(s);
-    if s.store().pref_on("confirm_user_marked_away", false) {
-        let params = vec![("user", s.store().me.to_string())];
-        s.ask("users.getPresence", params, |s, answer, tx| {
-            if answer.is_ok_and(|answer| answer["manual_away"] == true) {
-                ask_active(s, tx);
-            }
-        });
+    if s.store().pref_on("confirm_user_marked_away", false) && s.store().is_away {
+        ask_active(s, tx);
     }
 }
 

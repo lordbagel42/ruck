@@ -1,15 +1,16 @@
 //! Slack's web API over one pooled HTTP client.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use reqwest::multipart::{Form, Part};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 
-use crate::Id;
+use crate::{Id, report};
 
 /// Where to connect and how to prove who the user is. The mock server and real Slack only differ
 /// in `base_url`.
@@ -23,6 +24,35 @@ pub struct Session {
     /// The organization that owns the workspace, on Enterprise Grid.
     #[serde(default)]
     pub enterprise: Option<String>,
+    /// The ID of what the token is for: a workspace, or an organization.
+    #[serde(default)]
+    pub team: Option<String>,
+    /// The token for one workspace of an organization, beside the token for all of it.
+    #[serde(default)]
+    pub workspace: Option<WorkspaceToken>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceToken {
+    /// The workspace's ID.
+    pub id: String,
+    pub token: String,
+}
+
+impl Session {
+    /// The token and what it is for, in the way that Slack's client says it with each request:
+    /// the organization and the owner of the token, or only the workspace.
+    fn place(&self, workspace: bool) -> (&str, Option<String>) {
+        let (token, owner) = match &self.workspace {
+            Some(one) if workspace => (&one.token, Some(&one.id)),
+            _ => (&self.token, self.team.as_ref()),
+        };
+        let route = owner.map(|owner| match &self.enterprise {
+            Some(enterprise) => format!("{enterprise}:{owner}"),
+            None => owner.clone(),
+        });
+        (token, route)
+    }
 }
 
 // Keeps credentials out of logs and panic messages.
@@ -48,15 +78,74 @@ impl Error {
     pub fn is_signed_out(&self) -> bool {
         matches!(self, Self::Slack(code) if matches!(
             code.as_str(),
-            "invalid_auth" | "not_authed" | "token_revoked" | "token_expired" | "account_inactive" | "user_removed_from_team"
+            "invalid_auth" | "not_authed" | "token_revoked" | "token_expired" | "account_inactive"
+                | "user_removed_from_team" | "user_in_no_workspaces" | "org_login_required"
+                | "two_factor_setup_required" | "mobile_login_required"
         ))
     }
 }
 
+/// Slack's error codes, and Taut's own ones for a sign-in, that need more words than they have.
+fn words(code: &str) -> Option<&'static str> {
+    Some(match code {
+        NOT_SLACK => "This is not the address of a Slack workspace",
+        NO_WORKSPACE => "Slack has no workspace at this address",
+        COOKIE_REFUSED => {
+            "Slack did not accept the cookie. Open the workspace in your browser, sign in, and copy \
+             the value of the “d” cookie again"
+        }
+        NEEDS_SSO => {
+            "This workspace uses single sign-on, and the cookie is not signed in there. Sign in to \
+             the workspace in your browser first. Then copy the value of the “d” cookie again"
+        }
+        OTHER_WORKSPACE => {
+            "The cookie works, but not for this workspace. Sign in to this workspace in the same \
+             browser. Then try again"
+        }
+        NO_TOKEN => {
+            "Slack accepted the cookie, but its page has no token. Use “Sign in with a token”"
+        }
+        LIMITED => "Slack asks for a pause. Try again in a few minutes",
+        "invalid_auth" | "not_authed" => "Slack did not accept the token with this cookie",
+        "token_revoked" | "token_expired" => "Slack ended this session",
+        "account_inactive" => "This account is not active",
+        "user_removed_from_team" | "user_in_no_workspaces" => {
+            "This account is not in the workspace any longer"
+        }
+        "org_login_required" => "Your organization wants you to sign in to it again",
+        "two_factor_setup_required" => {
+            "The workspace needs two-factor authentication. Set it up in your browser"
+        }
+        "mobile_login_required" => "The workspace allows this account only on a phone",
+        _ => return None,
+    })
+}
+
+const NOT_SLACK: &str = "not_a_slack_address";
+const NO_WORKSPACE: &str = "no_such_workspace";
+const COOKIE_REFUSED: &str = "cookie_not_accepted";
+const NEEDS_SSO: &str = "sso_sign_in_needed";
+const OTHER_WORKSPACE: &str = "not_in_this_workspace";
+const NO_TOKEN: &str = "page_without_token";
+const LIMITED: &str = "ratelimited";
+
+/// Slack says these where a method is not for the kind of token that asked: the one of an
+/// organization, or the one of a workspace in it. Other clients report that `conversations.list`,
+/// `conversations.members` and `users.getPresence` refuse the first kind, and `client.userBoot`
+/// and `users.channelSections.list` the second one. For all other methods it is not known.
+const WRONG_KIND: [&str; 3] = [
+    "enterprise_is_restricted",
+    "team_is_restricted",
+    "not_an_enterprise",
+];
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Slack(code) => write!(f, "Slack refused: {}", code.replace('_', " ")),
+            Self::Slack(code) => match words(code) {
+                Some(words) => f.write_str(words),
+                None => write!(f, "Slack refused: {}", code.replace('_', " ")),
+            },
             Self::Network(cause) => write!(f, "No connection to Slack: {cause}"),
             Self::File(cause) => f.write_str(cause),
         }
@@ -90,6 +179,8 @@ const PART: usize = 128 << 10;
 
 /// How often one call is retried after Slack rate-limits it.
 const MAX_RETRIES: u32 = 4;
+/// A call fails at once where Slack wants a longer pause than this.
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 const MAX_REDIRECTS: u32 = 5;
 /// The most that a plugin may fetch at once.
 const MAX_FETCH: usize = 32 << 20;
@@ -104,7 +195,14 @@ pub struct Client {
     edge: Arc<tokio::sync::Mutex<Option<(String, Instant)>>>,
     /// The socket names each file here when Slack has made it.
     pub(crate) created: tokio::sync::broadcast::Sender<Id>,
+    /// Methods that need the token of the workspace, not the one of the organization.
+    for_workspace: Arc<Mutex<FxHashSet<String>>>,
+    pauses: Arc<Mutex<FxHashMap<String, Pause>>>,
 }
+
+/// When Slack takes the next request for a method that it limited. The calls that wait for it hold
+/// this one after the other, so they do not come back all at once.
+type Pause = Arc<tokio::sync::Mutex<Instant>>;
 
 /// A file to upload.
 pub struct NewFile {
@@ -136,6 +234,8 @@ impl Client {
             session: Arc::new(session),
             edge: Arc::default(),
             created: tokio::sync::broadcast::channel(256).0,
+            for_workspace: Arc::default(),
+            pauses: Arc::default(),
         })
     }
 
@@ -145,32 +245,106 @@ impl Client {
 
     /// Calls a method and returns its response once Slack says `ok`.
     pub async fn call(&self, method: &str, params: &[(&str, &str)]) -> Result<Value, Error> {
-        let url = format!("{}/api/{method}", self.session.base_url);
+        self.call_as(method, params, false).await
+    }
+
+    async fn call_as(
+        &self,
+        method: &str,
+        params: &[(&str, &str)],
+        plugin: bool,
+    ) -> Result<Value, Error> {
+        let known = || {
+            self.for_workspace
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let workspace = known().contains(method);
+        let first = self.post(method, params, workspace, plugin).await;
+        let wrong_kind = |result: &Result<Value, Error>| matches!(result, Err(Error::Slack(code)) if WRONG_KIND.contains(&code.as_str()));
+        if self.session.workspace.is_none() || !wrong_kind(&first) {
+            return first;
+        }
+        let second = self.post(method, params, !workspace, plugin).await;
+        if wrong_kind(&second) {
+            return first;
+        }
+        if workspace {
+            known().remove(method);
+        } else {
+            known().insert(method.to_owned());
+        }
+        second
+    }
+
+    async fn post(
+        &self,
+        method: &str,
+        params: &[(&str, &str)],
+        workspace: bool,
+        plugin: bool,
+    ) -> Result<Value, Error> {
+        let (token, route) = self.session.place(workspace);
+        let mut url = parse_url(&format!("{}/api/{method}", self.session.base_url))?;
+        if let Some(route) = route {
+            url.query_pairs_mut().append_pair("slack_route", &route);
+        }
         let mut form = Vec::with_capacity(params.len() + 1);
-        form.push(("token", self.session.token.as_str()));
+        form.push(("token", token));
         form.extend_from_slice(params);
-        let mut attempt = 0;
-        loop {
-            let response = self
-                .http
-                .post(&url)
+        let request = || self.http.post(url.clone()).form(&form);
+        self.ask(method, plugin, request).await
+    }
+
+    /// Sends a request and reads its answer. It waits where Slack asks for a pause.
+    async fn ask(
+        &self,
+        method: &str,
+        plugin: bool,
+        request: impl Fn() -> reqwest::RequestBuilder,
+    ) -> Result<Value, Error> {
+        let pauses = || self.pauses.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut turn = None;
+        for attempt in 0..=MAX_RETRIES {
+            if turn.is_none() {
+                let pause = pauses().get(method).cloned();
+                if let Some(pause) = pause {
+                    turn = Some(pause.lock_owned().await);
+                }
+            }
+            if let Some(until) = &turn {
+                let left = until.saturating_duration_since(Instant::now());
+                if left > LONGEST_PAUSE {
+                    return Err(Error::Slack(LIMITED.into()));
+                }
+                tokio::time::sleep(left).await;
+            }
+            let response = request()
                 .header("Cookie", format!("d={}", self.session.cookie))
-                .form(&form)
                 .send()
                 .await?;
-            if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt < MAX_RETRIES
-            {
-                attempt += 1;
-                let wait = response
-                    .headers()
-                    .get("Retry-After")
-                    .and_then(|value| value.to_str().ok()?.parse().ok())
-                    .unwrap_or(1u64);
-                tokio::time::sleep(Duration::from_secs(wait.clamp(1, 60))).await;
-                continue;
+            let wait = retry_after(&response);
+            let result = answer(method, plugin, response).await;
+            if !matches!(&result, Err(Error::Slack(code)) if code == LIMITED) {
+                pauses().remove(method);
+                return result;
             }
-            return answer(method, response).await;
+            let until = Instant::now() + wait.unwrap_or(Duration::from_secs(1 << attempt));
+            match &mut turn {
+                Some(turn) => **turn = until,
+                None => {
+                    // Another call may have found the same limit first.
+                    let pause = pauses()
+                        .entry(method.to_owned())
+                        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(until)))
+                        .clone();
+                    let mut mine = pause.lock_owned().await;
+                    *mine = until.max(*mine);
+                    turn = Some(mine);
+                }
+            }
         }
+        Err(Error::Slack(LIMITED.into()))
     }
 
     /// Calls a method that takes a file in its form, such as a profile photo.
@@ -196,7 +370,7 @@ impl Client {
             .multipart(form)
             .send()
             .await?;
-        answer(method, response).await
+        answer(method, false, response).await
     }
 
     /// Searches the workspace's people or channels, as Slack's own client does. `what` is `users`
@@ -214,13 +388,25 @@ impl Client {
         for name in more {
             args[name] = true.into();
         }
+        if what == "channels" && self.for_organization() {
+            // Channels of its other workspaces, too.
+            args["filter"] = "xws".into();
+        }
         let mut value = self.edge(&format!("{what}/search"), args).await?;
         Ok(value["results"].take())
     }
 
     /// Looks people or channels up in the service that Slack's own client uses, such as
     /// `users/info`. It takes many IDs in one call, which the Web API does not.
-    pub async fn edge(&self, what: &str, mut args: Value) -> Result<Value, Error> {
+    pub async fn edge(&self, what: &str, args: Value) -> Result<Value, Error> {
+        self.edge_as(what, args, false).await
+    }
+
+    fn for_organization(&self) -> bool {
+        self.session.enterprise.is_some() && self.session.enterprise == self.session.team
+    }
+
+    async fn edge_as(&self, what: &str, mut args: Value, plugin: bool) -> Result<Value, Error> {
         let base = {
             // One caller asks for the address and the others wait for it.
             let mut edge = self.edge.lock().await;
@@ -241,30 +427,27 @@ impl Client {
             return Err(Error::Network("Slack gave an address outside Slack".into()));
         }
         args["token"] = self.session.token.as_str().into();
-        let response = self
-            .http
-            .post(url)
-            .header("Cookie", format!("d={}", self.session.cookie))
-            .header("Content-Type", "text/plain;charset=UTF-8")
-            .body(args.to_string())
-            .send()
-            .await?;
-        let status = response.status();
-        let value: Value = serde_json::from_slice(&response.bytes().await?)
-            .map_err(|_| Error::Network(format!("{what} answered with HTTP {status}")))?;
-        if value["ok"] == true {
-            return Ok(value);
+        if self.for_organization() {
+            // Slack's client names the token of an organization in both places.
+            args["enterprise_token"] = self.session.token.as_str().into();
         }
-        let code = value["error"].as_str().unwrap_or("unknown_error");
-        Err(Error::Slack(code.to_owned()))
+        let body = args.to_string();
+        let request = || {
+            self.http
+                .post(url.clone())
+                .header("Content-Type", "text/plain;charset=UTF-8")
+                .body(body.clone())
+        };
+        self.ask(what, plugin, request).await
     }
 
-    /// Calls a method for a plugin, or looks up what `edge` knows if the name has a slash.
+    /// Calls a method for a plugin or a view, or looks up what `edge` knows if the name has a slash.
     /// What comes back never holds a credential.
     pub async fn call_for_plugin(
         &self,
         method: &str,
         params: &[(&str, &str)],
+        plugin: bool,
     ) -> Result<Value, Error> {
         // A lookup has no dots, which could leave its folder.
         let lookup = method.contains('/');
@@ -291,9 +474,10 @@ impl Client {
                 let value = serde_json::from_str(value).unwrap_or_else(|_| (*value).into());
                 ((*key).to_owned(), value)
             });
-            self.edge(method, Value::Object(args.collect())).await
+            self.edge_as(method, Value::Object(args.collect()), plugin)
+                .await
         } else {
-            self.call(method, params).await
+            self.call_as(method, params, plugin).await
         };
         match &mut result {
             Ok(value) => self.redact(value),
@@ -318,7 +502,12 @@ impl Client {
         let secret = |part: &str| !part.is_empty() && text.contains(part);
         // Slack's own kinds of token, wherever an answer got one from.
         let kinds = ["xoxc-", "xoxd-", "xoxe-", "xoxe.", "xoxs-"];
-        if secret(&session.token) || secret(&session.cookie) || kinds.into_iter().any(secret) {
+        let workspace = session.workspace.as_ref();
+        if secret(&session.token)
+            || workspace.is_some_and(|one| secret(&one.token))
+            || secret(&session.cookie)
+            || kinds.into_iter().any(secret)
+        {
             *text = "[hidden by Taut]".to_owned();
         }
     }
@@ -534,7 +723,7 @@ fn origin(workspace: &str) -> Result<String, Error> {
     });
     allowed
         .map(|url| url.origin().ascii_serialization())
-        .ok_or_else(|| Error::Slack("not_a_slack_address".into()))
+        .ok_or_else(|| Error::Slack(NOT_SLACK.into()))
 }
 
 fn is_slack(host: &str) -> bool {
@@ -567,33 +756,59 @@ pub async fn sign_in_with_token(
         base_url,
         token: token.trim().to_owned(),
         cookie: encode_cookie(cookie),
-        enterprise: None,
+        ..Session::default()
     };
     let found = Client::new(session.clone())?.call("auth.test", &[]).await?;
     if !known {
         session.base_url = origin(found["url"].as_str().unwrap_or_default())?;
     }
+    let id = |key: &str| found[key].as_str().map(str::to_owned);
+    session.enterprise = id("enterprise_id");
+    session.team = id("team_id");
     Ok(session)
 }
 
 /// Gets a session token from a workspace's address and the `d` cookie, the way Slack's own page
 /// receives it.
+///
+/// Seen on Slack without a cookie: a name that no workspace has gives HTTP 404, both paths send
+/// the visitor on to the page for signing in, and a workspace of an organization sends them to the
+/// address of the organization first. What the pages hold for a user who is signed in is from
+/// other clients and from the code of Slack's client.
 pub async fn sign_in(workspace: &str, cookie: &str) -> Result<Session, Error> {
     let base_url = origin(workspace)?;
     let cookie = encode_cookie(cookie);
+    let mut result = Err(Error::Slack(NO_TOKEN.into()));
+    // The first page is the one that hands the session on to a desktop client.
+    for path in ["/ssb/redirect", "/"] {
+        result = read_page(&base_url, path, &cookie).await;
+        if !matches!(&result, Err(Error::Slack(code)) if code == NO_TOKEN) {
+            break;
+        }
+    }
+    if let Err(Error::Slack(code)) = &result {
+        report::note("sign_in", code);
+    }
+    result
+}
+
+async fn read_page(base_url: &str, path: &str, cookie: &str) -> Result<Session, Error> {
     // Slack sends the members of an organization on to its own address. The HTTP client drops the
     // cookie when the host changes, so this follows the redirects itself.
     let http = http().redirect(reqwest::redirect::Policy::none()).build()?;
-    let bad = |error: <reqwest::Url as std::str::FromStr>::Err| Error::Network(error.to_string());
-    let mut url = reqwest::Url::parse(&base_url).map_err(bad)?;
-    let home = url.origin();
+    let mut url = parse_url(&format!("{base_url}{path}"))?;
+    let first = url.origin();
+    let mut home = first.clone();
     let mut hops = 0;
-    let page = loop {
+    let (status, page) = loop {
         let slack = url.scheme() == "https" && url.host_str().is_some_and(is_slack);
-        if !slack && url.origin() != home {
-            return Err(Error::Network(
-                "the workspace sent us to another site".into(),
-            ));
+        if !slack && url.origin() != first {
+            // The page of the company that says who its people are. It must not get the cookie.
+            return Err(Error::Slack(NEEDS_SSO.into()));
+        }
+        // This host has Slack's web client for all workspaces, but it is none.
+        if url.host_str() != Some("app.slack.com") {
+            home = url.origin();
         }
         let response = http
             .get(url.clone())
@@ -605,39 +820,103 @@ pub async fn sign_in(workspace: &str, cookie: &str) -> Result<Session, Error> {
             .get("Location")
             .and_then(|to| to.to_str().ok());
         match next.filter(|_| response.status().is_redirection() && hops < 8) {
-            Some(next) => url = url.join(next).map_err(bad)?,
-            None => break response.text().await?,
+            Some(next) => {
+                url = url
+                    .join(next)
+                    .map_err(|error| Error::Network(error.to_string()))?;
+            }
+            None => break (response.status(), response.text().await?),
         }
         hops += 1;
     };
-    let base_url = url.origin().ascii_serialization();
     let value = |key: &str| {
         let (_, rest) = page.split_once(&format!("\"{key}\":\""))?;
-        Some(rest.split_once('"')?.0.to_owned())
+        let value = rest.split_once('"')?.0;
+        (!value.is_empty()).then(|| value.to_owned())
     };
-    let token = value("api_token").ok_or_else(|| Error::Slack("invalid_auth".into()))?;
     let enterprise = value("enterprise_id").filter(|id| id.starts_with('E'));
+    let (own, whole) = (value("api_token"), value("enterprise_api_token"));
+    let team = value("team_id");
+    let (token, team, workspace) = match (own, whole) {
+        // Slack's client works with the token of the organization where there is one.
+        (own, Some(whole)) => {
+            let workspace = own
+                .zip(team)
+                .map(|(token, id)| WorkspaceToken { id, token });
+            (whole, enterprise.clone(), workspace)
+        }
+        (Some(own), None) => (own, team, None),
+        (None, None) => return Err(refused(status, &page)),
+    };
     Ok(Session {
-        base_url,
+        base_url: home.ascii_serialization(),
         token,
-        cookie,
+        cookie: cookie.to_owned(),
         enterprise,
+        team,
+        workspace,
     })
 }
 
-/// Reads what a Web API method answered.
-async fn answer(method: &str, response: reqwest::Response) -> Result<Value, Error> {
+/// Why a page of a workspace holds no token.
+fn refused(status: reqwest::StatusCode, page: &str) -> Error {
+    // The page for signing in has its data as JSON in an attribute.
+    let page = page.replace("&quot;", "\"");
+    let has = |text: &str| page.contains(text);
+    let code = if status == reqwest::StatusCode::NOT_FOUND {
+        NO_WORKSPACE
+    } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || has("\"isSigninRateLimited\":true")
+    {
+        LIMITED
+    } else if !status.is_success() {
+        return Error::Network(format!("the workspace answered with HTTP {status}"));
+    } else if has("\"loggedInTeams\":[{") {
+        // A guess from the name of the field: no page of a user who is signed in was seen.
+        OTHER_WORKSPACE
+    } else if has("\"isSSORequired\":true") {
+        NEEDS_SSO
+    } else if has("\"isSigninRateLimited\":") {
+        COOKIE_REFUSED
+    } else {
+        NO_TOKEN
+    };
+    Error::Slack(code.into())
+}
+
+/// How long Slack asks to wait.
+fn retry_after(response: &reqwest::Response) -> Option<Duration> {
+    let value = response.headers().get("Retry-After")?;
+    let seconds: u64 = value.to_str().ok()?.parse().ok()?;
+    Some(Duration::from_secs(seconds.max(1)))
+}
+
+/// Reads what a method answered.
+async fn answer(method: &str, plugin: bool, response: reqwest::Response) -> Result<Value, Error> {
     let status = response.status();
     let body = response.bytes().await?;
-    let value: Value = serde_json::from_slice(&body)
-        .map_err(|_| Error::Network(format!("{method} answered with HTTP {status}")))?;
+    let value: Value = serde_json::from_slice(&body).unwrap_or_default();
     // An app says which fields of its window are wrong, and a workflow what it needs first. The
     // caller needs all of that, not only the code.
     let explained = value["errors"].is_object() || value["pre_trip_info"].is_object();
     if value["ok"] == true || explained {
         return Ok(value);
     }
-    let code = value["error"].as_str().unwrap_or("unknown_error");
+    let code = match value["error"].as_str() {
+        _ if status == reqwest::StatusCode::TOO_MANY_REQUESTS => LIMITED,
+        Some("rate_limited") => LIMITED,
+        Some(code) => code,
+        None => "",
+    };
+    // A plugin can ask for a method with any name, such as a word of a message.
+    let what = if plugin { "plugin" } else { method };
+    if code.is_empty() {
+        report::note(what, &format!("http_{}", status.as_u16()));
+        return Err(Error::Network(format!(
+            "{method} answered with HTTP {status}"
+        )));
+    }
+    report::note(what, code);
     Err(Error::Slack(code.to_owned()))
 }
 
@@ -692,7 +971,7 @@ mod tests {
             base_url: "https://a.slack.com".into(),
             token: "xoxc-secret".into(),
             cookie: "xoxd-secret".into(),
-            enterprise: None,
+            ..Session::default()
         };
         assert!(!format!("{session:?}").contains("secret"));
     }

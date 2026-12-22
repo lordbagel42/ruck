@@ -296,8 +296,8 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
     if by_hand && !shape {
         let name = s.canvas.edit_mut(spot).and_then(|e| rules::shortcode(e));
         let pill = name.and_then(|(range, name)| {
-            let known =
-                taut_slack::emoji::unicode(&name).is_some() || s.store().emoji.contains_key(&name);
+            let known = taut_slack::emoji::unicode(&name).is_some()
+                || s.store().custom_emoji(&name).is_some();
             let pill = known.then(|| composer::draft::pill(s, &Inline::Emoji(name)))??;
             Some((range, pill))
         });

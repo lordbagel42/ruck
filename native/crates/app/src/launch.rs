@@ -14,12 +14,13 @@ use crate::persist::{self, Saved};
 use crate::state::{Page, State};
 
 const HELP: &str = "\
-usage: taut [--mock | --connect URL [--user ID]] [--quiet] [--messages N] [--data DIR]
+usage: taut [--mock [--enterprise] | --connect URL [--user ID]] [--quiet] [--messages N] [--data DIR]
             [--times]
 
   --mock          open local test workspaces, no sign-in needed
   --quiet         with --mock: nobody else talks
   --messages N    with --mock: messages in #general
+  --enterprise    with --mock: the workspace belongs to an Enterprise organization
   --connect URL   use a taut-mock server that already runs
   --user ID       with --connect: who to sign in as (default U0ME)
   --data DIR      keep settings, workspaces and plugins in this folder
@@ -61,6 +62,7 @@ impl Launch {
 
     pub fn from_args(args: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut launch = Self::default();
+        let mut enterprise = false;
         let (mut quiet, mut messages, mut url, mut user) = (false, None, None, ME.to_owned());
         let mut args = args;
         while let Some(arg) = args.next() {
@@ -71,6 +73,7 @@ impl Launch {
                     launch.second = true;
                 }
                 "--quiet" => quiet = true,
+                "--enterprise" => enterprise = true,
                 "--messages" => messages = Some(value()?.parse().map_err(|_| HELP.to_owned())?),
                 "--connect" => url = Some(value()?),
                 "--user" => user = value()?,
@@ -82,6 +85,7 @@ impl Launch {
         }
         if let Some(mock) = &mut launch.mock {
             mock.chatter = !quiet;
+            mock.enterprise = enterprise;
             mock.messages = messages.unwrap_or(mock.messages);
         }
         launch.session = url.map(|url| Session {

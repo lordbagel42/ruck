@@ -22,16 +22,23 @@ pub fn open(s: &mut State, id: &Id, tx: &mut Tx) {
         ..Ui::default()
     };
     s.open_pane(Some(Pane::Group(id.clone())), tx);
-    let params = vec![("usergroup", id.to_string())];
+    let params = vec![
+        ("usergroups", id.to_string()),
+        ("include_users", "true".into()),
+        ("include_count", "true".into()),
+    ];
     let id = id.clone();
-    s.ask("usergroups.users.list", params, move |s, result, _| {
+    s.ask("subteams.info", params, move |s, result, _| {
         if ![s.pane.as_ref(), s.split.last()].contains(&Some(&Pane::Group(id))) {
             return;
         }
         let ui = &mut s.profile.group;
         match result {
             Ok(found) => {
-                let users = found["users"].as_array().into_iter().flatten();
+                let users = found["subteams"][0]["users"]
+                    .as_array()
+                    .into_iter()
+                    .flatten();
                 ui.people = users.filter_map(|id| Some(Id::new(id.as_str()?))).collect();
                 ui.load = Load::Done;
             }
@@ -42,11 +49,7 @@ pub fn open(s: &mut State, id: &Id, tx: &mut Tx) {
 
 pub fn view(s: &State, id: &Id) -> El {
     let ui = &s.profile.group;
-    let group = {
-        let store = s.store();
-        let mut groups = store.usergroups.iter();
-        groups.find(|known| known.id == *id).cloned()
-    };
+    let group = { s.store().usergroup(id).cloned() };
     let group = group.unwrap_or_default();
     let line = |words: String, font, color| {
         (!words.is_empty()).then(|| text(words).font(font).color(color).w_full().wrap())

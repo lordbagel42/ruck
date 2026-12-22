@@ -159,7 +159,7 @@ export default definePlugin({
       away = to === 'away'
     }
     const pausedUntil = async () => {
-      const info = await taut.slack('dnd.info')
+      const info = await taut.slack('dnd.info', { user: taut.me() })
       return info.snooze_enabled ? Number(info.snooze_endtime) * 1000 : 0
     }
 

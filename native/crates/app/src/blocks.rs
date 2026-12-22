@@ -284,7 +284,7 @@ fn send(s: &mut State, owner: &Owner, control: &Control, mut action: Value, tx: 
     let key = owner.key(control);
     s.blocks.busy.insert(key.clone());
     s.blocks.version += 1;
-    let team = s.store().team.id.to_string();
+    let team = s.store().team.workspace().to_string();
     let mut params = vec![
         ("service_id", owner.bot().to_owned()),
         ("client_token", token(s, tx)),
@@ -370,7 +370,7 @@ pub fn run_action(s: &mut State, action: &AppAction, on: Option<(Id, Ts)>, tx: &
     if let Some((_, ts)) = on {
         context["message_ts"] = ts.to_string().into();
     }
-    let team = s.store().team.id.to_string();
+    let team = s.store().team.workspace().to_string();
     let params = vec![
         ("action_id", action.id.clone()),
         ("app_id", action.app_id.clone()),
@@ -680,7 +680,7 @@ pub fn looked(s: &mut State, channel: &Id, tab: &str) {
     let params = vec![
         ("id", channel.to_string()),
         ("type", tab.to_owned()),
-        ("service_team_id", s.store().team.id.to_string()),
+        ("service_team_id", s.store().team.workspace().to_string()),
     ];
     s.ask("apps.home.dispatchOpenEvent", params, |_, _, _| {});
 }

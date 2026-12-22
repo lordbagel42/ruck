@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use rune::{Align, Cursor, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, row, text, text_input};
 use taut_slack::Id;
+use taut_slack::engine::Cmd;
 
 use super::flow::{Var, is_token};
 use super::{Window, clear, label, load_files};
@@ -51,6 +52,9 @@ pub fn open(s: &mut State, anchor: impl Into<String>, want: Want, then: Then, tx
     match &*want.kind {
         "list_id" => load_files(s, "lists"),
         "canvas_id" => load_files(s, "canvases"),
+        "usergroup_id" => s.send(Cmd::FindGroups {
+            query: String::new(),
+        }),
         _ => {}
     }
     s.builder.pick = Some(Pick {
@@ -94,7 +98,7 @@ pub fn words(s: &State, kind: &str, value: &str) -> String {
         "channel_id" => format!("#{}", s.channel_name(value)),
         "usergroup_id" => {
             let store = s.store();
-            let group = store.usergroups.iter().find(|group| *group.id == *value);
+            let group = store.usergroup(value);
             group.map_or_else(|| value.to_owned(), |group| format!("@{}", group.handle))
         }
         "list_id" | "canvas_id" => {

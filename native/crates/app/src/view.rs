@@ -162,6 +162,24 @@ pub const SCENES: &[Scene] = &[
             header::notify_menu(s, &id, tx);
         });
     }),
+    ("posting", |s| {
+        s.scene = Some(|s, tx| {
+            details::open(s, &"C0003SHIP".into(), details::Tab::Settings, tx);
+            crate::channel_admin::open(s, crate::channel_admin::Window::Posting, tx);
+        });
+    }),
+    ("managers", |s| {
+        s.scene = Some(|s, tx| {
+            details::open(s, &"C0003SHIP".into(), details::Tab::About, tx);
+            crate::channel_admin::open(s, crate::channel_admin::Window::Managers, tx);
+        });
+    }),
+    ("channel-email", |s| {
+        s.scene = Some(|s, tx| {
+            details::open_here(s, details::Tab::About, tx);
+            crate::channel_admin::open(s, crate::channel_admin::Window::Email, tx);
+        });
+    }),
     ("notify-options", |s| {
         s.scene = Some(|s, _| s.overlay = Some(Overlay::Notifications(here(s), true)));
     }),

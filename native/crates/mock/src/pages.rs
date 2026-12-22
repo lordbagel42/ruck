@@ -60,15 +60,23 @@ impl World {
             | "conversations.acceptSharedInvite"
             | "conversations.ignoreInvite"
             | "conversations.revokeSharedInvite" => self.connect_call(me, method, params),
+            "channels.prefs.get"
+            | "channels.prefs.set"
+            | "conversations.setProperties"
+            | "conversations.moveTab" => self.admin_call(method, params),
+            _ if method.starts_with("admin.roles.")
+                || method.starts_with("conversations.emailaddresses.") =>
+            {
+                self.admin_call(method, params)
+            }
             _ if method.starts_with("sharedInvites.") => self.connect_call(me, method, params),
             "entities.refs.list" => {
                 Ok(self.links_to(params.get("entity_url").map_or("", String::as_str)))
             }
             _ if method.starts_with("lists.") => self.list_call(me, method, params),
             "conversations.addTab" => {
-                let data: Value =
-                    serde_json::from_str(&need("data")?).map_err(|_| "invalid_arguments")?;
-                let file = data["file_id"].as_str().ok_or("invalid_arguments")?;
+                let data: Value = serde_json::from_str(text("data")).unwrap_or_default();
+                let file = data["file_id"].as_str().unwrap_or_default();
                 let channel = need("channel_id")?;
                 let tabs = self.add_tab(&channel, &need("type")?, file);
                 self.tabs_changed(&channel);

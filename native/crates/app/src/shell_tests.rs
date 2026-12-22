@@ -101,6 +101,7 @@ fn a_channel_begins_and_ends() {
         unreachable!()
     };
     window.run(|s, tx| crate::details::open(s, &id, crate::details::Tab::Settings, tx));
+    window.run(|_, tx| tx.scroll_into_view("archive"));
     window.click("archive");
     window.click("confirm-ok");
     window.until("the archive", |s| {
@@ -449,4 +450,57 @@ fn a_channel_can_keep_broadcasts_quiet() {
     say(&window, &format!("<@{ME}> yours is here"));
     window.until("the mention", |s| mentions(s) > before + 1);
     assert_eq!(mentions(&window.rt.state), before + 2);
+}
+
+#[test]
+fn a_channels_rules_change_from_its_details() {
+    use crate::channel_admin::{self, Window as Rules};
+    use crate::details;
+    let mut window = Window::new();
+    let ship = taut_slack::Id::new("C0003SHIP");
+    window.run(|s, tx| {
+        s.open_channel(&ship, tx);
+        details::open(s, &ship, details::Tab::About, tx);
+    });
+    window.until("the managers", |s| s.admin.knows() == (2, true));
+
+    let mock = window.rt.state.mock.as_ref().unwrap();
+    let mut members = mock.members(&ship).into_iter();
+    let new = |id: &String| !["UADA", "UESME", ME].contains(&id.as_str());
+    let new = taut_slack::Id::new(&members.find(new).unwrap());
+    window.run(|s, _| drop(s.user_name(&new)));
+    window.until("the person", |s| s.store().user(&new).is_some());
+    let name = window.rt.state.user_name(&new).to_string();
+    // One of the managers goes, and another one comes.
+    window.run(|s, tx| channel_admin::open(s, Rules::Managers, tx));
+    window.click("channel-managers-drop-0");
+    window.write(&name);
+    window.press(Key::Enter);
+    window.click("managers-save");
+    window.until("Slack's answer", |s| {
+        matches!(s.overlay, Some(Overlay::Details))
+    });
+    assert_eq!(window.rt.state.admin.knows().0, 2);
+
+    window.run(|s, tx| channel_admin::open(s, Rules::Posting, tx));
+    window.click("post-Some");
+    window.write(&name);
+    window.press(Key::Enter);
+    window.click("allow-broadcasts");
+    window.click("posting-save");
+    window.until("the new rule", |s| {
+        let store = s.store();
+        let limit = store.channel(&ship).and_then(|one| one.posting.clone());
+        limit.is_some_and(|limit| {
+            // The user can still write.
+            limit.roles == ["admin"] && limit.users == [new.clone(), ME.into()]
+        })
+    });
+
+    window.run(|s, tx| channel_admin::open(s, Rules::Email, tx));
+    window.click("get-email");
+    let shown = |window: &Window, text: &str| texts(window).iter().any(|it| it.contains(text));
+    window.until("the address", |s| s.admin.has_email());
+    window.frame();
+    assert!(shown(&window, "@taut-mock.slack"));
 }

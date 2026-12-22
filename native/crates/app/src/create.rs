@@ -3,7 +3,6 @@
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use taut_slack::Id;
 
-use crate::icons::Icon;
 use crate::overlay::{self, Overlay};
 use crate::state::State;
 use crate::ui::{self, Look};
@@ -109,20 +108,6 @@ pub fn view(s: &State) -> El {
             )
     };
     let team = s.store().team.name.clone();
-    let error = ui.error.clone().map(|error| {
-        row()
-            .role("alert")
-            .gap(6.0)
-            .center_y()
-            .child(Icon::Alert.el(16.0, theme::danger()))
-            .child(
-                text(error)
-                    .font(theme::LABEL)
-                    .color(theme::danger())
-                    .shrink()
-                    .wrap(),
-            )
-    });
     let mut body = vec![ui::labeled_field(
         "channel-name",
         "Name",
@@ -130,7 +115,7 @@ pub fn view(s: &State) -> El {
         &ui.name,
         |s| Some(&mut s.create.name),
     )];
-    body.extend(error);
+    body.extend(ui.error.as_deref().map(ui::alert));
     body.push(
         text("Channels are where conversations happen around a topic. Use a name that is easy to find and understand.")
             .font(theme::LABEL)

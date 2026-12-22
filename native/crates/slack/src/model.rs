@@ -188,6 +188,12 @@ pub struct Channel {
     /// The triggers of the workflows that the channel features.
     #[serde(default)]
     pub workflows: Vec<String>,
+    /// Only the channel's managers change its tabs.
+    #[serde(default)]
+    pub managed_tabs: bool,
+    /// Everyone is in it, and nobody can leave or close it.
+    #[serde(default)]
+    pub is_general: bool,
     /// Who may post and who may reply, where Slack limits it.
     #[serde(default)]
     pub posting: Option<Limit>,
@@ -306,6 +312,8 @@ impl Channel {
                 .flatten()
                 .filter_map(|one| Some(one["workflow_trigger_id"].as_str()?.to_owned()))
                 .collect(),
+            managed_tabs: value["properties"]["who_can_manage_tabs"] == "managers",
+            is_general: flag("is_general"),
             posting: Limit::from_json(&value["properties"]["posting_restricted_to"]),
             replying: Limit::from_json(&value["properties"]["threads_restricted_to"]),
             last_read: ts(&value["last_read"]),

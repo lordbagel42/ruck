@@ -466,6 +466,7 @@ pub fn world(options: &Options, base: &str) -> World {
     world.outbox.clear();
     keep(&mut world, options.now);
     world.seed_connect(options.now);
+    world.seed_admin();
     world.seed_workflows(|minutes| ts(options.now - minutes * MINUTE));
     world
 }

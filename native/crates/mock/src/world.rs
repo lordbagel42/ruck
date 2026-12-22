@@ -79,6 +79,7 @@ pub struct World {
     pub apps: crate::apps::Apps,
     pub workflows: crate::workflows::Workflows,
     pub connect: crate::connect::Connect,
+    pub admin: crate::channel_admin::Admin,
     pub files: HashMap<String, Content>,
     pub file_info: HashMap<String, Value>,
     pub canvases: BTreeMap<String, Canvas>,

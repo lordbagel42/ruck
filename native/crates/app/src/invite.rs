@@ -1,15 +1,13 @@
 //! The windows that invite people: to the workspace by email, and to a channel.
 
-use rune::{El, TextEdit, Tx, row, text};
+use rune::{El, TextEdit, Tx};
 use taut_slack::Id;
 use taut_slack::engine::Cmd;
 
-use crate::icons::Icon;
 use crate::overlay::{self, Overlay};
 use crate::picker::{Picker, Spec};
 use crate::state::State;
 use crate::switcher::Target;
-use crate::theme;
 use crate::ui::{self, Look};
 
 #[derive(Default)]
@@ -110,7 +108,7 @@ pub fn view(s: &State) -> El {
         &ui.emails,
         |s| Some(&mut s.invite.emails),
     )];
-    body.extend(alert(ui));
+    body.extend(ui.error.as_deref().map(ui::alert));
     let ok = if ui.busy { "Sending…" } else { "Send" };
     ui::modal(
         "invite",
@@ -125,24 +123,6 @@ pub fn view(s: &State) -> El {
                 .on_press(save),
         ],
         overlay::close,
-    )
-}
-
-fn alert(ui: &Ui) -> Option<El> {
-    let error = ui.error.clone()?;
-    Some(
-        row()
-            .role("alert")
-            .gap(6.0)
-            .center_y()
-            .child(Icon::Alert.el(16.0, theme::danger()))
-            .child(
-                text(error)
-                    .font(theme::LABEL)
-                    .color(theme::danger())
-                    .shrink()
-                    .wrap(),
-            ),
     )
 }
 
@@ -214,24 +194,14 @@ fn add(s: &mut State, tx: &mut Tx) {
 
 pub fn people_view(s: &State) -> El {
     let ui = &s.invite;
-    let field = PEOPLE
-        .line(
-            s,
-            if ui.people.to.is_empty() {
-                "Name or email"
-            } else {
-                ""
-            },
-        )
-        .min_h(40.0)
-        .px(10.0)
-        .py(4.0)
-        .radius(8.0)
-        .border(1.0, theme::input_edge())
-        .focus_within_ring(2.0, 0.0, theme::link());
-    let mut body = vec![field];
+    let hint = if ui.people.to.is_empty() {
+        "Name or email"
+    } else {
+        ""
+    };
+    let mut body = vec![PEOPLE.field(s, hint)];
     body.extend(PEOPLE.list(s, 472.0));
-    body.extend(alert(ui));
+    body.extend(ui.error.as_deref().map(ui::alert));
     let ok = match (ui.huddle, ui.busy) {
         (true, _) => "Invite",
         (false, true) => "Adding…",

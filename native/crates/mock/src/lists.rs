@@ -516,7 +516,7 @@ pub fn seed(world: &mut World, now: u64) {
     }
 }
 
-fn items(value: &mut Value) -> &mut Vec<Value> {
+pub fn items(value: &mut Value) -> &mut Vec<Value> {
     if !value.is_array() {
         *value = json!([]);
     }
@@ -592,7 +592,7 @@ impl World {
 
     /// Puts a list in the tabs of a channel.
     pub fn add_tab(&mut self, channel: &str, kind: &str, file: &str) -> Option<Value> {
-        let label = self.file_info.get(file)?["title"].clone();
+        let label = self.file_info.get(file).map(|file| file["title"].clone());
         let info = &mut self.channels.get_mut(channel)?.info["properties"];
         // Newer channels have `tabz` with all of their tabs, older ones only `tabs`.
         if info["tabz"].is_null() {
@@ -602,8 +602,15 @@ impl World {
             };
         }
         let tabs = items(&mut info["tabz"]);
-        let id = format!("Ct{:03}{file}", tabs.len());
-        tabs.push(json!({"id": id, "type": kind, "label": label, "data": {"file_id": file}}));
+        let id = format!("Ct{:03}{kind}{file}", tabs.len());
+        let data = if file.is_empty() {
+            json!({})
+        } else {
+            json!({"file_id": file})
+        };
+        tabs.push(
+            json!({"id": id, "type": kind, "label": label.unwrap_or_default(), "data": data}),
+        );
         Some(info["tabz"].clone())
     }
 

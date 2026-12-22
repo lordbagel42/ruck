@@ -45,6 +45,8 @@ pub enum Overlay {
     /// The advanced notification settings of a conversation, and whether the ones for the phone
     /// are open.
     Notifications(Id, bool),
+    /// Changes who may do what in a channel.
+    ChannelAdmin(crate::channel_admin::Window),
     /// Asks before something happens.
     Confirm(Confirm),
     /// The same with another word on the button that closes it.
@@ -295,6 +297,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::AddPeople => crate::invite::people_view(s),
         Overlay::History => chrome::history_menu(s),
         Overlay::Details => details::view(s, cx),
+        Overlay::ChannelAdmin(window) => crate::channel_admin::view(s, *window),
         Overlay::Notifications(id, phone) => header::notify_view(s, id, *phone),
         Overlay::Section => crate::sections::edit_view(s),
         Overlay::ChannelLink => crate::channel_tabs::link_view(s),

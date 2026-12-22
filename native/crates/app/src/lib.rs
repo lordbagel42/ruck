@@ -7,6 +7,7 @@ mod activity;
 mod blocks;
 mod canvas;
 mod cards;
+mod channel_admin;
 mod channel_tabs;
 mod chrome;
 mod compose;

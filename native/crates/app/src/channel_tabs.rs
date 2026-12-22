@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use taut_slack::Id;
 use taut_slack::engine::Cmd;
-use taut_slack::model::Channel;
+use taut_slack::model::{Channel, ChannelTab};
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
@@ -213,29 +213,66 @@ fn known(channel: &Channel) -> Vec<(Tab, String, Icon)> {
 
 /// The tabs as a list, for the window with the channel's details.
 pub fn list(s: &State, channel: &Channel) -> Vec<El> {
-    let line = |mark: El, label: String| {
+    let line = |mark: El, label: String, color| {
         row()
             .w_full()
-            .h(48.0)
-            .px(20.0)
-            .gap(12.0)
+            .h(46.0)
+            .px(8.0)
+            .gap(6.0)
             .center_y()
+            .radius(8.0)
+            .hover_fill(theme::hover())
             .child(mark)
             .child(
                 text(label)
                     .font(theme::BODY)
-                    .color(theme::text())
+                    .color(color)
                     .grow(1.0)
                     .shrink()
                     .truncate(),
             )
     };
-    let mut out = vec![line(
-        Icon::BubbleFilled.el(18.0, theme::text()),
-        "Messages".into(),
-    )];
-    let known = known(channel).into_iter();
-    out.extend(known.map(|(_, label, icon)| line(icon.el(18.0, theme::text()), label)));
+    let ink = theme::text();
+    let mut out = vec![line(Icon::Bubble.el(18.0, ink), "Messages".into(), ink)];
+    if wants_canvas(s, channel) && s.tabs.channel == channel.id {
+        let add = line(Icon::AddCanvas.el(18.0, ink), "Add canvas".into(), ink);
+        out.push(
+            add.key("list-add-canvas")
+                .role("button")
+                .label("Add canvas")
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut State| {
+                    s.overlay = None;
+                    begin_canvas(s);
+                }),
+        );
+    }
+    let known = known(channel);
+    let kept = &channel.tabs;
+    let shown: Vec<&str> = kept.iter().map(|tab| tab.kind.as_str()).collect();
+    for (tab, label, icon) in known {
+        let of = |one: &ChannelTab| match &tab {
+            Tab::Canvas(id) | Tab::List(id) => one.file.as_ref() == Some(id),
+            Tab::Files => one.kind == "files",
+            Tab::Pins => one.kind == "pins",
+            _ => one.kind == "workflows",
+        };
+        let at = kept.iter().position(of);
+        let more = at.map(|at| {
+            let (id, channel) = (kept[at].id.clone(), channel.clone());
+            let key = format!("tab-more-{id}");
+            let anchor = key.clone();
+            ui::icon_button(key, "Change this tab", Icon::More).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    menus::show(s, tab_rows(&channel, at), [0.0; 2], tx);
+                    menus::beside(s, anchor.clone(), Side::Bottom, Align::End);
+                },
+            )
+        });
+        out.push(line(icon.el(18.0, ink), label, ink).children(more));
+    }
     if s.tabs.channel == channel.id {
         out.extend(links_in(s, None).map(|link| {
             let id = link.id.clone();
@@ -244,13 +281,109 @@ pub fn list(s: &State, channel: &Channel) -> Vec<El> {
             } else {
                 "Remove the link"
             };
-            line(link.mark(s), link.title().to_owned()).child(
+            line(link.mark(s), link.title().to_owned(), ink).child(
                 ui::icon_button(format!("remove-{id}"), label, Icon::Trash)
                     .on_press(move |s: &mut State| remove(s, &id)),
             )
         }));
     }
+    let hidden = [
+        ("workflows", "Workflows", Icon::Bolt),
+        ("files", "Files", Icon::Files),
+        ("pins", "Pins", Icon::Pin),
+    ];
+    let hidden = hidden
+        .into_iter()
+        .filter(|(kind, ..)| !shown.contains(kind));
+    out.extend(hidden.map(|(kind, label, icon)| {
+        let id = channel.id.clone();
+        line(icon.el(18.0, theme::muted()), label.into(), theme::muted())
+            .key(format!("show-tab-{kind}"))
+            .role("button")
+            .label(format!("Show the tab {label}"))
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover_group()
+            .on_press(move |s: &mut State| {
+                let params = vec![
+                    ("channel_id", id.to_string()),
+                    ("type", kind.to_owned()),
+                    ("label", label.to_owned()),
+                ];
+                change(s, "show the tab", "conversations.addTab", params, &id);
+            })
+            .child(
+                text("Show")
+                    .font(theme::BODY)
+                    .color(theme::link())
+                    .group_opacity(0.0, 1.0),
+            )
+            .child(text("Hidden").font(theme::BODY).color(theme::muted()))
+    }));
     out
+}
+
+fn change(
+    s: &mut State,
+    what: &'static str,
+    method: &'static str,
+    params: Vec<(&'static str, String)>,
+    channel: &Id,
+) {
+    s.send(Cmd::Act {
+        what,
+        method,
+        params,
+        refresh: Some(channel.clone()),
+    });
+}
+
+/// What the user can do with one of the tabs that the members keep.
+fn tab_rows(channel: &Channel, at: usize) -> Vec<Row> {
+    let tabs = &channel.tabs;
+    let own = |params: &[(&'static str, &str)]| {
+        let mut out = vec![
+            ("channel_id", channel.id.to_string()),
+            ("id", tabs[at].id.clone()),
+        ];
+        out.extend(
+            params
+                .iter()
+                .map(|(name, value)| (*name, (*value).to_owned())),
+        );
+        out
+    };
+    let act = |label: &str, what: &'static str, method: &'static str, params: Vec<_>| {
+        let id = channel.id.clone();
+        Item::plain(label, move |s, _| {
+            change(s, what, method, params.clone(), &id);
+        })
+    };
+    let mut rows = Vec::new();
+    if at > 0 {
+        // A tab without one before it goes to the start.
+        let after = at.checked_sub(2).map(|before| ("after", &*tabs[before].id));
+        let params = own(after.as_slice());
+        rows.push(act("Move left", "move the tab", "conversations.moveTab", params).into());
+    }
+    if let Some(next) = tabs.get(at + 1) {
+        let params = own(&[("after", &next.id)]);
+        rows.push(
+            act(
+                "Move right",
+                "move the tab",
+                "conversations.moveTab",
+                params,
+            )
+            .into(),
+        );
+    }
+    let file = tabs[at].file.is_some();
+    let label = if file { "Remove tab" } else { "Hide tab" };
+    let gone = act(label, "remove the tab", "conversations.removeTab", own(&[]));
+    rows.push(gone.into());
+    rows
 }
 
 /// The links in a folder, or the ones that have a tab of their own.
@@ -295,6 +428,10 @@ pub fn view(s: &State, channel: &Channel) -> El {
     }
     let known = known(channel);
     let shown: Vec<Tab> = known.iter().map(|(kind, ..)| kind.clone()).collect();
+    if wants_canvas(s, channel) {
+        let add = ui::page_tab("add-canvas", "Add canvas", Icon::AddCanvas, false);
+        tabs.push(add.on_press(|s: &mut State| begin_canvas(s)));
+    }
     tabs.extend(
         known
             .into_iter()
@@ -369,15 +506,25 @@ pub fn view(s: &State, channel: &Channel) -> El {
         )
 }
 
+/// Whether the tabs offer to start the canvas that each conversation can have.
+fn wants_canvas(s: &State, channel: &Channel) -> bool {
+    let has = |tab: &ChannelTab| matches!(tab.kind.as_str(), "canvas" | "channel_canvas");
+    channel.canvas.is_none()
+        && !channel.tabs.iter().any(has)
+        && (channel.is_member || channel.is_dm())
+        && app(s, &channel.id).is_none()
+}
+
+fn begin_canvas(s: &mut State) {
+    s.send(Cmd::NewCanvas {
+        channel: Some(s.tabs.channel.clone()),
+        title: String::new(),
+    });
+}
+
 fn new_canvas() -> Vec<Row> {
     vec![
-        Item::new("New blank canvas", Icon::Canvas, |s, _| {
-            s.send(Cmd::NewCanvas {
-                channel: Some(s.tabs.channel.clone()),
-                title: String::new(),
-            });
-        })
-        .into(),
+        Item::new("New blank canvas", Icon::Canvas, |s, _| begin_canvas(s)).into(),
         Item::new("Start with a template", Icon::Group, |s, tx| {
             let to = documents::templates::To::Channel(s.tabs.channel.clone());
             documents::templates::open(s, to, tx);

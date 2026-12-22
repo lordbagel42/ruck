@@ -15,7 +15,10 @@ use crate::messages::{body, when};
 use crate::overlay::{self, Confirm, Overlay};
 use crate::state::{Page, State};
 use crate::ui::Look;
-use crate::{channel_tabs, header, huddle, invite, sidebar, theme, ui};
+use crate::{
+    channel_admin, channel_tabs, header, huddle, invite, settings as prefs, sidebar, theme, ui,
+    workflows,
+};
 
 #[derive(Default)]
 pub struct Ui {
@@ -71,6 +74,10 @@ pub fn open(s: &mut State, channel: &Id, tab: Tab, tx: &mut Tx) {
     };
     s.send(Cmd::ChannelInfo(channel.clone()));
     s.send(Cmd::Members(channel.clone()));
+    let direct = s.store().channel(channel).is_none_or(Channel::is_dm);
+    if !direct {
+        channel_admin::load(s, channel);
+    }
     s.overlay = Some(Overlay::Details);
     if tab == Tab::Members {
         tx.focus_when_shown("find-members", false);
@@ -132,8 +139,10 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                 .truncate(),
         )
         .child(
-            ui::icon_button("close-dialog", "Close", Icon::Close)
+            ui::plain_button("close-dialog", "Close")
                 .size(36.0, 36.0)
+                .hover_fill(theme::hover())
+                .child(Icon::Close.el(24.0, theme::text()))
                 .on_press(overlay::close),
         );
     let (star_id, bell_id, call_id) = (id.clone(), id.clone(), id.clone());
@@ -267,7 +276,7 @@ fn fact(label: &str, value: &str) -> El {
     col()
         .w_full()
         .px(20.0)
-        .py(16.0)
+        .py(17.0)
         .child(text(label).font(theme::BODY_BOLD).color(theme::text()))
         .child(text(value).font(theme::BODY).color(theme::text()).wrap())
 }
@@ -311,13 +320,12 @@ fn editable(s: &State, channel: &Channel, field: Field) -> El {
         .key(format!("edit-{label}"))
         .role("button")
         .label(format!("Edit {label}"))
-        .hover_group()
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w_full()
         .px(20.0)
-        .py(16.0)
+        .py(17.0)
         .gap(12.0)
         .items_start()
         .hover_fill(theme::hover())
@@ -332,14 +340,17 @@ fn editable(s: &State, channel: &Channel, field: Field) -> El {
                 .grow(1.0)
                 .shrink()
                 .child(text(label).font(theme::BODY_BOLD).color(theme::text()))
-                .child(text(shown).font(theme::BODY).color(color).wrap()),
+                .child(
+                    row()
+                        .w_full()
+                        .children(
+                            (field == Field::Name)
+                                .then(|| sidebar::channel_mark(s, channel, theme::text())),
+                        )
+                        .child(text(shown).font(theme::BODY).color(color).shrink().wrap()),
+                ),
         )
-        .child(
-            text("Edit")
-                .font(theme::LABEL_BOLD)
-                .color(theme::link())
-                .group_opacity(0.0, 1.0),
-        )
+        .child(text("Edit").font(theme::LABEL_BOLD).color(theme::link()))
 }
 
 fn about(s: &State, channel: &Channel) -> El {
@@ -347,6 +358,7 @@ fn about(s: &State, channel: &Channel) -> El {
     if !channel.is_dm() {
         facts.push(editable(s, channel, Field::Topic));
         facts.push(editable(s, channel, Field::Purpose));
+        facts.push(channel_admin::managers(s));
         if let Some(creator) = &channel.creator {
             facts.push(fact(
                 "Created by",
@@ -357,7 +369,7 @@ fn about(s: &State, channel: &Channel) -> El {
                 ),
             ));
         }
-        if channel.is_member {
+        if channel.is_member && !channel.is_general {
             let (id, private) = (channel.id.clone(), channel.kind == ChannelKind::Private);
             facts.push(
                 danger("leave", "Leave channel").on_press(move |s: &mut State| {
@@ -378,7 +390,9 @@ fn about(s: &State, channel: &Channel) -> El {
         .pt(16.0)
         .pb(20.0)
         .gap(16.0)
+        .children((!channel.is_dm()).then(|| card(vec![editable(s, channel, Field::Name)])))
         .children((!facts.is_empty()).then(|| card(facts)))
+        .children((!channel.is_dm()).then(|| card(vec![channel_admin::email_card()])))
         .child(
             row()
                 .gap(6.0)
@@ -398,6 +412,15 @@ fn about(s: &State, channel: &Channel) -> El {
 
 /// A red line that ends something.
 fn danger(key: &'static str, label: &str) -> El {
+    words(key, label, theme::danger())
+}
+
+/// A line that does something.
+fn act(key: &'static str, label: &str) -> El {
+    words(key, label, theme::text())
+}
+
+fn words(key: &'static str, label: &str, color: rune::Color) -> El {
     row()
         .key(key)
         .role("button")
@@ -407,9 +430,9 @@ fn danger(key: &'static str, label: &str) -> El {
         .cursor(Cursor::Pointer)
         .w_full()
         .px(20.0)
-        .py(16.0)
+        .py(17.0)
         .hover_fill(theme::hover())
-        .child(text(label).font(theme::BODY_BOLD).color(theme::danger()))
+        .child(text(label).font(theme::BODY_BOLD).color(color))
 }
 
 fn confirm_leave(s: &mut State, id: &Id) {
@@ -654,17 +677,85 @@ fn page(key: &'static str) -> El {
 }
 
 fn tabs_page(s: &State, channel: &Channel) -> El {
+    let mut lines = vec![
+        text("Reorder, add, remove, and hide the tabs that everyone sees in this channel.")
+            .font(theme::BODY)
+            .color(theme::text())
+            .wrap()
+            .mb(6.0),
+    ];
+    lines.extend(channel_tabs::list(s, channel));
+    if s.page == Page::Channel(channel.id.clone()) {
+        let add = ui::icon_text_button("details-add-tab", Icon::Plus, "New Tab").on_press(
+            |s: &mut State, tx: &mut Tx| {
+                channel_tabs::add_menu(s, tx);
+                menus::beside(s, "details-add-tab", Side::Bottom, Align::Start);
+            },
+        );
+        lines.push(row().mt(8.0).child(add));
+    }
     page("details-tabs")
-        .child(card(channel_tabs::list(s, channel)))
-        .children((s.page == Page::Channel(channel.id.clone())).then(|| {
-            row().child(
-                ui::button("details-add-link", "Add a link", Look::Plain)
-                    .on_press(channel_tabs::add_link),
-            )
-        }))
+        .child(card(vec![channel_admin::tabs(channel)]))
+        .child(card(vec![channel_admin::section(
+            "all-tabs",
+            "Manage tabs",
+            None,
+            lines,
+        )]))
 }
 
-/// The apps that are members of the channel.
+/// A card with words on its left and a drawing on its right.
+fn poster(title: &str, words: &str, buttons: Vec<El>, art: El) -> El {
+    row()
+        .w_full()
+        .radius(12.0)
+        .clip_rounded(12.0)
+        .fill(theme::bg())
+        .border(1.0, theme::border())
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_h(142.0)
+                .px(20.0)
+                .py(16.0)
+                .gap(4.0)
+                .child(text(title).font(theme::BODY_BOLD).color(theme::text()))
+                .child(text(words).font(theme::BODY).color(theme::text()).wrap())
+                .child(row().pt(8.0).gap(12.0).children(buttons)),
+        )
+        .child(art)
+}
+
+/// Tiles with icons on a coloured field.
+fn art(fill: u32, tiles: [Icon; 4], first: u32) -> El {
+    let ink = theme::hex(0x1d1c1d);
+    let mut tiles = tiles.into_iter().enumerate().map(|(at, icon)| {
+        let (back, ink) = if at == 0 {
+            (theme::hex(first), theme::hex(0xffffff))
+        } else {
+            (theme::hex(0xffffff), ink)
+        };
+        el().size(42.0, 42.0)
+            .radius(5.0)
+            .center()
+            .fill(back)
+            .shadow(3.0, 0.0, theme::alpha(theme::hex(0), 0.2))
+            .child(icon.el(24.0, ink))
+    });
+    let mut pair = || row().gap(24.0).children(tiles.by_ref().take(2));
+    let (above, below) = (pair(), pair());
+    col()
+        .w(148.0)
+        .h_full()
+        .center()
+        .gap(24.0)
+        .fill(theme::hex(fill))
+        .child(above)
+        .child(below)
+}
+
+/// The workflows and the apps of the channel.
 fn integrations(s: &State, channel: &Channel) -> El {
     let apps: Vec<Id> = {
         let store = s.store();
@@ -672,28 +763,160 @@ fn integrations(s: &State, channel: &Channel) -> El {
         let is_app = |id: &&Id| store.user(id).is_some_and(|user| user.is_bot);
         members.iter().filter(is_app).cloned().collect()
     };
-    let rows = if apps.is_empty() {
-        vec![fact("Apps", "This channel has no apps.")]
-    } else {
-        apps.iter().map(|id| person(s, id).px(20.0)).collect()
-    };
     let link = format!("https://{}.slack.com/apps", s.store().team.domain);
-    page("details-apps").child(card(rows)).child(
-        row().child(
-            ui::button("add-apps", "Find apps in Slack", Look::Plain)
-                .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&link, tx)),
-        ),
-    )
+    let small = |key: &'static str, label: &str| ui::small_button(key, label, Look::Plain);
+    page("details-apps")
+        .child(poster(
+            "Supercharge your channel",
+            "There\u{2019}s a few automations that will make your life easier. Set them up in a flash.",
+            vec![
+                small("add-automation", "Add Automation").on_press(workflows::add),
+                small("automation-help", "Learn More").on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        s.open_url("https://slack.com/help/articles/360035692513", tx);
+                    },
+                ),
+            ],
+            art(
+                0xffd57e,
+                [Icon::Bolt, Icon::Text, Icon::CheckCircle, Icon::Hash],
+                0x1264a3,
+            ),
+        ))
+        .child(poster(
+            "Apps",
+            "Bring the tools you need into this channel to pull reports, start calls, file tickets and more.",
+            vec![
+                small("add-apps", "Add an App")
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&link, tx)),
+            ],
+            art(
+                0x2d8ab8,
+                [Icon::Plus, Icon::Apps, Icon::Plug, Icon::Puzzle],
+                0x4a154b,
+            ),
+        ))
+        .children((!apps.is_empty()).then(|| {
+            card(apps.iter().map(|id| person(s, id).px(20.0)).collect())
+        }))
+}
+
+/// Everybody of a channel, for the clipboard. `None` where Slack does not copy so many.
+fn copies(s: &State, channel: &Channel) -> Option<(String, String)> {
+    const MOST: usize = 1000;
+    let store = s.store();
+    let members = store.members(&channel.id)?;
+    let people = members.iter().filter_map(|id| store.user(id));
+    let people: Vec<_> = people.filter(|user| !user.is_bot).collect();
+    if channel.members.unwrap_or(0) as usize > MOST || people.is_empty() {
+        return None;
+    }
+    let join = |parts: Vec<&str>| parts.join(", ");
+    let emails = people.iter().map(|user| user.email.as_str());
+    Some((
+        join(people.iter().map(|user| user.name()).collect()),
+        join(emails.filter(|email| !email.is_empty()).collect()),
+    ))
 }
 
 fn settings(s: &State, channel: &Channel) -> El {
     let private = channel.kind == ChannelKind::Private;
-    let mut rows = vec![editable(s, channel, Field::Name)];
+    let mut name = vec![editable(s, channel, Field::Name)];
     if private {
-        rows.push(fact(
+        name.push(fact(
             "Private channel",
             "Only people who are invited can find it and read it.",
         ));
+    }
+    let (call, link) = (channel.id.clone(), channel.id.clone());
+    let start = if s.store().huddle(&channel.id).is_some() {
+        "Join Huddle"
+    } else {
+        "Start Huddle"
+    };
+    let huddles = channel_admin::section(
+        "huddles",
+        "Huddles",
+        None,
+        vec![
+            text("Members can start and join huddles in this channel.")
+                .font(theme::BODY)
+                .color(theme::text())
+                .wrap(),
+            row()
+                .pt(16.0)
+                .gap(12.0)
+                .child(
+                    ui::icon_text_button("settings-huddle", Icon::Headphones, start).on_press(
+                        move |s: &mut State, tx: &mut Tx| {
+                            overlay::close(s, tx);
+                            huddle::enter(s, &call, tx);
+                        },
+                    ),
+                )
+                .child(
+                    ui::icon_text_button("settings-huddle-link", Icon::Link, "Copy Huddle Link")
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            let link = huddle::link(s, &link);
+                            menus::copy(s, link, "the link", tx);
+                        }),
+                ),
+        ],
+    );
+    let quiet = s.store().pref(QUIET).clone();
+    let on = quiet[&*channel.id] != true;
+    let id = channel.id.clone();
+    let suggest = channel_admin::section(
+        "suggestions",
+        "Channel member suggestions",
+        None,
+        vec![
+            prefs::option(
+                "suggest-members",
+                "Get suggestions to add people who aren\u{2019}t in the channel when you @mention them.",
+                "",
+                on,
+                false,
+            )
+            .on_press(move |s: &mut State| {
+                let mut all = quiet.as_object().cloned().unwrap_or_default();
+                if on {
+                    all.insert(id.to_string(), true.into());
+                } else {
+                    all.remove(&*id);
+                }
+                let cmd = s.store_mut().set_pref(QUIET, all);
+                s.send(cmd);
+            }),
+        ],
+    );
+    let mut page = page("channel-settings")
+        .child(card(name))
+        .child(card(vec![channel_admin::posting(s), huddles]))
+        .child(card(vec![suggest]));
+    if let Some((names, emails)) = copies(s, channel) {
+        let mut rows = vec![act("copy-names", "Copy member names").on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                menus::copy(s, names.clone(), "the names", tx);
+            },
+        )];
+        rows.push(if emails.is_empty() {
+            fact(
+                "Copy member email addresses",
+                "You don\u{2019}t have permission to see everyone\u{2019}s email addresses, so this is disabled.",
+            )
+            .opacity(0.6)
+        } else {
+            act("copy-emails", "Copy member email addresses").on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    menus::copy(s, emails.clone(), "the email addresses", tx);
+                },
+            )
+        });
+        page = page.child(card(rows));
+    }
+    if channel.is_general {
+        return page;
     }
     let (hide, archive) = (channel.id.clone(), channel.id.clone());
     let mut ends = Vec::new();
@@ -725,5 +948,8 @@ fn settings(s: &State, channel: &Channel) -> El {
             );
         }),
     );
-    page("channel-settings").child(card(rows)).child(card(ends))
+    page.child(card(ends))
 }
+
+/// The channels where the user wants no suggestions to add people.
+const QUIET: &str = "non_member_mention_invite_opt_out";

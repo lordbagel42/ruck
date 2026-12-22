@@ -384,6 +384,22 @@ pub fn link(key: impl IntoMemoKey, label: &str) -> El {
         .truncate()
 }
 
+/// Why something did not work, in a dialog.
+pub fn alert(error: &str) -> El {
+    row()
+        .role("alert")
+        .gap(6.0)
+        .center_y()
+        .child(Icon::Alert.el(16.0, theme::danger()))
+        .child(
+            text(error)
+                .font(theme::LABEL)
+                .color(theme::danger())
+                .shrink()
+                .wrap(),
+        )
+}
+
 /// A [`button`] for tight places, such as the footer of the message box.
 pub fn small_button(key: impl IntoMemoKey, label: &str, look: Look) -> El {
     face(key, label, look)

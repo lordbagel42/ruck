@@ -6,6 +6,7 @@
 mod apps;
 pub mod art;
 mod canvas;
+mod channel_admin;
 mod chime;
 mod connect;
 mod documents;

@@ -75,7 +75,8 @@ impl Spec {
         let at = picker.at;
         let found = self.found(s);
         if found.is_empty() {
-            return false;
+            // Nobody has this name. The key must not send the form.
+            return event.key == Key::Enter;
         }
         let at = at.min(found.len() - 1);
         let next = match event.key {
@@ -153,6 +154,17 @@ impl Spec {
                         &mut picker.find
                     }),
             )
+    }
+
+    /// The same in a box, for a dialog.
+    pub fn field(self, s: &State, hint: &str) -> El {
+        self.line(s, hint)
+            .min_h(40.0)
+            .px(10.0)
+            .py(4.0)
+            .radius(8.0)
+            .border(1.0, theme::input_edge())
+            .focus_within_ring(2.0, 0.0, theme::link())
     }
 
     /// The suggestions, while the user types.

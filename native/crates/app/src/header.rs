@@ -354,8 +354,10 @@ pub fn notify_view(s: &State, id: &Id, phone_open: bool) -> El {
                 .child(text(now).font(theme::LABEL).color(theme::text())),
         )
         .child(
-            ui::icon_button("close-dialog", "Close", Icon::Close)
+            ui::plain_button("close-dialog", "Close")
                 .size(36.0, 36.0)
+                .hover_fill(theme::hover())
+                .child(Icon::Close.el(24.0, theme::text()))
                 .on_press(overlay::close),
         );
     ui::dialog(

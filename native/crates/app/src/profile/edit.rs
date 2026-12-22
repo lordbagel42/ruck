@@ -18,6 +18,8 @@ pub struct Ui {
     parts: [TextEdit; 5],
     /// The parts that the workspace added and the user changed here, by their place in [`fields`].
     fields: FxHashMap<usize, TextEdit>,
+    /// The time zone that the user chose here.
+    zone: Option<&'static str>,
     /// A photo is on its way.
     sends_photo: bool,
 }
@@ -135,6 +137,9 @@ fn save(s: &mut State, tx: &mut Tx) {
     }
     if !own.is_empty() {
         profile.insert("fields".into(), Value::Object(own));
+    }
+    if let Some(zone) = s.profile.edit.zone {
+        settings::set_zone(s, zone);
     }
     overlay::close(s, tx);
     if profile.is_empty() {
@@ -274,7 +279,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         });
     let zone = titled(
         "Time zone",
-        settings::time_zone(s, 645.0),
+        settings::zone_select(s, 645.0, ui.zone, |s, zone| s.profile.edit.zone = Some(zone)),
         Some(
             text("Your current time zone. Used to send summary and notification emails, for times in your activity feeds, and for reminders.")
                 .font(theme::LABEL)
@@ -355,11 +360,16 @@ mod tests {
                 *edit = rune::TextEdit::new("a <b>");
             }
         });
+        window
+            .rt
+            .update(|s, _| s.profile.edit.zone = Some("Asia/Tokyo"));
+        let zone = |s: &crate::state::State| s.store().pref_text("tz") == "Asia/Tokyo";
+        assert!(!zone(&window.rt.state), "a choice waits for the button");
         window.click("profile-save");
         window.until("Slack has the changes", |s| {
             let store = s.store();
             let me = store.user(&store.me).unwrap();
-            me.title == "Testering" && super::value(s, &field) == "a <b>"
+            zone(s) && me.title == "Testering" && super::value(s, &field) == "a <b>"
         });
     }
 }

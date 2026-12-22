@@ -29,7 +29,7 @@ use crate::{profile, theme, ui};
 pub use appearance::backdrop;
 pub use custom_theme::{import_view, pick_view as color_view};
 pub use effects::sync;
-pub use pages::{DAYS, shows_tab, zone_select as time_zone};
+pub use pages::{DAYS, set_zone, shows_tab, zone_select};
 pub use plugins::open as open_plugin;
 
 /// Slack's size, where the window has room for it.
@@ -421,6 +421,12 @@ fn select<F: Fn(&mut State, &mut Tx) + Clone + 'static>(
         });
         menus::show(s, rows.collect(), [0.0, 0.0], tx);
         menus::beside(s, anchor.clone(), Side::Bottom, Align::Start);
+        if width > menus::WIDTH {
+            menus::width(s, width);
+        }
+        if let Some(at) = items.iter().position(|(_, on, _)| *on) {
+            menus::start_at(s, at, tx);
+        }
     })
 }
 

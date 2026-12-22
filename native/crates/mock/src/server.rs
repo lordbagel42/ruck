@@ -1834,6 +1834,7 @@ async fn public(Path((kind, name)): Path<(String, String)>) -> Response {
         "avatar" => art::avatar(stem),
         "emoji" if name.ends_with(".gif") => art::spinner(),
         "emoji" => art::emoji(stem),
+        "scene" if name.ends_with(".gif") => art::spinner(),
         "scene" => art::scene(stem, 320, 200),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };

@@ -204,7 +204,7 @@ impl Ui {
     }
 }
 
-const WIDTH: f32 = 300.0;
+pub const WIDTH: f32 = 300.0;
 
 /// Opens the menu of a message, person or conversation. `at` is in window points.
 pub fn open(s: &mut State, target: Target, at: [f32; 2], tx: &mut Tx) {

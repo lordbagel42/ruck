@@ -1105,24 +1105,33 @@ const ZONES: &[(&str, &str)] = &[
 ];
 
 fn time_zone(s: &State, _: &mut Cx<State>) -> El {
-    zone_select(s, 523.0)
+    zone_select(s, 523.0, None, set_zone)
 }
 
-pub fn zone_select(s: &State, width: f32) -> El {
+pub fn set_zone(s: &mut State, zone: &'static str) {
+    set(s, "set_tz_automatically", "false");
+    set(s, "tz", zone);
+}
+
+/// Shows the time zone in Slack, or the one in `chosen` that is not saved yet.
+pub fn zone_select(
+    s: &State,
+    width: f32,
+    chosen: Option<&str>,
+    set: fn(&mut State, &'static str),
+) -> El {
     let (now, own) = {
         let store = s.store();
         let own = store.user(&store.me).map(|me| me.tz_label.clone());
-        (store.pref_text("tz").to_owned(), own.unwrap_or_default())
+        let now = chosen.unwrap_or(store.pref_text("tz")).to_owned();
+        (now, own.unwrap_or_default())
     };
     let label = ZONES.iter().find(|(zone, _)| *zone == now);
     let label = label.map_or(if now.is_empty() { &*own } else { &*now }, |(_, label)| {
         label
     });
     let items = ZONES.iter().map(|(zone, label)| {
-        let set = move |s: &mut State, _: &mut Tx| {
-            set(s, "set_tz_automatically", "false");
-            set(s, "tz", zone);
-        };
+        let set = move |s: &mut State, _: &mut Tx| set(s, zone);
         ((*label).to_owned(), *zone == now, set)
     });
     select("tz", width, label, items.collect())

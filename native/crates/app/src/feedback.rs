@@ -202,15 +202,30 @@ fn name(path: &str) -> String {
     names[from..].join(" / ")
 }
 
+/// Runs `f` in the next frame, if the user still chooses. Rune finds a part by its place in the
+/// last picture, and takes the name from the newest tree. News that came in the same frame as the
+/// pointer can move the names, so a question that is asked at once can get the name of a neighbour.
+fn settled(tx: &mut Tx, f: impl FnOnce(&mut State, &mut Tx) + 'static) {
+    // Questions inside an answer wait for the next frame. This answer itself is of no interest.
+    tx.element_at(0.0, 0.0, |s: &mut State, _, tx| {
+        let form = s.feedback.form.as_ref();
+        if form.is_some_and(|form| form.step == Step::Pick) {
+            f(s, tx);
+        }
+    });
+}
+
 fn look(s: &mut State, at: PointerEvent, tx: &mut Tx) {
     if let Some(form) = &mut s.feedback.form {
         form.at = [at.window_x, at.window_y];
-        tx.elements_at(at.window_x, at.window_y, |s: &mut State, found, _| {
-            if let Some(form) = &mut s.feedback.form
-                && form.step == Step::Pick
-            {
-                form.over = nearest(&found);
-            }
+        settled(tx, move |_, tx| {
+            tx.elements_at(at.window_x, at.window_y, |s: &mut State, found, _| {
+                if let Some(form) = &mut s.feedback.form
+                    && form.step == Step::Pick
+                {
+                    form.over = nearest(&found);
+                }
+            });
         });
     }
 }
@@ -221,24 +236,26 @@ fn pick(s: &mut State, tx: &mut Tx) {
     let [x, y] = form.at;
     // The clock of an answer such as this one stands at zero.
     let (now, more) = (tx.clock(), tx.mods().shift);
-    tx.elements_at(x, y, move |s: &mut State, found, tx| {
-        let part = nearest(&found);
-        let Some(form) = &mut s.feedback.form else {
-            return;
-        };
-        let known = |one: &Part| part.as_ref().is_some_and(|part| part.path == one.path);
-        let known = form.parts.iter().position(known);
-        if form.parts.is_empty() {
-            form.report = Report::new();
-        }
-        match (known, part) {
-            (Some(at), _) if more => drop(form.parts.remove(at)),
-            (None, Some(part)) => form.parts.push(part),
-            _ => {}
-        }
-        if !more {
-            finish(s, now, tx);
-        }
+    settled(tx, move |_, tx| {
+        tx.elements_at(x, y, move |s: &mut State, found, tx| {
+            let part = nearest(&found);
+            let Some(form) = &mut s.feedback.form else {
+                return;
+            };
+            let known = |one: &Part| part.as_ref().is_some_and(|part| part.path == one.path);
+            let known = form.parts.iter().position(known);
+            if form.parts.is_empty() {
+                form.report = Report::new();
+            }
+            match (known, part) {
+                (Some(at), _) if more => drop(form.parts.remove(at)),
+                (None, Some(part)) => form.parts.push(part),
+                _ => {}
+            }
+            if !more {
+                finish(s, now, tx);
+            }
+        });
     });
 }
 
@@ -247,7 +264,12 @@ fn whole(s: &mut State, tx: &mut Tx) {
         form.report = Report::new();
         form.parts.clear();
     }
-    finish(s, tx.clock(), tx);
+    go_on(s, tx);
+}
+
+fn go_on(_: &mut State, tx: &mut Tx) {
+    let now = tx.clock();
+    settled(tx, move |s, tx| finish(s, now, tx));
 }
 
 /// Takes the state of the app with the parts that the user chose, then lets them write.
@@ -524,8 +546,7 @@ fn guide(chosen: usize) -> El {
     };
     let next = match chosen {
         0 => ui::small_button("feedback-whole", "Whole window", Look::Plain).on_press(whole),
-        _ => ui::small_button("feedback-next", "Continue", Look::Primary)
-            .on_press(|s: &mut State, tx: &mut Tx| finish(s, tx.clock(), tx)),
+        _ => ui::small_button("feedback-next", "Continue", Look::Primary).on_press(go_on),
     };
     let bar = ui::surface(row())
         .key("feedback-guide")

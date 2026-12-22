@@ -62,6 +62,7 @@ mod times;
 mod ui;
 mod unreads;
 mod view;
+mod workflows;
 
 pub use launch::Launch;
 pub use notify::register;

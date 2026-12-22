@@ -160,6 +160,9 @@ pub struct Channel {
     pub canvas: Option<Id>,
     #[serde(default)]
     pub tabs: Vec<ChannelTab>,
+    /// The triggers of the workflows that the channel features.
+    #[serde(default)]
+    pub workflows: Vec<String>,
     /// Who may post and who may reply, where Slack limits it.
     #[serde(default)]
     pub posting: Option<Limit>,
@@ -270,6 +273,12 @@ impl Channel {
                 .into_iter()
                 .flatten()
                 .filter_map(ChannelTab::from_json)
+                .collect(),
+            workflows: value["properties"]["channel_workflows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|one| Some(one["workflow_trigger_id"].as_str()?.to_owned()))
                 .collect(),
             posting: Limit::from_json(&value["properties"]["posting_restricted_to"]),
             replying: Limit::from_json(&value["properties"]["threads_restricted_to"]),

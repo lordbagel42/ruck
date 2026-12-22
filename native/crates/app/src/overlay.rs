@@ -38,6 +38,10 @@ pub enum Overlay {
     CreateChannel,
     /// Adds a link to the tabs of a channel.
     ChannelLink,
+    /// Adds a workflow to a channel.
+    AddWorkflow,
+    /// What is known about a workflow.
+    Workflow,
     Details,
     /// Asks before something happens.
     Confirm(Confirm),
@@ -251,6 +255,8 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Shortcuts => chrome::shortcuts(s),
         Overlay::Section => crate::sections::edit_view(s),
         Overlay::ChannelLink => crate::channel_tabs::link_view(s),
+        Overlay::AddWorkflow => crate::workflows::add_view(s),
+        Overlay::Workflow => crate::workflows::details_view(s),
         Overlay::CreateChannel => crate::create::view(s),
         Overlay::Confirm(confirm) => confirm_view(s, confirm, "Cancel", None),
         Overlay::Ask(confirm, cancel) => confirm_view(s, confirm, cancel, None),

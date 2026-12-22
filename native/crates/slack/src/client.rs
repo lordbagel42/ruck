@@ -621,14 +621,13 @@ async fn answer(method: &str, response: reqwest::Response) -> Result<Value, Erro
     let body = response.bytes().await?;
     let value: Value = serde_json::from_slice(&body)
         .map_err(|_| Error::Network(format!("{method} answered with HTTP {status}")))?;
-    if value["ok"] == true {
+    // An app says which fields of its window are wrong, and a workflow what it needs first. The
+    // caller needs all of that, not only the code.
+    let explained = value["errors"].is_object() || value["pre_trip_info"].is_object();
+    if value["ok"] == true || explained {
         return Ok(value);
     }
     let code = value["error"].as_str().unwrap_or("unknown_error");
-    // An app says which fields of its window are wrong.
-    if value["errors"].is_object() {
-        return Err(Error::Slack(format!("{code} {}", value["errors"])));
-    }
     Err(Error::Slack(code.to_owned()))
 }
 

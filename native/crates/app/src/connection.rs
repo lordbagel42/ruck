@@ -331,6 +331,7 @@ impl State {
             changed = true;
         }
         crate::activity::tick(self, now);
+        crate::workflows::tick(self, now, tx);
         self.save(now, tx);
         self.watch_presence();
         let version = (self.store().sidebar_version, self.look(), self.page.clone());
@@ -484,6 +485,8 @@ impl State {
             Page::Drafts => "Drafts & sent".to_owned(),
             Page::Files => "Files".to_owned(),
             Page::Unreads => "All unreads".to_owned(),
+            Page::Workflows => "Workflows".to_owned(),
+            Page::Apps => "Apps".to_owned(),
             Page::Blank => String::new(),
             Page::Empty => String::new(),
         }

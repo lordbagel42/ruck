@@ -309,6 +309,7 @@ fn tab_name(tab: Tab) -> &'static str {
         Tab::Dms => "DMs",
         Tab::Activity => "Activity",
         Tab::Files => "Files",
+        Tab::Tools => "Tools",
         Tab::Later => "Later",
     }
 }

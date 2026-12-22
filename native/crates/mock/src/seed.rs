@@ -465,6 +465,7 @@ pub fn world(options: &Options, base: &str) -> World {
     crate::lists::seed(&mut world, options.now);
     world.outbox.clear();
     keep(&mut world, options.now);
+    world.seed_workflows(|minutes| ts(options.now - minutes * MINUTE));
     world
 }
 

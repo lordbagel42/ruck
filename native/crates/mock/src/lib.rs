@@ -12,6 +12,7 @@ mod lists;
 mod pages;
 mod seed;
 mod server;
+mod workflows;
 mod world;
 
 use std::net::SocketAddr;

@@ -393,6 +393,7 @@ impl State {
         self.search = Default::default();
         self.tabs = Default::default();
         self.unreads = Default::default();
+        self.workflows = Default::default();
         self.tab = Tab::Home;
         self.switcher = Default::default();
         self.moved();

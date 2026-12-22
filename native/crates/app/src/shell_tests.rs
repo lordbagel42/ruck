@@ -6,6 +6,7 @@ use taut_mock::{ME, Mock, Options};
 use crate::channel_tabs::{self, Tab};
 use crate::composer;
 use crate::composer::Spot;
+use crate::overlay::Overlay;
 use crate::state::{Page, State};
 use crate::testing::Window;
 
@@ -286,4 +287,59 @@ fn the_app_comes_back_as_it_was() {
     assert!(texts(&window).iter().any(|text| text == "gamedev"));
     drop(window);
     std::fs::remove_dir_all(&data).ok();
+}
+
+/// The newest message of a conversation.
+fn newest(s: &State, channel: &str) -> String {
+    let store = s.store();
+    let messages = store.timeline(channel).map(|timeline| &timeline.messages);
+    let last = messages.and_then(|messages| messages.last());
+    last.map_or_else(String::new, |message| message.text.clone())
+}
+
+#[test]
+fn a_workflow_shows_its_form_and_posts_the_answers() {
+    let mut window = Window::new();
+    let ship = taut_slack::Id::new("C0003SHIP");
+    window.run(|s, tx| s.open_channel(&ship, tx));
+    window.until("the tab with workflows", |s| {
+        s.tabs.has_shortcuts() && s.store().channel(&ship).is_some()
+    });
+    window.click("channel-tab-workflows");
+    window.until("the names of the workflows", |s| {
+        crate::workflows::menu_rows(s).len() == 4
+    });
+    window.frame();
+    window.click("run-featured-Ft0BUGREPORT");
+    window.until("the form", |s| matches!(s.overlay, Some(Overlay::App)));
+    window.frame();
+    window.click("app/V000001/title/value");
+    window.write("The door squeaks");
+    window.click("app/V000001/place/value");
+    window.write("door");
+    window.press(Key::Enter);
+    window.click("app-submit");
+    window.until("the workflow's message", |s| {
+        s.overlay.is_none() && newest(s, &ship).contains("The door squeaks\nSeen in: The door")
+    });
+}
+
+#[test]
+fn a_workflow_that_reads_more_asks_first() {
+    let mut window = Window::new();
+    let link = "https://slack.com/shortcuts/Ft0SUMMARY00/0123456789abcdef";
+    let help = taut_slack::Id::new("C0017HELP");
+    let on = Some((help.clone(), taut_slack::Ts::default()));
+    window.run(|s, tx| {
+        s.open_channel(&help, tx);
+        assert!(crate::workflows::open_link(s, link, on, tx));
+    });
+    window.until("the question", |s| {
+        matches!(s.overlay, Some(Overlay::Confirm(_)))
+    });
+    window.frame();
+    window.click("confirm-ok");
+    window.until("the summary", |s| {
+        newest(s, &help).starts_with("This week:")
+    });
 }

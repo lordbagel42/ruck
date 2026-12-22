@@ -1829,6 +1829,14 @@ fn plus(s: &State, spot: &Spot) -> El {
                 rows.push(menus::Row::Heading("Shortcuts".to_owned()));
                 rows.extend(actions);
             }
+            if spot.thread.is_none() {
+                let workflows = crate::workflows::menu_rows(s);
+                if !workflows.is_empty() {
+                    rows.push(menus::Row::Line);
+                    rows.push(menus::Row::Heading("Workflows".to_owned()));
+                    rows.extend(workflows);
+                }
+            }
             menus::show(s, rows, [0.0; 2], tx);
             menus::beside(s, at.clone(), Side::Top, Align::Start);
             menus::width(s, 360.0);

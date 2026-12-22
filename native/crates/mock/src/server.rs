@@ -173,7 +173,10 @@ async fn api(
     };
     Json(match answer {
         Ok(mut value) => {
-            value["ok"] = json!(true);
+            // A method can refuse and still say more than an error code.
+            if value["ok"] != json!(false) {
+                value["ok"] = json!(true);
+            }
             value
         }
         Err(error) => json!({"ok": false, "error": error}),

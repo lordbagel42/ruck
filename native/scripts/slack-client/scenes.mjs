@@ -68,6 +68,11 @@ const inHuddle = (name) =>
       .last()
       .click()
   )
+const directory = (tab) => async (page) => {
+  await click('channel_sidebar_add_more_items_channel')(page)
+  await page.click('text=Browse channels')
+  if (tab) await page.click(`[role="tab"]:has-text("${tab}")`)
+}
 export default {
   huddle: huddle(),
   'huddle-window': huddle([565, 356]),
@@ -186,7 +191,9 @@ export default {
     page.click(qa('channel_sidebar__section_heading_label__S2'), {
       button: 'right',
     }),
-  'browse-channels': click('channel_sidebar_add_more_items_channel'),
+  'browse-channels': directory(),
+  external: directory('External'),
+  invitations: directory('Invitations'),
   'user-menu': click('user-button'),
   profile: click('message_sender_name'),
   'profile-card': (page) => page.hover(qa('message_sender_name')),
@@ -205,5 +212,27 @@ export default {
   notifications: (page) =>
     page.click(`${qa('view_header')} ${qa('control_button')}`),
   'add-tab': click('add-channel-tab-icon'),
+  workflows: async (page) => {
+    await channel('ship')(page)
+    await page.click('[role="tab"]:has-text("Workflows")')
+  },
+  tools: async (page) => {
+    await click('tab_rail_browse_button')(page)
+    await page.click('text=Create and find workflows')
+    await page.getByText('Workflows', { exact: true }).first().click()
+  },
+  apps: async (page) => {
+    await click('tab_rail_browse_button')(page)
+    await page.click('text=Create and find workflows')
+  },
+  'workflow-form': async (page) => {
+    await channel('help')(page)
+    await page.click('button:has-text("Report a bug")')
+  },
+  'add-workflow': async (page) => {
+    await channel('ship')(page)
+    await click('add-channel-tab-icon')(page)
+    await page.click('[role="menuitem"]:has-text("Workflow")')
+  },
   'sidebar-settings': click('sweeper_button'),
 }

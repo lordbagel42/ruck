@@ -13,10 +13,12 @@ use crate::messages::body;
 use crate::overlay::{self, Overlay};
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{blocks, canvas, cards, chrome, details, lists, theme};
+use crate::{blocks, canvas, cards, details, lists, theme, workflows};
 
 /// What Slack calls a folder of links.
 const FOLDER: &str = "local_folder";
+/// What Slack calls a workflow among the links.
+pub const SHORTCUT: &str = "shortcut";
 
 #[derive(Default)]
 pub struct Ui {
@@ -46,6 +48,7 @@ pub enum Tab {
     About,
     Files,
     Pins,
+    Workflows,
     /// Links that the members keep together.
     Folder(String),
     Canvas(Id),
@@ -63,6 +66,7 @@ struct Link {
     #[serde(rename = "type")]
     kind: String,
     parent_id: Option<String>,
+    shortcut_id: Option<String>,
 }
 
 impl Link {
@@ -88,6 +92,11 @@ impl Ui {
     /// Shows the messages of a conversation again.
     pub fn leave(&mut self, channel: &Id) {
         self.open.remove(channel);
+    }
+
+    #[cfg(test)]
+    pub fn has_shortcuts(&self) -> bool {
+        self.links.iter().any(|link| link.kind == SHORTCUT)
     }
 }
 
@@ -146,7 +155,7 @@ pub fn show(s: &mut State, tab: Tab, tx: &mut Tx) {
     let channel = s.tabs.channel.clone();
     s.tabs.open.insert(channel.clone(), tab.clone());
     match tab {
-        Tab::Messages | Tab::About | Tab::Folder(_) => {}
+        Tab::Messages | Tab::About | Tab::Folder(_) | Tab::Workflows => {}
         Tab::Home => blocks::looked(s, &channel, "home"),
         Tab::List(id) => lists::load(s, &id),
         Tab::Canvas(id) => canvas::load(s, &id),
@@ -183,6 +192,7 @@ fn known(channel: &Channel) -> Vec<(Tab, String, Icon)> {
             ("list", Some(id)) => (Tab::List(id.clone()), "List", Icon::CheckList),
             ("files", _) => (Tab::Files, "Files", Icon::Files),
             ("pins", _) => (Tab::Pins, "Pins", Icon::Pin),
+            ("workflows", _) => (Tab::Workflows, "Workflows", Icon::Bolt),
             _ => continue,
         };
         let label = if known.label.is_empty() {
@@ -245,8 +255,19 @@ pub fn list(s: &State, channel: &Channel) -> Vec<El> {
 
 /// The links in a folder, or the ones that have a tab of their own.
 fn links_in<'a>(s: &'a State, folder: Option<&'a str>) -> impl Iterator<Item = &'a Link> {
-    let links = s.tabs.links.iter();
+    let links = s.tabs.links.iter().filter(|link| link.kind != SHORTCUT);
     links.filter(move |link| link.parent_id.as_deref().filter(|id| !id.is_empty()) == folder)
+}
+
+/// The workflows among the links of a channel: the id of each link, and what it starts.
+pub fn shortcuts(s: &State, channel: &Id) -> Vec<(String, String)> {
+    if s.tabs.channel != *channel {
+        return Vec::new();
+    }
+    let links = s.tabs.links.iter().filter(|link| link.kind == SHORTCUT);
+    links
+        .filter_map(|link| Some((link.id.clone(), link.shortcut_id.clone()?)))
+        .collect()
 }
 
 pub fn view(s: &State, channel: &Channel) -> El {
@@ -258,6 +279,7 @@ pub fn view(s: &State, channel: &Channel) -> El {
             Tab::About => "channel-tab-about".to_owned(),
             Tab::Files => "channel-tab-files".to_owned(),
             Tab::Pins => "channel-tab-pins".to_owned(),
+            Tab::Workflows => "channel-tab-workflows".to_owned(),
             Tab::Folder(id) => format!("channel-tab-{id}"),
             Tab::Canvas(id) | Tab::List(id) => format!("channel-tab-{id}"),
         };
@@ -284,6 +306,11 @@ pub fn view(s: &State, channel: &Channel) -> El {
     }
     if here == Tab::Pins && !shown.contains(&here) {
         tabs.push(tab(Tab::Pins, "Pins", Icon::Pin));
+    }
+    if (here == Tab::Workflows || workflows::has_any(s, channel))
+        && !shown.contains(&Tab::Workflows)
+    {
+        tabs.push(tab(Tab::Workflows, "Workflows", Icon::Bolt));
     }
     let links = links_in(s, None).map(|link| {
         if link.is_folder() {
@@ -359,7 +386,7 @@ pub fn add_menu(s: &mut State, tx: &mut Tx) {
         })
         .into(),
         Item::new("Link", Icon::Link, add_link).into(),
-        Item::new("Workflow", Icon::Bolt, chrome::open_workflows).into(),
+        Item::new("Workflow", Icon::Bolt, workflows::add).into(),
         Item::new("Folder", Icon::Folder, add_folder).into(),
         Item::new("Files", Icon::Files, |s, tx| show(s, Tab::Files, tx)).into(),
         Item::new("Pins", Icon::Pin, |s, tx| show(s, Tab::Pins, tx)).into(),
@@ -402,7 +429,7 @@ fn add_link_to(s: &mut State, folder: Option<String>, tx: &mut Tx) {
     tx.focus_when_shown("link-address", false);
 }
 
-fn remove(s: &mut State, id: &str) {
+pub fn remove(s: &mut State, id: &str) {
     let inside = |link: &Link| link.parent_id.as_deref() == Some(id);
     s.tabs.links.retain(|link| link.id != id && !inside(link));
     let channel = s.tabs.channel.clone();
@@ -465,16 +492,17 @@ fn add(s: &mut State, tx: &mut Tx) {
     let title = s.tabs.title.text.trim();
     let title = if title.is_empty() { &address } else { title }.to_owned();
     overlay::close(s, tx);
-    let mut params = vec![
-        ("channel", s.tabs.channel.to_string()),
-        ("title", title),
-        ("type", "link".into()),
-        ("link", address),
-    ];
+    let mut params = vec![("title", title), ("type", "link".into()), ("link", address)];
     params.extend(s.tabs.into.clone().map(|folder| ("parent_id", folder)));
+    bookmark(s, params);
+}
+
+/// Keeps a link or a workflow on the open channel.
+pub fn bookmark(s: &mut State, mut params: Vec<(&str, String)>) {
+    params.push(("channel", s.tabs.channel.to_string()));
     s.ask("bookmarks.add", params, |s, result, tx| match result {
         Ok(_) => load(s),
-        Err(error) => s.toast(format!("Could not add the link. {error}"), tx),
+        Err(error) => s.toast(format!("Could not add it. {error}"), tx),
     });
 }
 
@@ -635,6 +663,7 @@ pub fn page(s: &State, channel: &Id, cx: &mut Cx<State>) -> Option<El> {
             "No files yet",
             "Files that people share here show up in this list.",
         ),
+        Tab::Workflows => workflows::channel_page(s, channel),
         Tab::Pins => cards::view(
             s,
             &s.tabs.pins,

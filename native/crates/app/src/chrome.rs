@@ -8,7 +8,9 @@ use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::overlay::Overlay;
 use crate::state::{Page, State, Tab};
-use crate::{directory, invite, keys, notify, settings, sidebar, sign_in, switcher, theme, ui};
+use crate::{
+    directory, invite, keys, notify, settings, sidebar, sign_in, switcher, theme, ui, workflows,
+};
 use taut_plugins::{Entry, Place, Target};
 
 pub const TOP: f32 = 40.0;
@@ -343,7 +345,7 @@ pub fn rail(s: &State) -> El {
                 "tab-more",
                 "More",
                 Icon::Dots,
-                menus::is_open(s, "tab-more"),
+                s.tab == Tab::Tools || menus::is_open(s, "tab-more"),
             )
             .on_press(open_more_menu),
         )
@@ -768,6 +770,12 @@ pub fn open_more_menu(s: &mut State, tx: &mut Tx) {
     let mut rows = vec![
         Row::View(|_| menu_title("More")),
         big(
+            Icon::Tools,
+            "Tools",
+            "Create and find workflows and apps",
+            workflows::open,
+        ),
+        big(
             Icon::Directory,
             "Directories",
             "Browse people, channels and user groups",
@@ -799,15 +807,6 @@ pub fn open_more_menu(s: &mut State, tx: &mut Tx) {
     menus::show(s, rows, [0.0; 2], tx);
     menus::beside(s, "tab-more", Side::Right, Align::Center);
     menus::width(s, 360.0);
-}
-
-/// Opens Slack's page for workflows. They have no page here.
-pub fn open_workflows(s: &mut State, tx: &mut Tx) {
-    let team = s.store().team.id.clone();
-    s.open_url(
-        &format!("https://app.slack.com/workflow-builder/{team}"),
-        tx,
-    );
 }
 
 /// Opens what the user can make.
@@ -871,7 +870,7 @@ pub fn open_create_menu(s: &mut State, tx: &mut Tx) {
             theme::tomato_plate(),
             "Workflow",
             "Automate everyday tasks",
-            open_workflows,
+            workflows::build,
         ),
         Row::Line,
         Item::new("Invite people", Icon::AddPerson, invite::open)

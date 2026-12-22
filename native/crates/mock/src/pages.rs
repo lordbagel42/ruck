@@ -27,7 +27,7 @@ impl World {
         self.pages.next
     }
 
-    fn tabs_changed(&mut self, channel: &str) {
+    pub fn tabs_changed(&mut self, channel: &str) {
         let event = json!({"type": "channel_updated", "channel": channel, "updates": {
             "properties": self.channels.get(channel).map(|state| state.info["properties"].clone())}});
         self.emit(Audience::Channel(channel.into()), event);
@@ -50,8 +50,11 @@ impl World {
             | "views.get"
             | "views.close"
             | "views.submit"
-            | "workflows.triggers.trip"
             | "chat.attachmentAction" => self.app_call(me, method, params),
+            "search.modules.triggers"
+            | "search.autocomplete.triggers"
+            | "functions.workflows.list" => self.workflow_call(me, method, params),
+            _ if method.starts_with("workflows.") => self.workflow_call(me, method, params),
             _ if method.starts_with("lists.") => self.list_call(me, method, params),
             "conversations.addTab" => {
                 let data: Value =
@@ -132,7 +135,7 @@ impl World {
                     need("link")?;
                 }
                 let id = format!("Bk{:05}", self.number());
-                let bookmark = json!({"id": id, "channel_id": channel, "title": need("title")?, "link": text("link"), "emoji": text("emoji"), "type": need("type")?, "parent_id": params.get("parent_id")});
+                let bookmark = json!({"id": id, "channel_id": channel, "title": need("title")?, "link": text("link"), "emoji": text("emoji"), "type": need("type")?, "parent_id": params.get("parent_id"), "shortcut_id": params.get("shortcut_id")});
                 let list = self.pages.bookmarks.entry(channel).or_default();
                 list.push(bookmark.clone());
                 Ok(json!({"bookmark": bookmark}))

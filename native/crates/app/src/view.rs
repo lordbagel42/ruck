@@ -11,7 +11,7 @@ use crate::ui::Look;
 use crate::{
     canvas, channel_tabs, chrome, compose, composer, details, directory, drafts, files, header,
     huddle, lists, messages, overlay, own_theme, peek, plugin_ui, profile, search, settings,
-    sidebar, sign_in, simple, switcher, theme, ui, unreads,
+    sidebar, sign_in, simple, switcher, theme, ui, unreads, workflows,
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -104,6 +104,34 @@ pub const SCENES: &[Scene] = &[
     }),
     ("later", |s| {
         s.scene = Some(|s, tx| s.open_tab(Tab::Later, tx));
+    }),
+    ("workflows", |s| {
+        s.scene = Some(workflows::open);
+    }),
+    ("apps", |s| {
+        s.scene = Some(|s, tx| {
+            workflows::open(s, tx);
+            s.go(Page::Apps, tx);
+        });
+    }),
+    ("channel-workflows", |s| {
+        s.scene = Some(|s, tx| {
+            s.open_channel(&"C0003SHIP".into(), tx);
+            channel_tabs::show(s, channel_tabs::Tab::Workflows, tx);
+        });
+    }),
+    ("add-workflow", |s| {
+        s.scene = Some(|s, tx| {
+            s.open_channel(&"C0003SHIP".into(), tx);
+            workflows::add(s, tx);
+        });
+    }),
+    ("workflow-details", |s| s.scene = Some(workflows::scene)),
+    ("workflow-form", |s| {
+        s.scene = Some(|s, tx| start_workflow(s, "Ft0BUGREPORT", tx));
+    }),
+    ("workflow-consent", |s| {
+        s.scene = Some(|s, tx| start_workflow(s, "Ft0SUMMARY00", tx));
     }),
     ("compose", |s| {
         s.scene = Some(compose::open);
@@ -474,9 +502,19 @@ pub fn page(s: &State, cx: &mut Cx<State>) -> El {
         Page::Compose => compose::view(s, page, cx),
         Page::Drafts => page.child(drafts::view(s, cx)),
         Page::Files => page.child(files::view(s, cx)),
+        Page::Workflows => page.child(workflows::view(s, cx)),
+        Page::Apps => page.child(workflows::apps_view(s)),
         Page::Unreads => page.child(unreads::view(s, cx)),
         Page::Blank => page.child(blank(s)),
     }
+}
+
+/// Starts one of the mock's workflows from a link in a message.
+fn start_workflow(s: &mut State, id: &str, tx: &mut Tx) {
+    s.open_channel(&"C0017HELP".into(), tx);
+    let link = format!("https://slack.com/shortcuts/{id}/0123456789abcdef");
+    let on = Some(("C0017HELP".into(), taut_slack::Ts::default()));
+    workflows::open_link(s, &link, on, tx);
 }
 
 /// Says that the connection is gone, over the page that still shows the last known content.

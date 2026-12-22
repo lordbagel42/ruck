@@ -73,6 +73,7 @@ pub struct World {
     pub saved: BTreeSet<(String, String, u64)>,
     pub pages: crate::pages::Pages,
     pub apps: crate::apps::Apps,
+    pub workflows: crate::workflows::Workflows,
     pub files: HashMap<String, Content>,
     pub file_info: HashMap<String, Value>,
     pub canvases: BTreeMap<String, Canvas>,

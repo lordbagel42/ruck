@@ -146,7 +146,7 @@ impl World {
         json!({"app_id": "ADEPLOY", "home_tab_enabled": true, "messages_tab_enabled": true, "home_view_id": id})
     }
 
-    fn open_view(&mut self, me: &str, token: &str, mut view: Value) -> String {
+    pub fn open_view(&mut self, me: &str, token: &str, mut view: Value) -> String {
         self.apps.next += 1;
         let id = format!("V{:06}", self.apps.next);
         view["id"] = id.as_str().into();
@@ -284,12 +284,6 @@ impl World {
                 );
                 Ok(json!({}))
             }
-            "workflows.triggers.trip" => {
-                if !text("url").contains("/shortcuts/Ft") {
-                    return Err("invalid_arguments");
-                }
-                Ok(json!({"trigger_execution_id": "Fx1"}))
-            }
             _ => Err("unknown_method"),
         }
     }
@@ -298,6 +292,10 @@ impl World {
         let view = self.apps.views.get(id).ok_or("not_found")?;
         if view["app_id"] == OWL {
             return self.owl_submit(&view.clone(), values);
+        }
+        let view = view.clone();
+        if let Some(answer) = self.workflow_submit(me, &view, values) {
+            return answer;
         }
         if view["callback_id"] != "deploy" {
             return Ok(json!({}));

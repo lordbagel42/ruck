@@ -260,7 +260,7 @@ pub fn measure(s: &State, cx: &Cx<State>) {
 
 pub fn width(s: &State) -> f32 {
     let most = (s.sidebar.window.get() * 0.4).max(MIN_WIDTH);
-    let wide = !matches!(s.tab, Tab::Home | Tab::Files);
+    let wide = !matches!(s.tab, Tab::Home | Tab::Files | Tab::Tools);
     let width = if wide {
         s.prefs.list_width
     } else {
@@ -274,7 +274,7 @@ pub fn docked(s: &State) -> Option<El> {
     is_docked(s).then(|| {
         let edge = chrome::edge("sidebar-edge", "Sidebar width", 1.0, width, |s, width| {
             let width = width.clamp(MIN_WIDTH, 600.0).round();
-            if matches!(s.tab, Tab::Home | Tab::Files) {
+            if matches!(s.tab, Tab::Home | Tab::Files | Tab::Tools) {
                 s.prefs.sidebar_width = width;
             } else {
                 s.prefs.list_width = width;
@@ -333,6 +333,7 @@ pub fn of_tab(s: &State, tab: Tab) -> El {
         Tab::Dms => crate::dms::view(s),
         Tab::Activity => crate::activity::view(s),
         Tab::Files => crate::files::sidebar(s),
+        Tab::Tools => crate::workflows::sidebar(s),
         Tab::Later => crate::later::view(s),
     }
 }

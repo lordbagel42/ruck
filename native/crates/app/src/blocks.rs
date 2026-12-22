@@ -21,7 +21,7 @@ use crate::overlay::{self, Confirm, Overlay, Run};
 use crate::state::State;
 use crate::switcher::{self, Target};
 use crate::ui::{self, Look};
-use crate::{settings, theme, times};
+use crate::{settings, theme, times, workflows};
 
 /// How many seconds an app has to answer with a window. Later ones are for nobody.
 const PATIENCE: f64 = 30.0;
@@ -403,32 +403,6 @@ pub fn action_rows(s: &State, on: &Option<(Id, Ts)>) -> Vec<Row> {
         .collect()
 }
 
-/// Starts a workflow from its link. Returns false for any other address.
-pub fn start_workflow(s: &mut State, url: &str, tx: &mut Tx) -> bool {
-    let host = url
-        .strip_prefix("https://")
-        .and_then(|url| url.split('/').next());
-    let of_slack = host.is_some_and(|host| host == "slack.com" || host.ends_with(".slack.com"));
-    if !of_slack || !url.contains("/shortcuts/Ft") {
-        return false;
-    }
-    let channel = s.shared.open.borrow().channel.clone().unwrap_or_default();
-    let context = json!({"location": "message", "channel_id": channel.as_str()});
-    let params = vec![
-        ("url", url.to_owned()),
-        ("context", context.to_string()),
-        ("client_token", token(s, tx)),
-    ];
-    s.ask("workflows.triggers.trip", params, |s, result, tx| {
-        let words = match result {
-            Ok(_) => "The workflow started".to_owned(),
-            Err(error) => format!("The workflow did not start: {error}"),
-        };
-        s.toast(words, tx);
-    });
-    true
-}
-
 // ---- windows ----
 
 /// Slack sent a window or a home.
@@ -578,14 +552,7 @@ fn submit(s: &mut State, tx: &mut Tx) {
         }
         match result {
             Ok(answer) => submitted(s, &view, &answer, tx),
-            Err(error) => {
-                let errors = error.split_once(' ');
-                let errors = errors.and_then(|(_, errors)| serde_json::from_str(errors).ok());
-                match errors {
-                    Some(errors) => wrong(s, &view.id, &errors),
-                    None => s.toast(format!("The app did not answer: {error}"), tx),
-                }
-            }
+            Err(error) => s.toast(format!("The app did not answer: {error}"), tx),
         }
     });
 }
@@ -601,8 +568,10 @@ fn wrong(s: &mut State, view: &str, errors: &Value) {
 
 fn submitted(s: &mut State, view: &View, answer: &Value, tx: &mut Tx) {
     let next = View::from_json(&answer["view"]);
+    if answer["errors"].is_object() {
+        return wrong(s, &view.id, &answer["errors"]);
+    }
     match (answer["response_action"].as_str(), next) {
-        (Some("errors"), _) => wrong(s, &view.id, &answer["errors"]),
         (Some("clear"), _) => close_all(s, tx),
         (Some("update"), Some(next)) => {
             s.blocks.open.pop();
@@ -773,7 +742,13 @@ fn button(s: &State, owner: Option<&Rc<Owner>>, control: &Control) -> El {
         let (owner, pressed) = (owner.clone(), control.clone());
         let run: Run = Rc::new(move |s, tx| {
             if let Some(url) = pressed.url() {
-                s.open_url(url, tx);
+                let on = match owner.as_deref() {
+                    Some(Owner::Message { channel, ts, .. }) => Some((channel.clone(), *ts)),
+                    _ => None,
+                };
+                if !workflows::open_link(s, url, on, tx) {
+                    s.open_url(url, tx);
+                }
             }
             if let Some(owner) = &owner {
                 let mut action = json!({});

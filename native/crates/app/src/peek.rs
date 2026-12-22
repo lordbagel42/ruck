@@ -81,7 +81,7 @@ pub fn tick(s: &mut State, now: f64) -> bool {
         Tab::Dms => s.send(Cmd::Previews),
         Tab::Activity => activity::open(s),
         Tab::Later => later::open(s),
-        Tab::Home | Tab::Files => {}
+        Tab::Home | Tab::Files | Tab::Tools => {}
     }
     true
 }

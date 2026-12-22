@@ -25,7 +25,7 @@ use crate::{
     activity, blocks, canvas, channel_tabs, compose, composer, create, details, directory, dms,
     drafts, emoji_add, emoji_picker, files, huddle, invite, later, lists, menus, messages, notify,
     overlay, plugin_ui, profile, search, sections, settings, sidebar, sign_in, switcher, times,
-    unreads,
+    unreads, workflows,
 };
 
 /// What the middle of the window shows.
@@ -46,6 +46,8 @@ pub enum Page {
     List(Id),
     /// Every unread message, by conversation.
     Unreads,
+    Workflows,
+    Apps,
     /// Nothing is picked yet in a tab's list.
     Blank,
 }
@@ -59,6 +61,8 @@ pub enum Tab {
     Activity,
     Files,
     Later,
+    /// Workflows and apps.
+    Tools,
 }
 
 /// What the side pane shows.
@@ -122,6 +126,7 @@ pub struct State {
     pub tabs: channel_tabs::Ui,
     pub unreads: unreads::Ui,
     pub emoji_add: emoji_add::Ui,
+    pub workflows: workflows::Ui,
     pub emoji_picker: emoji_picker::Ui,
     pub details: details::Ui,
     pub directory: directory::Ui,
@@ -233,6 +238,7 @@ impl State {
             sections: sections::Ui::default(),
             tabs: channel_tabs::Ui::default(),
             unreads: unreads::Ui::default(),
+            workflows: workflows::Ui::default(),
             asks: Asks::default(),
             emoji_add: emoji_add::Ui::default(),
             emoji_picker: emoji_picker::Ui::default(),
@@ -331,6 +337,7 @@ impl State {
         for _ in 0..100 {
             let quiet = Duration::from_millis(if self.store().booted { 150 } else { 3000 });
             self.store().want_everyone();
+            workflows::tick(self, 0.0, tx);
             let wanted = self.store_mut().take_wanted();
             self.send(wanted);
             let Some(event) = self.engine.as_ref().and_then(|engine| engine.wait(quiet)) else {
@@ -579,6 +586,7 @@ impl State {
             Tab::Activity => activity::open(self),
             Tab::Files => files::open(self, tx),
             Tab::Later => later::open(self),
+            Tab::Tools => workflows::open(self, tx),
         }
         // In a narrow window the tab's list has no other place.
         self.sidebar.drawer = sidebar::is_narrow(self);
@@ -696,7 +704,7 @@ impl State {
     }
 
     pub fn open_url(&mut self, url: &str, tx: &mut Tx) {
-        if blocks::start_workflow(self, url, tx) {
+        if workflows::open_link(self, url, None, tx) {
             return;
         }
         if tx.open_url(url).is_err() {

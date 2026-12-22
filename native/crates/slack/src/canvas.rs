@@ -667,6 +667,8 @@ pub fn markdown(items: &[Inline]) -> String {
             Inline::Broadcast(kind) => out.push_str(&format!("@{}", kind.name())),
             Inline::Emoji(name) => out.push_str(&format!(":{name}:")),
             Inline::Date { fallback, .. } => out.push_str(fallback),
+            // Only a workflow has these.
+            Inline::Token { id, .. } => out.push_str(id),
         }
     }
     out

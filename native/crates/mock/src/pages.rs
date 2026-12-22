@@ -57,10 +57,12 @@ impl World {
             | "views.close"
             | "views.submit"
             | "chat.attachmentAction" => self.app_call(me, method, params),
-            "search.modules.triggers"
-            | "search.autocomplete.triggers"
-            | "functions.workflows.list" => self.workflow_call(me, method, params),
-            _ if method.starts_with("workflows.") => self.workflow_call(me, method, params),
+            "search.modules.triggers" | "search.autocomplete.triggers" => {
+                self.workflow_call(me, method, params)
+            }
+            _ if method.starts_with("workflows.") || method.starts_with("functions.") => {
+                self.workflow_call(me, method, params)
+            }
             "connectInvites.list"
             | "users.slackConnect.orgList"
             | "conversations.acceptSharedInvite"

@@ -224,7 +224,7 @@ pub fn world(options: &Options, base: &str) -> World {
     }
     let mut rng = Rng(options.seed);
     let mut world = World {
-        team: json!({"id": "T0MOCK0001", "name": "Test Workspace", "domain": "test-workspace", "url": base, "prefs": prefs(),
+        team: json!({"id": "T0MOCK0001", "name": "Test Workspace", "domain": "test-workspace", "url": base, "plan": "std", "prefs": prefs(),
             "icon": {"image_88": format!("{base}/public/avatar/T0MOCK0001.png"), "image_132": format!("{base}/public/avatar/T0MOCK0001.png")}}),
         me: ME.into(),
         ..World::default()
@@ -480,7 +480,7 @@ pub fn world(options: &Options, base: &str) -> World {
 /// The settings of a workspace that change what a client offers.
 fn prefs() -> Value {
     json!({"allow_video_clips": true, "allow_audio_clips": true, "allow_media_transcriptions": true,
-        "allow_native_gif_picker": true})
+        "allow_native_gif_picker": true, "workflow_builder_enabled": true, "who_can_create_workflows": {"type": ["regular"]}})
 }
 
 fn second(options: &Options, base: &str) -> World {

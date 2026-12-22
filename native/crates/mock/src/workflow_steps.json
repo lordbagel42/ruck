@@ -1,0 +1,1241 @@
+{
+ "functions": [
+  {
+   "id": "Fn0102",
+   "callback_id": "send_message",
+   "title": "Send a message to a channel",
+   "description": "Send a message to a specific channel",
+   "type": "builtin",
+   "category_id": "messages",
+   "category_label": "Messages",
+   "input_parameters": [
+    {
+     "name": "channel_id",
+     "title": "Select a channel",
+     "type": "slack#/types/channel_id",
+     "is_required": true
+    },
+    {
+     "name": "message",
+     "title": "Add a message",
+     "type": "slack#/types/rich_text",
+     "is_required": true
+    },
+    {
+     "name": "interactive_blocks",
+     "title": "Buttons",
+     "type": "slack#/types/blocks",
+     "is_required": false
+    }
+   ],
+   "output_parameters": [
+    {
+     "name": "message_context",
+     "title": "Reference to the message sent",
+     "type": "slack#/types/message_context",
+     "is_required": true
+    },
+    {
+     "name": "message_link",
+     "title": "Link to the message sent",
+     "type": "string",
+     "is_required": true
+    },
+    {
+     "name": "message_ts",
+     "title": "Timestamp of the message sent",
+     "type": "slack#/types/message_ts",
+     "is_required": true,
+     "is_hidden": true
+    },
+    {
+     "name": "action",
+     "title": "Button that was clicked",
+     "type": "object",
+     "is_required": false,
+     "is_hidden": true
+    },
+    {
+     "name": "interactivity",
+     "title": "Person who clicked the button",
+     "type": "slack#/types/user_context",
+     "is_required": false
+    }
+   ],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn010M",
+   "callback_id": "send_dm",
+   "title": "Send a message to a person",
+   "description": "Send a direct message to a person",
+   "type": "builtin",
+   "category_id": "messages",
+   "category_label": "Messages",
+   "input_parameters": [
+    {
+     "name": "user_id",
+     "title": "Select a member",
+     "type": "slack#/types/user_id",
+     "is_required": true
+    },
+    {
+     "name": "message",
+     "title": "Add a message",
+     "type": "slack#/types/rich_text",
+     "is_required": true
+    },
+    {
+     "name": "interactive_blocks",
+     "title": "Buttons",
+     "type": "slack#/types/blocks",
+     "is_required": false
+    }
+   ],
+   "output_parameters": [
+    {
+     "name": "message_context",
+     "title": "Reference to the message sent",
+     "type": "slack#/types/message_context",
+     "is_required": true
+    },
+    {
+     "name": "message_link",
+     "title": "Link to the message sent",
+     "type": "string",
+     "is_required": true
+    },
+    {
+     "name": "message_ts",
+     "title": "Timestamp of the message sent",
+     "type": "slack#/types/message_ts",
+     "is_required": true,
+     "is_hidden": true
+    },
+    {
+     "name": "action",
+     "title": "Button that was clicked",
+     "type": "object",
+     "is_required": false,
+     "is_hidden": true
+    },
+    {
+     "name": "interactivity",
+     "title": "Person who clicked the button",
+     "type": "slack#/types/user_context",
+     "is_required": false
+    }
+   ],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn010P",
+   "callback_id": "reply_in_thread",
+   "title": "Reply to a message in thread",
+   "description": "Reply to a message that an earlier step sent or that started the workflow",
+   "type": "builtin",
+   "category_id": "messages",
+   "category_label": "Messages",
+   "input_parameters": [
+    {
+     "name": "message_context",
+     "title": "Select a message to reply to",
+     "type": "slack#/types/message_context",
+     "is_required": true
+    },
+    {
+     "name": "message",
+     "title": "Add a message",
+     "type": "slack#/types/rich_text",
+     "is_required": true
+    },
+    {
+     "name": "reply_broadcast",
+     "title": "Also send to channel",
+     "type": "boolean",
+     "is_required": false
+    },
+    {
+     "name": "interactive_blocks",
+     "title": "Buttons",
+     "type": "slack#/types/blocks",
+     "is_required": false
+    }
+   ],
+   "output_parameters": [
+    {
+     "name": "message_context",
+     "title": "Reference to the message sent",
+     "type": "slack#/types/message_context",
+     "is_required": true
+    },
+    {
+     "name": "message_link",
+     "title": "Link to the message sent",
+     "type": "string",
+     "is_required": true
+    },
+    {
+     "name": "message_ts",
+     "title": "Timestamp of the message sent",
+     "type": "slack#/types/message_ts",
+     "is_required": true,
+     "is_hidden": true
+    },
+    {
+     "name": "action",
+     "title": "Button that was clicked",
+     "type": "object",
+     "is_required": false,
+     "is_hidden": true
+    },
+    {
+     "name": "interactivity",
+     "title": "Person who clicked the button",
+     "type": "slack#/types/user_context",
+     "is_required": false
+    }
+   ],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn010F",
+   "callback_id": "send_ephemeral_message",
+   "title": "Send an “only visible to you” message",
+   "description": "Send a message that only one person in the channel sees",
+   "type": "builtin",
+   "category_id": "messages",
+   "category_label": "Messages",
+   "input_parameters": [
+    {
+     "name": "channel_id",
+     "title": "Select a channel",
+     "type": "slack#/types/channel_id",
+     "is_required": true
+    },
+    {
+     "name": "user_id",
+     "title": "Select a member of the channel",
+     "type": "slack#/types/user_id",
+     "is_required": true
+    },
+    {
+     "name": "message",
+     "title": "Add a message",
+     "type": "slack#/types/rich_text",
+     "is_required": true
+    }
+   ],
+   "output_parameters": [
+    {
+     "name": "message_ts",
+     "title": "Timestamp of the message sent",
+     "type": "slack#/types/message_ts",
+     "is_required": true,
+     "is_hidden": true
+    }
+   ],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn010S",
+   "callback_id": "add_reaction",
+   "title": "Add a reaction to a message",
+   "description": "React to a message with an emoji",
+   "type": "builtin",
+   "category_id": "messages",
+   "category_label": "Messages",
+   "input_parameters": [
+    {
+     "name": "message_context",
+     "title": "Select a message to react to",
+     "type": "slack#/types/message_context",
+     "is_required": true
+    },
+    {
+     "name": "emoji",
+     "title": "Pick an emoji",
+     "type": "slack#/types/reaction",
+     "is_required": true
+    }
+   ],
+   "output_parameters": [],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn010E",
+   "callback_id": "add_pin",
+   "title": "Pin a message to a channel",
+   "description": "Pin a message so that people find it",
+   "type": "builtin",
+   "category_id": "messages",
+   "category_label": "Messages",
+   "input_parameters": [
+    {
+     "name": "message_context",
+     "title": "Select a message to pin",
+     "type": "slack#/types/message_context",
+     "is_required": true
+    }
+   ],
+   "output_parameters": [],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn010N",
+   "callback_id": "open_form",
+   "title": "Collect info in a form",
+   "description": "Ask people to fill out a form",
+   "type": "builtin",
+   "category_id": "forms",
+   "category_label": "Forms",
+   "input_parameters": [
+    {
+     "name": "title",
+     "title": "Form title",
+     "type": "string",
+     "is_required": true
+    },
+    {
+     "name": "description",
+     "title": "Description",
+     "type": "string",
+     "is_required": false
+    },
+    {
+     "name": "submit_label",
+     "title": "Submit button",
+     "type": "string",
+     "is_required": false
+    },
+    {
+     "name": "fields",
+     "title": "Questions",
+     "type": "slack#/types/form_input_object",
+     "is_required": true
+    },
+    {
+     "name": "interactivity",
+     "title": "Interactivity",
+     "type": "slack#/types/interactivity",
+     "is_required": true,
+     "is_hidden": true
+    }
+   ],
+   "output_parameters": [
+    {
+     "name": "fields",
+     "title": "Form answers",
+     "type": "object",
+     "is_required": true
+    },
+    {
+     "name": "interactivity",
+     "title": "Interactivity",
+     "type": "slack#/types/interactivity",
+     "is_required": true,
+     "is_hidden": true
+    },
+    {
+     "name": "submit_user",
+     "title": "Person who submitted the form",
+     "type": "slack#/types/user_context",
+     "is_required": true
+    },
+    {
+     "name": "timestamp_started",
+     "title": "Time when the form was opened",
+     "type": "slack#/types/timestamp",
+     "is_required": false
+    },
+    {
+     "name": "timestamp_completed",
+     "title": "Time when the form was submitted",
+     "type": "slack#/types/timestamp",
+     "is_required": false
+    }
+   ],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn0106",
+   "callback_id": "create_channel",
+   "title": "Create a channel",
+   "description": "Create a public or private channel",
+   "type": "builtin",
+   "category_id": "channels",
+   "category_label": "Channels",
+   "input_parameters": [
+    {
+     "name": "channel_name",
+     "title": "Channel name",
+     "type": "string",
+     "is_required": true
+    },
+    {
+     "name": "is_private",
+     "title": "Make channel private",
+     "type": "boolean",
+     "is_required": false
+    },
+    {
+     "name": "canvas_id",
+     "title": "Channel canvas",
+     "type": "slack#/types/canvas_id",
+     "is_required": false
+    }
+   ],
+   "output_parameters": [
+    {
+     "name": "channel_id",
+     "title": "Channel that was created",
+     "type": "slack#/types/channel_id",
+     "is_required": true
+    }
+   ],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn0107",
+   "callback_id": "invite_user_to_channel",
+   "title": "Add people to a channel",
+   "description": "Add people to a channel",
+   "type": "builtin",
+   "category_id": "channels",
+   "category_label": "Channels",
+   "input_parameters": [
+    {
+     "name": "channel_id",
+     "title": "Select a channel",
+     "type": "slack#/types/channel_id",
+     "is_required": true
+    },
+    {
+     "name": "user_ids",
+     "title": "Select members to add",
+     "type": "array",
+     "is_required": true,
+     "items": {
+      "type": "slack#/types/user_id"
+     }
+    }
+   ],
+   "output_parameters": [],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn0105",
+   "callback_id": "update_channel_topic",
+   "title": "Update the channel topic",
+   "description": "Change the topic of a channel",
+   "type": "builtin",
+   "category_id": "channels",
+   "category_label": "Channels",
+   "input_parameters": [
+    {
+     "name": "channel_id",
+     "title": "Select a channel",
+     "type": "slack#/types/channel_id",
+     "is_required": true
+    },
+    {
+     "name": "topic",
+     "title": "Add a topic",
+     "type": "string",
+     "is_required": true
+    }
+   ],
+   "output_parameters": [
+    {
+     "name": "topic",
+     "title": "The new topic",
+     "type": "string",
+     "is_required": true
+    }
+   ],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn0109",
+   "callback_id": "archive_channel",
+   "title": "Archive a channel",
+   "description": "Archive a channel that is not needed any more",
+   "type": "builtin",
+   "category_id": "channels",
+   "category_label": "Channels",
+   "input_parameters": [
+    {
+     "name": "channel_id",
+     "title": "Select a channel",
+     "type": "slack#/types/channel_id",
+     "is_required": true
+    }
+   ],
+   "output_parameters": [],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn0116",
+   "callback_id": "add_channel_manager",
+   "title": "Add a channel manager",
+   "description": "Let a person manage a channel",
+   "type": "builtin",
+   "category_id": "channels",
+   "category_label": "Channels",
+   "input_parameters": [
+    {
+     "name": "channel_id",
+     "title": "Select a channel",
+     "type": "slack#/types/channel_id",
+     "is_required": true
+    },
+    {
+     "name": "user_ids",
+     "title": "Select members",
+     "type": "slack#/types/user_id",
+     "is_required": true
+    }
+   ],
+   "output_parameters": [],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn010W",
+   "callback_id": "add_bookmark",
+   "title": "Add a bookmark to a channel",
+   "description": "Add a link to the top of a channel",
+   "type": "builtin",
+   "category_id": "channels",
+   "category_label": "Channels",
+   "input_parameters": [
+    {
+     "name": "channel_id",
+     "title": "Select a channel",
+     "type": "slack#/types/channel_id",
+     "is_required": true
+    },
+    {
+     "name": "name",
+     "title": "Name of the bookmark",
+     "type": "string",
+     "is_required": true
+    },
+    {
+     "name": "link",
+     "title": "Link",
+     "type": "string",
+     "is_required": true
+    }
+   ],
+   "output_parameters": [],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn011G",
+   "callback_id": "canvas_create",
+   "title": "Create a canvas",
+   "description": "Create a canvas, empty or from a template",
+   "type": "builtin",
+   "category_id": "canvas",
+   "category_label": "Canvas",
+   "input_parameters": [
+    {
+     "name": "title",
+     "title": "Canvas title",
+     "type": "string",
+     "is_required": true
+    },
+    {
+     "name": "content",
+     "title": "Content",
+     "type": "slack#/types/expanded_rich_text",
+     "is_required": false
+    },
+    {
+     "name": "owner_id",
+     "title": "Owner",
+     "type": "slack#/types/user_id",
+     "is_required": true
+    }
+   ],
+   "output_parameters": [
+    {
+     "name": "canvas_id",
+     "title": "Canvas that was created",
+     "type": "slack#/types/canvas_id",
+     "is_required": true
+    }
+   ],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn011X",
+   "callback_id": "share_canvas",
+   "title": "Share a canvas",
+   "description": "Share a canvas with channels or people",
+   "type": "builtin",
+   "category_id": "canvas",
+   "category_label": "Canvas",
+   "input_parameters": [
+    {
+     "name": "canvas_id",
+     "title": "Select a canvas",
+     "type": "slack#/types/canvas_id",
+     "is_required": true
+    },
+    {
+     "name": "channel_ids",
+     "title": "Share with these channels",
+     "type": "array",
+     "is_required": false,
+     "items": {
+      "type": "slack#/types/channel_id"
+     }
+    },
+    {
+     "name": "user_ids",
+     "title": "Share with these people",
+     "type": "array",
+     "is_required": false,
+     "items": {
+      "type": "slack#/types/user_id"
+     }
+    },
+    {
+     "name": "access_level",
+     "title": "Access",
+     "type": "string",
+     "is_required": true,
+     "enum": [
+      "view",
+      "edit"
+     ],
+     "choices": [
+      {
+       "value": "view",
+       "title": "Can view"
+      },
+      {
+       "value": "edit",
+       "title": "Can edit"
+      }
+     ]
+    },
+    {
+     "name": "message",
+     "title": "Add a message",
+     "type": "slack#/types/rich_text",
+     "is_required": false
+    }
+   ],
+   "output_parameters": [],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn0127",
+   "callback_id": "canvas_update_content_v2",
+   "title": "Update a canvas",
+   "description": "Add content to a canvas",
+   "type": "builtin",
+   "category_id": "canvas",
+   "category_label": "Canvas",
+   "input_parameters": [
+    {
+     "name": "canvas_id",
+     "title": "Select a canvas",
+     "type": "slack#/types/canvas_id",
+     "is_required": true
+    },
+    {
+     "name": "action",
+     "title": "Where to add it",
+     "type": "string",
+     "is_required": true,
+     "enum": [
+      "append",
+      "prepend"
+     ],
+     "choices": [
+      {
+       "value": "append",
+       "title": "At the end"
+      },
+      {
+       "value": "prepend",
+       "title": "At the start"
+      }
+     ]
+    },
+    {
+     "name": "content",
+     "title": "Content",
+     "type": "slack#/types/expanded_rich_text",
+     "is_required": true
+    }
+   ],
+   "output_parameters": [
+    {
+     "name": "canvas_id",
+     "title": "Canvas that was updated",
+     "type": "slack#/types/canvas_id",
+     "is_required": true
+    }
+   ],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn0133",
+   "callback_id": "list_add_record",
+   "title": "Add an item to a list",
+   "description": "Add an item to a list",
+   "type": "builtin",
+   "category_id": "lists",
+   "category_label": "Lists",
+   "input_parameters": [
+    {
+     "name": "list_id",
+     "title": "Select a list",
+     "type": "slack#/types/list_id",
+     "is_required": true
+    },
+    {
+     "name": "columns",
+     "title": "Fields",
+     "type": "object",
+     "is_required": false,
+     "dynamic_options": {
+      "function": "#/functions/list_columns",
+      "inputs": {
+       "list_id": {
+        "value": "{{input_parameters.list_id}}"
+       }
+      },
+      "selection_type": "key-value"
+     }
+    }
+   ],
+   "output_parameters": [
+    {
+     "name": "item_link",
+     "title": "Link to the item",
+     "type": "string",
+     "is_required": true
+    }
+   ],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn013E",
+   "callback_id": "update_list_record",
+   "title": "Update a list item",
+   "description": "Change the fields of an item",
+   "type": "builtin",
+   "category_id": "lists",
+   "category_label": "Lists",
+   "input_parameters": [
+    {
+     "name": "list_id",
+     "title": "Select a list",
+     "type": "slack#/types/list_id",
+     "is_required": true
+    },
+    {
+     "name": "record_id",
+     "title": "Item",
+     "type": "string",
+     "is_required": true
+    },
+    {
+     "name": "columns",
+     "title": "Fields",
+     "type": "object",
+     "is_required": false,
+     "dynamic_options": {
+      "function": "#/functions/list_columns",
+      "inputs": {
+       "list_id": {
+        "value": "{{input_parameters.list_id}}"
+       }
+      },
+      "selection_type": "key-value"
+     }
+    }
+   ],
+   "output_parameters": [],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn010A",
+   "callback_id": "create_usergroup",
+   "title": "Create a user group",
+   "description": "Create a user group",
+   "type": "builtin",
+   "category_id": "usergroups",
+   "category_label": "User Groups",
+   "input_parameters": [
+    {
+     "name": "usergroup_handle",
+     "title": "Handle",
+     "type": "string",
+     "is_required": true
+    },
+    {
+     "name": "usergroup_name",
+     "title": "Name",
+     "type": "string",
+     "is_required": true
+    }
+   ],
+   "output_parameters": [
+    {
+     "name": "usergroup_id",
+     "title": "User group that was created",
+     "type": "slack#/types/usergroup_id",
+     "is_required": true
+    }
+   ],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn010B",
+   "callback_id": "add_user_to_usergroup",
+   "title": "Add people to a user group",
+   "description": "Add people to a user group",
+   "type": "builtin",
+   "category_id": "usergroups",
+   "category_label": "User Groups",
+   "input_parameters": [
+    {
+     "name": "usergroup_id",
+     "title": "Select a user group",
+     "type": "slack#/types/usergroup_id",
+     "is_required": true
+    },
+    {
+     "name": "user_ids",
+     "title": "Select members to add",
+     "type": "array",
+     "is_required": true,
+     "items": {
+      "type": "slack#/types/user_id"
+     }
+    }
+   ],
+   "output_parameters": [],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn010H",
+   "callback_id": "remove_user_from_usergroup",
+   "title": "Remove people from a user group",
+   "description": "Remove people from a user group",
+   "type": "builtin",
+   "category_id": "usergroups",
+   "category_label": "User Groups",
+   "input_parameters": [
+    {
+     "name": "usergroup_id",
+     "title": "Select a user group",
+     "type": "slack#/types/usergroup_id",
+     "is_required": true
+    },
+    {
+     "name": "user_ids",
+     "title": "Select members to remove",
+     "type": "array",
+     "is_required": true,
+     "items": {
+      "type": "slack#/types/user_id"
+     }
+    }
+   ],
+   "output_parameters": [],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn0108",
+   "callback_id": "delay",
+   "title": "Delay the workflow",
+   "description": "Wait before the next step",
+   "type": "utility",
+   "category_id": "utilities",
+   "category_label": "Utilities",
+   "input_parameters": [
+    {
+     "name": "minutes_to_delay",
+     "title": "Wait for",
+     "type": "integer",
+     "is_required": true
+    }
+   ],
+   "output_parameters": [],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn0202",
+   "callback_id": "case_step",
+   "title": "Add a branch",
+   "description": "Take different steps for different answers",
+   "type": "utility",
+   "category_id": "utilities",
+   "category_label": "Utilities",
+   "input_parameters": [],
+   "output_parameters": [],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  }
+ ],
+ "trigger_types": [
+  {
+   "id": "shortcut",
+   "label": "From a link in Slack",
+   "description": "Starts when someone clicks the link of the workflow",
+   "type": "shortcut",
+   "group": "internal",
+   "icon": "link",
+   "available_data": {
+    "{{data.interactivity}}": {
+     "name": "interactivity",
+     "title": "Interactivity",
+     "type": "slack#/types/interactivity"
+    },
+    "{{data.user_id}}": {
+     "name": "user_id",
+     "title": "Person who used this workflow",
+     "type": "slack#/types/user_id"
+    },
+    "{{data.channel_id}}": {
+     "name": "channel_id",
+     "title": "Channel where the workflow was used",
+     "type": "slack#/types/channel_id"
+    },
+    "{{event_timestamp}}": {
+     "name": "event_timestamp",
+     "title": "Time when workflow started",
+     "type": "slack#/types/timestamp"
+    }
+   }
+  },
+  {
+   "id": "scheduled",
+   "label": "On a schedule",
+   "description": "Starts at a day and a time that you choose",
+   "type": "scheduled",
+   "group": "internal",
+   "icon": "clock",
+   "available_data": {
+    "{{event_timestamp}}": {
+     "name": "event_timestamp",
+     "title": "Time when workflow started",
+     "type": "slack#/types/timestamp"
+    }
+   }
+  },
+  {
+   "id": "message_posted",
+   "label": "When a message is posted with keywords",
+   "description": "Starts when a message in a channel has certain words",
+   "type": "event",
+   "group": "internal",
+   "icon": "message",
+   "subtype": "slack#/events/message_posted",
+   "available_data": {
+    "{{data.user_id}}": {
+     "name": "user_id",
+     "title": "Person who sent the message",
+     "type": "slack#/types/user_id"
+    },
+    "{{data.channel_id}}": {
+     "name": "channel_id",
+     "title": "Channel of the message",
+     "type": "slack#/types/channel_id"
+    },
+    "{{data.message_context}}": {
+     "name": "message_context",
+     "title": "Reference to the message",
+     "type": "slack#/types/message_context"
+    },
+    "{{data.message_link}}": {
+     "name": "message_link",
+     "title": "Link to the message",
+     "type": "string"
+    },
+    "{{data.text}}": {
+     "name": "text",
+     "title": "Text of the message",
+     "type": "string"
+    },
+    "{{event_timestamp}}": {
+     "name": "event_timestamp",
+     "title": "Time when workflow started",
+     "type": "slack#/types/timestamp"
+    }
+   }
+  },
+  {
+   "id": "user_joined_channel",
+   "label": "When a person joins a channel",
+   "description": "Starts when someone joins one of your channels",
+   "type": "event",
+   "group": "internal",
+   "icon": "user-add",
+   "subtype": "slack#/events/user_joined_channel",
+   "available_data": {
+    "{{data.user_id}}": {
+     "name": "user_id",
+     "title": "The user who joined the channel",
+     "type": "slack#/types/user_id"
+    },
+    "{{data.inviter_id}}": {
+     "name": "inviter_id",
+     "title": "The user who added them",
+     "type": "slack#/types/user_id"
+    },
+    "{{data.channel_id}}": {
+     "name": "channel_id",
+     "title": "The channel that the user joined",
+     "type": "slack#/types/channel_id"
+    },
+    "{{event_timestamp}}": {
+     "name": "event_timestamp",
+     "title": "Time when workflow started",
+     "type": "slack#/types/timestamp"
+    }
+   }
+  },
+  {
+   "id": "reaction_added",
+   "label": "When an emoji reaction is used",
+   "description": "Starts when someone uses an emoji on a message",
+   "type": "event",
+   "group": "internal",
+   "icon": "add-reaction",
+   "subtype": "slack#/events/reaction_added",
+   "available_data": {
+    "{{data.user_id}}": {
+     "name": "user_id",
+     "title": "Person who used the reaction",
+     "type": "slack#/types/user_id"
+    },
+    "{{data.reaction}}": {
+     "name": "reaction",
+     "title": "Emoji used",
+     "type": "slack#/types/reaction"
+    },
+    "{{data.item_user}}": {
+     "name": "item_user",
+     "title": "Person who sent the message",
+     "type": "slack#/types/user_id"
+    },
+    "{{data.channel_id}}": {
+     "name": "channel_id",
+     "title": "Channel of the message",
+     "type": "slack#/types/channel_id"
+    },
+    "{{data.message_context}}": {
+     "name": "message_context",
+     "title": "Reference to the message",
+     "type": "slack#/types/message_context"
+    },
+    "{{data.message_link}}": {
+     "name": "message_link",
+     "title": "Link to the message",
+     "type": "string"
+    },
+    "{{data.message_text}}": {
+     "name": "message_text",
+     "title": "Text of the message",
+     "type": "string"
+    },
+    "{{event_timestamp}}": {
+     "name": "event_timestamp",
+     "title": "Time when workflow started",
+     "type": "slack#/types/timestamp"
+    }
+   }
+  },
+  {
+   "id": "list_record_created",
+   "label": "When a list item is added",
+   "description": "Starts when someone adds an item to a list",
+   "type": "event",
+   "group": "internal",
+   "icon": "lists",
+   "subtype": "slack#/events/list_record_created",
+   "available_data": {
+    "{{data.user_id}}": {
+     "name": "user_id",
+     "title": "Person who added the item",
+     "type": "slack#/types/user_id"
+    },
+    "{{data.list_id}}": {
+     "name": "list_id",
+     "title": "The list",
+     "type": "slack#/types/list_id"
+    },
+    "{{data.record_link}}": {
+     "name": "record_link",
+     "title": "Link to the item",
+     "type": "string"
+    },
+    "{{event_timestamp}}": {
+     "name": "event_timestamp",
+     "title": "Time when workflow started",
+     "type": "slack#/types/timestamp"
+    }
+   }
+  },
+  {
+   "id": "webhook",
+   "label": "From a webhook",
+   "description": "Starts when another service calls a web address",
+   "type": "webhook",
+   "group": "internal",
+   "icon": "webhook",
+   "available_data": {
+    "{{event_timestamp}}": {
+     "name": "event_timestamp",
+     "title": "Time when workflow started",
+     "type": "slack#/types/timestamp"
+    }
+   }
+  }
+ ]
+}

@@ -116,6 +116,11 @@ pub enum Inline {
         format: String,
         fallback: String,
     },
+    /// What a step of a workflow puts in when it runs: its reference, and Slack's type for it.
+    Token {
+        id: String,
+        kind: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -747,6 +752,10 @@ fn rich_inline(value: &Value) -> Option<Inline> {
             fallback: str_of(value, "fallback").to_owned(),
         },
         "team" => Inline::Text(opt(value, "team_id")?, style),
+        "workflowtoken" => Inline::Token {
+            id: opt(value, "id")?,
+            kind: str_of(value, "data_type").to_owned(),
+        },
         _ => return None,
     })
 }
@@ -1154,6 +1163,7 @@ impl Writer {
                     };
                     self.put(&tag, *style);
                 }
+                Inline::Token { id, .. } => self.put(id, Style::default()),
                 Inline::User(user, style) => self.put(&format!("<@{user}>"), *style),
                 Inline::Channel { id, style, .. } => self.put(&format!("<#{id}>"), *style),
                 Inline::Usergroup { id, .. } => {
@@ -1333,6 +1343,10 @@ fn write_inline(item: &Inline) -> Value {
         Inline::Channel { id, style, .. } => (json!({"type": "channel", "channel_id": id}), *style),
         Inline::Usergroup { id, .. } => (
             json!({"type": "usergroup", "usergroup_id": id}),
+            Style::default(),
+        ),
+        Inline::Token { id, kind } => (
+            json!({"type": "workflowtoken", "id": id, "data_type": kind}),
             Style::default(),
         ),
         Inline::Broadcast(kind) => (

@@ -369,6 +369,27 @@ impl World {
             self.delete(channel, at, None)?;
             return Ok(json!({}));
         }
+        let run = action["block_id"].as_str().unwrap_or_default();
+        if run.starts_with("run:") {
+            // A button of a workflow works once.
+            let label = action["text"]["text"].as_str().unwrap_or_default();
+            let line = format!("<@{me}> chose *{label}*");
+            let message = self.change(channel, at, |message| {
+                if let Some(blocks) = message["blocks"].as_array_mut() {
+                    blocks.retain(|block| block["block_id"] != run);
+                    blocks.push(
+                        json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}),
+                    );
+                }
+                Ok(())
+            })?;
+            self.emit(
+                Audience::Channel(channel.into()),
+                json!({"type": "message", "subtype": "message_changed", "hidden": true, "channel": channel, "message": message}),
+            );
+            let chosen = json!({"action": action["action_id"]});
+            return self.resume(me, run, &chosen).unwrap_or(Err("expired"));
+        }
         let message = self.channels.get(channel).ok_or("channel_not_found")?;
         let message = message.messages.get(&at).ok_or("message_not_found")?;
         let mut blocks = message["blocks"].clone();

@@ -5,6 +5,7 @@
 
 mod apps;
 pub mod art;
+mod builder;
 mod canvas;
 mod channel_admin;
 mod chime;

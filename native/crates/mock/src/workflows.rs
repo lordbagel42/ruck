@@ -1,10 +1,10 @@
-//! Workflows that run: two with a form, one that starts at once, and one that asks first.
+//! Workflows that run: two with a form, one that asks first, and the ones that the user made.
 
 use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 
-use crate::seed::ME;
+use crate::builder::Builder;
 use crate::world::{World, now};
 
 type Params = HashMap<String, String>;
@@ -13,7 +13,8 @@ type Answer = Result<Value, &'static str>;
 #[derive(Default)]
 pub struct Workflows {
     /// The ones that the user ran, and when.
-    ran: BTreeMap<&'static str, u64>,
+    ran: BTreeMap<String, u64>,
+    pub builder: Builder,
 }
 
 struct Workflow {
@@ -25,7 +26,7 @@ struct Workflow {
     owner: &'static str,
 }
 
-const ALL: [Workflow; 4] = [
+const ALL: [Workflow; 3] = [
     Workflow {
         trigger: "Ft0BUGREPORT",
         id: "Wf0BUGREPORT",
@@ -41,14 +42,6 @@ const ALL: [Workflow; 4] = [
         title: "Request time off",
         about: "Pick the days, and Esmé answers within a day",
         owner: "UESME",
-    },
-    Workflow {
-        trigger: "Ft0GOODMORNING",
-        id: "Wf0GOODMORNING",
-        app: "A0GOODMORNING",
-        title: "Say good morning",
-        about: "Greets the channel and asks what everybody does today",
-        owner: ME,
     },
     Workflow {
         trigger: "Ft0SUMMARY00",
@@ -136,7 +129,7 @@ impl Workflow {
 }
 
 impl World {
-    fn base(&self) -> String {
+    pub fn base(&self) -> String {
         self.team["url"].as_str().unwrap_or_default().to_owned()
     }
 
@@ -144,6 +137,26 @@ impl World {
         let (base, team) = (self.base(), &self.team["id"]);
         let all = all.into_iter();
         all.map(|one| one.trigger(&base, team)).collect()
+    }
+
+    /// The triggers with these IDs, also of what the user made.
+    fn named<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> Vec<Value> {
+        let (base, team) = (self.base(), &self.team["id"]);
+        let of = |id| {
+            let known = Workflow::by_trigger(id).map(|one| one.trigger(&base, team));
+            known.or_else(|| self.made_trigger(id))
+        };
+        ids.into_iter().filter_map(of).collect()
+    }
+
+    /// The links of what the user made, by their IDs.
+    fn made_links(&self) -> Vec<Value> {
+        let ids = self.workflows.builder.triggers.keys();
+        let made = self.named(ids.map(String::as_str));
+        let shown = |one: &Value| {
+            one["type"] == "shortcut" && one["workflow_details"]["is_published"] == true
+        };
+        made.into_iter().filter(shown).collect()
     }
 
     /// A workflow writes a message.
@@ -159,14 +172,14 @@ impl World {
         match method {
             "workflows.triggers.trip" => {
                 let id = text("url").split('/').find(|part| part.starts_with("Ft"));
-                let one = id.and_then(Workflow::by_trigger);
-                let one = one.ok_or("trigger_not_found")?;
+                let id = id.ok_or("trigger_not_found")?;
+                let one = Workflow::by_trigger(id);
                 let context: Value =
                     serde_json::from_str(text("context")).map_err(|_| "invalid_context")?;
                 if context["location"].as_str().is_none() {
                     return Err("invalid_context");
                 }
-                if one.trigger == "Ft0SUMMARY00" && text("run_precheck") != "false" {
+                if id == "Ft0SUMMARY00" && text("run_precheck") != "false" {
                     return Ok(
                         json!({"ok": false, "error": "pretrip_ack_required", "pre_trip_info": {
                         "contains_ai_steps": true, "third_party_auths": {"is_satisfied": true, "auths": []},
@@ -180,44 +193,52 @@ impl World {
                 };
                 let channel = from["channel_id"].as_str().filter(|id| !id.is_empty());
                 let channel = channel.unwrap_or("C0001GENERAL").to_owned();
-                self.workflows.ran.insert(one.trigger, now() / 1_000_000);
-                match one.form(&channel) {
-                    Some(form) => {
+                match one.map(|one| (one, one.form(&channel))) {
+                    Some((_, Some(form))) => {
                         self.open_view(me, text("client_token"), form);
                     }
-                    None if one.trigger == "Ft0SUMMARY00" => {
+                    Some((one, None)) => {
                         let line = "This week: three releases, one flood in the lab and a new cat.";
                         self.workflow_says(one, &channel, line)?;
                     }
                     None => {
-                        let line = format!(
-                            "Good morning from <@{me}>! :sunrise: What do you work on today?"
-                        );
-                        self.workflow_says(one, &channel, &line)?;
+                        self.start_made(me, id, &channel)?;
                     }
                 }
+                self.workflows.ran.insert(id.into(), now() / 1_000_000);
                 Ok(
-                    json!({"trigger_execution_id": "Fx0MOCK", "function_execution_id": "Fx0MOCK", "is_slow_workflow": one.trigger == "Ft0SUMMARY00"}),
+                    json!({"trigger_execution_id": "Fx0MOCK", "function_execution_id": "Fx0MOCK", "is_slow_workflow": id == "Ft0SUMMARY00"}),
                 )
             }
             "workflows.triggers.info" => {
-                let one = Workflow::by_trigger(text("trigger_id")).ok_or("trigger_not_found")?;
-                Ok(json!({"trigger": self.triggers([one])[0]}))
+                let found = self.named([text("trigger_id")]).pop();
+                Ok(json!({"trigger": found.ok_or("trigger_not_found")?}))
             }
             "workflows.triggers.preview" => {
-                let ids = text("trigger_ids").split(',');
-                Ok(json!({"triggers": self.triggers(ids.filter_map(Workflow::by_trigger))}))
+                Ok(json!({"triggers": self.named(text("trigger_ids").split(','))}))
             }
             "workflows.triggers.list" => {
-                let apps: Vec<&str> = text("app_ids").split(',').collect();
+                let mut apps: Vec<&str> = text("app_ids").split(',').collect();
+                apps.push(text("app_id"));
                 let all = ALL.iter().filter(|one| apps.contains(&one.app));
-                Ok(json!({"triggers": self.triggers(all)}))
+                let mut all = self.triggers(all);
+                let made = &self.workflows.builder.triggers;
+                let of = |one: &&Value| {
+                    one["workflow_app_id"]
+                        .as_str()
+                        .is_some_and(|app| apps.contains(&app))
+                };
+                let made = made
+                    .values()
+                    .filter(of)
+                    .filter_map(|one| one["id"].as_str());
+                all.extend(self.named(made));
+                Ok(json!({"triggers": all}))
             }
             "workflows.triggers.listRecentlyRunForUser" => {
                 let mut ran: Vec<_> = self.workflows.ran.clone().into_iter().collect();
                 ran.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
-                let ids = ran.iter().filter_map(|(id, _)| Workflow::by_trigger(id));
-                let all = self.triggers(ids);
+                let all = self.named(ran.iter().map(|(id, _)| id.as_str()));
                 let times = ran.iter().zip(&all);
                 let times: Vec<_> = times
                     .map(|((_, at), trigger)| json!({"timestamp": at, "trigger": trigger}))
@@ -232,7 +253,14 @@ impl World {
                     let name = one.title.to_lowercase();
                     name.contains(&query) || one.about.to_lowercase().contains(&query)
                 });
-                let found = self.triggers(found);
+                let mut found = self.triggers(found);
+                let mut made = self.made_links();
+                made.retain(|one| {
+                    one["name"]
+                        .as_str()
+                        .is_some_and(|name| name.to_lowercase().contains(&query))
+                });
+                found.extend(made);
                 Ok(if method == "search.autocomplete.triggers" {
                     json!({"triggers": found})
                 } else {
@@ -245,7 +273,22 @@ impl World {
                 let query = options["name"].as_str().unwrap_or_default().to_lowercase();
                 let mine = ALL.iter().filter(|one| one.owner == me);
                 let mine = mine.filter(|one| one.title.to_lowercase().contains(&query));
-                let mine: Vec<_> = mine.map(Workflow::details).collect();
+                let mut mine: Vec<_> = mine.map(Workflow::details).collect();
+                let made = self.workflows.builder.made.values();
+                let made = made.filter(|one| {
+                    one["collaborators"]
+                        .as_array()
+                        .is_some_and(|all| all.iter().any(|id| id == me))
+                });
+                mine.extend(
+                    made.filter(|one| {
+                        one["title"]
+                            .as_str()
+                            .is_some_and(|title| title.to_lowercase().contains(&query))
+                    })
+                    .cloned(),
+                );
+                mine.sort_by_key(|one| std::cmp::Reverse(one["date_updated"].as_i64()));
                 Ok(json!({"workflows": mine, "response_metadata": {"next_cursor": ""}}))
             }
             "workflows.featured.add" | "workflows.featured.remove" => {
@@ -260,7 +303,9 @@ impl World {
                 });
                 if method == "workflows.featured.add" {
                     for id in ids {
-                        Workflow::by_trigger(id).ok_or("trigger_not_found")?;
+                        if !self.workflows.builder.triggers.contains_key(id) {
+                            Workflow::by_trigger(id).ok_or("trigger_not_found")?;
+                        }
                         list.push(json!({"workflow_trigger_id": id}));
                     }
                 }
@@ -268,13 +313,18 @@ impl World {
                 self.tabs_changed(&channel);
                 Ok(json!({}))
             }
-            _ => Err("unknown_method"),
+            _ => self.builder_call(me, method, params),
         }
     }
 
     /// The user sent a form.
     pub fn workflow_submit(&mut self, me: &str, view: &Value, values: &Value) -> Option<Answer> {
-        let one = Workflow::by_trigger(view["callback_id"].as_str()?)?;
+        let name = view["callback_id"].as_str()?;
+        if name.starts_with("run:") {
+            let answer = self.resume(me, name, values)?;
+            return Some(answer.map(|_| json!({"response_action": "clear"})));
+        }
+        let one = Workflow::by_trigger(name)?;
         let given = |id: &str| &values[id]["value"];
         let line = if one.trigger == "Ft0BUGREPORT" {
             let title = given("title")["value"].as_str().unwrap_or_default();
@@ -311,6 +361,7 @@ impl World {
 
     /// Workflows in `#ship`, and in `#help` a link and a button that start one.
     pub fn seed_workflows(&mut self, at: impl Fn(u64) -> String) {
+        self.seed_builder();
         let ship = self
             .channels
             .get_mut("C0003SHIP")

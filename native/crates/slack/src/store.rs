@@ -130,6 +130,14 @@ struct Typist {
     until: Instant,
 }
 
+/// What a conversation tells the user about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    All,
+    Mentions,
+    Muted,
+}
+
 /// One group in the sidebar, ready to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SidebarSection {
@@ -172,6 +180,8 @@ pub struct Store {
     previews: FxHashMap<Id, Arc<Message>>,
     sections: Vec<Section>,
     muted: FxHashSet<Id>,
+    /// The channels that tell the user about every message.
+    loud: FxHashSet<Id>,
     active: FxHashSet<Id>,
     typing: Vec<Typist>,
     /// Users that a view asked for and that are not loaded.
@@ -300,6 +310,17 @@ impl Store {
 
     pub fn is_muted(&self, channel: &str) -> bool {
         self.muted.contains(channel)
+    }
+
+    /// What a conversation tells the user about.
+    pub fn level(&self, channel: &str) -> Level {
+        if self.muted.contains(channel) {
+            Level::Muted
+        } else if self.loud.contains(channel) {
+            Level::All
+        } else {
+            Level::Mentions
+        }
     }
 
     pub fn is_starred(&self, channel: &str) -> bool {
@@ -521,23 +542,65 @@ impl Store {
         }
     }
 
+    pub fn set_level(&mut self, channel: &Id, level: Level) -> Vec<Cmd> {
+        let mut out = Vec::new();
+        if self.is_muted(channel) != (level == Level::Muted) {
+            out.push(self.set_muted(channel, level == Level::Muted));
+        }
+        let loud = level == Level::All;
+        if level != Level::Muted && self.loud.contains(channel) != loud {
+            if loud {
+                self.loud.insert(channel.clone());
+            } else {
+                self.loud.remove(channel);
+            }
+            let value = if loud { "everything" } else { "mentions" };
+            out.push(Cmd::Act {
+                what: "change the notifications",
+                method: "users.prefs.setNotifications",
+                params: vec![
+                    ("channel_id", channel.to_string()),
+                    ("name", "desktop".into()),
+                    ("value", value.into()),
+                    ("global", "false".into()),
+                ],
+                refresh: None,
+            });
+        }
+        out
+    }
+
     /// Moves a channel into the starred section, or out of it. `None` where Slack sent none.
     pub fn set_starred(&mut self, channel: &Id, on: bool) -> Option<Cmd> {
-        let from = self.section_of(channel).map(|section| section.id.clone());
         let stars = self.sections.iter().find(|s| s.kind == "stars")?.id.clone();
+        Some(self.set_section(channel, on.then_some(stars)))
+    }
+
+    /// Moves a channel to a section of the sidebar. `None` puts it back with the other channels.
+    pub fn set_section(&mut self, channel: &Id, to: Option<String>) -> Cmd {
+        let from = self.section_of(channel).map(|section| section.id.clone());
+        let to = to.filter(|to| {
+            let kind = self.sections.iter().find(|section| section.id == *to);
+            kind.is_some_and(|section| matches!(section.kind.as_str(), "standard" | "stars"))
+        });
         for section in &mut self.sections {
             section.channels.retain(|id| id != channel);
-            if on && section.id == stars {
+            if to.as_ref() == Some(&section.id) {
                 section.channels.push(channel.clone());
             }
         }
         self.order_version += 1;
         self.sidebar_version += 1;
-        Some(Cmd::Move {
+        Cmd::Move {
             channel: channel.clone(),
             from,
-            to: on.then_some(stars),
-        })
+            to,
+        }
+    }
+
+    /// The section that the user put a channel in.
+    pub fn section_id(&self, channel: &str) -> Option<&str> {
+        self.section_of(channel).map(|section| section.id.as_str())
     }
 
     fn touch(&mut self) -> u64 {
@@ -964,6 +1027,7 @@ impl Store {
                 self.order_version += 1;
                 self.sidebar_version += 1;
             }
+            Event::Loud(loud) => self.loud = loud.into_iter().collect(),
             Event::Muted(muted) => {
                 self.muted = muted.into_iter().collect();
                 self.sidebar_version += 1;
@@ -1180,6 +1244,7 @@ impl Store {
         self.team = boot.team;
         self.sections = boot.sections;
         self.muted = boot.muted.into_iter().collect();
+        self.loud = boot.loud.into_iter().collect();
         self.emoji_use = boot.emoji_use;
         self.skin_tone = boot.skin_tone;
         self.threads_unread = boot.threads_unread;

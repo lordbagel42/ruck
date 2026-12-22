@@ -8,7 +8,7 @@ use taut_slack::Id;
 use crate::icons::Icon;
 use crate::messages::body;
 use crate::state::{Page, State};
-use crate::{sidebar, switcher, theme, ui};
+use crate::{sidebar, theme, ui};
 
 const ROW: f32 = 68.0;
 
@@ -50,7 +50,7 @@ pub fn view(s: &State) -> El {
             text("Direct messages")
                 .role("heading")
                 .font(theme::TITLE)
-                .color(theme::ON_CHROME)
+                .color(s.prefs.chrome().strong)
                 .grow(1.0)
                 .shrink()
                 .truncate(),
@@ -71,13 +71,13 @@ pub fn view(s: &State) -> El {
             .on_press(|s: &mut State| s.dms.unread_only = !s.dms.unread_only),
         )
         .child(
-            sidebar::tool("new-dm", "New message", Icon::Compose).on_press(switcher::open_people),
+            sidebar::tool(s, "new-dm", "New message", Icon::Compose).on_press(crate::compose::open),
         );
     let field = ui::field(&s.dms.find, "find-dm", "Find a DM", "Find a DM")
         .h(32.0)
         .py(4.0)
-        .border(1.0, theme::CHROME_EDGE)
-        .fill(theme::white(0.05))
+        .border(1.0, s.prefs.chrome().edge())
+        .fill(s.prefs.chrome().hover())
         .on_edit(|s: &mut State| &mut s.dms.find);
     let page = col()
         .w_full()
@@ -135,7 +135,7 @@ fn draw(s: &State, id: &Id) -> El {
     drop(store);
     let facts = (
         s.look(),
-        (selected, unread, active, s.prefs.chrome().name),
+        (selected, unread, active, s.prefs.sidebar_theme.clone()),
         (channel.mentions, channel.latest),
         last.as_ref().map(|message| message.revision),
     );
@@ -179,7 +179,7 @@ fn draw(s: &State, id: &Id) -> El {
         let line = if selected {
             line.fill(s.prefs.chrome().selected)
         } else {
-            line.hover_fill(theme::CHROME_HOVER)
+            line.hover_fill(s.prefs.chrome().hover())
         };
         line.child(match &channel.user {
             Some(user) => ui::avatar_with_presence(s, user, 36.0),
@@ -198,7 +198,7 @@ fn draw(s: &State, id: &Id) -> El {
                         .child(
                             text(name)
                                 .font(strong)
-                                .color(theme::ON_CHROME)
+                                .color(s.prefs.chrome().strong)
                                 .grow(1.0)
                                 .shrink()
                                 .truncate(),
@@ -218,7 +218,7 @@ fn draw(s: &State, id: &Id) -> El {
                             text(preview.unwrap_or_default())
                                 .font(theme::LABEL)
                                 .color(if unread {
-                                    theme::ON_CHROME
+                                    s.prefs.chrome().strong
                                 } else {
                                     s.prefs.chrome().text
                                 })

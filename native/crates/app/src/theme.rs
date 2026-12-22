@@ -1,4 +1,4 @@
-//! Slack's dark colours and the text styles, in one place.
+//! Slack's colours and the text styles, in one place.
 
 use std::cell::Cell;
 
@@ -15,7 +15,7 @@ pub const FONTS: &[&[u8]] = &[
 ];
 
 /// An sRGB colour. Rune stores colours as linear light.
-const fn hex(rgb: u32) -> Color {
+pub const fn hex(rgb: u32) -> Color {
     Color {
         r: linear((rgb >> 16) & 0xff),
         g: linear((rgb >> 8) & 0xff),
@@ -42,7 +42,7 @@ const fn linear(byte: u32) -> f32 {
 }
 
 /// A colour at an opacity.
-const fn alpha(color: Color, a: f32) -> Color {
+pub const fn alpha(color: Color, a: f32) -> Color {
     Color { a, ..color }
 }
 
@@ -137,6 +137,8 @@ palette! {
     yellow: hex(0xec_b2_2e), hex(0xec_b2_2e);
     /// The edge of the message box.
     box_edge: hex(0x56_58_56), alpha(hex(0x5e_5d_60), 0.45);
+    /// The line under the open tab of a page.
+    tab_line: hex(0xe3_ce_eb), hex(0x4a_15_4b);
     /// Selected text in a field.
     selection: alpha(hex(0x2b_a5_ce), 0.35), alpha(hex(0x12_64_a3), 0.25);
     /// Inline code.
@@ -179,35 +181,43 @@ pub const PASTELS: [Color; 6] = [
 /// The colours around the pages: the tab rail, the top bar and the sidebar. The user picks them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chrome {
-    pub name: &'static str,
-    /// The window, with the rail and the top bar.
+    /// The window, with the rail and the top bar, and what is on it.
     pub window: Color,
+    pub on_window: Color,
     pub sidebar: Color,
+    /// Titles in the sidebar, and what waits for the user.
+    pub strong: Color,
+    /// Text of what is read.
+    pub text: Color,
     /// The open conversation in the sidebar and the text on it.
     pub selected: Color,
     pub on_selected: Color,
-    /// Text of what is read. What waits for the user is `TEXT`.
-    pub text: Color,
     pub badge: Color,
     pub on_badge: Color,
 }
 
-/// The first one is the default, as in Slack.
-pub const CHROMES: &[Chrome] = &[Chrome {
-    name: "Aubergine",
-    window: hex(0x43_13_49),
-    sidebar: hex(0x24_12_29),
-    selected: hex(0x7d_39_86),
-    on_selected: hex(0xef_e1_f5),
-    text: alpha(hex(0xe3_ce_eb), 0.8),
-    badge: hex(0xcf_a1_de),
-    on_badge: hex(0x20_02_21),
-}];
+impl Chrome {
+    /// The row under the pointer in the sidebar.
+    pub fn hover(&self) -> Color {
+        alpha(self.strong, 0.08)
+    }
 
-/// Titles and icons on the window and the sidebar.
-pub const ON_CHROME: Color = hex(0xf8_f8_f8);
-pub const CHROME_HOVER: Color = white(0.1);
-pub const CHROME_EDGE: Color = white(0.13);
+    pub fn edge(&self) -> Color {
+        alpha(self.strong, 0.16)
+    }
+
+    /// The fill of a quiet part on the window, from 0 to 1.
+    pub fn plate(&self, strength: f32) -> Color {
+        alpha(self.on_window, strength)
+    }
+}
+
+/// A theme of the user's choice, for the light and the dark mode.
+pub struct Look {
+    pub name: &'static str,
+    pub light: Chrome,
+    pub dark: Chrome,
+}
 
 /// Behind a picture that fills the window.
 pub const VIEWER: Color = alpha(hex(0x101214), 0.97);

@@ -750,6 +750,7 @@ pub struct Boot {
     pub users: Vec<User>,
     pub sections: Vec<Section>,
     pub muted: Vec<Id>,
+    pub loud: Vec<Id>,
     pub counts: Vec<Count>,
     pub threads_unread: bool,
     pub thread_mentions: u32,

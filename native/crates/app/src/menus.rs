@@ -11,7 +11,9 @@ use taut_slack::{Id, Ts};
 use crate::icons::Icon;
 use crate::overlay::{self, Confirm, Overlay, Run};
 use crate::state::State;
-use crate::{composer, emoji_picker, messages, theme, ui};
+use crate::{
+    composer, details, emoji_picker, header, messages, search, sections, switcher, theme, ui,
+};
 
 /// What the open menu acts on.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,7 +27,12 @@ pub enum Target {
 pub enum Row {
     Item(Item),
     Line,
+    /// A quiet line that names what follows.
+    Heading(String),
 }
+
+/// Makes the lines of a menu that opens beside its item.
+pub type More = Rc<dyn Fn(&State) -> Vec<Row>>;
 
 pub struct Item {
     pub label: String,
@@ -33,6 +40,11 @@ pub struct Item {
     pub danger: bool,
     /// Shows a check mark.
     pub active: bool,
+    /// A second line that explains it.
+    pub detail: Option<String>,
+    /// The shortcut that does the same.
+    pub keys: Option<String>,
+    pub more: Option<More>,
     pub run: Run,
 }
 
@@ -47,6 +59,9 @@ impl Item {
             icon: Some(icon),
             danger: false,
             active: false,
+            detail: None,
+            keys: None,
+            more: None,
             run: Rc::new(run),
         }
     }
@@ -57,6 +72,34 @@ impl Item {
             icon: None,
             ..Self::new(label, Icon::Check, run)
         }
+    }
+
+    /// An item that opens a second menu.
+    pub fn more(label: impl Into<String>, rows: impl Fn(&State) -> Vec<Row> + 'static) -> Self {
+        Self {
+            more: Some(Rc::new(rows)),
+            ..Self::plain(label, |_, _| {})
+        }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn checked(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn keys(mut self, keys: impl Into<String>) -> Self {
+        self.keys = Some(keys.into());
+        self
     }
 
     pub fn danger(mut self) -> Self {
@@ -83,6 +126,15 @@ pub struct Ui {
     active: Option<usize>,
     /// What the user typed to find an item, and when.
     typed: (String, f64),
+    sub: Option<Sub>,
+    width: f32,
+}
+
+/// The menu beside the row `of`.
+struct Sub {
+    of: usize,
+    rows: Vec<Row>,
+    active: Option<usize>,
 }
 
 /// Opens the menu of a message, person or conversation. `at` is in window points.
@@ -109,6 +161,8 @@ pub fn show(s: &mut State, rows: Vec<Row>, at: [f32; 2], tx: &mut Tx) {
         rows,
         active: None,
         typed: Default::default(),
+        sub: None,
+        width: 300.0,
     };
     overlay::push(s, Overlay::Menu);
 }
@@ -118,53 +172,99 @@ pub fn beside(s: &mut State, key: impl Into<String>, side: Side, align: Align) {
     s.menus.anchor = Some((key.into(), side, align));
 }
 
-fn run(s: &mut State, at: usize, tx: &mut Tx) {
-    let Some(Row::Item(item)) = s.menus.rows.get(at) else {
+/// Sets the width of the menu that just opened.
+pub fn width(s: &mut State, width: f32) {
+    s.menus.width = width;
+}
+
+fn run(s: &mut State, (sub, at): (bool, usize), tx: &mut Tx) {
+    let rows = match &s.menus.sub {
+        Some(sub_menu) if sub => &sub_menu.rows,
+        _ => &s.menus.rows,
+    };
+    let Some(Row::Item(item)) = rows.get(at) else {
         return;
     };
+    if item.more.is_some() {
+        point(s, (sub, at));
+        return;
+    }
     let run = item.run.clone();
     overlay::close(s, tx);
     run(s, tx);
 }
 
-/// Moves to the next item in a direction, past lines and around the ends.
-fn step(ui: &mut Ui, back: bool) {
-    let count = ui.rows.len();
-    let mut at = ui.active.unwrap_or(if back { 0 } else { count - 1 });
+/// Makes a row the current one, and opens the menu it has.
+fn point(s: &mut State, (sub, at): (bool, usize)) {
+    if sub {
+        if let Some(sub) = &mut s.menus.sub {
+            sub.active = Some(at);
+        }
+        return;
+    }
+    s.menus.active = Some(at);
+    if s.menus.sub.as_ref().is_some_and(|sub| sub.of == at) {
+        return;
+    }
+    let more = match s.menus.rows.get(at) {
+        Some(Row::Item(item)) => item.more.clone(),
+        _ => None,
+    };
+    s.menus.sub = more.map(|more| Sub {
+        of: at,
+        rows: more(s),
+        active: None,
+    });
+}
+
+/// The next item in a direction, past lines and around the ends.
+fn step(rows: &[Row], from: Option<usize>, back: bool) -> Option<usize> {
+    let count = rows.len();
+    let mut at = from.unwrap_or(if back { 0 } else { count - 1 });
     for _ in 0..count {
         at = if back {
             (at + count - 1) % count
         } else {
             (at + 1) % count
         };
-        if matches!(ui.rows[at], Row::Item(_)) {
-            ui.active = Some(at);
-            return;
+        if matches!(rows[at], Row::Item(_)) {
+            return Some(at);
         }
     }
+    from
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let ui = &mut s.menus;
+    let inside = ui.sub.as_ref().is_some_and(|sub| sub.active.is_some());
+    let (rows, active) = match &mut ui.sub {
+        Some(sub) if inside => (&sub.rows, &mut sub.active),
+        _ => (&ui.rows, &mut ui.active),
+    };
     match &event.key {
-        Key::Down => step(ui, false),
-        Key::Up => step(ui, true),
-        Key::Home => {
-            ui.active = None;
-            step(ui, false);
+        Key::Down => *active = step(rows, *active, false),
+        Key::Up => *active = step(rows, *active, true),
+        Key::Home => *active = step(rows, None, false),
+        Key::End => *active = step(rows, None, true),
+        Key::Right if !inside => {
+            if let Some(at) = *active {
+                point(s, (false, at));
+                if let Some(sub) = &mut s.menus.sub {
+                    sub.active = step(&sub.rows, None, false);
+                }
+            }
         }
-        Key::End => {
-            ui.active = None;
-            step(ui, true);
+        Key::Left => {
+            ui.sub = None;
         }
         Key::Enter => {
-            if let Some(at) = ui.active {
-                run(s, at, tx);
+            if let Some(at) = *active {
+                run(s, (inside, at), tx);
             }
         }
         Key::Text(typed) if typed == " " && ui.typed.0.is_empty() => {
-            if let Some(at) = ui.active {
-                run(s, at, tx);
+            if let Some(at) = *active {
+                run(s, (inside, at), tx);
             }
         }
         Key::Text(typed) if !event.mods.cmd && !event.mods.alt => {
@@ -174,13 +274,21 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             }
             ui.typed.0.push_str(&typed.to_lowercase());
             ui.typed.1 = now;
-            let found = ui.rows.iter().position(|row| {
+            let found = rows.iter().position(|row| {
                 matches!(row, Row::Item(item) if item.label.to_lowercase().starts_with(&ui.typed.0))
             });
-            ui.active = found.or(ui.active);
+            *active = found.or(*active);
         }
         Key::Tab => {}
         _ => return false,
+    }
+    if !inside
+        && s.menus
+            .sub
+            .as_ref()
+            .is_some_and(|sub| Some(sub.of) != s.menus.active)
+    {
+        s.menus.sub = None;
     }
     if let Some(at) = s.menus.active {
         tx.scroll_into_view(format!("menu-{at}"));
@@ -191,13 +299,17 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let ui = &s.menus;
     let active = ui.active.map(|at| format!("menu-{at}"));
-    let rows = ui.rows.iter().enumerate().map(|(at, line)| match line {
-        Row::Line => el()
-            .key(format!("menu-{at}"))
-            .w_full()
-            .py(8.0)
-            .child(el().w_full().h(1.0).fill(theme::border())),
-        Row::Item(item) => entry(item, at, ui.active == Some(at)),
+    let rows = lines(&ui.rows, false, ui.active);
+    let sub = ui.sub.as_ref().map(|sub| {
+        ui::surface(col())
+            .key("submenu")
+            .role("menu")
+            .label("More")
+            .anchored_fit(format!("menu-{}", sub.of), Side::Right, Align::Start, 0.0)
+            .w(280.0)
+            .py(12.0)
+            .min_h(0.0)
+            .child(ui::scroller("submenu-list").children(lines(&sub.rows, true, sub.active)))
     });
     let menu = ui::surface(col()).key("menu").role("menu").label("Actions");
     let menu = match &ui.anchor {
@@ -212,10 +324,10 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         ),
     };
     menu.modal_tx(true, overlay::close)
-        .w(300.0)
+        .w(ui.width)
         .py(12.0)
-        .radius(4.0)
         .min_h(0.0)
+        .children(sub)
         .child(
             col()
                 .key("menu-list")
@@ -234,22 +346,48 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         )
 }
 
-fn entry(item: &Item, at: usize, active: bool) -> El {
+fn lines(rows: &[Row], sub: bool, active: Option<usize>) -> Vec<El> {
+    let name = if sub { "submenu" } else { "menu" };
+    let line = |(at, line): (usize, &Row)| match line {
+        Row::Line => el()
+            .key(format!("{name}-{at}"))
+            .w_full()
+            .py(8.0)
+            .child(el().w_full().h(1.0).fill(theme::border())),
+        Row::Heading(label) => row()
+            .key(format!("{name}-{at}"))
+            .w_full()
+            .h(26.0)
+            .px(24.0)
+            .center_y()
+            .child(
+                text(label.clone())
+                    .font(theme::LABEL)
+                    .color(theme::muted())
+                    .shrink()
+                    .truncate(),
+            ),
+        Row::Item(item) => entry(item, name, (sub, at), active == Some(at)),
+    };
+    rows.iter().enumerate().map(line).collect()
+}
+
+fn entry(item: &Item, name: &str, at: (bool, usize), active: bool) -> El {
     let (color, faint) = match (active, item.danger) {
-        (true, _) => (theme::text(), theme::text()),
+        (true, _) => (theme::on_color(), theme::on_color()),
         (false, true) => (theme::danger(), theme::danger()),
         (false, false) => (theme::text(), theme::muted()),
     };
     let mut line = row()
-        .key(format!("menu-{at}"))
+        .key(format!("{name}-{}", at.1))
         .role("menuitem")
         .label(item.label.clone())
         .w_full()
-        .h(28.0)
+        .min_h(28.0)
         .px(24.0)
         .gap(10.0)
         .center_y()
-        .on_hover(move |s: &mut State| s.menus.active = Some(at))
+        .on_hover(move |s: &mut State| point(s, at))
         .on_press(move |s: &mut State, tx: &mut Tx| run(s, at, tx));
     if active {
         line = line.fill(if item.danger {
@@ -258,18 +396,29 @@ fn entry(item: &Item, at: usize, active: bool) -> El {
             theme::accent()
         });
     }
+    let quiet = |label: String| text(label).font(theme::LABEL).color(faint);
     line = line
-        .children(item.icon.map(|icon| icon.el(17.0, faint)))
+        .children(item.icon.map(|icon| icon.el(18.0, faint)))
         .child(
-            text(item.label.clone())
-                .font(theme::BODY)
-                .color(color)
+            col()
                 .grow(1.0)
                 .shrink()
-                .truncate(),
-        );
+                .py(if item.detail.is_some() { 3.0 } else { 0.0 })
+                .child(
+                    text(item.label.clone())
+                        .font(theme::BODY)
+                        .color(color)
+                        .shrink()
+                        .truncate(),
+                )
+                .children(item.detail.clone().map(|detail| quiet(detail).wrap())),
+        )
+        .children(item.keys.clone().map(quiet));
     if item.active {
         line = line.child(Icon::Check.el(16.0, faint));
+    }
+    if item.more.is_some() {
+        line = line.child(Icon::Right.el(16.0, faint));
     }
     line
 }
@@ -295,6 +444,9 @@ fn plugin_rows<T: Clone + 'static>(
             icon: Some(icon.unwrap_or(Icon::Plus)),
             danger: false,
             active: entry.active,
+            detail: None,
+            keys: None,
+            more: None,
             run: Rc::new(move |s, tx| {
                 s.plugins.run(&entry.plugin, &entry.item, target(&data), tx);
             }),
@@ -302,7 +454,7 @@ fn plugin_rows<T: Clone + 'static>(
     }
 }
 
-fn copy(s: &mut State, text: impl Into<String>, what: &str, tx: &mut Tx) {
+pub fn copy(s: &mut State, text: impl Into<String>, what: &str, tx: &mut Tx) {
     tx.copy(text);
     s.toast(format!("Copied {what}"), tx);
 }
@@ -502,82 +654,92 @@ fn conversation(s: &State, id: &Id) -> Vec<Row> {
     let Some(channel) = s.store().channel(id).cloned() else {
         return Vec::new();
     };
+    let direct = channel.is_dm();
+    let word = if direct { "conversation" } else { "channel" };
     let mut rows: Vec<Row> = Vec::new();
-    if s.store().is_unread(&channel) {
-        let id = id.clone();
-        rows.push(
-            Item::new("Mark as read", Icon::Check, move |s, _| {
-                let cmd = s.store_mut().mark_channel_read(&id);
-                s.send(cmd);
-            })
-            .into(),
-        );
-    }
-    if let Some(user) = channel.user.clone() {
-        rows.push(
-            Item::new("View profile", Icon::Person, move |s, tx| {
-                s.open_profile(&user, tx);
-            })
-            .into(),
-        );
-    }
-    if channel.is_member {
-        let (id, muted) = (id.clone(), s.store().is_muted(id));
-        let label = match (muted, channel.is_dm()) {
-            (true, true) => "Unmute conversation",
-            (true, false) => "Unmute channel",
-            (false, true) => "Mute conversation",
-            (false, false) => "Mute channel",
-        };
-        rows.push(
-            Item::new(label, Icon::Mute, move |s, _| {
-                let cmd = s.store_mut().set_muted(&id, !muted);
-                s.send(cmd);
-            })
-            .into(),
-        );
-    }
-    rows.push(Row::Line);
-    if !channel.is_dm() {
-        let name = channel.name.clone();
-        rows.push(
-            Item::new("Copy name", Icon::Copy, move |s, tx| {
-                copy(s, format!("#{name}"), "the name", tx);
-            })
-            .into(),
-        );
-    }
-    let copied = id.clone();
+    let opened = id.clone();
+    rows.push(match channel.user.clone() {
+        Some(user) => Item::plain("View profile", move |s, tx| s.open_profile(&user, tx)).into(),
+        None => Item::plain(format!("View {word} details"), move |s, tx| {
+            details::open(s, &opened, details::Tab::About, tx);
+        })
+        .into(),
+    });
+    let here = id.clone();
     rows.push(
-        Item::new("Copy link", Icon::Link, move |s, tx| {
-            let link = link(s, &copied, None);
-            copy(s, link, "the link", tx);
+        Item::plain(format!("Search in {word}"), move |s, tx| {
+            let query = search::scope(s, &here);
+            switcher::open_search(s, &query, tx);
         })
         .into(),
     );
+    let (copied, name) = (id.clone(), channel.name.clone());
+    rows.push(
+        Item::more("Copy", move |_| {
+            let (id, name) = (copied.clone(), name.clone());
+            let mut rows = vec![
+                Item::plain("Copy link", move |s, tx| {
+                    let link = link(s, &id, None);
+                    copy(s, link, "the link", tx);
+                })
+                .into(),
+            ];
+            if !direct {
+                rows.insert(
+                    0,
+                    Item::plain("Copy name", move |s, tx| {
+                        copy(s, format!("#{name}"), "the name", tx);
+                    })
+                    .into(),
+                );
+            }
+            rows
+        })
+        .into(),
+    );
+    if channel.is_member {
+        rows.push(Row::Line);
+        if s.store().is_unread(&channel) {
+            let id = id.clone();
+            rows.push(
+                Item::plain("Mark as read", move |s, _| {
+                    let cmd = s.store_mut().mark_channel_read(&id);
+                    s.send(cmd);
+                })
+                .into(),
+            );
+        }
+        let id_ = id.clone();
+        rows.push(Item::more("Edit notifications", move |s| header::notify_rows(s, &id_)).into());
+        rows.push(Row::Line);
+        let id_ = id.clone();
+        rows.push(Item::more(format!("Move {word}"), move |s| sections::targets(s, &id_)).into());
+    }
     plugin_rows(s, &mut rows, Place::ChannelMenu, &channel, |channel| {
         plugins::Target::Channel(channel)
     });
     rows.push(Row::Line);
     let opened = id.clone();
     rows.push(
-        Item::new("Open in Slack", Icon::External, move |s, tx| {
+        Item::plain("Open in Slack", move |s, tx| {
             let link = link(s, &opened, None);
             s.open_url(&link, tx);
         })
+        .icon(Icon::External)
         .into(),
     );
-    if channel.is_dm() {
+    if direct {
         let id = id.clone();
         rows.push(
-            Item::new("Close conversation", Icon::Close, move |s, _| {
-                s.send(Cmd::Leave(id.clone()));
+            Item::plain("Close conversation", move |s, _| {
+                s.send(Cmd::Leave(id.clone()))
             })
             .into(),
         );
     } else if channel.is_member {
+        rows.push(Row::Line);
         rows.push(
-            Item::new("Leave channel", Icon::Leave, move |s, _| leave(s, &channel))
+            Item::plain("Leave channel", move |s, _| leave(s, &channel))
                 .danger()
                 .into(),
         );
@@ -587,7 +749,7 @@ fn conversation(s: &State, id: &Id) -> Vec<Row> {
 
 /// Leaves a public channel at once. A private one asks first, because only an invitation opens it
 /// again.
-fn leave(s: &mut State, channel: &Channel) {
+pub fn leave(s: &mut State, channel: &Channel) {
     let id = channel.id.clone();
     if channel.kind == taut_slack::model::ChannelKind::Public {
         return s.send(Cmd::Leave(id));

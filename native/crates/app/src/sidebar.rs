@@ -12,12 +12,15 @@ use taut_slack::store::SidebarSection;
 use crate::icons::Icon;
 use crate::messages::body;
 use crate::overlay::Overlay;
+use crate::persist::Show;
 use crate::state::{Page, State, Tab};
-use crate::{chrome, directory, menus, switcher, theme, ui};
+use crate::{chrome, directory, menus, theme, ui};
 
 const MIN_WIDTH: f32 = 180.0;
 const ROW: f32 = 28.0;
-const SECTION: f32 = 40.0;
+const SECTION: f32 = 38.0;
+/// The first section has less room above it.
+const FIRST: f32 = 33.0;
 /// A window narrower than this shows the sidebar over the page, and only when asked.
 const NARROW: f32 = 760.0;
 /// The side pane needs room too.
@@ -31,6 +34,8 @@ pub struct Ui {
     window: Cell<f32>,
     cache: RefCell<Cache>,
     visible: Range<usize>,
+    /// The section under a dragged conversation.
+    pub over: Option<String>,
 }
 
 /// Sorting thousands of conversations takes long, so it happens once per change.
@@ -38,7 +43,7 @@ pub struct Ui {
 struct Cache {
     order: u64,
     sections: Rc<[SidebarSection]>,
-    seen: Option<(u64, Page, usize)>,
+    seen: Option<(u64, Page, (usize, Show, bool, usize))>,
     list: Rc<List>,
     waiting: Waiting,
 }
@@ -55,27 +60,35 @@ pub struct Waiting {
 struct List {
     rows: Vec<Row>,
     version: u64,
-    /// Indexes of the rows that wait for the user.
-    unread: Vec<usize>,
+    /// The rows that wait for the user, and whether they hold a mention.
+    unread: Vec<(usize, bool)>,
+    /// The row of the first section.
+    first_section: usize,
 }
 
 enum Row {
+    Unreads,
     Threads,
+    Drafts,
+    Directory,
+    Divider,
     /// Its index in the sections.
     Section(usize),
     Channel(Id),
-    AddChannel,
-    AddPerson,
+    Browse,
 }
 
 impl Row {
     fn key(&self, sections: &[SidebarSection]) -> String {
         match self {
+            Self::Unreads => "unreads".into(),
             Self::Threads => "threads".into(),
+            Self::Drafts => "drafts".into(),
+            Self::Directory => "directory".into(),
+            Self::Divider => "divider".into(),
             Self::Section(at) => format!("section-{}", sections[*at].id),
             Self::Channel(id) => format!("channel-{id}"),
-            Self::AddChannel => "add-channel".into(),
-            Self::AddPerson => "add-person".into(),
+            Self::Browse => "browse".into(),
         }
     }
 }
@@ -88,34 +101,56 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
         cache.sections = store.sidebar().into();
         cache.seen = None;
     }
-    let seen = (
-        store.sidebar_version,
-        s.page.clone(),
+    let shown = (
         s.prefs.collapsed.len(),
+        s.prefs.sidebar_show,
+        s.prefs.unreads_page,
+        s.drafts.count(),
     );
+    let seen = (store.sidebar_version, s.page.clone(), shown);
     if cache.seen.as_ref() != Some(&seen) {
         cache.seen = Some(seen);
-        let mut rows = vec![Row::Threads];
+        let mut rows = Vec::new();
+        if s.prefs.unreads_page || s.page == Page::Unreads {
+            rows.push(Row::Unreads);
+        }
+        if !store.threads_loaded || !store.threads.is_empty() || s.page == Page::Threads {
+            rows.push(Row::Threads);
+        }
+        if s.drafts.count() > 0 || s.page == Page::Drafts {
+            rows.push(Row::Drafts);
+        }
+        if s.page == Page::Browse {
+            rows.push(Row::Directory);
+        }
+        if !rows.is_empty() {
+            rows.push(Row::Divider);
+        }
         let mut unread = Vec::new();
         for (at, section) in cache.sections.iter().enumerate() {
             rows.push(Row::Section(at));
             let closed = s.prefs.collapsed.contains(&section.id);
             for id in &section.channels {
-                let waits = store.channel(id).is_some_and(|c| store.is_unread(c));
+                let channel = store.channel(id);
+                let waits = channel.is_some_and(|c| store.is_unread(c));
+                let mention = channel.is_some_and(|c| c.mentions > 0);
                 let open = matches!(&s.page, Page::Channel(open) if open == id);
                 // A closed section still shows what needs the user.
-                if closed && !waits && !open {
+                let shown = match s.prefs.sidebar_show {
+                    Show::All => waits || !closed,
+                    Show::Unreads => waits,
+                    Show::Mentions => mention,
+                };
+                if !shown && !open {
                     continue;
                 }
                 if waits && !open {
-                    unread.push(rows.len());
+                    unread.push((rows.len(), mention));
                 }
                 rows.push(Row::Channel(id.clone()));
             }
-            match section.kind.as_str() {
-                "channels" if !closed => rows.push(Row::AddChannel),
-                "direct_messages" if !closed => rows.push(Row::AddPerson),
-                _ => {}
+            if section.kind == "channels" && !closed {
+                rows.push(Row::Browse);
             }
         }
         let mut waiting = Waiting {
@@ -132,6 +167,10 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
         cache.waiting = waiting;
         let version = cache.list.version + 1;
         cache.list = Rc::new(List {
+            first_section: rows
+                .iter()
+                .position(|row| matches!(row, Row::Section(_)))
+                .unwrap_or(0),
             rows,
             version,
             unread,
@@ -198,21 +237,28 @@ pub fn measure(s: &State, cx: &Cx<State>) {
     s.sidebar.window.set(cx.window_width());
 }
 
-fn width(s: &State) -> f32 {
+pub fn width(s: &State) -> f32 {
     let most = (s.sidebar.window.get() * 0.4).max(MIN_WIDTH);
-    s.prefs.sidebar_width.clamp(MIN_WIDTH, most)
+    let wide = !matches!(s.tab, Tab::Home | Tab::Files);
+    let width = if wide {
+        s.prefs.list_width
+    } else {
+        s.prefs.sidebar_width
+    };
+    width.clamp(MIN_WIDTH, most)
 }
 
 /// The sidebar beside the page.
 pub fn docked(s: &State) -> Option<El> {
     is_docked(s).then(|| {
-        let edge = chrome::edge(
-            "sidebar-edge",
-            "Sidebar width",
-            1.0,
-            |s| s.prefs.sidebar_width,
-            |s, width| s.prefs.sidebar_width = width.clamp(MIN_WIDTH, 600.0).round(),
-        );
+        let edge = chrome::edge("sidebar-edge", "Sidebar width", 1.0, width, |s, width| {
+            let width = width.clamp(MIN_WIDTH, 600.0).round();
+            if matches!(s.tab, Tab::Home | Tab::Files) {
+                s.prefs.sidebar_width = width;
+            } else {
+                s.prefs.list_width = width;
+            }
+        });
         el().h_full().w(width(s)).child(view(s)).child(edge.pin(
             None,
             Some(0.0),
@@ -250,19 +296,34 @@ fn view(s: &State) -> El {
         .h_full()
         .min_h(0.0)
         .fill(s.prefs.chrome().sidebar)
-        .border_sides([0.0, 1.0, 0.0, 0.0], theme::CHROME_EDGE);
+        .border_sides([0.0, 1.0, 0.0, 0.0], s.prefs.chrome().edge());
     match s.tab {
         Tab::Home => panel.child(top(s)).child(conversations(s)),
         Tab::Dms => panel.child(crate::dms::view(s)),
+        Tab::Activity => panel.child(crate::activity::view(s)),
+        Tab::Files => panel.child(crate::files::sidebar(s)),
+        Tab::Later => panel.child(crate::later::view(s)),
     }
 }
 
 /// A round-cornered button on the sidebar.
-pub fn tool(key: &'static str, label: &str, icon: Icon) -> El {
-    ui::icon_button(key, label, icon)
+pub fn tool(s: &State, key: &'static str, label: &str, icon: Icon) -> El {
+    let chrome = s.prefs.chrome();
+    ui::plain_button(key, label)
         .size(30.0, 30.0)
-        .hover_fill(theme::CHROME_HOVER)
-        .press_fill(theme::white(0.2))
+        .hover_fill(chrome.hover())
+        .press_fill(chrome.edge())
+        .child(icon.el(17.0, chrome.text))
+}
+
+/// The title over a list in the sidebar.
+pub fn title(s: &State, label: &str) -> El {
+    text(label.to_owned())
+        .role("heading")
+        .font(theme::TITLE)
+        .color(s.prefs.chrome().strong)
+        .shrink()
+        .truncate()
 }
 
 fn top(s: &State) -> El {
@@ -273,11 +334,12 @@ fn top(s: &State) -> El {
         name
     };
     let open = matches!(s.overlay, Some(Overlay::Workspace));
+    let chrome = s.prefs.chrome();
     row()
         .w_full()
-        .h(49.0)
+        .h(50.0)
         .pl(8.0)
-        .pr(12.0)
+        .pr(6.0)
         .gap(4.0)
         .center_y()
         .child(
@@ -290,27 +352,25 @@ fn top(s: &State) -> El {
                 .press_on_return()
                 .cursor(Cursor::Pointer)
                 .shrink()
-                .h(32.0)
+                .h(30.0)
                 .px(8.0)
-                .gap(4.0)
+                .gap(5.0)
                 .center_y()
                 .radius(6.0)
-                .hover_fill(theme::CHROME_HOVER)
+                .hover_fill(chrome.hover())
                 .on_press(|s: &mut State| s.overlay = Some(Overlay::Workspace))
-                .child(
-                    text(name)
-                        .font(theme::TITLE)
-                        .color(theme::ON_CHROME)
-                        .shrink()
-                        .truncate(),
-                )
-                .child(Icon::Down.el(16.0, theme::ON_CHROME)),
+                .child(title(s, &name))
+                .child(Icon::Down.el(16.0, chrome.strong)),
         )
         .child(rune::spacer())
         .child(
-            tool("new-message", "New message", Icon::Compose)
+            tool(s, "sidebar-settings", "Sidebar settings", Icon::Gear)
+                .on_press(crate::sections::open_settings),
+        )
+        .child(
+            tool(s, "new-message", "New message", Icon::Compose)
                 .help_keys([crate::keys::name("N")])
-                .on_press(switcher::open_people),
+                .on_press(crate::compose::open),
         )
 }
 
@@ -318,34 +378,41 @@ fn conversations(s: &State) -> El {
     let (list, sections) = list(s);
     let loading = !s.store().booted && sections.iter().all(|section| section.channels.is_empty());
     if loading {
-        return skeleton();
+        return skeleton(s);
     }
-    let above = list
-        .unread
-        .iter()
-        .copied()
-        .rfind(|at| *at < s.sidebar.visible.start);
-    let below = list
-        .unread
-        .iter()
-        .copied()
-        .find(|at| *at >= s.sidebar.visible.end);
-    let jump = |key: &'static str, label: &str, at: usize| {
-        let target = list.rows[at].key(&sections);
+    let chrome = s.prefs.chrome();
+    let seen = &s.sidebar.visible;
+    let above = list.unread.iter().rfind(|(at, _)| *at < seen.start);
+    let below = list.unread.iter().find(|(at, _)| *at >= seen.end);
+    let jump = |key: &'static str, icon: Icon, (at, mention): &(usize, bool)| {
+        let target = list.rows[*at].key(&sections);
+        let label = if *mention {
+            "Unread mentions"
+        } else {
+            "More unreads"
+        };
+        let (fill, ink) = if *mention {
+            (chrome.badge, chrome.on_badge)
+        } else {
+            (chrome.selected, chrome.on_selected)
+        };
         row()
             .key(key)
             .role("button")
             .label(label)
             .cursor(Cursor::Pointer)
-            .h(26.0)
-            .px(12.0)
-            .radius(13.0)
+            .h(28.0)
+            .pl(10.0)
+            .pr(20.0)
+            .gap(6.0)
+            .radius(14.0)
             .center()
-            .fill(s.prefs.chrome().selected)
-            .hover_brightness(1.15)
+            .fill(fill)
+            .hover_brightness(1.08)
             .shadow(2.0, 8.0, theme::shadow())
             .on_press(move |_: &mut State, tx: &mut Tx| tx.scroll_center(target.clone()))
-            .child(text(label).font(theme::SMALL_BOLD).color(theme::text()))
+            .child(icon.el(14.0, ink))
+            .child(text(label).font(theme::LABEL_BOLD).color(ink))
     };
     let count = list.rows.len();
     let version = list.version;
@@ -374,15 +441,17 @@ fn conversations(s: &State) -> El {
                     move |s: &State, at| draw(s, &rows.rows[at], &row_sections),
                 )
                 .virtual_row_heights(move |_: &State, at| match heights.rows[at] {
+                    Row::Section(0) if at == 0 => FIRST,
                     Row::Section(_) => SECTION,
+                    Row::Divider => 13.0,
                     _ => ROW,
                 })
                 .virtual_rows_version(version)
                 .virtual_row_heights_version(version)
                 .on_visible_rows(move |s: &mut State, now: Range<usize>| {
                     let sides = |range: &Range<usize>| {
-                        let above = unread.unread.iter().rfind(|at| **at < range.start);
-                        let below = unread.unread.iter().find(|at| **at >= range.end);
+                        let above = unread.unread.iter().rfind(|(at, _)| *at < range.start);
+                        let below = unread.unread.iter().find(|(at, _)| *at >= range.end);
                         (above.copied(), below.copied())
                     };
                     let changed = sides(&s.sidebar.visible) != sides(&now);
@@ -400,14 +469,13 @@ fn conversations(s: &State) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(scroller)
-        .children(above.map(|at| pill(Some(6.0), None, jump("unread-above", "↑ More unreads", at))))
-        .children(
-            below.map(|at| pill(None, Some(10.0), jump("unread-below", "↓ More unreads", at))),
-        )
+        .children(above.map(|at| pill(Some(8.0), None, jump("unread-above", Icon::ArrowUp, at))))
+        .children(below.map(|at| pill(None, Some(9.0), jump("unread-below", Icon::ArrowDown, at))))
 }
 
 /// Grey bars while nothing is known yet.
-fn skeleton() -> El {
+fn skeleton(s: &State) -> El {
+    let fill = s.prefs.chrome().hover();
     let widths = [0.5, 0.42, 0.62, 0.36, 0.55, 0.48, 0.66, 0.4, 0.52];
     col()
         .key("loading")
@@ -418,16 +486,17 @@ fn skeleton() -> El {
         .px(18.0)
         .py(10.0)
         .gap(16.0)
-        .children(widths.map(|width| {
-            el().w_frac(width)
-                .h(12.0)
-                .radius(6.0)
-                .fill(theme::CHROME_HOVER)
-        }))
+        .children(widths.map(|width| el().w_frac(width).h(12.0).radius(6.0).fill(fill)))
 }
 
-fn draw(s: &State, row: &Row, sections: &[SidebarSection]) -> El {
-    match row {
+fn draw(s: &State, line: &Row, sections: &[SidebarSection]) -> El {
+    match line {
+        Row::Unreads => {
+            let unread = s.sidebar.cache.borrow().waiting.channels;
+            let selected = s.page == Page::Unreads;
+            entry(s, "unreads", "Unreads", Icon::List, selected, unread)
+                .on_press(|s: &mut State, tx: &mut Tx| crate::unreads::open(s, tx))
+        }
         Row::Threads => {
             let (unread, mentions) = {
                 let store = s.store();
@@ -438,12 +507,35 @@ fn draw(s: &State, row: &Row, sections: &[SidebarSection]) -> El {
                 .children((mentions > 0).then(|| ui::badge(s, mentions)))
                 .on_press(|s: &mut State, tx: &mut Tx| s.open_threads(tx))
         }
-        Row::AddChannel => adder(s, "add-channel", "Add channels")
-            .on_press(|s: &mut State, tx: &mut Tx| directory::open(s, tx)),
-        Row::AddPerson => {
-            adder(s, "add-person", "Start a new message").on_press(switcher::open_people)
+        Row::Drafts => {
+            let selected = s.page == Page::Drafts;
+            let count = s.drafts.count();
+            entry(s, "drafts", "Drafts & sent", Icon::Drafts, selected, false)
+                .children((count > 0).then(|| {
+                    row()
+                        .gap(4.0)
+                        .center_y()
+                        .child(
+                            text(count.to_string())
+                                .font(theme::LABEL)
+                                .color(ink(s, selected, false).1),
+                        )
+                        .child(Icon::Edit.el(14.0, ink(s, selected, false).1))
+                }))
+                .on_press(|s: &mut State, tx: &mut Tx| crate::drafts::open(s, tx))
         }
-        Row::Section(at) => section(s, &sections[*at]),
+        Row::Directory => entry(s, "directory", "Directories", Icon::Directory, true, false)
+            .on_press(|s: &mut State, tx: &mut Tx| directory::open(s, tx)),
+        Row::Divider => el()
+            .h(13.0)
+            .px(8.0)
+            .py(6.0)
+            .child(el().w_full().h(1.0).fill(s.prefs.chrome().edge())),
+        Row::Browse => browse(s),
+        Row::Section(at) => {
+            let first = *at == 0 && s.sidebar.cache.borrow().list.first_section == 0;
+            section(s, &sections[*at]).h(if first { FIRST } else { SECTION })
+        }
         Row::Channel(id) => channel(s, id),
     }
 }
@@ -455,14 +547,14 @@ fn shell(s: &State, selected: bool) -> El {
         .cursor(Cursor::Pointer)
         .h(ROW)
         .mx(8.0)
-        .pr(8.0)
-        .gap(8.0)
+        .pr(6.0)
+        .gap(6.0)
         .center_y()
         .radius(6.0);
     if selected {
         row.fill(s.prefs.chrome().selected)
     } else {
-        row.hover_fill(theme::CHROME_HOVER)
+        row.hover_fill(s.prefs.chrome().hover())
     }
 }
 
@@ -470,13 +562,13 @@ fn ink(s: &State, selected: bool, unread: bool) -> (rune::TextStyle, rune::Color
     let font = if unread { theme::NAME } else { theme::BODY };
     let color = match (selected, unread) {
         (true, _) => s.prefs.chrome().on_selected,
-        (_, true) => theme::ON_CHROME,
+        (_, true) => s.prefs.chrome().strong,
         _ => s.prefs.chrome().text,
     };
     (font, color)
 }
 
-fn entry(
+pub fn entry(
     s: &State,
     key: &'static str,
     label: &'static str,
@@ -489,8 +581,8 @@ fn entry(
         .key(key)
         .role("link")
         .label(label)
-        .pl(8.0)
-        .child(el().size(20.0, 20.0).center().child(icon.el(18.0, color)))
+        .pl(6.0)
+        .child(el().size(20.0, 20.0).center().child(icon.el(16.0, color)))
         .child(
             text(label)
                 .font(font)
@@ -501,116 +593,191 @@ fn entry(
         )
 }
 
-/// The last line of a section, such as "Add channels".
-fn adder(s: &State, key: &'static str, label: &'static str) -> El {
+/// The last line of the channels.
+fn browse(s: &State) -> El {
+    let chrome = s.prefs.chrome();
     shell(s, false)
-        .key(key)
+        .key("browse")
         .role("button")
-        .label(label)
-        .pl(24.0)
+        .label("Browse all channels")
+        .pl(22.0)
+        .on_press(|s: &mut State, tx: &mut Tx| directory::open(s, tx))
         .child(
-            el().size(20.0, 20.0)
-                .radius(4.0)
-                .center()
-                .fill(theme::white(0.1))
-                .child(Icon::Plus.el(14.0, s.prefs.chrome().text)),
+            el().size(20.0, 20.0).center().child(
+                el().size(16.0, 16.0)
+                    .radius(4.0)
+                    .center()
+                    .fill(theme::alpha(theme::hex(0), 0.25))
+                    .child(Icon::SearchSmall.el(12.0, chrome.strong)),
+            ),
         )
         .child(
-            text(label)
+            text("Browse all channels")
                 .font(theme::BODY)
-                .color(s.prefs.chrome().text)
+                .color(chrome.text)
                 .shrink()
                 .truncate(),
         )
 }
 
 fn section(s: &State, section: &SidebarSection) -> El {
+    let chrome = s.prefs.chrome();
     let closed = s.prefs.collapsed.contains(&section.id);
     let id = section.id.clone();
-    let emoji = (!section.emoji.is_empty()).then(|| body::emoji(s, &section.emoji, 16.0));
+    let mark = match section.kind.as_str() {
+        _ if !section.emoji.is_empty() => body::emoji(s, &section.emoji, 16.0),
+        "stars" => Icon::Star.el(16.0, chrome.text),
+        "channels" => Icon::HashBox.el(16.0, chrome.text),
+        "direct_messages" => Icon::Dms.el(16.0, chrome.text),
+        _ => Icon::Folder.el(16.0, chrome.text),
+    };
     let chevron = if closed {
         Icon::CaretRight
     } else {
         Icon::CaretDown
     };
-    let add = match section.kind.as_str() {
-        "channels" => Some(
-            tool("section-add", "Add channels", Icon::Plus)
-                .on_press(|s: &mut State, tx: &mut Tx| directory::open(s, tx)),
-        ),
-        "direct_messages" => {
-            Some(tool("section-add", "New message", Icon::Plus).on_press(switcher::open_people))
-        }
-        _ => None,
+    let slot = || el().size(20.0, 20.0).center();
+    let hidden = if closed {
+        let store = s.store();
+        let waits = |id: &&Id| store.channel(id).is_some_and(|c| store.is_unread(c));
+        section.channels.iter().filter(|id| !waits(id)).count()
+    } else {
+        0
     };
+    let menu = id.clone();
+    let tools = row()
+        .center_y()
+        .group_opacity(0.0, 1.0)
+        .child(
+            tool(s, "section-more", "Section options", Icon::More)
+                .size(24.0, 24.0)
+                .on_press({
+                    let id = id.clone();
+                    move |s: &mut State, tx: &mut Tx| {
+                        let at = tx.press_point().map_or([0.0, 0.0], |at| [at.x, at.y]);
+                        crate::sections::open_menu(s, &id, at, tx);
+                    }
+                }),
+        )
+        .children(match section.kind.as_str() {
+            "channels" => Some(
+                tool(s, "section-add", "Add channels", Icon::Plus)
+                    .size(24.0, 24.0)
+                    .on_press(crate::sections::open_add),
+            ),
+            "direct_messages" => Some(
+                tool(s, "section-add", "New message", Icon::Plus)
+                    .size(24.0, 24.0)
+                    .on_press(crate::compose::open),
+            ),
+            _ => None,
+        });
+    let (over, target) = (section.id.clone(), section.id.clone());
+    let takes = section.kind != "direct_messages";
+    let dropping = s.sidebar.over.as_deref() == Some(&*section.id);
+    let head = row()
+        .key("section-button")
+        .role("button")
+        .label(section.name.clone())
+        .expanded(!closed)
+        .hover_group()
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(ROW)
+        .mx(8.0)
+        .pl(6.0)
+        .pr(2.0)
+        .gap(6.0)
+        .center_y()
+        .radius(6.0)
+        .on_press(move |s: &mut State| {
+            if !s.prefs.collapsed.remove(&id) {
+                s.prefs.collapsed.insert(id.clone());
+            }
+        })
+        .on_secondary_press(move |s: &mut State, at: PointerPress, tx: &mut Tx| {
+            crate::sections::open_menu(s, &menu, [at.x, at.y], tx);
+        })
+        .accepts_payload(move |_: &State, payload: &rune::DragPayload| {
+            takes && payload.is::<Moved>()
+        })
+        .on_payload_hover(
+            move |s: &mut State, hover: &rune::PayloadHover, _: &mut Tx| {
+                s.sidebar.over =
+                    (hover.phase() != rune::PayloadHoverPhase::Leave).then(|| over.clone());
+            },
+        )
+        .on_payload_drop_as(
+            move |s: &mut State, moved: &Moved, _: rune::PointerEvent, _: &mut Tx| {
+                s.sidebar.over = None;
+                crate::sections::place(s, &moved.0, Some(&target));
+            },
+        )
+        .child(
+            slot()
+                .child(slot().child(mark).group_opacity(1.0, 0.0))
+                .child(
+                    slot()
+                        .pin(Some(0.0), Some(0.0), None, None)
+                        .child(chevron.el(16.0, chrome.text))
+                        .group_opacity(0.0, 1.0),
+                ),
+        )
+        .child(
+            text(section.name.clone())
+                .font(theme::BODY)
+                .color(chrome.text)
+                .shrink()
+                .truncate(),
+        )
+        .children((hidden > 0).then(|| {
+            text(hidden.to_string())
+                .font(theme::SMALL)
+                .color(chrome.text)
+        }))
+        .child(rune::spacer())
+        .child(tools);
     col()
         .key(format!("section-{}", section.id))
         .w_full()
-        .h(SECTION)
         .justify_end()
-        .child(
-            row()
-                .key("section-button")
-                .role("button")
-                .label(section.name.clone())
-                .expanded(!closed)
-                .hover_group()
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .h(ROW)
-                .mx(8.0)
-                .pl(8.0)
-                .pr(4.0)
-                .gap(8.0)
-                .center_y()
-                .radius(6.0)
-                .on_press(move |s: &mut State| {
-                    if !s.prefs.collapsed.remove(&id) {
-                        s.prefs.collapsed.insert(id.clone());
-                    }
-                })
-                .child(
-                    el().size(20.0, 20.0)
-                        .center()
-                        .radius(4.0)
-                        .group_fill(theme::CHROME_HOVER)
-                        .child(chevron.el(16.0, s.prefs.chrome().text)),
-                )
-                .children(emoji)
-                .child(
-                    text(section.name.clone())
-                        .font(theme::BODY)
-                        .color(s.prefs.chrome().text)
-                        .grow(1.0)
-                        .shrink()
-                        .truncate(),
-                )
-                .children(add.map(|add| add.size(24.0, 24.0).group_opacity(0.0, 1.0))),
-        )
+        .child(if dropping {
+            head.fill(chrome.edge())
+        } else {
+            head
+        })
 }
+
+/// A conversation that the user drags to another section.
+pub struct Moved(pub Id);
 
 /// The mark before a conversation's name.
 pub fn channel_mark(s: &State, channel: &Channel, color: rune::Color) -> El {
     let slot = el().size(20.0, 20.0).center();
     match (channel.kind, &channel.user) {
-        (ChannelKind::Im, Some(user)) => slot.child(ui::avatar_with_presence(s, user, 20.0)),
+        (ChannelKind::Im, Some(user)) if s.prefs.dm_photos => {
+            slot.child(ui::avatar_on(s, user, 20.0, color))
+        }
+        (ChannelKind::Im, Some(user)) => {
+            slot.child(ui::presence_dot_on(s.store().is_active(user), 9.0, color))
+        }
         (ChannelKind::Mpim, _) => {
             let others = channel.people.len().saturating_sub(1);
             slot.child(
                 el().size(18.0, 18.0)
                     .radius(4.0)
-                    .fill(theme::white(0.25))
+                    .fill(theme::alpha(color, 0.25))
                     .center()
                     .child(
                         text(others.to_string())
                             .font(theme::SMALL_BOLD)
-                            .color(theme::text()),
+                            .color(color),
                     ),
             )
         }
-        (ChannelKind::Private, _) => slot.child(Icon::Lock.el(15.0, color)),
-        _ => slot.child(Icon::Hash.el(15.0, color)),
+        (ChannelKind::Private, _) => slot.child(Icon::Lock.el(16.0, color)),
+        _ => slot.child(Icon::Hash.el(16.0, color)),
     }
 }
 
@@ -619,18 +786,18 @@ fn channel(s: &State, id: &Id) -> El {
         return el().h(ROW);
     };
     let selected = matches!(&s.page, Page::Channel(open) if open == id);
-    let (unread, muted, active) = {
+    let (unread, active) = {
         let store = s.store();
         let user = channel.user.as_ref();
         (
-            store.is_unread(&channel) && !selected,
-            store.is_muted(id),
+            store.is_unread(&channel),
             user.is_some_and(|user| store.is_active(user)),
         )
     };
     let facts = (
         (s.look(), s.store().order_version),
-        (selected, unread, muted, active, s.prefs.chrome().name),
+        (selected, unread, active, s.prefs.dm_photos),
+        s.prefs.sidebar_theme.clone(),
         channel.mentions,
     );
     memo(format!("channel-{id}"), facts, || {
@@ -647,11 +814,13 @@ fn channel(s: &State, id: &Id) -> El {
             _ => name.clone(),
         };
         let (open, menu) = (id.clone(), id.clone());
-        let row = shell(s, selected)
-            .pl(24.0)
+        shell(s, selected)
+            .pl(22.0)
             .role("link")
             .label(spoken)
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_channel(&open, tx))
+            .drag_payload(Moved(id.clone()))
+            .drag_preview_label(name.clone())
             .on_secondary_press(move |s: &mut State, at: PointerPress, tx: &mut Tx| {
                 menus::open(s, menus::Target::Channel(menu.clone()), [at.x, at.y], tx);
             })
@@ -666,11 +835,6 @@ fn channel(s: &State, id: &Id) -> El {
                     .children(status)
                     .children(tags.iter().map(ui::tag)),
             )
-            .children((channel.mentions > 0 && !selected).then(|| ui::badge(s, channel.mentions)));
-        if muted && !selected {
-            row.opacity(0.5)
-        } else {
-            row
-        }
+            .children((channel.mentions > 0).then(|| ui::badge(s, channel.mentions)))
     })
 }

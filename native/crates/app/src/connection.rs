@@ -401,7 +401,13 @@ impl State {
             },
             Page::Threads => "Threads".to_owned(),
             Page::Search => "Search".to_owned(),
-            Page::Browse => "Channels".to_owned(),
+            Page::Browse => "Directories".to_owned(),
+            Page::Compose => "New message".to_owned(),
+            Page::Drafts => "Drafts & sent".to_owned(),
+            Page::Files => "Files".to_owned(),
+            Page::Canvas(_) => "Canvas".to_owned(),
+            Page::Unreads => "All unreads".to_owned(),
+            Page::Blank => String::new(),
             Page::Empty => String::new(),
         };
         let count = match (store.total_mentions(), store.any_unread()) {

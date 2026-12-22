@@ -21,8 +21,9 @@ use crate::notify::Notifier;
 use crate::overlay::Overlay;
 use crate::persist::{self, Files, Prefs, Workspaces};
 use crate::{
-    composer, details, directory, dms, emoji_picker, menus, messages, notify, overlay, plugin_ui,
-    profile, search, settings, sidebar, sign_in, switcher,
+    activity, channel_tabs, compose, composer, create, details, directory, dms, drafts,
+    emoji_picker, files, later, menus, messages, notify, overlay, plugin_ui, profile, search,
+    sections, settings, sidebar, sign_in, switcher, unreads,
 };
 
 /// What the middle of the window shows.
@@ -34,6 +35,16 @@ pub enum Page {
     Threads,
     Search,
     Browse,
+    /// The page that starts a message to people of the user's choice.
+    Compose,
+    Drafts,
+    /// The files that the sidebar's list names.
+    Files,
+    Canvas(Id),
+    /// Every unread message, by conversation.
+    Unreads,
+    /// Nothing is picked yet in a tab's list.
+    Blank,
 }
 
 /// A tab of the rail. It picks what the sidebar shows.
@@ -42,6 +53,9 @@ pub enum Tab {
     #[default]
     Home,
     Dms,
+    Activity,
+    Files,
+    Later,
 }
 
 /// What the side pane shows.
@@ -75,7 +89,16 @@ pub struct State {
     pub recent: Vec<Id>,
     pub trail: Trail,
 
+    pub activity: activity::Ui,
+    pub compose: compose::Ui,
+    pub create: create::Ui,
     pub composer: composer::Ui,
+    pub drafts: drafts::Ui,
+    pub files_page: files::Ui,
+    pub later: later::Ui,
+    pub sections: sections::Ui,
+    pub tabs: channel_tabs::Ui,
+    pub unreads: unreads::Ui,
     pub emoji_picker: emoji_picker::Ui,
     pub details: details::Ui,
     pub directory: directory::Ui,
@@ -97,7 +120,21 @@ pub struct State {
     /// What a `--scene` does once the workspace is loaded.
     pub scene: Option<fn(&mut State, &mut Tx)>,
     settled: bool,
+    asks: Asks,
 }
+
+/// What to do with an answer from Slack.
+pub type Then = Box<dyn FnOnce(&mut State, Result<serde_json::Value, String>, &mut Tx)>;
+
+/// The calls whose answers the views wait for.
+#[derive(Default)]
+struct Asks {
+    last: u64,
+    then: FxHashMap<u64, Then>,
+}
+
+/// The plugins number their own calls from 1, so the app starts far above them.
+const FIRST_ASK: u64 = 1 << 60;
 
 /// Where the back and forward keys go.
 #[derive(Default)]
@@ -153,7 +190,17 @@ impl State {
             notifier: Notifier::default(),
             recent: Vec::new(),
             trail: Trail::default(),
+            activity: activity::Ui::default(),
+            compose: compose::Ui::default(),
+            create: create::Ui::default(),
             composer: composer::Ui::default(),
+            drafts: drafts::Ui::default(),
+            files_page: files::Ui::default(),
+            later: later::Ui::default(),
+            sections: sections::Ui::default(),
+            tabs: channel_tabs::Ui::default(),
+            unreads: unreads::Ui::default(),
+            asks: Asks::default(),
             emoji_picker: emoji_picker::Ui::default(),
             details: details::Ui::default(),
             directory: directory::Ui::default(),
@@ -198,6 +245,26 @@ impl State {
         if let (Some(engine), Some(cmd)) = (&self.engine, cmd.into()) {
             engine.send(cmd);
         }
+    }
+
+    /// Calls a method of Slack's Web API and gives the answer to `then` on the UI thread.
+    pub fn ask(
+        &mut self,
+        method: &str,
+        params: Vec<(&str, String)>,
+        then: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Tx) + 'static,
+    ) {
+        self.asks.last += 1;
+        let id = FIRST_ASK + self.asks.last;
+        self.asks.then.insert(id, Box::new(then));
+        self.send(Cmd::Call {
+            id,
+            method: method.to_owned(),
+            params: params
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+        });
     }
 
     /// Waits for the network to go quiet, so that a snapshot shows a loaded workspace.
@@ -278,6 +345,10 @@ impl State {
             Event::Upload { id, progress } => composer::uploaded(self, *id, progress, tx),
             Event::Called { id, result } => {
                 let result = result.clone().map_err(|error| error.to_string());
+                if let Some(then) = self.asks.then.remove(id) {
+                    then(self, result, tx);
+                    return;
+                }
                 self.plugins.finish(*id, result);
             }
             Event::Fetched { id, result } => {
@@ -415,10 +486,14 @@ impl State {
         !pages.is_empty()
     }
 
-    pub fn open_tab(&mut self, tab: Tab, _: &mut Tx) {
+    pub fn open_tab(&mut self, tab: Tab, tx: &mut Tx) {
         self.tab = tab;
-        if tab == Tab::Dms {
-            self.send(Cmd::Previews);
+        match tab {
+            Tab::Home => {}
+            Tab::Dms => self.send(Cmd::Previews),
+            Tab::Activity => activity::open(self),
+            Tab::Files => files::open(self, tx),
+            Tab::Later => later::open(self),
         }
         // In a narrow window the tab's list has no other place.
         self.sidebar.drawer = sidebar::is_narrow(self);
@@ -473,6 +548,7 @@ impl State {
         let cmd = self.store_mut().open(channel);
         self.send(cmd);
         self.go(Page::Channel(channel.clone()), tx);
+        channel_tabs::opened(self, channel, tx);
         composer::opened(self, tx);
     }
 
@@ -500,9 +576,11 @@ impl State {
         if let Some(root) = root {
             return self.open_reply(channel, root, ts, tx);
         }
+        self.tabs.leave(channel);
         let cmd = self.store_mut().open_at(channel, ts);
         self.send(cmd);
         self.go(Page::Channel(channel.clone()), tx);
+        channel_tabs::opened(self, channel, tx);
         composer::opened(self, tx);
         messages::show(self, channel, ts, tx);
     }

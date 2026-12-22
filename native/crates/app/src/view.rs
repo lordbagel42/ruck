@@ -9,8 +9,8 @@ use crate::state::{Page, Pane, State, Tab};
 use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
-    chrome, composer, directory, header, messages, overlay, plugin_ui, profile, search, sidebar,
-    sign_in, switcher, theme, ui,
+    channel_tabs, chrome, compose, composer, directory, drafts, files, header, messages, overlay,
+    plugin_ui, profile, search, sidebar, sign_in, switcher, theme, ui, unreads,
 };
 
 /// States for `--scene NAME --snap FILE`, reached from a loaded workspace. Use `--mock --quiet`.
@@ -31,6 +31,51 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("dms", |s| {
         s.scene = Some(|s, tx| s.open_tab(Tab::Dms, tx));
     }),
+    ("files", |s| {
+        s.scene = Some(|s, tx| s.open_tab(Tab::Files, tx));
+    }),
+    ("channel-files", |s| {
+        s.scene = Some(|s, tx| channel_tabs::show(s, channel_tabs::Tab::Files, tx));
+    }),
+    ("channel-pins", |s| {
+        s.scene = Some(|s, tx| channel_tabs::show(s, channel_tabs::Tab::Pins, tx));
+    }),
+    ("create-channel", |s| {
+        s.scene = Some(crate::create::open);
+    }),
+    ("create-section", |s| {
+        s.scene = Some(|s, tx| crate::sections::edit(s, None, None, tx));
+    }),
+    ("sidebar-settings", |s| {
+        s.scene = Some(crate::sections::open_settings);
+    }),
+    ("activity", |s| {
+        s.scene = Some(|s, tx| s.open_tab(Tab::Activity, tx));
+    }),
+    ("later", |s| {
+        s.scene = Some(|s, tx| s.open_tab(Tab::Later, tx));
+    }),
+    ("compose", |s| {
+        s.scene = Some(compose::open);
+    }),
+    ("drafts", |s| {
+        s.scene = Some(drafts::open);
+    }),
+    ("unreads", |s| {
+        s.scene = Some(unreads::open);
+    }),
+    ("channel-menu", |s| {
+        s.scene = Some(|s, tx| {
+            let id = here(s);
+            crate::menus::open(s, crate::menus::Target::Channel(id), [140.0, 170.0], tx);
+        });
+    }),
+    ("notifications", |s| {
+        s.scene = Some(|s, tx| {
+            let id = here(s);
+            header::notify_menu(s, &id, tx);
+        });
+    }),
     ("sign-in", |s| {
         s.scene = Some(|s, _| s.sign_in = sign_in::Ui::more());
     }),
@@ -50,6 +95,11 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
         s.scene = Some(|s, _| s.link.offline = true);
     }),
 ];
+
+/// The open conversation, for the scenes.
+fn here(s: &State) -> taut_slack::Id {
+    s.shared.open.borrow().channel.clone().unwrap_or_default()
+}
 
 /// The least width in which a page is still useful beside the side pane.
 const MIN_PAGE: f32 = 360.0;
@@ -169,8 +219,11 @@ fn page(s: &State, cx: &mut Cx<State>) -> El {
             None => page.child(ui::loading("Loading the workspace")),
         },
         Page::Channel(channel) => {
+            let page = page.child(header::view(s, channel, cx));
+            if let Some(tab) = channel_tabs::page(s, channel, cx) {
+                return page.child(tab);
+            }
             let page = page
-                .child(header::view(s, channel, cx))
                 .child(messages::view(s, channel, cx))
                 .child(composer::view(s, channel, None, cx));
             composer::drop_zone(s, page, channel, None)
@@ -180,6 +233,12 @@ fn page(s: &State, cx: &mut Cx<State>) -> El {
             .child(messages::thread::all(s, cx)),
         Page::Search => page.child(search::view(s, cx)),
         Page::Browse => page.child(directory::view(s, cx)),
+        Page::Compose => compose::view(s, page, cx),
+        Page::Drafts => page.child(drafts::view(s, cx)),
+        Page::Files => page.child(files::view(s, cx)),
+        Page::Canvas(id) => page.child(crate::canvas::view(s, id, cx)),
+        Page::Unreads => page.child(unreads::view(s, cx)),
+        Page::Blank => page.child(blank(s)),
     }
 }
 
@@ -217,4 +276,13 @@ fn offline(s: &State) -> Option<El> {
                     .on_press(|s: &mut State, _: &mut Tx| s.reconnect()),
             )
     })
+}
+
+/// The page beside a list from which nothing is picked yet.
+fn blank(_: &State) -> El {
+    col()
+        .w_full()
+        .grow(1.0)
+        .center()
+        .child(Icon::Dms.el(72.0, theme::border()))
 }

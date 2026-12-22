@@ -32,6 +32,11 @@ pub enum Overlay {
     Create,
     History,
     Shortcuts,
+    /// Makes or changes a section of the sidebar.
+    Section,
+    CreateChannel,
+    /// Adds a link to the tabs of a channel.
+    ChannelLink,
     Details,
     /// Asks before something happens.
     Confirm(Confirm),
@@ -151,6 +156,9 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::History => chrome::history_menu(s),
         Overlay::Details => details::view(s, cx),
         Overlay::Shortcuts => chrome::shortcuts(s),
+        Overlay::Section => crate::sections::edit_view(s),
+        Overlay::ChannelLink => crate::channel_tabs::link_view(s),
+        Overlay::CreateChannel => crate::create::view(s),
         Overlay::Confirm(confirm) => confirm_view(confirm),
         Overlay::Link => composer::link::view(s, cx),
         Overlay::Status => profile::status_view(s, cx),

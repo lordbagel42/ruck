@@ -33,6 +33,8 @@ pub enum Target {
         ts: Ts,
     },
     Status,
+    /// The mark of a section of the sidebar.
+    Section,
 }
 
 enum Line {
@@ -222,7 +224,8 @@ fn pick(s: &mut State, at: usize, tx: &mut Tx) {
     };
     let target = s.emoji_picker.target.clone();
     // Shift keeps the picker open for more, as in Slack.
-    let stay = tx.mods().shift && target != Target::Status;
+    let once = matches!(target, Target::Status | Target::Section);
+    let stay = tx.mods().shift && !once;
     if !stay {
         overlay::close(s, tx);
     }
@@ -244,6 +247,7 @@ fn pick(s: &mut State, at: usize, tx: &mut Tx) {
             }
         }
         Target::Status => profile::set_status_emoji(s, name),
+        Target::Section => s.sections.emoji = name,
     }
 }
 

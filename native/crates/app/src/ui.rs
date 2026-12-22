@@ -30,12 +30,17 @@ pub fn avatar(pictures: &Pictures, user: Option<&User>, size: f32) -> El {
 
 /// A person's picture with the dot that says whether they are there.
 pub fn avatar_with_presence(s: &State, user: &str, size: f32) -> El {
+    avatar_on(s, user, size, theme::muted())
+}
+
+/// The same in a place with its own text colour.
+pub fn avatar_on(s: &State, user: &str, size: f32, away: Color) -> El {
     let store = s.store();
     let picture = avatar(&s.pictures, store.user(user).map(|user| &**user), size);
-    let dot = (size * 0.4).max(7.0);
-    let at = size - dot * 0.3;
+    let dot = (size * 0.27).clamp(8.0, 12.0);
+    let at = size - dot * 0.4;
     let hole = dot / 2.0 + 1.5;
-    let mark = presence_dot(store.is_active(user), dot).pin(
+    let mark = presence_dot_on(store.is_active(user), dot, away).pin(
         Some(at - dot / 2.0),
         Some(at - dot / 2.0),
         None,
@@ -55,8 +60,8 @@ pub fn badge(s: &State, count: u32) -> El {
     };
     row()
         .h(18.0)
-        .min_w(18.0)
-        .px(5.0)
+        .min_w(25.0)
+        .px(8.0)
         .center()
         .radius(9.0)
         .fill(s.prefs.chrome().badge)
@@ -265,12 +270,30 @@ pub fn keycap(keys: &str) -> El {
 }
 
 pub fn presence_dot(active: bool, size: f32) -> El {
+    presence_dot_on(active, size, theme::muted())
+}
+
+/// The dot in a place with its own text colour.
+pub fn presence_dot_on(active: bool, size: f32, away: Color) -> El {
     let dot = el().size(size, size).radius(size / 2.0);
     if active {
         dot.fill(theme::active())
     } else {
-        dot.border(1.5, theme::muted())
+        dot.border(1.5, away)
     }
+}
+
+/// A button without a look of its own.
+pub fn plain_button(key: impl IntoMemoKey, label: &str) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .help(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .center()
+        .radius(6.0)
 }
 
 pub fn separator() -> El {
@@ -495,6 +518,56 @@ pub fn modal(
         .child(window)
 }
 
+/// A small button that shows a choice and opens a menu with the others.
+pub fn drop_pill(key: impl IntoMemoKey, label: &str) -> El {
+    pill(key, label, false).child(Icon::Down.el(14.0, theme::muted()))
+}
+
+/// The title of a page without a bar.
+pub fn page_title(title: &str) -> El {
+    row().w_full().h(50.0).px(20.0).center_y().child(
+        text(title)
+            .role("heading")
+            .font(theme::TITLE)
+            .color(theme::text())
+            .shrink()
+            .truncate(),
+    )
+}
+
+/// A wide field over a list that it filters.
+pub fn search_field(
+    edit: &TextEdit,
+    key: &'static str,
+    placeholder: &str,
+    of: fn(&mut State) -> &mut TextEdit,
+) -> El {
+    row()
+        .w_full()
+        .h(36.0)
+        .pl(12.0)
+        .gap(4.0)
+        .center_y()
+        .radius(8.0)
+        .border(1.0, theme::input_edge())
+        .focus_within_ring(2.0, 0.0, theme::link())
+        .child(Icon::Search.el(18.0, theme::muted()))
+        .child(
+            text_input(edit, theme::BODY)
+                .key(key)
+                .label(placeholder)
+                .single_line()
+                .placeholder(placeholder, theme::faint())
+                .color(theme::text())
+                .grow(1.0)
+                .shrink()
+                .h(34.0)
+                .px(8.0)
+                .align_y(Align::Center)
+                .on_edit(of),
+        )
+}
+
 /// The bar with a page's title.
 pub fn page_header(title: &str) -> El {
     row()
@@ -525,6 +598,47 @@ pub fn tabs(tabs: impl IntoIterator<Item = El>) -> El {
         .gap(4.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
         .children(tabs)
+}
+
+/// A tab with an icon, over a page.
+pub fn page_tab(key: impl IntoMemoKey, label: &str, icon: Icon, here: bool) -> El {
+    let color = if here { theme::text() } else { theme::muted() };
+    let line = el()
+        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .h(2.0)
+        .fill(theme::tab_line());
+    row()
+        .key(key)
+        .role("tab")
+        .label(label)
+        .focus_selected(here)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .hover_group()
+        .h_full()
+        .shrink()
+        .child(
+            row()
+                .shrink()
+                .h(28.0)
+                .mt(4.0)
+                .px(8.0)
+                .gap(5.0)
+                .center_y()
+                .radius(6.0)
+                .group_fill(theme::hover())
+                .child(icon.el(16.0, color))
+                .child(
+                    text(label)
+                        .font(theme::LABEL_BOLD)
+                        .color(color)
+                        .max_w(180.0)
+                        .shrink()
+                        .truncate(),
+                ),
+        )
+        .children(here.then_some(line))
 }
 
 pub fn tab(key: impl IntoMemoKey, label: &str, here: bool) -> El {

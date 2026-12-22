@@ -7,6 +7,7 @@ use rune_notify::{Click, Identity, Notification};
 use rustc_hash::FxHashSet;
 use taut_slack::engine::Event;
 use taut_slack::model::Message;
+use taut_slack::store::Level;
 use taut_slack::{Id, Ts};
 
 use crate::messages::body;
@@ -95,7 +96,8 @@ fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
             .message(channel, root)
             .is_some_and(|root| root.subscribed)
     });
-    !on_screen && (followed || store.mentions_me(channel, message))
+    !on_screen
+        && (followed || store.level(channel) == Level::All || store.mentions_me(channel, message))
 }
 
 /// A message arrived and is in the store.

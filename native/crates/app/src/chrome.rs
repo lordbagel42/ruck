@@ -1,7 +1,7 @@
 //! What surrounds the pages: the bar at the top with the search field, the rail of tabs, and the
 //! menus that open from them.
 
-use rune::{Align, Cursor, Cx, El, IntoMemoKey, Side, SurfaceFit, Tx, col, el, row, spacer, text};
+use rune::{Align, Cursor, Cx, El, Side, SurfaceFit, Tx, col, el, row, spacer, text};
 use taut_slack::engine::Cmd;
 
 use crate::icons::Icon;
@@ -10,21 +10,25 @@ use crate::state::{Page, State, Tab};
 use crate::{directory, keys, sidebar, sign_in, switcher, theme, ui};
 
 pub const TOP: f32 = 40.0;
-pub const RAIL: f32 = 70.0;
+pub const RAIL: f32 = 71.0;
 
 // ---- the bar at the top ----
 
 pub fn top(s: &State, cx: &Cx<State>) -> El {
     let arrow = |key: &'static str, label: &str, icon: Icon, forward: bool| {
-        let button =
-            small_button(key, label, icon).help_keys([keys::name(if forward { "]" } else { "[" })]);
+        let button = small_button(s, key, label, icon).help_keys([keys::name(if forward {
+            "]"
+        } else {
+            "["
+        })]);
         if s.can_travel(forward) {
             button.on_press(move |s: &mut State, tx: &mut Tx| s.travel(forward, tx))
         } else {
-            button.disabled(true).opacity(0.4)
+            button.disabled(true).opacity(0.5)
         }
     };
     let team = s.store().team.name.clone();
+    let chrome = s.prefs.chrome();
     let query = match s.page {
         Page::Search => s.search.query().to_owned(),
         _ => String::new(),
@@ -34,7 +38,6 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
     } else {
         query.clone()
     };
-    let width = (cx.window_width() * 0.5).clamp(220.0, 730.0);
     let field = row()
         .key("top-search")
         .role("button")
@@ -45,35 +48,38 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
         .grow(1.0)
         .shrink()
         .h(28.0)
-        .px(8.0)
+        .pl(11.0)
+        .pr(6.0)
         .gap(8.0)
         .center_y()
         .radius(6.0)
-        .fill(theme::white(0.14))
-        .hover_fill(theme::white(0.2))
-        .border(1.0, theme::CHROME_EDGE)
+        .fill(chrome.plate(0.3))
+        .hover_fill(chrome.plate(0.38))
         .on_press({
             let query = query.clone();
             move |s: &mut State, tx: &mut Tx| switcher::open_search(s, &query, tx)
         })
-        .child(Icon::Search.el(16.0, s.prefs.chrome().text))
+        .child(Icon::Search.el(16.0, chrome.plate(0.8)))
         .child(
             text(label)
                 .font(theme::LABEL)
-                .color(if query.is_empty() {
-                    s.prefs.chrome().text
-                } else {
-                    theme::ON_CHROME
-                })
+                .color(chrome.on_window)
                 .grow(1.0)
                 .shrink()
                 .truncate(),
         )
         .children((!query.is_empty()).then(|| {
-            small_button("clear-search", "Clear the search", Icon::Close)
+            small_button(s, "clear-search", "Clear the search", Icon::Close)
                 .size(20.0, 20.0)
                 .on_press(|s: &mut State, tx: &mut Tx| s.travel(false, tx))
         }));
+    // The field begins where the page does, as in Slack.
+    let left = if sidebar::is_docked(s) {
+        RAIL + sidebar::width(s)
+    } else {
+        160.0
+    };
+    let room = cx.window_width() - left;
     row()
         .key("top-bar")
         .w_full()
@@ -82,16 +88,13 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
         .window_drag()
         .child(
             row()
-                .flex_basis(0.0)
-                .grow(1.0)
+                .w(left)
                 .pl(8.0)
-                .children(toggle_button(s)),
-        )
-        .child(
-            row()
-                .w(width)
-                .gap(4.0)
+                .pr(6.0)
+                .gap(2.0)
                 .center_y()
+                .children(toggle_button(s))
+                .child(spacer())
                 .child(arrow("back", "Back in history", Icon::ArrowLeft, false))
                 .child(arrow(
                     "forward",
@@ -100,48 +103,40 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
                     true,
                 ))
                 .child(
-                    small_button("history", "History", Icon::Clock)
+                    small_button(s, "history", "History", Icon::Clock)
                         .expanded(matches!(s.overlay, Some(Overlay::History)))
                         .on_press(|s: &mut State| s.overlay = Some(Overlay::History)),
-                )
-                .child(field.ml(4.0)),
-        )
-        .child(
-            row()
-                .flex_basis(0.0)
-                .grow(1.0)
-                .pr(10.0)
-                .justify_end()
-                .child(
-                    small_button("help", "Keyboard shortcuts", Icon::Help)
-                        .help_keys([keys::name("/")])
-                        .on_press(|s: &mut State| s.overlay = Some(Overlay::Shortcuts)),
                 ),
+        )
+        .child(row().w((room * 0.642).min(732.0)).child(field))
+        .child(spacer())
+        .child(
+            small_button(s, "help", "Keyboard shortcuts", Icon::Help)
+                .mr(7.0)
+                .help_keys([keys::name("/")])
+                .on_press(|s: &mut State| s.overlay = Some(Overlay::Shortcuts)),
         )
 }
 
 fn toggle_button(s: &State) -> Option<El> {
     (!sidebar::is_docked(s)).then(|| {
-        small_button("show-sidebar", "Show the sidebar", Icon::Sidebar)
+        small_button(s, "show-sidebar", "Show the sidebar", Icon::Sidebar)
             .help_keys([keys::name("Shift+D")])
             .on_press(sidebar::toggle)
     })
 }
 
-fn small_button(key: impl IntoMemoKey, label: &str, icon: Icon) -> El {
-    el().key(key)
-        .role("button")
-        .label(label)
-        .help(label)
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .size(28.0, 28.0)
-        .center()
-        .radius(6.0)
-        .hover_fill(theme::CHROME_HOVER)
-        .press_fill(theme::white(0.2))
-        .child(icon.el(18.0, theme::white(0.8)))
+fn small_button(s: &State, key: &'static str, label: &str, icon: Icon) -> El {
+    let chrome = s.prefs.chrome();
+    let (size, color) = match icon {
+        Icon::Clock | Icon::Help => (20.0, chrome.on_window),
+        _ => (18.0, chrome.plate(0.8)),
+    };
+    ui::plain_button(key, label)
+        .size(30.0, 28.0)
+        .hover_fill(chrome.plate(0.1))
+        .press_fill(chrome.plate(0.2))
+        .child(icon.el(size, color))
 }
 
 // ---- the rail ----
@@ -161,18 +156,36 @@ pub fn rail(s: &State) -> El {
                dot: bool| {
         let here = s.tab == tab;
         let icon = icons[usize::from(here)];
+        let button = tab_button(s, key, label, icon, here);
         let mark = if count > 0 {
-            Some(ui::badge(s, count).border(2.0, chrome.window))
+            Some(
+                el().size(16.0, 16.0)
+                    .radius(8.0)
+                    .center()
+                    .fill(chrome.badge)
+                    .child(
+                        text(if count > 9 {
+                            "9+".to_owned()
+                        } else {
+                            count.to_string()
+                        })
+                        .font(theme::TINY_BOLD)
+                        .color(chrome.on_badge),
+                    )
+                    .pin(Some(35.0), Some(-4.0), None, None),
+            )
         } else {
             dot.then(|| {
-                el().size(10.0, 10.0)
-                    .radius(5.0)
-                    .fill(theme::text())
-                    .border(2.0, chrome.window)
+                el().size(6.0, 6.0).radius(3.0).fill(chrome.badge).pin(
+                    Some(35.0),
+                    Some(4.0),
+                    None,
+                    None,
+                )
             })
         };
-        tab_button(key, label, icon, here)
-            .children(mark.map(|mark| mark.pin(Some(34.0), Some(-3.0), None, None)))
+        button
+            .children(mark)
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_tab(tab, tx))
     };
     let name = team.name.clone();
@@ -183,8 +196,7 @@ pub fn rail(s: &State) -> El {
         .w(RAIL)
         .h_full()
         .pt(8.0)
-        .pb(16.0)
-        .gap(12.0)
+        .pb(20.0)
         .items_center()
         .child(
             el().key("switch-workspace")
@@ -196,7 +208,7 @@ pub fn rail(s: &State) -> El {
                 .press_on_return()
                 .cursor(Cursor::Pointer)
                 .size(36.0, 36.0)
-                .mb(4.0)
+                .mb(26.0)
                 .on_press(|s: &mut State| s.overlay = Some(Overlay::Switch))
                 .child(workspace_icon(s, &name, team.icon.as_deref(), 36.0)),
         )
@@ -216,8 +228,33 @@ pub fn rail(s: &State) -> El {
             counts.direct,
             false,
         ))
+        .child(tab(
+            "tab-activity",
+            "Activity",
+            Tab::Activity,
+            [Icon::Bell, Icon::BellFilled],
+            0,
+            s.activity.is_unread(),
+        ))
+        .child(tab(
+            "tab-files",
+            "Files",
+            Tab::Files,
+            [Icon::Files, Icon::FilesFilled],
+            0,
+            false,
+        ))
+        .child(tab(
+            "tab-later",
+            "Later",
+            Tab::Later,
+            [Icon::Later, Icon::LaterFilled],
+            0,
+            false,
+        ))
         .child(
             tab_button(
+                s,
                 "tab-more",
                 "More",
                 Icon::Dots,
@@ -239,10 +276,11 @@ pub fn rail(s: &State) -> El {
                 .size(36.0, 36.0)
                 .center()
                 .radius(18.0)
-                .fill(theme::white(0.18))
-                .hover_fill(theme::white(0.28))
+                .mb(16.0)
+                .fill(chrome.plate(0.25))
+                .hover_fill(chrome.plate(0.35))
                 .on_press(|s: &mut State| s.overlay = Some(Overlay::Create))
-                .child(Icon::Plus.el(20.0, theme::ON_CHROME)),
+                .child(Icon::Plus.el(20.0, chrome.plate(0.8))),
         )
         .child(
             el().key("me")
@@ -256,18 +294,18 @@ pub fn rail(s: &State) -> El {
                 .cursor(Cursor::Pointer)
                 .size(36.0, 36.0)
                 .on_press(|s: &mut State| s.overlay = Some(Overlay::Account))
-                .child(ui::avatar_with_presence(s, &me, 36.0)),
+                .child(ui::avatar_on(s, &me, 36.0, chrome.on_window)),
         )
 }
 
-fn tab_button(key: &'static str, label: &'static str, icon: Icon, here: bool) -> El {
+fn tab_button(s: &State, key: &'static str, label: &'static str, icon: Icon, here: bool) -> El {
+    let chrome = s.prefs.chrome();
     let plate = el()
         .size(36.0, 36.0)
         .center()
         .radius(8.0)
-        .group_fill(theme::white(if here { 0.28 } else { 0.16 }))
-        .group_scale(1.0)
-        .child(icon.el(20.0, theme::ON_CHROME));
+        .group_fill(chrome.plate(if here { 0.28 } else { 0.16 }))
+        .child(icon.el(20.0, chrome.on_window).group_scale(1.1));
     col()
         .key(key)
         .role("tab")
@@ -278,14 +316,15 @@ fn tab_button(key: &'static str, label: &'static str, icon: Icon, here: bool) ->
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w(52.0)
-        .gap(4.0)
+        .h(68.0)
+        .gap(3.0)
         .items_center()
         .child(if here {
-            plate.fill(theme::white(0.22))
+            plate.fill(chrome.plate(0.25))
         } else {
             plate
         })
-        .child(text(label).font(theme::TINY_BOLD).color(theme::ON_CHROME))
+        .child(text(label).font(theme::TINY_BOLD).color(chrome.on_window))
 }
 
 pub fn workspace_icon(s: &State, name: &str, url: Option<&str>, size: f32) -> El {
@@ -298,14 +337,14 @@ pub fn workspace_icon(s: &State, name: &str, url: Option<&str>, size: f32) -> El
                 .take(2)
                 .filter_map(|word| word.chars().next())
                 .collect();
-            square.fill(theme::white(0.85)).center().child(
+            square.fill(theme::hex(0xab_ab_ad)).center().child(
                 text(letters)
                     .font(if size > 30.0 {
                         theme::TITLE
                     } else {
                         theme::LABEL_BOLD
                     })
-                    .color(s.prefs.chrome().window),
+                    .color(theme::hex(0x1d_1c_1d)),
             )
         }
     }

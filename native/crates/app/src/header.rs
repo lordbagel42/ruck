@@ -1,28 +1,27 @@
 //! The bar over a conversation.
 
-use rune::{Cursor, Cx, El, Tx, el, row, text};
+use rune::{Align, Cursor, Cx, El, Side, Tx, col, el, row, text};
 use taut_plugins::Hook;
 use taut_slack::Id;
 use taut_slack::model::Channel;
+use taut_slack::store::Level;
 
 use crate::details;
 use crate::icons::Icon;
+use crate::menus::{self, Item, Row};
 use crate::messages::body;
+use crate::overlay::Overlay;
 use crate::state::State;
 use crate::{keys, search, sidebar, switcher, theme, ui};
 
 pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
-    let bar = row()
+    let head = col()
         .key("header")
         .w_full()
-        .h(49.0)
-        .pl(18.0)
-        .pr(16.0)
-        .gap(4.0)
-        .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border());
+    let bar = row().w_full().h(50.0).pl(17.0).pr(14.0).center_y();
     let Some(channel) = s.store().channel(id).cloned() else {
-        return bar;
+        return head.child(bar);
     };
     let direct = channel.is_dm();
     let roomy = cx.window_width() > 900.0 || s.pane.is_none();
@@ -31,31 +30,68 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
     } else {
         Vec::new()
     };
-    bar.children((!direct && channel.is_member).then(|| star(s, id)))
-        .child(title(s, &channel))
-        .children(s.store().is_muted(id).then(|| {
-            el().help("Muted")
-                .child(Icon::BellOff.el(16.0, theme::muted()))
-                .mr(4.0)
-        }))
-        .child(about(s, &channel).grow(1.0).shrink())
-        .child(row().gap(8.0).center_y().children(extra))
-        .children(roomy.then(|| members(s, &channel)).flatten())
-        .child(
-            ui::icon_button("search-here", "Search in this conversation", Icon::Search)
-                .help_keys([keys::name("F")])
-                .on_press({
-                    let id = id.clone();
-                    move |s: &mut State, tx: &mut Tx| {
-                        let query = search::scope(s, &id);
-                        switcher::open_search(s, &query, tx);
-                    }
-                }),
-        )
-        .child(ui::icon_button("details", "Details", Icon::More).on_press({
-            let id = id.clone();
-            move |s: &mut State, tx: &mut Tx| details::open(s, &id, details::Tab::About, tx)
-        }))
+    let (bell, call) = (id.clone(), id.clone());
+    let muted = s.store().is_muted(id);
+    let bar =
+        bar.children((!direct && channel.is_member).then(|| star(s, id)))
+            .child(title(s, &channel))
+            .child(about(s, &channel).grow(1.0).shrink())
+            .child(row().gap(8.0).pr(8.0).center_y().children(extra))
+            .children(roomy.then(|| members(s, &channel)).flatten())
+            .child(
+                ui::plain_button("huddle", "Huddle")
+                    .h(28.0)
+                    .px(7.0)
+                    .hover_fill(theme::hover())
+                    .on_press(move |s: &mut State, tx: &mut Tx| huddle_menu(s, &call, tx))
+                    .child(
+                        row()
+                            .gap(4.0)
+                            .center_y()
+                            .child(Icon::Headphones.el(16.0, theme::muted()))
+                            .children(roomy.then(|| {
+                                text("Huddle").font(theme::LABEL_BOLD).color(theme::muted())
+                            }))
+                            .child(el().w(2.0))
+                            .child(Icon::Down.el(14.0, theme::muted())),
+                    ),
+            )
+            .children(channel.is_member.then(|| {
+                tool(
+                    "notifications",
+                    "Edit notifications",
+                    if muted { Icon::BellOff } else { Icon::Bell },
+                )
+                .on_press(move |s: &mut State, tx: &mut Tx| notify_menu(s, &bell, tx))
+            }))
+            .child(
+                tool("search-here", "Search in this conversation", Icon::Search)
+                    .help_keys([keys::name("F")])
+                    .on_press({
+                        let id = id.clone();
+                        move |s: &mut State, tx: &mut Tx| {
+                            let query = search::scope(s, &id);
+                            switcher::open_search(s, &query, tx);
+                        }
+                    }),
+            )
+            .child(tool("details", "More actions", Icon::More).on_press({
+                let id = id.clone();
+                move |s: &mut State, tx: &mut Tx| {
+                    menus::open(s, menus::Target::Channel(id.clone()), [0.0, 0.0], tx);
+                    menus::beside(s, "details", Side::Bottom, Align::End);
+                }
+            }));
+    head.child(bar)
+        .child(crate::channel_tabs::view(s, &channel))
+}
+
+fn tool(key: &'static str, label: &str, icon: Icon) -> El {
+    ui::plain_button(key, label)
+        .size(34.0, 28.0)
+        .hover_fill(theme::hover())
+        .press_fill(theme::press())
+        .child(icon.el(17.0, theme::muted()))
 }
 
 fn star(s: &State, id: &Id) -> El {
@@ -66,12 +102,96 @@ fn star(s: &State, id: &Id) -> El {
     } else {
         ("Move to Starred", Icon::Star, theme::muted())
     };
-    ui::icon_button("star", label, icon)
-        .child(icon.el(18.0, color).pin(Some(5.0), Some(5.0), None, None))
-        .on_press(move |s: &mut State| {
-            let cmd = s.store_mut().set_starred(&id, !on);
-            s.send(cmd);
+    let button = ui::plain_button("star", label)
+        .size(28.0, 28.0)
+        .mr(4.0)
+        .hover_fill(theme::hover())
+        .child(icon.el(18.0, color))
+        .on_press(move |s: &mut State| set_star(s, &id, !on));
+    if on {
+        button.fill(theme::yellow_wash())
+    } else {
+        button
+    }
+}
+
+pub fn set_star(s: &mut State, id: &Id, on: bool) {
+    let cmd = s.store_mut().set_starred(id, on);
+    s.send(cmd);
+}
+
+pub fn notify_menu(s: &mut State, id: &Id, tx: &mut Tx) {
+    let mut rows = vec![Row::Heading("Notify you about…".into())];
+    rows.extend(notify_rows(s, id));
+    menus::show(s, rows, [0.0, 0.0], tx);
+    menus::beside(s, "notifications", Side::Bottom, Align::End);
+}
+
+/// What a conversation tells the user about.
+pub fn notify_rows(s: &State, id: &Id) -> Vec<Row> {
+    let now = s.store().level(id);
+    let rows = [
+        (
+            Level::All,
+            Icon::BellRing,
+            "All new posts",
+            "Messages and threads you follow",
+        ),
+        (
+            Level::Mentions,
+            Icon::Bell,
+            "Just mentions",
+            "@you, @channel, @here",
+        ),
+        (
+            Level::Muted,
+            Icon::BellOff,
+            "Mute channel",
+            "Only get notified if someone @mentions you personally",
+        ),
+    ];
+    let mut rows: Vec<Row> = rows
+        .into_iter()
+        .map(|(level, icon, label, detail)| {
+            let id = id.clone();
+            Item::new(label, icon, move |s, _| {
+                let cmds = s.store_mut().set_level(&id, level);
+                for cmd in cmds {
+                    s.send(cmd);
+                }
+            })
+            .detail(detail)
+            .checked(now == level)
+            .into()
         })
+        .collect();
+    rows.push(Row::Line);
+    rows.push(
+        Item::plain("Edit default preferences", |s, _| {
+            s.overlay = Some(Overlay::Settings);
+        })
+        .into(),
+    );
+    rows
+}
+
+/// Huddles run in Slack's own client, which opens from their address.
+fn huddle_menu(s: &mut State, id: &Id, tx: &mut Tx) {
+    let team = s.store().team.id.clone();
+    let link = format!("https://app.slack.com/huddle/{team}/{id}");
+    let copied = link.clone();
+    let rows = vec![
+        Item::new("Start huddle in Slack", Icon::Headphones, move |s, tx| {
+            s.open_url(&link, tx);
+        })
+        .into(),
+        Item::new("Copy huddle link", Icon::Link, move |s, tx| {
+            menus::copy(s, copied.clone(), "the link", tx);
+        })
+        .into(),
+    ];
+    menus::show(s, rows, [0.0, 0.0], tx);
+    menus::beside(s, "huddle", Side::Bottom, Align::End);
 }
 
 fn title(s: &State, channel: &Channel) -> El {
@@ -86,9 +206,9 @@ fn title(s: &State, channel: &Channel) -> El {
         .press_on_return()
         .cursor(Cursor::Pointer)
         .shrink()
-        .h(32.0)
-        .px(6.0)
-        .gap(6.0)
+        .h(30.0)
+        .px(4.0)
+        .gap(2.0)
         .center_y()
         .radius(6.0)
         .hover_fill(theme::hover())
@@ -97,8 +217,8 @@ fn title(s: &State, channel: &Channel) -> El {
             None => details::open(s, &id, details::Tab::About, tx),
         })
         .child(match &channel.user {
-            Some(user) => ui::avatar_with_presence(s, user, 24.0),
-            None => sidebar::channel_mark(s, channel, theme::text()),
+            Some(user) => ui::avatar_with_presence(s, user, 24.0).mr(6.0),
+            None => sidebar::channel_mark(s, channel, theme::text()).size(18.0, 20.0),
         })
         .child(
             text(name)
@@ -108,12 +228,11 @@ fn title(s: &State, channel: &Channel) -> El {
                 .shrink()
                 .truncate(),
         )
-        .children((channel.user.is_none()).then(|| Icon::Down.el(14.0, theme::muted())))
 }
 
 /// The topic, or the status of the person in a direct message.
 fn about(s: &State, channel: &Channel) -> El {
-    let line = row().gap(6.0).center_y().px(4.0);
+    let line = row().gap(6.0).center_y().pl(25.0).pr(16.0);
     let quiet = |label: String| {
         text(label)
             .font(theme::LABEL)
@@ -160,18 +279,25 @@ fn members(s: &State, channel: &Channel) -> Option<El> {
     if count == 0 {
         return None;
     }
-    let faces = known.iter().take(3).enumerate().map(|(at, user)| {
-        el().px(2.0)
-            .py(2.0)
-            .radius(6.0)
-            .fill(theme::bg())
-            .ml(if at == 0 { 0.0 } else { -8.0 })
-            .child(ui::avatar(
-                &s.pictures,
-                store.user(user).map(|user| &**user),
-                20.0,
-            ))
-    });
+    // Grey squares hold the place until Slack names the members.
+    let blank = Id::default();
+    let unknown = std::iter::repeat_n(&blank, count.saturating_sub(known.len()));
+    let faces = known
+        .iter()
+        .chain(unknown)
+        .take(3)
+        .enumerate()
+        .map(|(at, user)| {
+            el().padding(1.0)
+                .radius(6.0)
+                .fill(theme::bg())
+                .ml(if at == 0 { 0.0 } else { -6.0 })
+                .child(ui::avatar(
+                    &s.pictures,
+                    store.user(user).map(|user| &**user),
+                    22.0,
+                ))
+        });
     let id = channel.id.clone();
     Some(
         row()
@@ -182,12 +308,12 @@ fn members(s: &State, channel: &Channel) -> Option<El> {
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
-            .h(30.0)
+            .h(28.0)
             .px(4.0)
-            .gap(4.0)
+            .gap(6.0)
+            .mr(8.0)
             .center_y()
-            .radius(8.0)
-            .border(1.0, theme::border())
+            .radius(6.0)
             .hover_fill(theme::hover())
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 details::open(s, &id, details::Tab::Members, tx);
@@ -196,8 +322,7 @@ fn members(s: &State, channel: &Channel) -> Option<El> {
             .child(
                 text(count.to_string())
                     .font(theme::LABEL_BOLD)
-                    .color(theme::text())
-                    .pr(4.0),
+                    .color(theme::muted()),
             ),
     )
 }

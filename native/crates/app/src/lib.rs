@@ -3,18 +3,28 @@
 //! `State` owns the connection, the plugins and what the window shows. Each view module owns its
 //! part of the window and its own `Ui` state inside `State`.
 
+mod activity;
+mod canvas;
+mod cards;
+mod channel_tabs;
 mod chrome;
+mod compose;
 mod composer;
 mod connection;
+mod create;
 mod details;
 mod directory;
 mod dms;
+mod drafts;
 mod emoji_picker;
+mod files;
 mod header;
 mod icons;
 mod images;
 mod keys;
+mod later;
 mod launch;
+mod looks;
 mod menus;
 mod messages;
 mod notify;
@@ -23,6 +33,7 @@ mod persist;
 mod plugin_ui;
 mod profile;
 mod search;
+mod sections;
 mod settings;
 mod sidebar;
 mod sign_in;
@@ -30,6 +41,7 @@ mod state;
 mod switcher;
 mod theme;
 mod ui;
+mod unreads;
 mod view;
 
 pub use launch::Launch;

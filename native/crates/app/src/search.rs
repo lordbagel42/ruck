@@ -3,7 +3,7 @@
 use rune::{Cx, El, Tx, col, el, row, text};
 use taut_slack::Id;
 use taut_slack::engine::{Cmd, Event};
-use taut_slack::model::SearchHit;
+use taut_slack::model::{Message, SearchHit};
 use taut_slack::store::Load;
 
 use crate::icons::Icon;
@@ -188,8 +188,12 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
 
 /// A message in a list that is not its conversation: where it is, who wrote it and when.
 pub fn result(s: &State, hit: &SearchHit) -> El {
-    let message = &hit.message;
-    let (channel, ts) = (hit.channel.clone(), message.ts);
+    card(s, &hit.channel, &hit.channel_name, &hit.message)
+}
+
+/// `name` is what Slack calls the channel, for one that the store does not know.
+pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
+    let (channel, ts) = (channel.clone(), message.ts);
     let place = {
         let store = s.store();
         match store.channel(&channel) {
@@ -201,7 +205,7 @@ pub fn result(s: &State, hit: &SearchHit) -> El {
                 drop(store);
                 format!("# {}", s.channel_name(&channel))
             }
-            None => format!("# {}", hit.channel_name),
+            None => format!("# {name}"),
         }
     };
     let (thread, open) = (

@@ -260,6 +260,8 @@ pub enum Event {
     ChannelGone(Id),
     Sections(Vec<Section>),
     Muted(Vec<Id>),
+    /// The channels that notify about every message.
+    Loud(Vec<Id>),
     Counts(Vec<Count>),
     Members {
         channel: Id,
@@ -650,6 +652,7 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
         users,
         sections: self::sections(&listed["sections"]),
         muted,
+        loud: loud_prefs(&prefs["all_notifications_prefs"]),
         emoji_use,
         skin_tone: skin_tone(&prefs["preferred_skin_tone"]),
         threads_unread: counts["threads"]["has_unreads"] == true,
@@ -669,6 +672,16 @@ fn muted_prefs(value: &Value) -> Option<Vec<Id>> {
     let channels = all["channels"].as_object()?;
     let muted = channels.iter().filter(|(_, prefs)| prefs["muted"] == true);
     Some(muted.map(|(id, _)| Id::new(id)).collect())
+}
+
+/// The channels whose every message notifies the user.
+fn loud_prefs(value: &Value) -> Vec<Id> {
+    let all = json_text(value);
+    let channels = all["channels"].as_object().into_iter().flatten();
+    channels
+        .filter(|(_, prefs)| prefs["desktop"] == "everything")
+        .map(|(id, _)| Id::new(id))
+        .collect()
 }
 
 /// Reads a preference that Slack keeps as JSON inside a string.

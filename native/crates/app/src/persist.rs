@@ -18,7 +18,8 @@ use taut_slack::client::Session;
 use taut_slack::store::Snapshot;
 use taut_slack::{Id, Store};
 
-use crate::theme::{CHROMES, Chrome, Mode};
+use crate::looks::LOOKS;
+use crate::theme::{self, Chrome, Look, Mode};
 
 /// The app's own settings. Change them in `State::prefs`; `State::poll` saves them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -29,14 +30,30 @@ pub struct Prefs {
     pub notification_sound: bool,
     pub sidebar_hidden: bool,
     pub sidebar_width: f32,
+    /// The width of the lists on the tabs beside Home, which hold more.
+    pub list_width: f32,
     pub pane_width: f32,
+    pub sidebar_show: Show,
+    /// Whether the sidebar has a page with every unread message.
+    pub unreads_page: bool,
+    /// Shows people's photos in the sidebar.
+    pub dm_photos: bool,
     pub mode: Mode,
-    /// The name of one of `theme::CHROMES`.
+    /// The name of one of `looks::LOOKS`.
     pub sidebar_theme: String,
     /// IDs of the sidebar sections that are closed.
     pub collapsed: BTreeSet<String>,
     /// What the user searched for, newest first.
     pub searches: Vec<String>,
+}
+
+/// Which conversations the sidebar lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Show {
+    #[default]
+    All,
+    Unreads,
+    Mentions,
 }
 
 impl Default for Prefs {
@@ -46,7 +63,11 @@ impl Default for Prefs {
             notification_sound: true,
             sidebar_hidden: false,
             sidebar_width: 288.0,
+            list_width: 387.0,
             pane_width: 400.0,
+            sidebar_show: Show::All,
+            unreads_page: false,
+            dm_photos: true,
             mode: Mode::default(),
             sidebar_theme: String::new(),
             collapsed: BTreeSet::new(),
@@ -58,8 +79,13 @@ impl Default for Prefs {
 impl Prefs {
     /// The colours of the rail and the sidebar.
     pub fn chrome(&self) -> &'static Chrome {
-        let picked = |chrome: &&Chrome| chrome.name == self.sidebar_theme;
-        CHROMES.iter().find(picked).unwrap_or(&CHROMES[0])
+        let picked = |look: &&Look| look.name == self.sidebar_theme;
+        let look = LOOKS.iter().find(picked).unwrap_or(&LOOKS[0]);
+        if theme::is_light() {
+            &look.light
+        } else {
+            &look.dark
+        }
     }
 }
 

@@ -3,14 +3,14 @@
 mod attachments;
 pub mod body;
 pub mod dates;
-mod files;
+pub mod files;
 mod list;
 mod look;
 mod reactions;
 mod row;
 pub mod thread;
 pub mod viewer;
-mod when;
+pub mod when;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

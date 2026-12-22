@@ -312,6 +312,28 @@ fn a_search_menu_stays_open_for_more_than_one_person() {
 }
 
 #[test]
+fn a_result_has_the_reactions_of_its_message() {
+    let mut window = Window::new();
+    window.press_with(key('g'), CTRL);
+    window.write("sky shader is done");
+    window.press(Key::Enter);
+    window.until("results", |s| s.search.found() > Some(0));
+    window.frame();
+    let find = |window: &Window, name: &str| {
+        let mut elements = window.rt.elements().into_iter();
+        let end = format!("reacted with :{name}:");
+        elements.find(|it| it.label.as_ref().is_some_and(|label| label.ends_with(&end)))
+    };
+    assert!(find(&window, "fire").is_some());
+    let heart = find(&window, "heart").expect("each emoji shows");
+    assert!(!heart.label.unwrap().starts_with("You"));
+    window.click(&heart.key.unwrap());
+    let heart = find(&window, "heart").unwrap();
+    assert!(heart.label.unwrap().starts_with("You"));
+    assert_eq!(window.rt.state.page, Page::Search);
+}
+
+#[test]
 fn an_app_message_works_in_results_and_pins() {
     let mut window = Window::new();
     window.press_with(key('g'), CTRL);

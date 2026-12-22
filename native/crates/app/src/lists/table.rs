@@ -8,7 +8,7 @@ use taut_slack::Id;
 use taut_slack::lists::{Cell, Column, Kind, Section, View};
 
 use super::cells::{self, Place, Spot};
-use super::{LEFT, Open, What, add, finish, item, put, section_key, set_cell, views};
+use super::{LEFT, Open, What, add, fields, finish, item, put, section_key, set_cell, views};
 use crate::icons::Icon;
 use crate::state::State;
 use crate::{theme, ui};
@@ -149,6 +149,9 @@ pub fn row_key(record: &str) -> String {
 
 /// The column that the open view groups by.
 pub fn grouped(open: &Open) -> Option<&Column> {
+    if open.archive.is_some() {
+        return None;
+    }
     open.list.column(&open.view()?.group.as_ref()?.column)
 }
 
@@ -231,21 +234,26 @@ fn line(s: &State, open: &Open, line: &Line) -> El {
             } else {
                 [8.0, 8.0, 0.0, 0.0]
             };
-            let cells = open
-                .columns
-                .iter()
-                .map(|field| header(s, id, field, *section, colors.text));
+            let frozen = open.view().is_some_and(|view| view.frozen);
+            let cells = open.columns.iter().enumerate().map(|(at, field)| {
+                let cell = header(s, id, field, *section, colors.text);
+                if frozen && at == 0 {
+                    cell.fill(colors.lane).sticky_left(0.0)
+                } else {
+                    cell
+                }
+            });
             let list = id.clone();
             let plus = format!("list-plus-{section}");
             let anchor = plus.clone();
-            let add = open.list.editable.then(|| {
+            let add = open.can_edit().then(|| {
                 ui::plain_button(plus, "Add a field")
                     .size(32.0, 32.0)
                     .ml(4.0)
                     .hover_fill(theme::hover())
                     .child(Icon::Plus.el(18.0, colors.text))
                     .on_press(move |s: &mut State, tx: &mut Tx| {
-                        views::add_field(s, &list, None, &anchor, tx);
+                        fields::add(s, &list, fields::Place::End, &anchor, tx);
                     })
             });
             row().pl(LEFT).fill(theme::bg()).child(
@@ -274,11 +282,11 @@ fn line(s: &State, open: &Open, line: &Line) -> El {
             let ends = Dropped::end(id, open, *section);
             let place = row()
                 .w(width)
-                .h(if open.list.editable { 44.0 } else { 8.0 })
+                .h(if open.can_edit() { 44.0 } else { 8.0 })
                 .px(EDGE)
                 .corners([0.0, 0.0, 8.0, 8.0])
                 .fill(colors.lane);
-            let place = if open.list.editable {
+            let place = if open.can_edit() {
                 place.child(
                     row()
                         .key("add")
@@ -310,7 +318,7 @@ fn header(s: &State, id: &Id, field: &Field, section: usize, color: Color) -> El
     let column = &field.column;
     let key = format!("list-header-{section}-{}", column.id);
     let (list, name, anchor) = (id.clone(), column.id.clone(), key.clone());
-    let people = matches!(column.kind, Kind::User).then(|| Icon::Bell.el(16.0, color));
+    let people = (column.kind == Kind::User && column.notify).then(|| Icon::Bell.el(16.0, color));
     let over = s.lists.drag.over.as_deref() == Some(&column.id);
     let cell = row()
         .key(key)
@@ -495,6 +503,7 @@ fn record(
     };
     let is_open = matches!(&s.pane, Some(crate::state::Pane::Item { record: shown, .. }) if *shown == record.id);
     let count = open.columns.len();
+    let frozen = open.view().is_some_and(|view| view.frozen);
     let cells = open.columns.iter().enumerate().map(|(place, field)| {
         let column = &field.column;
         let (is_first, is_last) = (place == 0, place + 1 == count);
@@ -544,6 +553,16 @@ fn record(
                 corner(last && is_first),
             ])
             .child(content);
+        let cell = if frozen && is_first {
+            cell.sticky_left(0.0)
+        } else {
+            cell
+        };
+        let cell = if column.kind == Kind::File && open.can_edit() {
+            super::files::drop_zone(cell, &spot)
+        } else {
+            cell
+        };
         let cell = if here {
             cell.fill(if edit.is_some() {
                 theme::bg()
@@ -599,7 +618,7 @@ fn record(
         .hover_group()
         .pl(LEFT)
         .children(
-            (list.editable && depth == 0).then(|| draggable(handle, &list.id, &record.id, name)),
+            (open.can_edit() && depth == 0).then(|| draggable(handle, &list.id, &record.id, name)),
         )
         .child(if depth == 0 {
             drop_before(line, &list.id, &record.id)
@@ -783,15 +802,21 @@ fn on_key(s: &mut State, id: &Id, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     };
     if event.mods.cmd || event.mods.alt || event.mods.ctrl {
-        let is_copy = matches!(&event.key, Key::Text(key) if key == "c");
-        let (Some(field), Some(known)) = (open.list.column(&column), open.list.record(&record))
-        else {
+        let Key::Text(key) = &event.key else {
             return false;
         };
-        if is_copy && let Some(cell) = known.cell(field) {
-            tx.copy(cells::plain(s, field, &cell));
+        match key.as_str() {
+            "c" => item::copy_cell(s, id, &record, &column, tx),
+            "x" => {
+                item::copy_cell(s, id, &record, &column, tx);
+                set_cell(s, id, &record, &column, None);
+            }
+            "v" => return item::paste_cell(s, id, &record, &column),
+            "z" | "Z" => super::step_back(s, id, event.mods.shift, tx),
+            "y" => super::step_back(s, id, true, tx),
+            _ => return false,
         }
-        return is_copy;
+        return true;
     }
     match &event.key {
         Key::Down => walk(s, id, 1, 0, tx),
@@ -810,7 +835,7 @@ fn on_key(s: &mut State, id: &Id, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Text(typed) => {
             let kind = open.list.column(&column).map(|column| column.kind);
-            let Some(kind) = kind.filter(|kind| cells::is_text(*kind) && open.list.editable) else {
+            let Some(kind) = kind.filter(|kind| cells::is_text(*kind) && open.can_edit()) else {
                 return false;
             };
             // Typing replaces the value.

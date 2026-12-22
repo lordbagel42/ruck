@@ -4,9 +4,9 @@ use std::rc::Rc;
 
 use rune::{Align, Cursor, Cx, El, Key, KeyEvent, Side, TextEdit, Tx, row, text, text_input};
 use taut_slack::Id;
-use taut_slack::lists::{Choice, Column, Kind};
+use taut_slack::lists::{Choice, Kind};
 
-use super::{cells, send, views};
+use super::{cells, fields, send};
 use crate::icons::Icon;
 use crate::overlay::{self, Overlay};
 use crate::state::State;
@@ -31,7 +31,8 @@ pub struct Pick {
 pub fn open(
     s: &mut State,
     list: &Id,
-    column: &Column,
+    // The ID and the kind of the column, and whether it holds more than one value.
+    (column, kind, many): (&str, Kind, bool),
     anchor: String,
     chosen: Vec<String>,
     then: Then,
@@ -39,9 +40,9 @@ pub fn open(
 ) {
     s.lists.pick = Some(Pick {
         list: list.clone(),
-        column: column.id.clone(),
-        kind: column.kind,
-        many: column.many,
+        column: column.to_owned(),
+        kind,
+        many,
         anchor,
         chosen,
         query: TextEdit::default(),
@@ -139,7 +140,7 @@ fn make(s: &mut State, name: String, tx: &mut Tx) {
         return;
     };
     let color = cells::PALETTE[column.choices.len() % cells::PALETTE.len()].0;
-    let id = views::fresh_choice();
+    let id = fields::fresh_choice();
     column.choices.push(Choice {
         id: id.clone(),
         label: name,
@@ -148,7 +149,7 @@ fn make(s: &mut State, name: String, tx: &mut Tx) {
     let params = vec![
         ("list_id", list.to_string()),
         ("key", column.key.clone()),
-        ("options", views::options(column).to_string()),
+        ("options", fields::options(column).to_string()),
     ];
     send(s, &list, "lists.columns.update", params, "add the option");
     toggle(s, &id, tx);
@@ -270,6 +271,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     });
     let edited = (pick.kind == Kind::Select).then(|| {
         let (list, column) = (pick.list.clone(), pick.column.clone());
+        let anchor = pick.anchor.clone();
         ui::menu_item("list-pick-edit", Some(Icon::Edit), "Edit options")
             .h(36.0)
             .px(16.0)
@@ -277,7 +279,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             .border_sides([1.0, 0.0, 0.0, 0.0], theme::border())
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 overlay::close(s, tx);
-                views::edit_field(s, &list, &column, tx);
+                fields::edit(s, &list, &column, &anchor, tx);
             })
     });
     ui::surface(rune::col())

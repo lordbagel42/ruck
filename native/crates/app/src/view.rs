@@ -239,6 +239,22 @@ pub const SCENES: &[Scene] = &[
     ("list-column-menu", |s| {
         s.scene = Some(lists::scenes::column_menu);
     }),
+    ("list-new-view", |s| s.scene = Some(lists::scenes::new_view)),
+    ("list-sorts", |s| s.scene = Some(lists::scenes::sorts)),
+    ("list-hide", |s| s.scene = Some(lists::scenes::hide)),
+    ("list-group", |s| s.scene = Some(lists::scenes::group)),
+    ("list-menu", |s| s.scene = Some(lists::scenes::menu)),
+    ("list-item-menu", |s| {
+        s.scene = Some(lists::scenes::item_menu);
+    }),
+    ("list-archive", |s| s.scene = Some(lists::scenes::archive)),
+    ("list-details", |s| s.scene = Some(lists::scenes::details)),
+    ("list-files", |s| s.scene = Some(lists::scenes::files)),
+    ("list-templates", |s| {
+        s.scene = Some(lists::scenes::templates);
+    }),
+    ("list-keep", |s| s.scene = Some(lists::scenes::keep)),
+    ("list-import", |s| s.scene = Some(lists::scenes::import)),
     ("list-select", |s| s.scene = Some(lists::scenes::select)),
     ("list-text", |s| s.scene = Some(lists::scenes::text)),
     ("list-todo", |s| s.scene = Some(lists::scenes::todo)),
@@ -382,6 +398,7 @@ pub fn pane(s: &State, pane: &Pane, cx: &mut Cx<State>) -> El {
         Pane::Shortcuts => shortcuts::view(),
         Pane::Comments(id) => canvas::comments::pane(s, id),
         Pane::Versions(id) => documents::history::pane(s, id),
+        Pane::List(id) => lists::list_pane(s, id, cx),
         Pane::Item { list, record } => lists::pane(s, list, record, cx),
     }
 }

@@ -181,7 +181,7 @@ fn views_keep_their_columns_and_filters() {
     // A filter that a person makes in the panel.
     page.window.click("list-filters");
     page.window.click("list-edit-filter");
-    page.window.click("list-add-filter");
+    page.window.click("list-filter-by-Col0NAME");
     // It waits for its value, and hides nothing until then.
     assert_eq!(page.names().len(), 12);
     page.window.click("list-filter-value-0");
@@ -233,4 +233,320 @@ fn comments_open_and_send() {
     let s = &page.window.rt.state;
     let hidden = s.lists.lists[&page.id].list.comments();
     assert!(!s.store().channels().any(|channel| channel.id == hidden));
+}
+
+/// Runs something with the list of the page.
+fn with(page: &mut Page, run: impl FnOnce(&mut crate::state::State, &Id, &mut rune::Tx)) {
+    let id = page.id.clone();
+    page.window.run(move |s, tx| run(s, &id, tx));
+}
+
+fn command(key: &str) -> (Key, rune::Mods) {
+    let mods = rune::Mods {
+        cmd: true,
+        ctrl: true,
+        ..rune::Mods::default()
+    };
+    (Key::Text(key.into()), mods)
+}
+
+#[test]
+fn the_keyboard_takes_changes_back_and_copies_values() {
+    let mut page = Page::new();
+    let (post, stickers) = (
+        page.record("Write the launch post"),
+        page.record("Order stickers"),
+    );
+    let states = |page: &Page| [&post, &stickers].map(|row| page.cell(row, "Col0STATE"));
+    let before = states(&page);
+    assert_ne!(before[0], before[1]);
+    let press = |page: &mut Page, key: &str| {
+        let (key, mods) = command(key);
+        page.window.press_with(key, mods);
+    };
+    let row = post.clone();
+    with(&mut page, |s, id, tx| {
+        super::table::go(s, id, &row, "Col0STATE", tx);
+    });
+    page.window.frame();
+    press(&mut page, "c");
+    page.window.press(Key::Down);
+    page.window.press(Key::Down);
+    press(&mut page, "v");
+    assert_eq!(states(&page)[1], before[0]);
+    press(&mut page, "z");
+    assert_eq!(states(&page), before);
+    press(&mut page, "y");
+    page.again();
+    assert_eq!(states(&page)[1], before[0]);
+}
+
+#[test]
+fn the_archive_takes_items_and_gives_them_back() {
+    let mut page = Page::new();
+    let stickers = page.record("Order stickers");
+    let row = stickers.clone();
+    with(&mut page, |s, id, tx| {
+        super::about::archive(s, id, vec![row], false, tx);
+    });
+    page.again();
+    assert!(!page.names().contains(&"Order stickers".to_owned()));
+
+    with(&mut page, |s, id, _| {
+        super::about::show_archive(s, id, true)
+    });
+    let id = page.id.clone();
+    page.window.until("the archive is here", move |s| {
+        s.lists.lists[&id].archive == Some(true)
+    });
+    let mut names = page.names();
+    names.sort();
+    assert_eq!(names, ["Order stickers", "Pick a name for the release"]);
+    // Nobody writes in the archive.
+    let row = stickers.clone();
+    with(&mut page, |s, id, _| {
+        super::set_cell(s, id, &row, "Col0STATE", None);
+    });
+    assert_ne!(page.cell(&stickers, "Col0STATE"), "");
+
+    with(&mut page, |s, id, tx| {
+        super::about::archive(s, id, vec![stickers], true, tx);
+        super::about::show_archive(s, id, false);
+    });
+    page.again();
+    assert!(page.names().contains(&"Order stickers".to_owned()));
+}
+
+#[test]
+fn news_about_an_item_can_be_chosen() {
+    let mut page = Page::new();
+    let load = page.record("Load test with 10,000 people");
+    let follows = |page: &Page| {
+        let list = &page.window.rt.state.lists.lists[&page.id].list;
+        list.record(&load).unwrap().follows
+    };
+    assert!(!follows(&page));
+    let row = load.clone();
+    with(&mut page, |s, id, _| {
+        super::item::follow(s, id, &row, [true, false]);
+    });
+    page.again();
+    assert!(follows(&page));
+}
+
+#[test]
+fn an_item_shows_where_people_shared_it() {
+    let mut page = Page::new();
+    let load = page.record("Load test with 10,000 people");
+    let stickers = page.record("Order stickers");
+    for (row, count) in [(load, 1), (stickers, 0)] {
+        with(&mut page, |s, id, tx| super::item::open(s, id, &row, tx));
+        page.window.until("the threads are here", |s| {
+            s.lists.related.messages.is_some()
+        });
+        let related = &page.window.rt.state.lists.related;
+        assert_eq!(related.messages.as_ref().unwrap().len(), count);
+    }
+}
+
+/// The list that shows as the page, once it is another one than before.
+fn next_list(page: &mut Page) {
+    let old = page.id.clone();
+    let is_new = move |s: &crate::state::State| match &s.page {
+        crate::state::Page::List(id) => *id != old && s.lists.lists.contains_key(id),
+        _ => false,
+    };
+    page.window.until("the new list opens", is_new);
+    if let crate::state::Page::List(id) = &page.window.rt.state.page {
+        page.id = id.clone();
+    }
+}
+
+#[test]
+fn new_lists_come_from_templates_copies_and_files() {
+    let mut page = Page::new();
+    page.window.run(|s, tx| super::templates::open(s, None, tx));
+    page.window
+        .until("the templates are here", |s| s.lists.templates.is_ready());
+    page.window.frame();
+    page.window.click("list-template-Ft0PROJECT");
+    page.window.click("list-template-use");
+    next_list(&mut page);
+    assert_eq!(page.names()[0], "Write down the goal");
+    let goal = page.record("Write down the goal");
+    assert_eq!(page.cell(&goal, "Col0STATE"), "Done");
+
+    with(&mut page, |s, id, _| super::about::copy(s, id));
+    next_list(&mut page);
+    assert_eq!(page.names()[0], "Write down the goal");
+    let title = |page: &Page| {
+        page.window
+            .rt
+            .state
+            .lists
+            .title(&page.id)
+            .map(str::to_owned)
+    };
+    assert_eq!(title(&page).as_deref(), Some("Copy of Project tracker"));
+
+    page.window.run(super::scenes::import);
+    page.window
+        .until("the file is read", |s| super::import::step(s) == 2);
+    page.window.click("list-import-kind-1");
+    page.window.frame();
+    page.window.press(Key::End);
+    page.window.press(Key::Enter);
+    page.window.click("list-import-next");
+    page.window.click("list-import-next");
+    next_list(&mut page);
+    assert_eq!(title(&page).as_deref(), Some("workshops"));
+    assert_eq!(
+        page.names(),
+        ["Solder a badge", "Write a shader", "Print a map"]
+    );
+    let list = &page.window.rt.state.lists.lists[&page.id].list;
+    let map = page.record("Print a map");
+    let values: Vec<String> = list.columns[1..]
+        .iter()
+        .map(|column| page.cell(&map, &column.id))
+        .collect();
+    assert_eq!(values, ["Lab", "8"]);
+    let rooms = &list.columns[1];
+    assert_eq!(rooms.kind, taut_slack::lists::Kind::Select);
+    assert_eq!(rooms.choices.len(), 2);
+}
+
+#[test]
+fn an_assignment_becomes_news() {
+    let mut page = Page::new();
+    let stickers = page.record("Order stickers");
+    let me = page.window.rt.state.store().me.to_string();
+    let cells: Value =
+        serde_json::json!([{"row_id": stickers, "column_id": "Col0OWNER", "user": [me]}]);
+    let before = page.window.rt.state.activity.count(false);
+    let mock = page.window.rt.state.mock.as_ref().unwrap();
+    mock.set_cells("UADA", &page.id, &cells);
+    page.window.until("the news counts", move |s| {
+        s.activity.count(false) == before + 1
+    });
+}
+
+#[test]
+fn a_new_field_keeps_what_the_window_holds() {
+    let mut page = Page::new();
+    with(&mut page, |s, id, tx| {
+        super::fields::add(s, id, super::fields::Place::End, "list-plus-0", tx);
+    });
+    page.window.frame();
+    page.window.write("Effort");
+    page.window.click("list-field-kind");
+    page.window.frame();
+    page.window.press(Key::Text("rating".into()));
+    page.window.press(Key::Enter);
+    page.window.click("list-field-save");
+    page.again();
+    let s = &page.window.rt.state;
+    let columns = &s.lists.lists[&page.id].list.columns;
+    let effort = columns.iter().find(|column| column.name == "Effort");
+    let effort = effort.expect("the field is there");
+    assert_eq!(effort.kind, taut_slack::lists::Kind::Rating);
+}
+
+#[test]
+fn files_and_ranges_of_days_stay_in_their_fields() {
+    let mut page = Page::new();
+    let stickers = page.record("Order stickers");
+    let row = stickers.clone();
+    with(&mut page, |s, id, tx| {
+        use taut_slack::engine::Source;
+        let words = Source::Bytes(b"red, round".as_slice().into());
+        let files = vec![("stickers.txt".to_owned(), words)];
+        super::files::add(s, id, &row, "Col0FILES", files, tx);
+        let days = ["2026-12-24", "2026-12-28"].map(str::to_owned);
+        let days = taut_slack::lists::Cell::Days(days.into());
+        super::set_cell(s, id, &row, "Col0WHEN", Some(days));
+    });
+    let id = page.id.clone();
+    let row = stickers.clone();
+    page.window.until("the file is in its field", move |s| {
+        let list = &s.lists.lists[&id].list;
+        list.record(&row).unwrap().cells.contains_key("Col0FILES")
+    });
+    page.again();
+    let list = &page.window.rt.state.lists.lists[&page.id].list;
+    let files = &list.record(&stickers).unwrap().cells["Col0FILES"];
+    assert!(matches!(files, taut_slack::lists::Cell::Files(files) if files.len() == 1));
+    let days = page.cell(&stickers, "Col0WHEN");
+    assert_eq!(days, "Dec 24, 2026 to Dec 28, 2026");
+}
+
+#[test]
+fn a_message_becomes_an_item() {
+    let mut page = Page::new();
+    let said = {
+        let store = page.window.rt.state.store();
+        store.channels().find_map(|channel| {
+            let message = store.timeline(&channel.id)?.messages.last()?;
+            Some((channel.id.clone(), message.ts))
+        })
+    };
+    let (channel, ts) = said.expect("a message");
+    page.window
+        .run(move |s, tx| super::keep::open(s, &channel, ts, tx));
+    let key = format!("list-keep-{}", page.id);
+    let id = page.id.clone();
+    page.window
+        .until("the lists are here", move |s| s.lists.keep.has(&id));
+    page.window.frame();
+    page.window.click(&key);
+    page.window.click("list-keep-add");
+    page.window.until("the item opens", |s| {
+        matches!(s.pane, Some(Pane::Item { .. }))
+    });
+    page.again();
+    assert_eq!(page.names().len(), 13);
+}
+
+#[test]
+fn lanes_move_and_go_away() {
+    let mut page = Page::new();
+    page.show("View0BOARD");
+    page.window.frame();
+    let lanes = |page: &Page| -> Vec<String> {
+        let s = &page.window.rt.state;
+        let open = &s.lists.lists[&page.id];
+        let lanes = 0..open.sections.len();
+        lanes
+            .map(|at| super::table::section_name(s, open, at))
+            .collect()
+    };
+    let before = lanes(&page);
+    page.window.click("list-lane-more-1");
+    page.window.frame();
+    page.window.press(Key::Text("move left".into()));
+    page.window.press(Key::Enter);
+    page.again();
+    page.show("View0BOARD");
+    let after = lanes(&page);
+    assert_eq!(after[..2], [before[1].clone(), before[0].clone()]);
+}
+
+#[test]
+fn people_without_access_are_offered_the_list() {
+    let mut page = Page::new();
+    let id = page.id.clone();
+    let (stickers, name) = (page.record("Order stickers"), "Col0OWNER");
+    let outsider = {
+        let mock = page.window.rt.state.mock.as_ref().unwrap();
+        let members = mock.members("C0003SHIP");
+        let mut all = mock.members("C0001GENERAL").into_iter();
+        all.find(|user| !members.contains(user)).expect("somebody")
+    };
+    page.window.run(move |s, _| {
+        let people = taut_slack::lists::Cell::People(vec![Id::new(&outsider)]);
+        super::set_cell(s, &id, &stickers, name, Some(people));
+    });
+    page.window.until("the question shows", |s| {
+        matches!(s.overlay, Some(crate::overlay::Overlay::Confirm(_)))
+    });
 }

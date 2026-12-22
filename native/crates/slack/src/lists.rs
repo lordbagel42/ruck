@@ -37,6 +37,12 @@ pub struct Column {
     pub choices: Vec<Choice>,
     /// Holds more than one person or choice.
     pub many: bool,
+    /// Tells people that somebody put them into this field.
+    pub notify: bool,
+    /// Shows the names of people, and not only their pictures.
+    pub names: bool,
+    /// Holds a first and a last day.
+    pub range: bool,
     pub precision: usize,
     pub currency: String,
     /// The most stars of a rating.
@@ -137,6 +143,8 @@ pub struct Record {
     /// The root of its comments, in the list's own channel.
     pub thread: Option<crate::id::Ts>,
     pub archived: bool,
+    /// Whether the user hears of changes.
+    pub follows: bool,
     pub cells: FxHashMap<String, Cell>,
 }
 
@@ -177,8 +185,12 @@ pub struct View {
     pub built_in: String,
     pub columns: Vec<Shown>,
     pub filters: Vec<Filter>,
-    /// Whether one filter is enough.
+    /// Whether one group of filters is enough.
     pub any: bool,
+    /// Whether one filter of a group is enough, by group.
+    pub any_in: Vec<bool>,
+    /// The first column stays while the others scroll.
+    pub frozen: bool,
     pub sorts: Vec<Sort>,
     pub group: Option<Group>,
     pub sums: Vec<(String, String)>,
@@ -200,6 +212,8 @@ pub struct Filter {
     pub column: String,
     pub operator: String,
     pub values: Vec<String>,
+    /// Which group of filters it belongs to.
+    pub group: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,6 +293,9 @@ impl Column {
                 })
                 .collect(),
             many: kind_name == "multi_select" || format.starts_with("multi") || kind_name == "vote",
+            notify: options["notify_users"] != false,
+            names: options["show_member_name"] != false,
+            range: format == "range",
             precision: options["precision"].as_u64().unwrap_or(0).min(5) as usize,
             currency: string(&options["currency"]),
             max: options["max"].as_u64().unwrap_or(5).clamp(1, 10) as u32,
@@ -421,6 +438,7 @@ impl Record {
                 .collect(),
             thread: value["thread_ts"].as_str().and_then(crate::id::Ts::parse),
             archived: value["archived"] == true,
+            follows: value["is_subscribed"] == true,
             cells: FxHashMap::default(),
         };
         for field in array(&value["fields"]) {
@@ -484,20 +502,23 @@ impl View {
                 .find(|column| column.id == name || column.key == name);
             known.map(|column| column.id.clone())
         };
-        let filter = |value: &Value| {
+        let filter = |group: usize, value: &Value| {
             Some(Filter {
                 column: column(value, "column_id", "key")?,
                 operator: string(&value["operator"]),
                 values: strings(&value["values"]),
+                group,
             })
         };
-        let groups = array(&value["filter_set"]["groups"]);
-        let mut filters: Vec<Filter> = groups
-            .flat_map(|group| array(&group["filters"]))
-            .filter_map(filter)
+        let groups = || array(&value["filter_set"]["groups"]);
+        let mut filters: Vec<Filter> = groups()
+            .enumerate()
+            .flat_map(|(at, group)| array(&group["filters"]).map(move |value| (at, value)))
+            .filter_map(|(at, value)| filter(at, value))
             .collect();
         if filters.is_empty() {
-            filters = array(&value["filters"]).filter_map(filter).collect();
+            let old = array(&value["filters"]);
+            filters = old.filter_map(|value| filter(0, value)).collect();
         }
         let grouping = &value["grouping"];
         Some(Self {
@@ -522,6 +543,8 @@ impl View {
                 })
                 .collect(),
             any: value["filter_set"]["match"] == "any",
+            any_in: groups().map(|group| group["match"] == "any").collect(),
+            frozen: value["stick_column_left"] == true,
             filters,
             sorts: array(&value["sorts"])
                 .filter_map(|sort| {
@@ -623,7 +646,13 @@ impl List {
                 }
                 let new = Record::from_json(&self.columns, &event["record"])?;
                 match self.record_mut(id) {
-                    Some(record) => *record = new,
+                    // Only the answer to the user says what they follow.
+                    Some(record) => {
+                        *record = Record {
+                            follows: record.follows,
+                            ..new
+                        }
+                    }
                     None => self.records.push(new),
                 }
             }
@@ -700,7 +729,9 @@ impl List {
         let mut records: Vec<usize> = (0..self.records.len())
             .filter(|at| {
                 let record = &self.records[*at];
-                record.parent.is_none() && !record.archived && self.fits(view, record, look)
+                // A part can be in the archive while its task is not.
+                let is_shown = record.parent.is_none() || look.archived;
+                is_shown && record.archived == look.archived && self.fits(view, record, look)
             })
             .collect();
         let sorts: Vec<(&Column, bool)> = view
@@ -791,6 +822,9 @@ impl List {
     }
 
     fn fits(&self, view: &View, record: &Record, look: &Look<'_>) -> bool {
+        if look.archived {
+            return true;
+        }
         let done = record.is_done(self);
         match view.built_in.as_str() {
             "incomplete_items" if done => return false,
@@ -801,16 +835,26 @@ impl List {
         if view.filters.is_empty() {
             return true;
         }
-        let mut answers = view.filters.iter().map(|filter| {
+        let fits = |filter: &Filter| {
             let Some(column) = self.column(&filter.column) else {
                 return true;
             };
             matches(column, record.cell(column).as_ref(), filter, look)
+        };
+        let last = view.filters.iter().map(|filter| filter.group).max();
+        let mut groups = (0..=last.unwrap_or(0)).filter_map(|group| {
+            let mut filters = view.filters.iter().filter(|filter| filter.group == group);
+            filters.clone().next()?;
+            Some(if view.any_in.get(group) == Some(&true) {
+                filters.any(fits)
+            } else {
+                filters.all(fits)
+            })
         });
         if view.any {
-            answers.any(|fits| fits)
+            groups.any(|fits| fits)
         } else {
-            answers.all(|fits| fits)
+            groups.all(|fits| fits)
         }
     }
 
@@ -826,6 +870,8 @@ pub struct Look<'a> {
     pub me: &'a str,
     /// Today as `2026-12-22`.
     pub today: &'a str,
+    /// Shows the items in the archive, and not the others.
+    pub archived: bool,
     /// The name of a person or channel.
     pub name: &'a dyn Fn(&str) -> String,
 }
@@ -1135,6 +1181,7 @@ mod tests {
         let look = Look {
             me: "U2",
             today: "2026-12-22",
+            archived: false,
             name: &|id| id.to_owned(),
         };
         let sections = list.sections(view, &look);
@@ -1182,9 +1229,26 @@ mod tests {
                 column: column.into(),
                 operator: operator.into(),
                 values: values.iter().map(|value| (*value).to_owned()).collect(),
+                group: 0,
             }];
             assert_eq!(ids(&list, &view), [expected], "{column} {operator}");
         }
+
+        // (nobody and cheap) or (a name with S): the groups keep their own rule.
+        let filter = |column: &str, operator: &str, value: &str, group| Filter {
+            column: column.into(),
+            operator: operator.into(),
+            values: vec![value.to_owned()],
+            group,
+        };
+        view.filters = vec![
+            filter("Who", "is_empty", "", 0),
+            filter("Cost", "less_than", "10", 0),
+            filter("Name", "contains", "first", 1),
+        ];
+        view.any = true;
+        view.any_in = vec![false, true];
+        assert_eq!(ids(&list, &view), [["R2", "R3"]]);
     }
 
     #[test]

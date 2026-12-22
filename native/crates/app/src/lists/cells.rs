@@ -4,7 +4,7 @@ use rune::{Color, Cursor, El, TextEdit, Tx, col, el, row, text};
 use taut_slack::Id;
 use taut_slack::lists::{self as model, Cell, Column, Kind};
 
-use super::{What, item, pick, set_cell, start_edit};
+use super::{What, files, item, pick, set_cell, start_edit};
 use crate::composer::draft;
 use crate::icons::Icon;
 use crate::messages::body::{self, Paint};
@@ -112,12 +112,15 @@ pub fn choice(label: &str, color: &str) -> El {
         )
 }
 
-/// A person's picture and name.
-pub fn person(s: &State, user: &Id) -> El {
+/// A person's picture and, where the field wants it, the name.
+pub fn person(s: &State, user: &Id, named: bool) -> El {
     let picture = {
         let store = s.store();
         ui::avatar(&s.pictures, store.user(user).map(|user| &**user), 20.0)
     };
+    if !named {
+        return picture.help(s.user_name(user).to_string());
+    }
     row()
         .h(26.5)
         .pl(3.0)
@@ -177,7 +180,7 @@ pub fn plain(s: &State, column: &Column, cell: &Cell) -> String {
     match cell {
         Cell::Days(days) => {
             let days: Vec<String> = days.iter().map(|one| day(column, one)).collect();
-            days.join(" – ")
+            days.join(" to ")
         }
         Cell::Time(time) => day(column, &model::date(times::day_of(*time))),
         Cell::Number(value) => number(column, *value),
@@ -185,6 +188,7 @@ pub fn plain(s: &State, column: &Column, cell: &Cell) -> String {
             let look = model::Look {
                 me: "",
                 today: "",
+                archived: false,
                 name: &|id| super::name(s, id),
             };
             model::words(column, cell, &look)
@@ -195,18 +199,19 @@ pub fn plain(s: &State, column: &Column, cell: &Cell) -> String {
 /// The icon of a kind of column.
 pub fn icon(kind: Kind) -> Icon {
     match kind {
-        Kind::Text => Icon::Text,
-        Kind::Number | Kind::Currency => Icon::Hash,
-        Kind::Select => Icon::List,
+        Kind::Text => Icon::TextBox,
+        Kind::Number | Kind::Currency => Icon::Digits,
+        Kind::Select => Icon::ChoiceBox,
         Kind::Date => Icon::Calendar,
-        Kind::User | Kind::CreatedBy | Kind::EditedBy => Icon::People,
+        Kind::User => Icon::People,
+        Kind::CreatedBy | Kind::EditedBy => Icon::Person,
         Kind::Checkbox => Icon::CheckBox,
         Kind::Email => Icon::Mail,
         Kind::Phone => Icon::Phone,
         Kind::Channel => Icon::HashBox,
         Kind::Rating => Icon::Star,
-        Kind::Vote => Icon::Heart,
-        Kind::File => Icon::Paperclip,
+        Kind::Vote => Icon::Up,
+        Kind::File => Icon::Files,
         Kind::Link => Icon::Link,
         Kind::Message => Icon::Message,
         Kind::CreatedAt | Kind::EditedAt => Icon::Clock,
@@ -275,6 +280,9 @@ pub fn value(s: &State, spot: &Spot<'_>, cell: Option<&Cell>) -> El {
         (Kind::Checkbox, cell) => return check(cell == Some(&Cell::Check(true))),
         _ => {}
     }
+    if column.kind == Kind::File && files::waits(s, spot) {
+        return files::view(s, spot, cell);
+    }
     let Some(cell) = cell else {
         return icon(column.kind).el(18.0, theme::faint()).opacity(0.7);
     };
@@ -313,7 +321,9 @@ pub fn value(s: &State, spot: &Spot<'_>, cell: Option<&Cell>) -> El {
             let known = column.choices.iter().find(|choice| choice.id == *id)?;
             Some(choice(&known.label, &known.color))
         })),
-        Cell::People(people) => many().children(people.iter().map(|user| person(s, user))),
+        Cell::People(people) => {
+            many().children(people.iter().map(|user| person(s, user, column.names)))
+        }
         Cell::Channels(channels) => many().children(channels.iter().map(|channel| {
             let opened = channel.clone();
             text(format!("#{}", s.channel_name(channel)))
@@ -369,11 +379,7 @@ pub fn value(s: &State, spot: &Spot<'_>, cell: Option<&Cell>) -> El {
                 .child(words("Message".into()).color(theme::link()))
                 .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&open, tx))
         })),
-        Cell::Files(files) => row()
-            .gap(4.0)
-            .center_y()
-            .child(Icon::Paperclip.el(16.0, theme::muted()))
-            .child(words(ui::count(files.len(), "file"))),
+        Cell::Files(_) => files::view(s, spot, Some(cell)),
         Cell::Words(address) if column.kind == Kind::Email => {
             words(address.clone()).color(theme::link())
         }
@@ -516,7 +522,7 @@ pub fn change(s: &mut State, id: &Id, record: &str, column: &str, in_pane: bool,
         return;
     };
     let (column, cell) = (column.clone(), known.cell(column));
-    if !open.list.editable || column.kind.is_fixed() {
+    if !open.can_edit() || column.kind.is_fixed() {
         return;
     }
     let anchor = key(record, &column.id, in_pane);
@@ -547,20 +553,23 @@ pub fn change(s: &mut State, id: &Id, record: &str, column: &str, in_pane: bool,
                 };
                 set_cell(s, &list, &row, &name, Some(cell));
             };
-            pick::open(s, id, &column, anchor, chosen, std::rc::Rc::new(then), tx);
+            let what = (&*column.id, column.kind, column.many);
+            pick::open(s, id, what, anchor, chosen, std::rc::Rc::new(then), tx);
         }
         Kind::Date => {
-            let day = match cell {
-                Some(Cell::Days(days)) => days.first().and_then(|day| model::number(day)),
-                Some(Cell::Time(time)) => Some(times::day_of(time)),
-                _ => None,
+            let days: Vec<i64> = match cell {
+                Some(Cell::Days(days)) => {
+                    days.iter().filter_map(|day| model::number(day)).collect()
+                }
+                Some(Cell::Time(time)) => vec![times::day_of(time)],
+                _ => Vec::new(),
             };
-            let day = day.unwrap_or_else(|| times::day_of(times::now()));
-            let then = move |s: &mut State, day: i64, _: &mut Tx| {
-                let cell = Cell::Days(vec![model::date(day)]);
+            let then = move |s: &mut State, days: Vec<i64>, _: &mut Tx| {
+                let cell = Cell::Days(days.into_iter().map(model::date).collect());
                 set_cell(s, &list, &row, &name, Some(cell));
             };
-            times::calendar(s, &anchor, day, std::rc::Rc::new(then), tx);
+            let then = std::rc::Rc::new(then);
+            times::days(s, &anchor, &days, column.range, then, tx);
         }
         Kind::Checkbox => {
             let on = cell == Some(Cell::Check(true));
@@ -580,7 +589,8 @@ pub fn change(s: &mut State, id: &Id, record: &str, column: &str, in_pane: bool,
             }
             set_cell(s, id, record, &name, Some(Cell::People(people)));
         }
-        Kind::File | Kind::Message if !in_pane => item::open(s, id, record, tx),
+        Kind::File => files::menu(s, id, record, &name, &anchor, tx),
+        Kind::Message if !in_pane => item::open(s, id, record, tx),
         _ => {}
     }
 }

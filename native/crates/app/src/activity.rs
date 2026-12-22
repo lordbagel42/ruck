@@ -5,6 +5,7 @@ use std::sync::Arc;
 use rune::{El, Tx, col, row};
 use serde_json::Value;
 use taut_slack::engine::Event;
+use taut_slack::lists::number;
 use taut_slack::model::Message;
 use taut_slack::{Id, Ts};
 
@@ -13,7 +14,7 @@ use crate::icons::Icon;
 use crate::messages::body;
 use crate::plugin_ui::blur_of;
 use crate::state::{Page, State};
-use crate::{sidebar, ui};
+use crate::{lists, sidebar, times, ui};
 
 #[derive(Default)]
 pub struct Ui {
@@ -43,9 +44,60 @@ struct Item {
 enum What {
     Mention,
     Everyone,
-    Thread { unread: u64 },
-    Reaction { user: Id, name: String },
+    Thread {
+        unread: u64,
+    },
+    Reaction {
+        user: Id,
+        name: String,
+    },
+    /// Something about an item of a list.
+    List(ListNews),
     Other,
+}
+
+struct ListNews {
+    list: Id,
+    record: String,
+    /// The field that changed.
+    column: String,
+    user: Option<Id>,
+    /// The day of a reminder.
+    due: Option<i64>,
+}
+
+impl ListNews {
+    /// Slack gives each kind of news its own name for the same facts.
+    fn from_json(item: &Value) -> Option<Self> {
+        let facts = item.as_object()?.values();
+        let mut facts = facts.filter(|facts| facts["list_id"].is_string());
+        let facts = facts.next()?;
+        let string = |key: &str| facts[key].as_str().unwrap_or_default().to_owned();
+        let who = ["assigned_by", "mentioned_by", "edited_by"];
+        let mut who = who.iter().filter_map(|key| facts[*key].as_str());
+        let due = &facts["due_date"];
+        Some(Self {
+            list: Id::new(&string("list_id")),
+            record: string("row_id"),
+            column: string("column_id"),
+            user: who.next().map(Id::new),
+            due: due
+                .as_str()
+                .and_then(number)
+                .or(due.as_i64().map(times::day_of)),
+        })
+    }
+}
+
+/// When a reminder's day is, as Slack says it.
+fn due_words(days: i64) -> String {
+    match days {
+        ..=-2 => format!("This item is overdue by {} days.", -days),
+        -1 => "This item is overdue by 1 day.".into(),
+        0 => "This item is due today.".into(),
+        1 => "This item is due tomorrow.".into(),
+        2.. => format!("This item is due in {days} days."),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,8 +112,8 @@ enum Show {
 /// Slack needs a moment to put news on the list, and news often comes in groups.
 const PAUSE: f64 = 2.0;
 
-const TYPES: &str =
-    "thread_v2,message_reaction,at_user,at_user_group,at_channel,at_everyone,keyword";
+const TYPES: &str = "thread_v2,message_reaction,at_user,at_user_group,at_channel,at_everyone,keyword,\
+     list_record_assigned,list_user_mentioned,list_record_edited,list_todo_notification";
 
 impl Item {
     fn from_json(value: &Value) -> Option<Self> {
@@ -79,13 +131,20 @@ impl Item {
                 user: Id::new(item["reaction"]["user"].as_str()?),
                 name: item["reaction"]["name"].as_str()?.to_owned(),
             },
+            kind if kind.starts_with("list_") => What::List(ListNews::from_json(item)?),
             _ => What::Other,
         };
         let message = &item["message"];
-        let channel = message["channel"]
-            .as_str()
-            .or(entry["channel_id"].as_str())?;
         let at = ts(&value["feed_ts"])?;
+        let (channel, place) = match &what {
+            What::List(news) => (news.record.clone(), at),
+            _ => {
+                let channel = message["channel"].as_str();
+                let channel = channel.or(entry["channel_id"].as_str())?;
+                let place = ts(&message["ts"]).or_else(|| ts(&entry["latest_ts"]))?;
+                (channel.to_owned(), place)
+            }
+        };
         Some(Self {
             key: value["key"]
                 .as_str()
@@ -93,8 +152,8 @@ impl Item {
             kind: kind.to_owned(),
             at,
             what,
-            channel: Id::new(channel),
-            ts: ts(&message["ts"]).or_else(|| ts(&entry["latest_ts"]))?,
+            channel: Id::new(&channel),
+            ts: place,
             thread: ts(&message["thread_ts"]).or_else(|| ts(&entry["thread_ts"])),
             unread: value["is_unread"] == true,
             message: None,
@@ -152,7 +211,7 @@ pub fn open(s: &mut State) {
         }
         let missing: Vec<(Id, Ts)> = items
             .iter()
-            .filter(|item| item.message.is_none())
+            .filter(|item| item.message.is_none() && !matches!(item.what, What::List(_)))
             .map(|item| (item.channel.clone(), item.ts))
             .collect();
         s.activity.items = items;
@@ -189,6 +248,11 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
         } => {
             let mine = |message: &Arc<Message>| message.user.as_ref() == Some(&store.me);
             *user != store.me && store.message(channel, *ts).is_some_and(mine)
+        }
+        // Somebody may have given an item to the user.
+        Event::Other { kind, value } => {
+            let changed = matches!(kind.as_str(), "list_cells_updated" | "list_record_created");
+            changed && value.to_string().contains(&*store.me)
         }
         _ => false,
     };
@@ -331,7 +395,39 @@ fn line(s: &State, item: &Item) -> El {
                 cards::quiet(s, format!("Reaction in {place}")),
             ]
         }
+        What::List(news) => {
+            let (item_name, value) = lists::peek(s, &news.list, &news.record, &news.column);
+            let of = if item_name.is_empty() {
+                "a list item".to_owned()
+            } else {
+                item_name
+            };
+            text = value;
+            match &news.user {
+                Some(who) => {
+                    name = s.user_name(who).to_string();
+                    user = Some(who.clone());
+                }
+                None => name = lists::title(s, &news.list),
+            }
+            let (icon_of, head) = match item.kind.as_str() {
+                "list_record_assigned" => (Icon::Person, format!("Assignment in {of}")),
+                "list_user_mentioned" => (Icon::Mention, format!("Mention in {of}")),
+                "list_todo_notification" => {
+                    if let Some(due) = news.due {
+                        text = due_words(due - times::day_of(times::now()));
+                    }
+                    (Icon::Clock, format!("Reminder in {of}"))
+                }
+                _ => (Icon::CheckList, format!("Update in {of}")),
+            };
+            vec![icon(icon_of), cards::quiet(s, head)]
+        }
         What::Other => vec![icon(Icon::Bell), cards::quiet(s, place)],
+    };
+    let about = match &item.what {
+        What::List(news) => Some((news.list.clone(), news.record.clone())),
+        _ => None,
     };
     let here = matches!(&s.page, Page::Channel(open) if *open == item.channel);
     let key = item.key.clone();
@@ -352,6 +448,10 @@ fn line(s: &State, item: &Item) -> El {
     .on_press(move |s: &mut State, tx: &mut Tx| {
         s.activity.open = Some(key.clone());
         read(s, &key);
+        if let Some((list, record)) = &about {
+            lists::open_page(s, list, tx);
+            return lists::open_item(s, list, record, tx);
+        }
         match thread.filter(|root| *root != ts) {
             Some(root) => s.open_reply(&channel, root, ts, tx),
             None => s.open_message(&channel, ts, tx),

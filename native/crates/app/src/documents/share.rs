@@ -172,6 +172,80 @@ enum Who {
     Channel(Id),
 }
 
+/// Asks whether to share a list with people who got an item in it and cannot open it.
+pub fn offer(s: &mut State, id: &Id, people: Vec<Id>) {
+    let me = s.store().me.clone();
+    let Some(about) = about(s, id).filter(|about| about.everyone.is_none()) else {
+        return;
+    };
+    let has = |user: &Id| {
+        *user == me || about.owner == *user || about.people.iter().any(|(known, _)| known == user)
+    };
+    let people: Vec<Id> = people.into_iter().filter(|user| !has(user)).collect();
+    let channels = about.channels.iter().map(|(channel, _)| channel.clone());
+    let channels = channels.collect();
+    look_for(s, id.clone(), people, channels);
+}
+
+/// Drops the people who are in one of the channels with the list, then asks about the others.
+fn look_for(s: &mut State, id: Id, people: Vec<Id>, mut channels: Vec<Id>) {
+    if people.is_empty() {
+        return;
+    }
+    let Some(channel) = channels.pop() else {
+        return ask_about(s, id, people);
+    };
+    let params = vec![
+        ("channel", channel.to_string()),
+        ("limit", "1000".to_owned()),
+    ];
+    s.ask("conversations.members", params, move |s, answer, _| {
+        let Ok(answer) = answer else { return };
+        let more = answer["response_metadata"]["next_cursor"].as_str();
+        if more.is_some_and(|more| !more.is_empty()) {
+            // Too many to tell. A wrong question is worse than none.
+            return;
+        }
+        let members = answer["members"].as_array().into_iter().flatten();
+        let members: Vec<&str> = members.filter_map(|id| id.as_str()).collect();
+        let others = people
+            .into_iter()
+            .filter(|user| !members.contains(&user.as_str()));
+        let others = others.collect();
+        look_for(s, id, others, channels);
+    });
+}
+
+fn ask_about(s: &mut State, id: Id, people: Vec<Id>) {
+    let (title, who) = if people.len() == 1 {
+        (
+            "Share this list with 1 person?".to_owned(),
+            "this person, but they don’t",
+        )
+    } else {
+        (
+            format!("Share this list with {} people?", people.len()),
+            "these people, but they don’t",
+        )
+    };
+    overlay::confirm(
+        s,
+        overlay::Confirm {
+            title,
+            text: format!(
+                "You just assigned an item to {who} have access to this list. Do you want to share it with them?"
+            ),
+            ok: "Share".into(),
+            danger: false,
+            run: std::rc::Rc::new(move |s, _| {
+                for user in &people {
+                    set(s, &id, &Who::User(user.clone()), Some(Level::Write));
+                }
+            }),
+        },
+    );
+}
+
 /// Gives another level, or takes the access away.
 fn set(s: &mut State, id: &Id, who: &Who, level: Option<Level>) {
     let is_list = about(s, id).is_some_and(|about| about.is_list);

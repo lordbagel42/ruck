@@ -80,6 +80,8 @@ pub enum Pane {
     Comments(Id),
     /// The old versions of a canvas.
     Versions(Id),
+    /// A list beside a conversation.
+    List(Id),
     /// An item of a list.
     Item {
         list: Id,

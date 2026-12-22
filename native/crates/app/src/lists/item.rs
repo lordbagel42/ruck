@@ -1,29 +1,34 @@
 //! One item of a list in the side pane, its menu and its comments.
 
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use rune::{Align, Cursor, Cx, El, Side, Tx, col, el, row, spacer, text};
 use serde_json::{Value, json};
 use taut_slack::engine::Event;
 use taut_slack::lists::{self as model, Kind, List, Record};
-use taut_slack::model::Channel;
+use taut_slack::model::{Channel, Message};
 use taut_slack::{Id, Ts};
 
 use super::cells::{self, Place, Spot};
-use super::{Open, What, add, delete, finish, set_cell, start_edit, table, views};
+use super::{
+    Open, What, about, add, delete, fields, files, finish, put, set_cell, start_edit, table, views,
+};
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body;
 use crate::overlay::{self, Confirm};
 use crate::state::{Pane, State};
-use crate::{cards, composer, theme, ui};
+use crate::{cards, composer, search, theme, ui};
 
 /// What people said about an item.
 #[derive(Clone, Debug, Default)]
 pub struct Talk {
     count: usize,
     people: Vec<Id>,
+    /// Whether the user hears of new comments.
+    follows: bool,
 }
 
 /// Counts the comments on every item, or on one.
@@ -56,6 +61,7 @@ pub fn load_talks(s: &mut State, id: &Id, only: Option<Ts>) {
                 let talk = Talk {
                     count: message["reply_count"].as_u64().unwrap_or(0) as usize,
                     people: people.filter_map(Value::as_str).map(Id::new).collect(),
+                    follows: message["subscribed"] == true,
                 };
                 open.talks.insert(root, talk);
             }
@@ -108,7 +114,78 @@ pub fn name(s: &State, list: &List, record: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The messages that link to an item, with where they are.
+#[derive(Default)]
+pub struct Related {
+    record: String,
+    /// Nothing while they load.
+    pub messages: Option<Vec<(Id, Arc<Message>)>>,
+}
+
+/// Asks where people shared an item.
+fn load_related(s: &mut State, list: &Id, record: &str) {
+    s.lists.related = Related {
+        record: record.to_owned(),
+        messages: None,
+    };
+    let params = vec![
+        ("entity_url", link(s, list, Some(record))),
+        ("exclude_unjoined_channels", "true".to_owned()),
+        ("exclude_bots", "true".to_owned()),
+    ];
+    let record = record.to_owned();
+    s.ask("entities.refs.list", params, move |s, answer, _| {
+        // Without an answer, the part stays away.
+        let answer = answer.unwrap_or_default();
+        let refs = answer["refs"].as_array().into_iter().flatten();
+        let places = refs.filter_map(|one| {
+            let channel = Id::new(one["channel_id"].as_str()?);
+            Some((channel, Ts::parse(one["timestamp"].as_str()?)?))
+        });
+        let places: Vec<(Id, Ts)> = places.collect();
+        cards::fetch(s, &places.clone(), move |s, found, _| {
+            let messages = places.into_iter().filter_map(|place| {
+                let message = found.get(&place)?.clone();
+                Some((place.0, message))
+            });
+            if s.lists.related.record == record {
+                s.lists.related.messages = Some(messages.collect());
+            }
+        });
+    });
+}
+
+/// The conversations in which people shared the item.
+fn related(s: &State, record: &Record) -> Option<El> {
+    let known = &s.lists.related;
+    let messages = known.messages.as_ref();
+    let messages = messages.filter(|_| known.record == record.id)?;
+    let body = if messages.is_empty() {
+        vec![
+            text("No related threads")
+                .font(theme::BODY_BOLD)
+                .color(theme::text()),
+            text(
+                "If this item gets shared in other conversations in Slack, they will show up here.",
+            )
+            .font(theme::LABEL)
+            .color(theme::muted())
+            .wrap(),
+        ]
+    } else {
+        let cards = messages.iter();
+        cards
+            .map(|(channel, message)| search::card(s, channel, "", message))
+            .collect()
+    };
+    let head = text("Related threads")
+        .font(theme::BODY)
+        .color(theme::muted());
+    Some(col().w_full().gap(8.0).child(head).children(body))
+}
+
 pub fn open(s: &mut State, list: &Id, record: &str, tx: &mut Tx) {
+    load_related(s, list, record);
     s.open_pane(
         Some(Pane::Item {
             list: list.clone(),
@@ -127,105 +204,346 @@ pub fn actions(s: &State, id: &Id, record: &str, column: Option<&str>) -> Vec<Ro
         return Vec::new();
     };
     let here = || (id.clone(), record.to_owned());
+    let is_part = known.parent.is_some();
+    let of = |item: &str, part: &str| if is_part { part } else { item }.to_owned();
+    let mut rows: Vec<Row> = Vec::new();
     let (list, row) = here();
-    let mut rows: Vec<Row> = vec![
-        Item::new("Open item", Icon::Pane, move |s, tx| {
+    rows.push(
+        Item::new(of("Open item", "Open subtask"), Icon::Pane, move |s, tx| {
             self::open(s, &list, &row, tx);
         })
         .into(),
-    ];
-    let (list, row) = here();
-    rows.push(
-        Item::new("Comments", Icon::AddComment, move |s, tx| {
-            talk(s, &list, &row, tx);
-        })
-        .into(),
     );
-    let (list, row) = here();
-    rows.push(
-        Item::new("Copy link", Icon::Link, move |s, tx| {
-            let link = link(s, &list, Some(&row));
-            menus::copy(s, link, "the link", tx);
-        })
-        .into(),
-    );
-    let column = column.and_then(|column| open.list.column(column));
-    if let Some(column) = column {
-        let cell = known.cell(column);
-        if let Some(words) = cell.as_ref().map(|cell| cells::plain(s, column, cell)) {
-            rows.push(Row::Line);
-            rows.push(
-                Item::new("Copy value", Icon::Copy, move |s, tx| {
-                    menus::copy(s, words.clone(), "the value", tx);
-                })
-                .into(),
-            );
-            if open.list.editable && !column.kind.is_fixed() {
-                let ((list, row), name) = (here(), column.id.clone());
-                rows.push(
-                    Item::new("Clear value", Icon::Close, move |s, _| {
-                        set_cell(s, &list, &row, &name, None);
-                    })
-                    .into(),
-                );
-            }
-        }
-    }
-    if !open.list.editable {
-        return rows;
-    }
-    rows.push(Row::Line);
-    if known.parent.is_none() {
+    if !is_part && !open.list.parts(record).is_empty() {
         let (list, row) = here();
         rows.push(
-            Item::new("Add subtask", Icon::Plus, move |s, tx| {
+            Item::new("Open subtasks", Icon::Subtasks, move |s, _| {
                 if let Some(open) = s.lists.lists.get_mut(&list) {
                     open.wide.insert(row.clone());
                 }
-                self::open(s, &list, &row, tx);
-                add(s, &list, None, Some(&row), tx);
+                super::refresh(s, &list);
             })
             .into(),
         );
     }
     let (list, row) = here();
     rows.push(
-        Item::new("Duplicate", Icon::Copy, move |s, _| {
-            duplicate(s, &list, &row);
+        Item::new("View comments", Icon::Thread, move |s, tx| {
+            talk(s, &list, &row, tx);
+        })
+        .into(),
+    );
+    let (list, row) = here();
+    let label = of("Copy link to item", "Copy link to subtask");
+    rows.push(
+        Item::new(label, Icon::Link, move |s, tx| {
+            let link = link(s, &list, Some(&row));
+            menus::copy(s, link, "the link", tx);
         })
         .into(),
     );
     let (list, row) = here();
     rows.push(
-        Item::new("Archive", Icon::Archive, move |s, tx| {
-            archive(s, &list, &row, false);
-            if matches!(&s.pane, Some(Pane::Item { record, .. }) if *record == row) {
-                s.open_pane(None, tx);
-            }
-            s.toast("Archived the item".to_owned(), tx);
-        })
+        Item::new(
+            of("Share item", "Share subtask"),
+            Icon::Forward,
+            move |s, tx| {
+                let link = link(s, &list, Some(&row));
+                let known = s.lists.lists.get(&list);
+                let name = known.map_or(String::new(), |open| name(s, &open.list, &row));
+                let name = if name.is_empty() {
+                    "Untitled item"
+                } else {
+                    &name
+                };
+                composer::forward::open_link(s, name, link, tx);
+            },
+        )
         .into(),
     );
+    if open.archive.is_none() {
+        rows.push(Row::Line);
+        if open.can_edit() {
+            let (list, row) = here();
+            rows.push(
+                Item::new("Duplicate item", Icon::Copy, move |s, _| {
+                    duplicate(s, &list, &row);
+                })
+                .into(),
+            );
+            if !is_part {
+                let (list, row) = here();
+                rows.push(
+                    Item::new("Add subtask", Icon::Plus, move |s, tx| {
+                        if let Some(open) = s.lists.lists.get_mut(&list) {
+                            open.wide.insert(row.clone());
+                        }
+                        self::open(s, &list, &row, tx);
+                        add(s, &list, None, Some(&row), tx);
+                    })
+                    .into(),
+                );
+            }
+            rows.push(Row::Line);
+        }
+        rows.push(news(open, known));
+    }
+    let column = column.and_then(|column| open.list.column(column));
+    if let Some(column) = column {
+        rows.push(Row::Line);
+        let changes = open.can_edit() && !column.kind.is_fixed();
+        let cell = known.cell(column);
+        if cell.is_some() {
+            let ((list, row), name) = (here(), column.id.clone());
+            rows.push(
+                Item::new("Copy", Icon::Copy, move |s, tx| {
+                    copy_cell(s, &list, &row, &name, tx);
+                })
+                .into(),
+            );
+        }
+        let fits = s.lists.copied.as_ref();
+        if changes && fits.is_some_and(|(kind, _)| *kind == column.kind) {
+            let ((list, row), name) = (here(), column.id.clone());
+            rows.push(
+                Item::new("Paste", Icon::Paste, move |s, _| {
+                    paste_cell(s, &list, &row, &name);
+                })
+                .into(),
+            );
+        }
+        if changes && cell.is_some() {
+            let ((list, row), name) = (here(), column.id.clone());
+            rows.push(
+                Item::new("Clear", Icon::Close, move |s, _| {
+                    set_cell(s, &list, &row, &name, None);
+                })
+                .into(),
+            );
+        }
+        if matches!(rows.last(), Some(Row::Line)) {
+            rows.pop();
+        }
+    }
+    if open.archive.is_some() {
+        if open.list.editable {
+            rows.push(Row::Line);
+            let (list, row) = here();
+            rows.push(
+                Item::new("Unarchive item", Icon::Unarchive, move |s, tx| {
+                    about::archive(s, &list, vec![row.clone()], true, tx);
+                })
+                .into(),
+            );
+            rows.push(gone(id, open, known));
+        }
+        return rows;
+    }
+    if !open.can_edit() {
+        return rows;
+    }
+    rows.push(Row::Line);
+    let shown: Vec<&str> = open.shown().collect();
+    let at = shown.iter().position(|id| *id == record);
+    if let Some(at) = at.filter(|_| !is_part && shown.len() > 1) {
+        // An item goes over the one above it, or below the one after it.
+        let above = at.checked_sub(1).map(|at| shown[at].to_owned());
+        let below = shown
+            .get(at + 1)
+            .map(|_| shown.get(at + 2).map(|id| (*id).to_owned()));
+        let (list, row) = here();
+        let steps = move |_: &State| -> Vec<Row> {
+            let mut rows: Vec<Row> = Vec::new();
+            if let Some(above) = above.clone() {
+                let (list, row) = (list.clone(), row.clone());
+                rows.push(
+                    Item::new("Above", Icon::ArrowUp, move |s, _| {
+                        put(s, &list, &row, Some(&above), None);
+                    })
+                    .into(),
+                );
+            }
+            if let Some(below) = below.clone() {
+                let (list, row) = (list.clone(), row.clone());
+                rows.push(
+                    Item::new("Below", Icon::ArrowDown, move |s, _| {
+                        move_below(s, &list, &row, below.as_deref());
+                    })
+                    .into(),
+                );
+            }
+            rows
+        };
+        rows.push(Item::more("Move item", steps).icon(Icon::Move).into());
+    }
+    if let Some(column) = column {
+        let (list, name) = (id.clone(), column.id.clone());
+        let anchor = cells::key(record, &column.id, false);
+        let options = move |s: &State| views::column_rows(s, &list, &name, &anchor);
+        rows.push(
+            Item::more("Field options", options)
+                .icon(Icon::ChoiceBox)
+                .into(),
+        );
+    }
     rows.push(Row::Line);
     let (list, row) = here();
     rows.push(
-        Item::new("Delete item…", Icon::Trash, move |s, _| {
-            let (list, row) = (list.clone(), row.clone());
-            overlay::confirm(
-                s,
-                Confirm {
-                    title: "Delete this item?".into(),
-                    text: "Its comments go away too. You cannot take it back.".into(),
-                    ok: "Delete".into(),
-                    danger: true,
-                    run: Rc::new(move |s, tx| delete(s, &list, &row, tx)),
-                },
-            );
+        Item::new("Archive item", Icon::Archive, move |s, tx| {
+            about::archive(s, &list, vec![row.clone()], false, tx);
         })
-        .danger()
         .into(),
     );
+    rows.push(gone(id, open, known));
     rows
+}
+
+/// Deletes an item after a question.
+fn gone(id: &Id, open: &Open, record: &Record) -> Row {
+    let (list, row) = (id.clone(), record.id.clone());
+    let is_part = record.parent.is_some();
+    let parts = open.list.parts(&record.id).len();
+    let label = if is_part {
+        "Delete subtask"
+    } else {
+        "Delete item"
+    };
+    let (title, text) = match (is_part, parts) {
+        (true, _) => (
+            "Delete subtask".to_owned(),
+            "Are you sure you want to delete this subtask permanently?",
+        ),
+        (false, 0) => (
+            "Delete item".to_owned(),
+            "Are you sure you want to delete this item permanently?",
+        ),
+        (false, parts) => (
+            format!("Delete this item and {}?", ui::count(parts, "subtask")),
+            "Deleting this item will also delete its associated subtasks.",
+        ),
+    };
+    Item::new(label, Icon::Trash, move |s, _| {
+        let (list, row) = (list.clone(), row.clone());
+        overlay::confirm(
+            s,
+            Confirm {
+                title: title.clone(),
+                text: text.into(),
+                ok: "Delete".into(),
+                danger: true,
+                run: Rc::new(move |s, tx| delete(s, &list, &row, tx)),
+            },
+        );
+    })
+    .danger()
+    .into()
+}
+
+/// Which news about an item the user gets.
+fn news(open: &Open, record: &Record) -> Row {
+    let talk = record.thread.and_then(|root| open.talks.get(&root));
+    let now = [record.follows, talk.is_some_and(|talk| talk.follows)];
+    let choices = [
+        ("All activity", [true, true]),
+        ("Comments only", [false, true]),
+        ("Field updates only", [true, false]),
+        ("None", [false, false]),
+    ];
+    let (list, row) = (open.list.id.clone(), record.id.clone());
+    let here = choices.iter().find(|(_, choice)| *choice == now);
+    Item::more("Get notifications", move |_| {
+        choices
+            .map(|(label, choice)| {
+                let (list, row) = (list.clone(), row.clone());
+                Item::plain(label, move |s, _| follow(s, &list, &row, choice))
+                    .checked(choice == now)
+                    .into()
+            })
+            .into()
+    })
+    .icon(Icon::Bell)
+    .detail(here.map_or("None", |(label, _)| label))
+    .into()
+}
+
+pub fn follow(s: &mut State, id: &Id, record: &str, [fields, comments]: [bool; 2]) {
+    let Some(open) = s.lists.lists.get_mut(id) else {
+        return;
+    };
+    let channel = open.list.comments();
+    let Some(known) = open.list.record_mut(record) else {
+        return;
+    };
+    let method = (known.follows != fields).then_some(if fields {
+        "lists.records.subscriptions.add"
+    } else {
+        "lists.records.subscriptions.remove"
+    });
+    known.follows = fields;
+    let talk = known
+        .thread
+        .map(|root| (root, open.talks.entry(root).or_default()));
+    let talk = talk.filter(|(_, talk)| talk.follows != comments);
+    let root = talk.map(|(root, talk)| {
+        talk.follows = comments;
+        root
+    });
+    if let Some(method) = method {
+        let params = vec![("list_id", id.to_string()), ("id", record.to_owned())];
+        super::send(s, id, method, params, "change the notifications");
+    }
+    if let Some(root) = root {
+        let cmd = s.store_mut().follow(&channel, root, comments);
+        s.send(cmd);
+    }
+}
+
+/// Copies a value as text, and keeps it for another field of its kind.
+pub fn copy_cell(s: &mut State, id: &Id, record: &str, column: &str, tx: &mut Tx) {
+    let Some(open) = s.lists.lists.get(id) else {
+        return;
+    };
+    let (Some(column), Some(known)) = (open.list.column(column), open.list.record(record)) else {
+        return;
+    };
+    let Some(cell) = known.cell(column) else {
+        return;
+    };
+    let (words, kind) = (cells::plain(s, column, &cell), column.kind);
+    tx.copy(words);
+    s.lists.copied = Some((kind, cell));
+}
+
+/// Puts the copied value into a field of the same kind. Returns whether it fits.
+pub fn paste_cell(s: &mut State, id: &Id, record: &str, column: &str) -> bool {
+    let kind = s.lists.column(id, column).map(|column| column.kind);
+    let Some((from, cell)) = s.lists.copied.clone() else {
+        return false;
+    };
+    if Some(from) != kind {
+        return false;
+    }
+    set_cell(s, id, record, column, Some(cell));
+    true
+}
+
+/// Moves an item below the next one, before `then` or to the end of the group.
+fn move_below(s: &mut State, id: &Id, record: &str, then: Option<&str>) {
+    let Some(open) = s.lists.lists.get(id) else {
+        return;
+    };
+    let section = open.sections.iter().find(|section| {
+        let mut ids = section.records.iter().map(|at| &open.list.records[*at].id);
+        ids.any(|id| id == record)
+    });
+    let Some(section) = section else { return };
+    let holds = then.is_some_and(|then| {
+        let mut ids = section.records.iter().map(|at| &open.list.records[*at].id);
+        ids.any(|id| id == then)
+    });
+    let end = (super::section_key(section), section.value.clone());
+    let then = then.filter(|_| holds);
+    put(s, id, record, then, Some(end));
 }
 
 /// The address of a list or an item, which Slack's own clients open.
@@ -239,21 +557,6 @@ pub fn link(s: &State, list: &Id, record: Option<&str>) -> String {
         link.push_str(&format!("?record_id={record}"));
     }
     link
-}
-
-fn archive(s: &mut State, id: &Id, record: &str, restore: bool) {
-    if let Some(open) = s.lists.lists.get_mut(id)
-        && let Some(record) = open.list.record_mut(record)
-    {
-        record.archived = !restore;
-        super::refresh(s, id);
-    }
-    let params = vec![
-        ("list_id", id.to_string()),
-        ("ids", record.to_owned()),
-        ("restore", restore.to_string()),
-    ];
-    super::send(s, id, "lists.records.archive", params, "archive the item");
 }
 
 fn duplicate(s: &mut State, id: &Id, record: &str) {
@@ -347,7 +650,8 @@ pub fn pane(s: &State, id: &Id, record: &str, _: &mut Cx<State>) -> El {
                     .pb(24.0)
                     .gap(20.0)
                     .children(fields(s, open, known))
-                    .children(parts(s, open, known)),
+                    .children(parts(s, open, known))
+                    .children(related(s, known)),
             ),
     )
     .child(footer(open, known))
@@ -466,10 +770,10 @@ fn fields(s: &State, open: &Open, record: &Record) -> Vec<El> {
                 .w_full()
                 .gap(6.0)
                 .child(label)
-                .child(field(s, list, record, column))
+                .child(field(s, open, record, column))
         })
         .collect();
-    if list.editable {
+    if open.can_edit() {
         let id = list.id.clone();
         out.push(
             ui::plain_button("item-add-field", "Add a field")
@@ -477,14 +781,15 @@ fn fields(s: &State, open: &Open, record: &Record) -> Vec<El> {
                 .hover_fill(theme::hover())
                 .child(Icon::Plus.el(18.0, theme::muted()))
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    views::add_field(s, &id, None, "item-add-field", tx);
+                    fields::add(s, &id, fields::Place::End, "item-add-field", tx);
                 }),
         );
     }
     out
 }
 
-fn field(s: &State, list: &List, record: &Record, column: &model::Column) -> El {
+fn field(s: &State, open: &Open, record: &Record, column: &model::Column) -> El {
+    let list = &open.list;
     let what = What::Cell {
         record: record.id.clone(),
         column: column.id.clone(),
@@ -512,9 +817,14 @@ fn field(s: &State, list: &List, record: &Record, column: &model::Column) -> El 
         wrap: true,
     };
     let place = place.child(cells::value(s, &spot, record.cell(column).as_ref()));
-    if !list.editable || column.kind.is_fixed() {
+    if !open.can_edit() || column.kind.is_fixed() {
         return place;
     }
+    let place = if column.kind == Kind::File {
+        files::drop_zone(place, &spot)
+    } else {
+        place
+    };
     let (id, row_id, name) = (list.id.clone(), record.id.clone(), column.id.clone());
     place
         .cursor(Cursor::Pointer)
@@ -578,7 +888,7 @@ fn parts(s: &State, open: &Open, record: &Record) -> Option<El> {
     });
     let rows: Vec<El> = rows.collect();
     let (id, row_id) = (list.id.clone(), record.id.clone());
-    let new = list.editable.then(|| {
+    let new = open.can_edit().then(|| {
         ui::menu_item("item-add-part", Some(Icon::Plus), "Add subtask")
             .px(8.0)
             .h(36.0)

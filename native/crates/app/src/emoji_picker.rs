@@ -45,6 +45,8 @@ pub enum Target {
     Status,
     /// The mark of a section of the sidebar.
     Section,
+    /// The mark of a rating in a list.
+    Field,
     /// A reaction for everyone in the huddle.
     Huddle,
 }
@@ -241,7 +243,7 @@ fn pick(s: &mut State, at: usize, tx: &mut Tx) {
     };
     let target = s.emoji_picker.target.clone();
     // Shift keeps the picker open for more, as in Slack.
-    let once = matches!(target, Target::Status | Target::Section);
+    let once = matches!(target, Target::Status | Target::Section | Target::Field);
     let stay = tx.mods().shift && !once;
     if !stay {
         overlay::close(s, tx);
@@ -265,6 +267,7 @@ fn pick(s: &mut State, at: usize, tx: &mut Tx) {
         }
         Target::Status => profile::set_status_emoji(s, name),
         Target::Section => s.sections.emoji = name,
+        Target::Field => crate::lists::set_field_emoji(s, name),
         Target::Huddle => crate::huddle::react(s, &name, tx),
     }
 }

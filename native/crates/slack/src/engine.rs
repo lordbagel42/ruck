@@ -265,6 +265,11 @@ pub enum Cmd {
         name: String,
         open: bool,
     },
+    /// Writes a file that the app made to the user's downloads.
+    Write {
+        name: String,
+        text: String,
+    },
     /// Any Web API method, for plugins.
     Call {
         id: u64,
@@ -947,14 +952,15 @@ fn downloads() -> Option<PathBuf> {
         .or_else(|| Some(std::env::home_dir()?.join("Downloads")))
 }
 
-/// Writes a download beside the files that are already there.
-async fn save(
-    client: &Client,
-    url: &str,
+fn disk(error: std::io::Error) -> Error {
+    Error::File(format!("Cannot write the file: {error}"))
+}
+
+/// Makes a file beside the ones that are already there.
+async fn new_file(
     folder: &std::path::Path,
     name: &str,
-) -> Result<PathBuf, Error> {
-    let disk = |error: std::io::Error| Error::File(format!("Cannot write the file: {error}"));
+) -> Result<(PathBuf, tokio::fs::File), Error> {
     tokio::fs::create_dir_all(folder).await.map_err(disk)?;
     // The name comes from another person, so it must not leave the folder.
     let name = name.replace(['/', '\\', '\0'], "_");
@@ -967,18 +973,27 @@ async fn save(
         None => (name, "", ""),
     };
     let mut count = 0;
-    let (path, mut file) = loop {
+    loop {
         let name = match count {
             0 => name.to_owned(),
             _ => format!("{stem} ({count}){dot}{extension}"),
         };
         let path = folder.join(name);
         match tokio::fs::File::create_new(&path).await {
-            Ok(file) => break (path, file),
+            Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => count += 1,
             Err(error) => return Err(disk(error)),
         }
-    };
+    }
+}
+
+async fn save(
+    client: &Client,
+    url: &str,
+    folder: &std::path::Path,
+    name: &str,
+) -> Result<PathBuf, Error> {
+    let (path, mut file) = new_file(folder, name).await?;
     let result = client.download_into(url, &mut file).await;
     if let Err(error) = result {
         tokio::fs::remove_file(&path).await.ok();
@@ -1508,6 +1523,23 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             out.send(match saved {
                 Ok(path) => Event::Saved { path, open },
                 Err(error) => failed("download the file", error),
+            });
+        }
+        Cmd::Write { name, text } => {
+            let made = match downloads() {
+                Some(folder) => new_file(&folder, &name).await,
+                None => Err(Error::Network("no folder for downloads".into())),
+            };
+            let written = match made {
+                Ok((path, _)) => match tokio::fs::write(&path, text).await {
+                    Ok(()) => Ok(path),
+                    Err(error) => Err(disk(error)),
+                },
+                Err(error) => Err(error),
+            };
+            out.send(match written {
+                Ok(path) => Event::Saved { path, open: false },
+                Err(error) => failed("write the file", error),
             });
         }
         Cmd::Join(channel) => {

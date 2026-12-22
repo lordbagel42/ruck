@@ -298,6 +298,7 @@ fn crumbs(s: &State) -> El {
             Pane::Comments(_) => "Comments",
             Pane::Versions(_) => "Version history",
             Pane::Item { .. } => "Item",
+            Pane::List(_) => "List",
         };
         line = line
             .child(arrow())

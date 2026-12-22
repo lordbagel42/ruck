@@ -864,7 +864,7 @@ pub fn open_create_menu(s: &mut State, tx: &mut Tx) {
             theme::honeycomb_plate(),
             "List",
             "Track and manage projects",
-            |s, _| crate::lists::create(s, None),
+            |s, tx| crate::lists::templates::open(s, None, tx),
         ),
         big(
             Icon::Play,

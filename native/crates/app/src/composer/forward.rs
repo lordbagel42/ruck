@@ -15,6 +15,8 @@ use crate::{menus, messages, theme};
 #[derive(Default)]
 pub struct Ui {
     message: Option<(Id, Ts)>,
+    /// Something else with an address: what it is called, and where it is.
+    link: Option<(String, String)>,
     to: Place,
 }
 
@@ -28,17 +30,40 @@ pub fn open(s: &mut State, channel: &Id, ts: Ts, tx: &mut Tx) {
     overlay::push(s, Overlay::Forward);
 }
 
+/// Shares something that has an address, such as an item of a list.
+pub fn open_link(s: &mut State, title: &str, url: String, tx: &mut Tx) {
+    s.composer.forward = Ui {
+        link: Some((title.to_owned(), url)),
+        ..Ui::default()
+    };
+    let store = s.store();
+    let near = store.channels().find(|channel| channel.is_member);
+    let near = near.map(|channel| channel.id.clone()).unwrap_or_default();
+    drop(store);
+    super::start_note(s, &near);
+    tx.instant();
+    overlay::push(s, Overlay::Forward);
+}
+
 fn send(s: &mut State, tx: &mut Tx) {
     let ui = &s.composer.forward;
-    let (Some((channel, ts)), Some(to)) = (ui.message.clone(), ui.to.chosen.clone()) else {
+    let Some(to) = ui.to.chosen.clone() else {
         return;
     };
+    let link = match (&ui.message, &ui.link) {
+        (Some((channel, ts)), _) => {
+            let message = s.store().message(channel, *ts).cloned();
+            // Slack shows the message under a link to it. The link itself has a space for its text.
+            (menus::link(s, channel, message.as_deref()), " ".to_owned())
+        }
+        (None, Some((title, url))) => (url.clone(), title.clone()),
+        (None, None) => return,
+    };
+    let is_message = ui.message.is_some();
     let mut content = super::take_note(s);
-    let message = s.store().message(&channel, ts).cloned();
-    // Slack shows the message under a link to it. The link itself has a space for its text.
     content.push(Block::Text(vec![Inline::Link {
-        url: menus::link(s, &channel, message.as_deref()),
-        label: Some(" ".to_owned()),
+        url: link.0,
+        label: Some(link.1),
         style: Style::default(),
     }]));
     let (to, name) = match to {
@@ -57,13 +82,21 @@ fn send(s: &mut State, tx: &mut Tx) {
         refresh: None,
     });
     overlay::close(s, tx);
-    s.toast(format!("Message forwarded to {name}"), tx);
+    let done = if is_message {
+        "Message forwarded to"
+    } else {
+        "Shared with"
+    };
+    s.toast(format!("{done} {name}"), tx);
 }
 
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let ui = &s.composer.forward;
     let Some((channel, ts)) = &ui.message else {
-        return col();
+        return ui
+            .link
+            .as_ref()
+            .map_or_else(col, |(title, url)| window(ui, s, None, title, url));
     };
     let message = s.store().message(channel, *ts).cloned();
     let preview = message.as_ref().map(|message| {
@@ -103,8 +136,18 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             )
     });
     let link = message.map(|message| menus::link(s, channel, Some(&message)));
+    let title = "Forward this message";
+    window(ui, s, preview, title, &link.unwrap_or_default())
+}
+
+fn window(ui: &Ui, s: &State, preview: Option<El>, title: &str, link: &str) -> El {
     let ready = ui.to.chosen.is_some();
-    let mut ok = ui::button("forward-ok", "Forward", Look::Primary);
+    let (ok, title) = match ui.message {
+        Some(_) => ("Forward", title.to_owned()),
+        None => ("Share", format!("Share {title}")),
+    };
+    let mut ok = ui::button("forward-ok", ok, Look::Primary);
+    let link = link.to_owned();
     ok = if ready {
         ok.on_press(send)
     } else {
@@ -112,7 +155,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     };
     ui::modal(
         "forward",
-        "Forward this message",
+        &title,
         520.0,
         vec![
             place::view(
@@ -130,7 +173,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         vec![
             ui::button("forward-link", "Copy Link", Look::Plain).on_press(
                 move |s: &mut State, tx: &mut Tx| {
-                    tx.copy(link.clone().unwrap_or_default());
+                    tx.copy(link.clone());
                     s.toast("Copied the link".to_owned(), tx);
                 },
             ),

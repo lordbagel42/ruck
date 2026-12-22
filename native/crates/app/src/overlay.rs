@@ -89,6 +89,16 @@ pub enum Overlay {
     ListMenu,
     /// Makes or changes a field of a list.
     ListField,
+    /// Makes a view of a list, or renames one.
+    ListView,
+    /// What a list is, and who made it.
+    ListDetails,
+    /// Where a new list starts.
+    ListTemplates,
+    /// A new list from a CSV file.
+    ListImport,
+    /// Asks for the list that a message goes to.
+    ListKeep,
     /// A panel over a button of the huddle's window.
     Huddle(huddle::Panel),
     /// A picture over the whole window.
@@ -126,6 +136,8 @@ pub struct Never {
 struct Toast {
     id: u64,
     text: String,
+    /// A button that does more, such as take it back.
+    button: Option<(&'static str, Run)>,
     until: f64,
 }
 
@@ -142,6 +154,11 @@ pub struct Ui {
 }
 
 pub fn toast(s: &mut State, text: String, tx: &mut Tx) {
+    toast_with(s, text, None, tx);
+}
+
+/// Shows news with a button.
+pub fn toast_with(s: &mut State, text: String, button: Option<(&'static str, Run)>, tx: &mut Tx) {
     let ui = &mut s.overlays;
     // The same news twice is one toast that stays longer.
     ui.toasts.retain(|toast| toast.text != text);
@@ -153,6 +170,7 @@ pub fn toast(s: &mut State, text: String, tx: &mut Tx) {
     ui.toasts.push(Toast {
         id: ui.count,
         text,
+        button,
         until,
     });
     tx.wake_at(until);
@@ -302,6 +320,11 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Templates => documents::templates::view(s, cx),
         Overlay::ListMenu => lists::menu_view(s, cx),
         Overlay::ListField => lists::field_view(s),
+        Overlay::ListView => lists::form_view(s),
+        Overlay::ListDetails => lists::details_view(s),
+        Overlay::ListTemplates => lists::templates::view(s),
+        Overlay::ListImport => lists::import::view(s),
+        Overlay::ListKeep => lists::keep::view(s),
         Overlay::Huddle(panel) => huddle::panel_view(s, *panel, cx),
         Overlay::Viewer => messages::viewer::view(s),
         Overlay::Words => messages::media::words(s),
@@ -318,6 +341,14 @@ fn toasts(s: &State) -> El {
         .items_end()
         .children(s.overlays.toasts.iter().map(|toast| {
             let id = toast.id;
+            let button = toast.button.clone().map(|(label, run)| {
+                ui::small_button("toast-button", label, Look::Plain).on_press(
+                    move |s: &mut State, tx: &mut Tx| {
+                        s.overlays.toasts.retain(|toast| toast.id != id);
+                        run(s, tx);
+                    },
+                )
+            });
             ui::surface(row())
                 .key(format!("toast-{id}"))
                 .role("status")
@@ -334,6 +365,7 @@ fn toasts(s: &State) -> El {
                         .shrink()
                         .wrap(),
                 )
+                .children(button)
                 .child(
                     ui::icon_button("toast-close", "Dismiss", crate::icons::Icon::Close).on_press(
                         move |s: &mut State, _: &mut Tx| {

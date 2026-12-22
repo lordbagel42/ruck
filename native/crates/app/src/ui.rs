@@ -865,6 +865,20 @@ pub fn switch(s: &State, key: impl IntoMemoKey, label: &str, on: bool) -> El {
         .child(track)
 }
 
+/// A green switch with a mark. The row or button around it takes the press.
+pub fn track(on: bool) -> El {
+    let knob = el().size(16.0, 16.0).radius(8.0).fill(theme::on_color());
+    let track = row().w(34.0).h(20.0).px(2.0).center_y().radius(10.0);
+    if on {
+        track
+            .fill(theme::green())
+            .child(Icon::Check.el(14.0, theme::on_color()))
+            .child(knob)
+    } else {
+        track.fill(theme::input_edge()).child(knob)
+    }
+}
+
 /// The pictures of two people of a group, one over the other.
 pub fn faces(s: &State, people: &[Id], size: f32) -> El {
     let store = s.store();

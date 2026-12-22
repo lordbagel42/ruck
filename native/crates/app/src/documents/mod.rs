@@ -141,6 +141,12 @@ pub fn is_owner(s: &State, id: &Id) -> bool {
         .is_some_and(|about| about.mine == Some(Level::Owner) || about.owner == s.store().me)
 }
 
+/// Who made it.
+pub fn owner(s: &State, id: &Id) -> Option<Id> {
+    let owner = about(s, id)?.owner.clone();
+    (!owner.is_empty()).then_some(owner)
+}
+
 /// The word for the thing that has this ID.
 fn noun(s: &State, id: &Id) -> &'static str {
     if about(s, id).is_some_and(|about| about.is_list) {

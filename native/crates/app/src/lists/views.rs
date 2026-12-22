@@ -1,17 +1,15 @@
 //! The views of a list: which one is open, what it hides, filters, sorts and groups. Also the
 //! fields of the list.
 
-use std::cell::Cell as Counter;
-
 use rune::{
-    Align, Cursor, Cx, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, row, spacer, text,
-    text_input,
+    Align, Cursor, Cx, El, Key, KeyEvent, PayloadHoverPhase, Side, TextEdit, Tx, col, el, row,
+    spacer, text, text_input,
 };
 use serde_json::{Value, json};
-use taut_slack::lists::{Choice, Column, Filter, Group, Kind, Layout, Shown, Sort, View};
-use taut_slack::{Id, Ts};
+use taut_slack::Id;
+use taut_slack::lists::{Column, Filter, Group, Kind, Layout, Shown, Sort, View};
 
-use super::{Open, cells, finish, item, load, pick, refresh, send};
+use super::{Open, about, cells, fields, finish, item, load, pick, refresh, send};
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::overlay::{self, Confirm, Overlay};
@@ -25,6 +23,10 @@ pub struct Menu {
     anchor: String,
     /// The words of a filter that are open to write, with the filter's place.
     words: Option<(usize, TextEdit)>,
+    /// Finds a field.
+    query: TextEdit,
+    /// The sort that somebody drags goes before this one.
+    over: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,85 +40,18 @@ enum Panel {
     Group,
 }
 
-/// The dialog that makes or changes a field.
-pub struct Field {
+/// The window that makes a view, or gives one another name.
+pub struct Form {
     list: Id,
     /// `None` makes a new one.
-    column: Option<String>,
-    /// The new field goes after this one.
-    after: Option<String>,
+    view: Option<String>,
     name: TextEdit,
-    kind: &'static str,
-    many: bool,
-    choices: Vec<(Choice, TextEdit)>,
-    currency: String,
-    max: u32,
-    emoji: String,
+    layout: Layout,
+    group: Option<String>,
 }
 
-/// The kinds of fields that a person can add, with Slack's names.
-const KINDS: &[(&str, &str, Icon)] = &[
-    ("text", "Text", Icon::Text),
-    ("select", "Select", Icon::List),
-    ("user", "People", Icon::People),
-    ("date", "Date", Icon::Calendar),
-    ("checkbox", "Checkbox", Icon::CheckBox),
-    ("number", "Number", Icon::Hash),
-    ("currency", "Currency", Icon::Hash),
-    ("rating", "Rating", Icon::Star),
-    ("vote", "Vote", Icon::Heart),
-    ("link", "Link", Icon::Link),
-    ("channel", "Channel", Icon::HashBox),
-    ("message", "Message", Icon::Message),
-    ("attachment", "Attachment", Icon::Paperclip),
-    ("email", "Email", Icon::Mail),
-    ("phone", "Phone", Icon::Phone),
-    ("created_by", "Created by", Icon::Person),
-    ("last_edited_by", "Last edited by", Icon::Person),
-    ("created_time", "Created time", Icon::Clock),
-    ("last_edited_time", "Last edited time", Icon::Clock),
-];
-
-const CURRENCIES: &[&str] = &[
-    "AUD", "BRL", "CAD", "CHF", "CLP", "EUR", "GBP", "IDR", "INR", "JPY", "MXN", "THB", "USD",
-    "ZAR",
-];
-
-/// An ID for a new label, as Slack's client makes them.
-pub fn fresh_choice() -> String {
-    thread_local! {
-        static COUNT: Counter<u64> = const { Counter::new(0) };
-    }
-    let count = COUNT.get();
-    COUNT.set(count + 1);
-    let mut seed = Ts::now()
-        .0
-        .wrapping_add(count.wrapping_mul(0x9e37_79b9_7f4a_7c15))
-        .wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    seed ^= seed >> 31;
-    let letters = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let tail = (0..8).map(|_| {
-        let letter = letters[(seed % 36) as usize];
-        seed /= 36;
-        char::from(letter)
-    });
-    format!("Opt{}", tail.collect::<String>())
-}
-
-/// The options of a column with its choices as they are now.
-pub fn options(column: &Column) -> Value {
-    let mut options = match &column.options {
-        Value::Object(_) => column.options.clone(),
-        _ => json!({}),
-    };
-    if column.kind == Kind::Select {
-        let choices = column.choices.iter();
-        options["choices"] = choices
-            .map(|choice| json!({"value": choice.id, "label": choice.label, "color": choice.color}))
-            .collect();
-    }
-    options
-}
+/// How long the name of a view can be.
+const NAME: usize = 60;
 
 // ---- changes ----
 
@@ -126,7 +61,7 @@ fn change(s: &mut State, id: &Id, change: impl FnOnce(&mut View), sent: &[&str])
         return;
     };
     let columns = open.list.columns.clone();
-    let editable = open.list.editable;
+    let editable = open.can_edit();
     let Some(view) = open.view_mut() else { return };
     change(view);
     let key = |id: &str| {
@@ -142,17 +77,23 @@ fn change(s: &mut State, id: &Id, change: impl FnOnce(&mut View), sent: &[&str])
                 continue;
             }
             "filter_set" => {
-                let filters: Value = view
-                    .filters
-                    .iter()
-                    .map(|filter| {
-                        json!({"key": key(&filter.column), "column_id": filter.column,
-                            "operator": filter.operator, "values": filter.values})
-                    })
-                    .collect();
+                let word = |any: bool| if any { "any" } else { "all" };
+                let last = view.filters.iter().map(|filter| filter.group).max();
+                let groups = (0..=last.unwrap_or(0)).filter_map(|group| {
+                    let filters = view.filters.iter().filter(|filter| filter.group == group);
+                    let filters: Vec<Value> = filters
+                        .map(|filter| {
+                            json!({"key": key(&filter.column), "column_id": filter.column,
+                                "operator": filter.operator, "values": filter.values})
+                        })
+                        .collect();
+                    let any = view.any_in.get(group) == Some(&true);
+                    (group == 0 || !filters.is_empty())
+                        .then(|| json!({"match": word(any), "filters": filters}))
+                });
+                let groups: Vec<Value> = groups.collect();
                 params.push(("filters", "[]".into()));
-                let any = if view.any { "any" } else { "all" };
-                json!({"match": any, "groups": [{"match": any, "filters": filters}]})
+                json!({"match": word(view.any), "groups": groups})
             }
             "sorts" => view
                 .sorts
@@ -167,6 +108,7 @@ fn change(s: &mut State, id: &Id, change: impl FnOnce(&mut View), sent: &[&str])
                 None => json!({"group_by": "", "group_by_column_id": "", "hide_empty_groups": false}),
             },
             "show_completed_items" => json!(view.show_done),
+            "stick_column_left" => json!(view.frozen),
             _ => continue,
         };
         params.push((name, value.to_string()));
@@ -331,48 +273,10 @@ fn pick_layout(s: &mut State, id: &Id, layout: Layout) {
     change(s, id, lay, &["type", "grouping"]);
 }
 
-fn new_view(s: &mut State, id: &Id, layout: Layout, tx: &mut Tx) {
-    let Some(open) = s.lists.lists.get(id) else {
-        return;
-    };
-    let (kind, name) = if layout == Layout::Board {
-        ("board", "Board")
-    } else {
-        ("table", "Table")
-    };
-    let mut name = name.to_owned();
-    let mut count = 1;
-    while open.list.views.iter().any(|view| view.name == name) {
-        count += 1;
-        let first = name.split(' ').next().unwrap_or_default();
-        name = format!("{first} {count}");
-    }
-    let mut params = vec![
-        ("list_id", id.to_string()),
-        ("name", name),
-        ("type", kind.to_owned()),
-        ("columns", "[]".into()),
-    ];
-    if let Some(column) = first_group(open).filter(|_| layout == Layout::Board) {
-        let grouping =
-            json!({"group_by": column, "group_by_column_id": column, "hide_empty_groups": false});
-        params.push(("grouping", grouping.to_string()));
-    }
-    tx.instant();
-    let list = id.clone();
-    s.ask(
-        "lists.views.create",
-        params,
-        move |s, result, tx| match result {
-            Ok(made) => {
-                if let Some(open) = s.lists.lists.get_mut(&list) {
-                    open.view = made["id"].as_str().unwrap_or_default().to_owned();
-                }
-                load(s, &list);
-            }
-            Err(error) => s.toast(format!("Could not add the view. {error}"), tx),
-        },
-    );
+/// Shows or hides the items that are done.
+pub fn show_done(s: &mut State, id: &Id, view: &str, on: bool) {
+    show(s, id, view);
+    change(s, id, |view| view.show_done = on, &["show_completed_items"]);
 }
 
 /// Opens another view of the list.
@@ -415,6 +319,9 @@ fn words(label: String) -> El {
 pub fn toolbar(s: &State, open: &Open) -> El {
     let id = &open.list.id;
     let Some(view) = open.view() else { return el() };
+    let turned = s.lists.menu.as_ref().filter(|menu| menu.list == *id);
+    let turned = turned.filter(|_| overlay::is_open(s, |one| matches!(one, Overlay::ListMenu)));
+    let shows = |panel: Panel| turned.is_some_and(|menu| menu.panel == panel);
     let panel = |key: &'static str, label: &str, panel: Panel| {
         let id = id.clone();
         button(key, label)
@@ -493,13 +400,16 @@ pub fn toolbar(s: &State, open: &Open) -> El {
         let column = open.list.column(column);
         column.map(|column| column.name.clone()).unwrap_or_default()
     };
-    let group = view.group.as_ref().map(|group| {
+    let group = view.group.as_ref();
+    let group = (group.is_some() || shows(Panel::Group)).then(|| {
+        let by = group.map(|group| name(&group.column)).unwrap_or_default();
         panel("list-group", "Group by", Panel::Group)
-            .child(words(format!("Group by: {}", name(&group.column))))
+            .child(words(format!("Group by: {by}")))
             .child(caret())
     });
-    let filter = (!view.filters.is_empty()).then(|| {
+    let filter = (!view.filters.is_empty() || shows(Panel::Filter)).then(|| {
         let label = match &view.filters[..] {
+            [] => "Filter by".to_owned(),
             [one] => format!("{}: {}", name(&one.column), filter_words(s, open, one)),
             many => format!("Filters: {}", many.len()),
         };
@@ -507,8 +417,9 @@ pub fn toolbar(s: &State, open: &Open) -> El {
             .child(words(label))
             .child(caret())
     });
-    let sort = (!view.sorts.is_empty()).then(|| {
+    let sort = (!view.sorts.is_empty() || shows(Panel::Sort)).then(|| {
         let label = match &view.sorts[..] {
+            [] => "Sort by".to_owned(),
             [one] => format!("Sort by: {}", name(&one.column)),
             many => format!("Sorts: {}", many.len()),
         };
@@ -517,7 +428,7 @@ pub fn toolbar(s: &State, open: &Open) -> El {
             .child(caret())
     });
     let hidden = view.columns.iter().filter(|shown| !shown.visible).count();
-    let hide = (hidden > 0).then(|| {
+    let hide = (hidden > 0 || shows(Panel::Hide)).then(|| {
         panel("list-hide", "Hidden fields", Panel::Hide)
             .child(words(format!("Hidden: {hidden}")))
             .child(caret())
@@ -555,152 +466,123 @@ fn open_panel(s: &mut State, id: &Id, panel: Panel, anchor: &str, tx: &mut Tx) {
         panel,
         anchor: anchor.to_owned(),
         words: None,
+        query: TextEdit::default(),
+        over: None,
     });
     overlay::push(s, Overlay::ListMenu);
 }
 
-/// Shows another panel in the same place.
-fn turn(s: &mut State, panel: Panel) {
+/// The button in the bar that a panel hangs on.
+fn chip(panel: Panel) -> &'static str {
+    match panel {
+        Panel::Views => "list-views",
+        Panel::Edit => "list-filters",
+        Panel::Filter => "list-filter",
+        Panel::Sort => "list-sort",
+        Panel::Hide => "list-hide",
+        Panel::Group => "list-group",
+    }
+}
+
+/// Goes from the first panel to another one, which hangs on its own button.
+fn turn(s: &mut State, panel: Panel, tx: &mut Tx) {
     if let Some(menu) = &mut s.lists.menu {
         menu.panel = panel;
+        menu.anchor = chip(panel).to_owned();
     }
-}
-
-/// The menu at the top right of a list.
-pub fn list_menu(s: &mut State, id: &Id, tx: &mut Tx) {
-    finish(s, tx);
-    let (link, gone, saved, shared) = (id.clone(), id.clone(), id.clone(), id.clone());
-    let editable = s.lists.lists.get(id).is_some_and(|open| open.list.editable);
-    let mut rows: Vec<Row> = vec![
-        Item::new("Copy link to list", Icon::Link, move |s, tx| {
-            let link = item::link(s, &link, None);
-            menus::copy(s, link, "the link", tx);
-        })
-        .into(),
-        Item::new("Share this list", Icon::Forward, move |s, tx| {
-            crate::documents::share::open(s, &shared, tx);
-        })
-        .into(),
-        Item::new("Copy as CSV", Icon::Download, move |s, tx| {
-            let text = csv(s, &saved);
-            menus::copy(s, text, "the items", tx);
-        })
-        .into(),
-    ];
-    if editable {
-        let done = s.lists.lists.get(id).and_then(|open| {
-            open.list.done_column()?;
-            Some(open.view()?.show_done)
-        });
-        if let Some(on) = done {
-            let id = id.clone();
-            let label = if on {
-                "Hide completed items"
-            } else {
-                "Show completed items"
-            };
-            rows.push(
-                Item::new(label, Icon::CheckCircle, move |s, _| {
-                    change(
-                        s,
-                        &id,
-                        |view| view.show_done = !on,
-                        &["show_completed_items"],
-                    );
-                })
-                .into(),
-            );
-        }
-        rows.push(Row::Line);
-        rows.push(
-            Item::new("Delete list…", Icon::Trash, move |s, _| {
-                super::delete_list(s, &gone)
-            })
-            .danger()
-            .into(),
-        );
+    if matches!(panel, Panel::Hide | Panel::Filter) {
+        tx.focus_when_shown("list-panel-query", false);
     }
-    menus::show(s, rows, [0.0; 2], tx);
-    menus::beside(s, "list-more", Side::Bottom, Align::End);
-}
-
-/// What the open view shows, for a spreadsheet.
-fn csv(s: &State, id: &Id) -> String {
-    let Some(open) = s.lists.lists.get(id) else {
-        return String::new();
-    };
-    let quote = |words: String| {
-        if words.contains([',', '"', '\n']) {
-            format!("\"{}\"", words.replace('"', "\"\""))
-        } else {
-            words
-        }
-    };
-    let names = open
-        .columns
-        .iter()
-        .map(|field| quote(field.column.name.clone()));
-    let mut out = names.collect::<Vec<_>>().join(",");
-    for record in open.shown().filter_map(|id| open.list.record(id)) {
-        let cells = open.columns.iter().map(|field| {
-            let cell = record.cell(&field.column);
-            quote(cell.map_or(String::new(), |cell| cells::plain(s, &field.column, &cell)))
-        });
-        out.push('\n');
-        out.push_str(&cells.collect::<Vec<_>>().join(","));
-    }
-    out
 }
 
 /// The menu of a column.
 pub fn column_menu(s: &mut State, id: &Id, column: &str, anchor: &str, tx: &mut Tx) {
+    let rows = column_rows(s, id, column, anchor);
+    menus::show(s, rows, [0.0; 2], tx);
+    menus::beside(s, anchor, Side::Bottom, Align::Start);
+    menus::width(s, 320.0);
+}
+
+/// What a person can do with a field. New windows hang on the anchor.
+pub fn column_rows(s: &State, id: &Id, column: &str, anchor: &str) -> Vec<Row> {
     let Some(open) = s.lists.lists.get(id) else {
-        return;
+        return Vec::new();
     };
     let (Some(known), Some(view)) = (open.list.column(column).cloned(), open.view().cloned())
     else {
-        return;
+        return Vec::new();
     };
     let here = || (id.clone(), column.to_owned());
+    let editable = open.can_edit();
+    let is_frozen = view.frozen;
     let mut rows: Vec<Row> = Vec::new();
-    if open.list.editable {
-        let (list, name) = here();
+    if editable {
+        let ((list, name), near) = (here(), anchor.to_owned());
         rows.push(
             Item::new("Edit field", Icon::Edit, move |s, tx| {
-                edit_field(s, &list, &name, tx);
+                fields::edit(s, &list, &name, &near, tx);
             })
             .into(),
         );
         rows.push(Row::Line);
+        if known.kind == Kind::User {
+            let (list, name) = here();
+            let on = known.notify;
+            rows.push(
+                Item::new("Notify people", Icon::Bell, move |s, _| {
+                    fields::set_option(s, &list, &name, "notify_users", json!(!on));
+                })
+                .switch(on)
+                .detail("If they have access to the list, people will be notified when mentioned in this field.")
+                .into(),
+            );
+            rows.push(Row::Line);
+        }
         let ((list, name), near) = (here(), anchor.to_owned());
+        let is_primary = known.is_primary;
         rows.push(
-            Item::new("Insert field", Icon::Plus, move |s, tx| {
-                add_field(s, &list, Some(&name), &near, tx);
+            Item::more("Insert field", move |_| {
+                let place = |label: &str, icon: Icon, place: fields::Place| -> Row {
+                    let (list, near) = (list.clone(), near.clone());
+                    Item::new(label, icon, move |s, tx| {
+                        fields::add(s, &list, place.clone(), &near, tx);
+                    })
+                    .into()
+                };
+                let left = (!is_primary).then(|| {
+                    let before = fields::Place::Before(name.clone());
+                    place("Insert field left", Icon::ArrowLeft, before)
+                });
+                let after = fields::Place::After(name.clone());
+                let right = place("Insert field right", Icon::ArrowRight, after);
+                left.into_iter().chain([right]).collect()
             })
+            .icon(Icon::Plus)
             .into(),
         );
     }
     let (list, name) = here();
     rows.push(
         Item::more("Sort field", move |_| {
-            [("Ascending", true), ("Descending", false)]
-                .map(|(label, up)| {
-                    let (list, name) = (list.clone(), name.clone());
-                    let on = view
-                        .sorts
-                        .iter()
-                        .any(|sort| sort.column == name && sort.ascending == up);
-                    Item::plain(label, move |s, _| {
-                        if on {
-                            change(s, &list, |view| view.sorts.clear(), &["sorts"]);
-                        } else {
-                            sort_by(s, &list, &name, up);
-                        }
-                    })
-                    .checked(on)
-                    .into()
+            [
+                ("Sort ascending", Icon::ArrowUp, true),
+                ("Sort descending", Icon::ArrowDown, false),
+            ]
+            .map(|(label, icon, up)| {
+                let (list, name) = (list.clone(), name.clone());
+                let mut sorts = view.sorts.iter();
+                let on = sorts.any(|sort| sort.column == name && sort.ascending == up);
+                Item::new(label, icon, move |s, _| {
+                    if on {
+                        change(s, &list, |view| view.sorts.clear(), &["sorts"]);
+                    } else {
+                        sort_by(s, &list, &name, up);
+                    }
                 })
+                .checked(on)
                 .into()
+            })
+            .into()
         })
         .icon(Icon::Sort)
         .into(),
@@ -710,7 +592,7 @@ pub fn column_menu(s: &mut State, id: &Id, column: &str, anchor: &str, tx: &mut 
     rows.push(
         Item::new("Filter", Icon::Sliders, move |s, tx| {
             add_filter(s, &list, Some(&name));
-            open_panel(s, &list, Panel::Filter, "list-filters", tx);
+            open_panel(s, &list, Panel::Filter, chip(Panel::Filter), tx);
         })
         .into(),
     );
@@ -737,55 +619,48 @@ pub fn column_menu(s: &mut State, id: &Id, column: &str, anchor: &str, tx: &mut 
         .iter()
         .any(|field| field.column.id == column && field.wrap);
     let (list, name) = here();
-    let label = if is_wrapped {
-        "Unwrap field"
-    } else {
-        "Wrap field"
-    };
     rows.push(
-        Item::new(label, Icon::Wrap, move |s, _| {
+        Item::new("Wrap field", Icon::Wrap, move |s, _| {
             change_shown(s, &list, &name, json!({"should_wrap_text": !is_wrapped}));
         })
+        .checked(is_wrapped)
         .into(),
     );
-    if open.list.editable && !known.is_primary {
+    if known.is_primary {
+        let (list, _) = here();
+        rows.push(
+            Item::new("Freeze field", Icon::Pin, move |s, _| {
+                change(
+                    s,
+                    &list,
+                    |view| view.frozen = !is_frozen,
+                    &["stick_column_left"],
+                );
+            })
+            .checked(is_frozen)
+            .into(),
+        );
+        rows.push(Row::Line);
+        rows.push(Row::View(|_| {
+            text("This is the list’s primary field. It cannot be hidden or moved.")
+                .font(theme::LABEL)
+                .color(theme::muted())
+                .px(24.0)
+                .py(4.0)
+                .wrap()
+        }));
+    } else if editable {
         rows.push(Row::Line);
         let (list, name) = here();
         rows.push(
             Item::new("Delete field", Icon::Trash, move |s, _| {
-                delete_field(s, &list, &name);
+                fields::delete(s, &list, &name);
             })
             .danger()
             .into(),
         );
     }
-    menus::show(s, rows, [0.0; 2], tx);
-    menus::beside(s, anchor, Side::Bottom, Align::Start);
-    menus::width(s, 320.0);
-}
-
-fn delete_field(s: &mut State, id: &Id, column: &str) {
-    let Some(column) = s.lists.column(id, column).cloned() else {
-        return;
-    };
-    let id = id.clone();
-    overlay::confirm(
-        s,
-        Confirm {
-            title: format!("Delete “{}”?", column.name),
-            text: "Every item loses its value in this field. You cannot take it back.".into(),
-            ok: "Delete".into(),
-            danger: true,
-            run: std::rc::Rc::new(move |s, _| {
-                if let Some(open) = s.lists.lists.get_mut(&id) {
-                    open.list.columns.retain(|known| known.id != column.id);
-                    refresh(s, &id);
-                }
-                let params = vec![("list_id", id.to_string()), ("key", column.key.clone())];
-                send(s, &id, "lists.columns.delete", params, "delete the field");
-            }),
-        },
-    );
+    rows
 }
 
 // ---- panels ----
@@ -801,41 +676,47 @@ pub fn menu_view(s: &State, _: &mut Cx<State>) -> El {
     let (width, title, body) = match menu.panel {
         Panel::Views => (400.0, "Views", views_panel(s, open, view)),
         Panel::Edit => (280.0, "Edit view", edit_panel(open, view)),
+        Panel::Filter if view.filters.is_empty() => {
+            (300.0, "Filter by field", first_filter(open, &menu.query))
+        }
         Panel::Filter => (560.0, "Filter", filter_panel(s, open, view)),
-        Panel::Sort => (440.0, "Sort", sort_panel(open, view)),
-        Panel::Hide => (320.0, "Hide fields", hide_panel(open, view)),
-        Panel::Group => (320.0, "Group by", group_panel(open, view)),
+        Panel::Sort => (464.0, "Sort fields", sort_panel(open, view, menu.over)),
+        Panel::Hide => (300.0, "Hide fields", hide_panel(open, view, &menu.query)),
+        Panel::Group => (300.0, "Group by", group_panel(open, view)),
     };
-    let new = (menu.panel == Panel::Views && open.list.editable).then(|| {
+    let has_head = matches!(menu.panel, Panel::Views | Panel::Edit);
+    let new = (menu.panel == Panel::Views && open.can_edit()).then(|| {
         let id = menu.list.clone();
         ui::icon_button("list-new-view", "New view", Icon::Plus).on_press(
             move |s: &mut State, tx: &mut Tx| {
-                let rows = [
-                    ("Table", Layout::Table, Icon::Table),
-                    ("Board", Layout::Board, Icon::Board),
-                ]
-                .map(|(label, layout, icon)| {
-                    let id = id.clone();
-                    Item::new(label, icon, move |s, tx| {
-                        overlay::close(s, tx);
-                        new_view(s, &id, layout, tx);
-                    })
-                    .into()
-                });
-                menus::show(s, rows.into(), [0.0; 2], tx);
-                menus::beside(s, "list-new-view", Side::Bottom, Align::End);
-                menus::width(s, 200.0);
+                overlay::close(s, tx);
+                show_form(s, &id, None, tx);
             },
         )
     });
-    let back = matches!(
-        menu.panel,
-        Panel::Filter | Panel::Sort | Panel::Hide | Panel::Group
-    ) && menu.anchor == "list-filters";
-    let back = back.then(|| {
-        ui::icon_button("list-panel-back", "Back", Icon::Left)
-            .ml(-8.0)
-            .on_press(|s: &mut State| turn(s, Panel::Edit))
+    let head = has_head.then(|| {
+        row()
+            .w_full()
+            .h(52.0)
+            .pl(if menu.panel == Panel::Views {
+                24.0
+            } else {
+                16.0
+            })
+            .pr(12.0)
+            .gap(4.0)
+            .center_y()
+            .child(
+                text(title)
+                    .role("heading")
+                    .font(theme::BODY_BOLD)
+                    .color(theme::text())
+                    .grow(1.0),
+            )
+            .children(new)
+            .child(
+                ui::icon_button("list-panel-close", "Close", Icon::Close).on_press(overlay::close),
+            )
     });
     ui::surface(col())
         .key("list-panel")
@@ -847,45 +728,30 @@ pub fn menu_view(s: &State, _: &mut Cx<State>) -> El {
         .radius(6.0)
         .anchored_fit(menu.anchor.clone(), Side::Bottom, Align::Start, 4.0)
         .modal_tx(true, overlay::close)
+        .children(head)
         .child(
-            row()
-                .w_full()
-                .h(52.0)
-                .pl(if menu.panel == Panel::Views {
-                    24.0
-                } else {
-                    16.0
-                })
-                .pr(12.0)
-                .gap(4.0)
-                .center_y()
-                .children(back)
-                .child(
-                    text(title)
-                        .role("heading")
-                        .font(theme::BODY_BOLD)
-                        .color(theme::text())
-                        .grow(1.0),
-                )
-                .children(new)
-                .child(
-                    ui::icon_button("list-panel-close", "Close", Icon::Close)
-                        .on_press(overlay::close),
-                ),
+            ui::scroller("list-panel-rows")
+                .pt(if has_head { 0.0 } else { 8.0 })
+                .pb(if has_head { 12.0 } else { 8.0 })
+                .children(body),
         )
-        .child(ui::scroller("list-panel-rows").pb(12.0).children(body))
 }
 
-fn count_of(s: &State, open: &Open, view: &View) -> usize {
+/// The items that a view shows, for this user.
+pub fn records_of(s: &State, open: &Open, view: &View) -> Vec<String> {
     let me = s.store().me.clone();
     let today = taut_slack::lists::date(times::day_of(times::now()));
     let look = taut_slack::lists::Look {
         me: &me,
         today: &today,
+        archived: false,
         name: &|id| super::name(s, id),
     };
     let sections = open.list.sections(view, &look);
-    sections.iter().map(|section| section.records.len()).sum()
+    let records = sections.iter().flat_map(|section| &section.records);
+    records
+        .map(|at| open.list.records[*at].id.clone())
+        .collect()
 }
 
 fn views_panel(s: &State, open: &Open, here: &View) -> Vec<El> {
@@ -934,14 +800,14 @@ fn views_panel(s: &State, open: &Open, here: &View) -> Vec<El> {
                     .truncate(),
             )
             .child(
-                text(ui::count(count_of(s, open, view), "item"))
+                text(ui::count(records_of(s, open, view).len(), "item"))
                     .font(theme::LABEL)
                     .color(quiet),
             )
             .children(is_first.then(|| ui::label_tag("Default")))
             .children(is_here.then(|| Icon::Check.el(18.0, theme::link())))
             .child(spacer())
-            .children(open.list.editable.then(|| {
+            .children(open.can_edit().then(|| {
                 ui::icon_button(more_key, "More actions", Icon::More)
                     .group_opacity(0.0, 1.0)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -970,64 +836,432 @@ fn view_actions(s: &State, id: &Id, view: &str) -> Vec<Row> {
     let Some(open) = s.lists.lists.get(id) else {
         return Vec::new();
     };
-    let Some(known) = open.list.view(view) else {
+    if open.list.view(view).is_none() {
         return Vec::new();
-    };
+    }
     let here = || (id.clone(), view.to_owned());
     let mut rows: Vec<Row> = Vec::new();
-    let ((list, name), title) = (here(), known.name.clone());
+    let (list, name) = here();
     rows.push(
-        Item::new("Rename", Icon::Edit, move |s, tx| {
-            // The panel would lie over the dialog.
+        Item::new("Rename view", Icon::Edit, move |s, tx| {
+            // The panel would lie over the window.
             overlay::close(s, tx);
-            s.lists.field = Some(Field {
-                list: list.clone(),
-                column: Some(name.clone()),
-                kind: VIEW,
-                name: TextEdit::new(title.clone()),
-                ..Field::new(&list)
-            });
-            overlay::push(s, Overlay::ListField);
-            tx.focus_when_shown("list-field-name", false);
+            show_form(s, &list, Some(&name), tx);
         })
         .into(),
     );
     if open.list.first_view != view {
         let (list, name) = here();
         rows.push(
-            Item::new("Set as default", Icon::Home, move |s, _| {
+            Item::new("Set as default view", Icon::Pin, move |s, _| {
                 if let Some(open) = s.lists.lists.get_mut(&list) {
                     open.list.first_view.clone_from(&name);
                 }
                 let params = vec![("list_id", list.to_string()), ("view_id", name.clone())];
-                send(
-                    s,
-                    &list,
-                    "lists.setDefaultView",
-                    params,
-                    "set the default view",
-                );
+                let what = "set the default view";
+                send(s, &list, "lists.setDefaultView", params, what);
             })
             .into(),
         );
+    }
+    rows.push(Row::Line);
+    let (list, name) = here();
+    rows.push(
+        Item::new("Copy link to view", Icon::Link, move |s, tx| {
+            let link = format!("{}?view_id={name}", item::link(s, &list, None));
+            menus::copy(s, link, "the link", tx);
+        })
+        .into(),
+    );
+    let (list, name) = here();
+    rows.push(
+        Item::new("Duplicate view", Icon::Copy, move |s, _| {
+            duplicate(s, &list, &name)
+        })
+        .into(),
+    );
+    let (list, name) = here();
+    rows.push(
+        Item::new("Archive items in view", Icon::Archive, move |s, tx| {
+            overlay::close(s, tx);
+            about::archive_view(s, &list, &name);
+        })
+        .into(),
+    );
+    let first = &open.list.first_view;
+    let others: Vec<&str> = open
+        .list
+        .views
+        .iter()
+        .map(|view| view.id.as_str())
+        .filter(|id| id != first)
+        .collect();
+    if let Some(at) = others.iter().position(|id| *id == view) {
+        rows.push(Row::Line);
+        let step = |label: &str, icon: Icon, up: bool| {
+            let (list, name) = here();
+            Item::new(label, icon, move |s, _| step(s, &list, &name, up)).into()
+        };
+        if at > 0 {
+            rows.push(step("Move view up", Icon::ArrowUp, true));
+        }
+        if at + 1 < others.len() {
+            rows.push(step("Move view down", Icon::ArrowDown, false));
+        }
+        if at == 0 && others.len() == 1 {
+            rows.pop();
+        }
     }
     if open.list.views.len() > 1 {
         let (list, name) = here();
         rows.push(Row::Line);
         rows.push(
-            Item::new("Delete view", Icon::Trash, move |s, _| {
-                if let Some(open) = s.lists.lists.get_mut(&list) {
-                    open.list.views.retain(|view| view.id != name);
-                }
-                refresh(s, &list);
-                let params = vec![("list_id", list.to_string()), ("id", name.clone())];
-                send(s, &list, "lists.views.delete", params, "delete the view");
+            Item::new("Delete view", Icon::Trash, move |s, tx| {
+                overlay::close(s, tx);
+                delete(s, &list, &name);
             })
             .danger()
             .into(),
         );
     }
     rows
+}
+
+fn delete(s: &mut State, id: &Id, view: &str) {
+    let (list, name) = (id.clone(), view.to_owned());
+    overlay::confirm(
+        s,
+        Confirm {
+            title: "Are you sure you want to delete this view?".into(),
+            text: "This view will be removed for everyone.".into(),
+            ok: "Delete".into(),
+            danger: true,
+            run: std::rc::Rc::new(move |s, _| {
+                if let Some(open) = s.lists.lists.get_mut(&list) {
+                    open.list.views.retain(|view| view.id != name);
+                }
+                refresh(s, &list);
+                let params = vec![("list_id", list.to_string()), ("id", name.clone())];
+                send(s, &list, "lists.views.delete", params, "delete the view");
+            }),
+        },
+    );
+}
+
+/// Moves a view up or down among the others.
+fn step(s: &mut State, id: &Id, view: &str, up: bool) {
+    let Some(open) = s.lists.lists.get_mut(id) else {
+        return;
+    };
+    let views = &mut open.list.views;
+    let Some(at) = views.iter().position(|known| known.id == view) else {
+        return;
+    };
+    let first = open.list.first_view.clone();
+    // The default view has its own place, below the others.
+    let mut others = (0..views.len()).filter(|at| views[*at].id != first);
+    let to = if up {
+        others.rfind(|other| *other < at)
+    } else {
+        others.find(|other| *other > at)
+    };
+    let Some(to) = to else { return };
+    let moved = views.remove(at);
+    views.insert(to, moved);
+    let place = |at: Option<usize>| Some(views.get(at?)?.position.clone());
+    let (low, high) = (place(to.checked_sub(1)), place(Some(to + 1)));
+    let position = taut_slack::lists::between(low.as_deref(), high.as_deref());
+    views[to].position.clone_from(&position);
+    let params = vec![
+        ("list_id", id.to_string()),
+        ("id", view.to_owned()),
+        ("position", position),
+    ];
+    send(s, id, "lists.views.update", params, "move the view");
+}
+
+/// Makes another view that shows the same.
+fn duplicate(s: &mut State, id: &Id, view: &str) {
+    let known = s.lists.lists.get(id).and_then(|open| open.list.view(view));
+    let Some(known) = known.cloned() else { return };
+    make(s, id, format!("Copy of {}", known.name), known, view);
+}
+
+/// Makes a view at Slack, then gives it what the wanted one shows.
+fn make(s: &mut State, id: &Id, name: String, wanted: View, like: &str) {
+    let is_board = wanted.layout == Layout::Board;
+    let mut params = vec![
+        ("list_id", id.to_string()),
+        ("name", name),
+        ("type", if is_board { "board" } else { "table" }.to_owned()),
+    ];
+    let columns = s.lists.lists.get(id).and_then(|open| {
+        let like = open.list.view(like)?;
+        let columns = like.columns.iter().filter_map(|shown| {
+            let column = open.list.column(&shown.column)?;
+            Some(json!({"id": column.id, "key": column.key, "position": shown.position, "visible": shown.visible,
+                "width": shown.width, "should_wrap_text": shown.wrap}))
+        });
+        Some(columns.collect::<Value>())
+    });
+    let columns = columns.unwrap_or_else(|| json!([]));
+    params.push(("columns", columns.to_string()));
+    if let Some(group) = &wanted.group {
+        let key = s.lists.column(id, &group.column);
+        let key = key.map_or(&group.column, |column| &column.key);
+        let grouping = json!({"group_by": key, "group_by_column_id": group.column,
+            "hide_empty_groups": group.hide_empty});
+        params.push(("grouping", grouping.to_string()));
+    }
+    let list = id.clone();
+    let landed = move |s: &mut State, answer: Result<Value, String>, tx: &mut Tx| match answer {
+        Ok(made) => {
+            let Some(open) = s.lists.lists.get_mut(&list) else {
+                return;
+            };
+            let view = made["id"].as_str().or(made["view"]["id"].as_str());
+            let view = view.unwrap_or_default().to_owned();
+            open.view.clone_from(&view);
+            let more = !(wanted.filters.is_empty() && wanted.sorts.is_empty());
+            // The new view is here at once, and Slack's own words for it come after.
+            let last = open
+                .list
+                .views
+                .iter()
+                .map(|view| view.position.as_str())
+                .max();
+            let position = taut_slack::lists::between(last, None);
+            open.list.views.push(View {
+                id: view,
+                position,
+                ..wanted
+            });
+            if more {
+                change(
+                    s,
+                    &list,
+                    |_| {},
+                    &["filter_set", "sorts", "show_completed_items"],
+                );
+            }
+            load(s, &list);
+        }
+        Err(error) => s.toast(format!("Could not add the view. {error}"), tx),
+    };
+    s.ask("lists.views.create", params, landed);
+}
+
+// ---- the window for a new view ----
+
+fn show_form(s: &mut State, id: &Id, view: Option<&str>, tx: &mut Tx) {
+    let Some(open) = s.lists.lists.get(id) else {
+        return;
+    };
+    let known = view.and_then(|view| open.list.view(view));
+    s.lists.form = Some(Form {
+        list: id.clone(),
+        view: view.map(str::to_owned),
+        name: TextEdit::new(known.map_or("", |view| view.name.as_str())),
+        layout: Layout::Table,
+        group: None,
+    });
+    tx.instant();
+    overlay::push(s, Overlay::ListView);
+    tx.focus_when_shown("list-view-name", false);
+}
+
+fn save_form(s: &mut State, tx: &mut Tx) {
+    let Some(form) = &s.lists.form else { return };
+    let name = form.name.text.trim().to_owned();
+    if name.is_empty() || name.chars().count() > NAME {
+        return;
+    }
+    let Some(form) = s.lists.form.take() else {
+        return;
+    };
+    overlay::close(s, tx);
+    let id = form.list;
+    if let Some(view) = form.view {
+        if let Some(open) = s.lists.lists.get_mut(&id)
+            && let Some(known) = open.list.views.iter_mut().find(|known| known.id == view)
+        {
+            known.name.clone_from(&name);
+        }
+        let params = vec![("list_id", id.to_string()), ("id", view), ("name", name)];
+        return send(s, &id, "lists.views.update", params, "rename the view");
+    }
+    let Some(open) = s.lists.lists.get(&id) else {
+        return;
+    };
+    let by = form
+        .group
+        .or_else(|| first_group(open).filter(|_| form.layout == Layout::Board));
+    let like = open.view().map(|view| view.id.clone()).unwrap_or_default();
+    let wanted = View {
+        name: name.clone(),
+        layout: form.layout,
+        show_done: true,
+        columns: open
+            .list
+            .view(&like)
+            .map(|view| view.columns.clone())
+            .unwrap_or_default(),
+        group: by.map(|column| Group {
+            column,
+            hide_empty: false,
+        }),
+        ..View::default()
+    };
+    make(s, &id, name, wanted, &like);
+}
+
+pub fn form_view(s: &State) -> El {
+    let Some(form) = &s.lists.form else {
+        return el();
+    };
+    let is_new = form.view.is_none();
+    let left = NAME as i64 - form.name.text.chars().count() as i64;
+    let ready = !form.name.text.trim().is_empty() && left >= 0;
+    let label = |words: &'static str| text(words).font(theme::BODY).color(theme::text());
+    let mut body = Vec::new();
+    if is_new {
+        body.push(
+            text("Views can be seen by everyone with access to the list.")
+                .font(theme::LABEL)
+                .color(theme::muted())
+                .wrap(),
+        );
+    }
+    body.push(
+        el().w_full()
+            .child(ui::labeled_field(
+                "list-view-name",
+                "",
+                "View name",
+                &form.name,
+                |s| s.lists.form.as_mut().map(|form| &mut form.name),
+            ))
+            .child(
+                text(left.to_string())
+                    .font(theme::LABEL)
+                    .color(if left < 0 {
+                        theme::danger()
+                    } else {
+                        theme::muted()
+                    })
+                    .pin(None, Some(9.0), Some(12.0), None),
+            ),
+    );
+    if is_new {
+        let layout = |label: &'static str, icon: Icon, layout: Layout| {
+            layout_card(label, icon, form.layout == layout).on_press(move |s: &mut State| {
+                if let Some(form) = &mut s.lists.form {
+                    form.layout = layout;
+                }
+            })
+        };
+        body.push(label("Layout").mt(4.0));
+        body.push(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(layout("Table", Icon::Table, Layout::Table))
+                .child(layout("Board", Icon::Board, Layout::Board)),
+        );
+        let by = form.group.as_deref();
+        let by = by.and_then(|by| s.lists.column(&form.list, by));
+        let shown = by.map_or("Select an option…", |column| &column.name);
+        let list = form.list.clone();
+        body.push(label("Group by").mt(4.0));
+        body.push(ui::select("list-view-group", shown).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                let chosen = s.lists.form.as_ref().and_then(|form| form.group.clone());
+                let then = |s: &mut State, name: &str| {
+                    if let Some(form) = &mut s.lists.form {
+                        form.group = Some(name.to_owned());
+                    }
+                };
+                let near = "list-view-group".to_owned();
+                let chosen = chosen.unwrap_or_default();
+                columns_menu(s, &list, near, &chosen, can_group, then, tx);
+            },
+        ));
+    }
+    let ok = ui::small_button(
+        "list-view-save",
+        if is_new { "Create" } else { "Save" },
+        ui::Look::Primary,
+    );
+    let ok = if ready {
+        ok.default_button().on_press(save_form)
+    } else {
+        ok.disabled(true).opacity(0.4)
+    };
+    let title = if is_new { "New view" } else { "Rename view" };
+    ui::surface(col())
+        .key("list-view-form")
+        .role("dialog")
+        .label(title)
+        .w(300.0)
+        .min_h(0.0)
+        .padding(16.0)
+        .gap(8.0)
+        .anchored_fit("list-views", Side::Bottom, Align::Start, 4.0)
+        .modal_tx(true, overlay::close)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    text(title)
+                        .role("heading")
+                        .font(theme::BODY_BOLD)
+                        .color(theme::text())
+                        .grow(1.0),
+                )
+                .child(
+                    ui::icon_button("list-view-close", "Close", Icon::Close)
+                        .on_press(overlay::close),
+                ),
+        )
+        .children(body)
+        .child(
+            row()
+                .w_full()
+                .mt(12.0)
+                .gap(8.0)
+                .justify_end()
+                .child(
+                    ui::small_button("list-view-cancel", "Cancel", ui::Look::Plain)
+                        .on_press(overlay::close),
+                )
+                .child(ok),
+        )
+}
+
+/// One of the big choices for how a view looks.
+fn layout_card(label: &'static str, icon: Icon, on: bool) -> El {
+    col()
+        .key(format!("list-layout-{label}"))
+        .role("radio")
+        .label(label)
+        .checked(on)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .grow(1.0)
+        .flex_basis(0.0)
+        .h(76.0)
+        .gap(12.0)
+        .center()
+        .radius(8.0)
+        .border(
+            if on { 2.0 } else { 1.0 },
+            if on { theme::link() } else { theme::edge() },
+        )
+        .hover_fill(theme::hover())
+        .child(icon.el(20.0, theme::text()))
+        .child(text(label).font(theme::BODY_BOLD).color(theme::text()))
 }
 
 fn entry(key: &'static str, icon: Icon, label: &str) -> El {
@@ -1046,32 +1280,11 @@ fn entry(key: &'static str, icon: Icon, label: &str) -> El {
 
 fn edit_panel(open: &Open, view: &View) -> Vec<El> {
     let go = |key, icon, label: &str, panel: Panel| {
-        entry(key, icon, label).on_press(move |s: &mut State| turn(s, panel))
+        entry(key, icon, label).on_press(move |s: &mut State, tx: &mut Tx| turn(s, panel, tx))
     };
     let layout = |label: &'static str, icon: Icon, layout: Layout| {
-        let on = view.layout == layout;
         let id = open.list.id.clone();
-        col()
-            .key(format!("list-layout-{label}"))
-            .role("radio")
-            .label(label)
-            .checked(on)
-            .focusable(true)
-            .press_on_return()
-            .cursor(Cursor::Pointer)
-            .grow(1.0)
-            .flex_basis(0.0)
-            .h(76.0)
-            .gap(12.0)
-            .center()
-            .radius(8.0)
-            .border(
-                if on { 2.0 } else { 1.0 },
-                if on { theme::link() } else { theme::edge() },
-            )
-            .hover_fill(theme::hover())
-            .child(icon.el(20.0, theme::text()))
-            .child(text(label).font(theme::BODY_BOLD).color(theme::text()))
+        layout_card(label, icon, view.layout == layout)
             .on_press(move |s: &mut State| pick_layout(s, &id, layout))
     };
     vec![
@@ -1181,7 +1394,7 @@ fn group_panel(open: &Open, view: &View) -> Vec<El> {
             out.push(line(
                 "list-no-group".into(),
                 Icon::Close,
-                "Remove grouping",
+                "Remove group by",
                 false,
                 None,
             ));
@@ -1191,23 +1404,6 @@ fn group_panel(open: &Open, view: &View) -> Vec<El> {
 }
 
 fn toggle(key: String, label: &str, on: bool) -> El {
-    let track = row()
-        .w(28.0)
-        .h(16.0)
-        .px(2.0)
-        .center_y()
-        .radius(8.0)
-        .fill(if on {
-            theme::green()
-        } else {
-            theme::input_edge()
-        })
-        .child(
-            el().size(12.0, 12.0)
-                .radius(6.0)
-                .ml(if on { 12.0 } else { 0.0 })
-                .fill(theme::on_color()),
-        );
     ui::menu_row(key, label)
         .role("switch")
         .checked(on)
@@ -1222,22 +1418,127 @@ fn toggle(key: String, label: &str, on: bool) -> El {
                 .shrink()
                 .truncate(),
         )
-        .child(track)
+        .child(ui::track(on))
 }
 
-fn hide_panel(open: &Open, view: &View) -> Vec<El> {
-    let columns = open.list.columns.iter().filter(|column| !column.is_primary);
-    let lines = columns.map(|column| {
+/// The field that finds a field in a panel.
+fn field_query(query: &TextEdit, hint: &'static str) -> El {
+    el().w_full()
+        .px(12.0)
+        .pt(4.0)
+        .pb(8.0)
+        .child(ui::search_field(
+            query,
+            "list-panel-query",
+            hint,
+            |s: &mut State| {
+                let menu = s.lists.menu.get_or_insert_with(|| Menu {
+                    list: Id::default(),
+                    panel: Panel::Hide,
+                    anchor: String::new(),
+                    words: None,
+                    query: TextEdit::default(),
+                    over: None,
+                });
+                &mut menu.query
+            },
+        ))
+}
+
+fn hide_panel(open: &Open, view: &View, query: &TextEdit) -> Vec<El> {
+    let words = query.text.trim().to_lowercase();
+    let columns = open.list.columns.iter();
+    let columns = columns.filter(|column| column.name.to_lowercase().contains(&words));
+    let (shown, hidden): (Vec<&Column>, Vec<&Column>) = columns.partition(|column| {
         let shown = view.columns.iter().find(|shown| shown.column == column.id);
-        let on = shown.is_none_or(|shown| shown.visible);
-        let (id, name) = (open.list.id.clone(), column.id.clone());
-        toggle(format!("list-shown-{}", column.id), &column.name, on)
-            .on_press(move |s: &mut State| change_shown(s, &id, &name, json!({"visible": !on})))
+        column.is_primary || shown.is_none_or(|shown| shown.visible)
     });
-    lines.collect()
+    let line = |column: &Column, on: bool| {
+        let (id, name) = (open.list.id.clone(), column.id.clone());
+        let line = ui::menu_row(format!("list-shown-{}", column.id), &column.name)
+            .role("switch")
+            .checked(on)
+            .h(28.0)
+            .px(16.0)
+            .gap(8.0)
+            .child(cells::icon(column.kind).el(18.0, theme::text()))
+            .child(
+                text(column.name.clone())
+                    .font(theme::BODY)
+                    .color(theme::text())
+                    .grow(1.0)
+                    .shrink()
+                    .truncate(),
+            );
+        if column.is_primary {
+            return line;
+        }
+        let eye = if on { Icon::Eye } else { Icon::EyeOff };
+        line.hover_fill(theme::hover())
+            .child(eye.el(18.0, theme::text()))
+            .on_press(move |s: &mut State| change_shown(s, &id, &name, json!({"visible": !on})))
+    };
+    let heading = |words: &'static str| {
+        text(words)
+            .font(theme::LABEL)
+            .color(theme::muted())
+            .px(16.0)
+            .py(2.0)
+    };
+    let mut out = vec![field_query(query, "Search fields…")];
+    if !shown.is_empty() {
+        out.push(heading("Shown fields"));
+        out.extend(shown.iter().map(|column| line(column, true)));
+    }
+    if !hidden.is_empty() {
+        out.push(heading("Hidden fields").mt(8.0));
+        out.extend(hidden.iter().map(|column| line(column, false)));
+        out.push(ui::separator());
+        let (id, names) = (
+            open.list.id.clone(),
+            hidden.iter().map(|column| column.id.clone()),
+        );
+        let names: Vec<String> = names.collect();
+        out.push(
+            entry("list-unhide", Icon::Eye, "Unhide all").on_press(move |s: &mut State| {
+                for name in &names {
+                    change_shown(s, &id, name, json!({"visible": true}));
+                }
+            }),
+        );
+    }
+    out
 }
 
-fn sort_panel(open: &Open, view: &View) -> Vec<El> {
+/// The fields that the first filter can look at.
+fn first_filter(open: &Open, query: &TextEdit) -> Vec<El> {
+    let words = query.text.trim().to_lowercase();
+    let columns = open.list.columns.iter();
+    let columns = columns.filter(|column| column.name.to_lowercase().contains(&words));
+    let lines = columns.map(|column| {
+        let (id, name) = (open.list.id.clone(), column.id.clone());
+        let icon = cells::icon(column.kind);
+        ui::menu_item(
+            format!("list-filter-by-{}", column.id),
+            Some(icon),
+            &column.name,
+        )
+        .h(28.0)
+        .px(16.0)
+        .hover_fill(theme::hover())
+        .on_press(move |s: &mut State| add_filter(s, &id, Some(&name)))
+    });
+    [field_query(query, "Filter by field…")]
+        .into_iter()
+        .chain(lines)
+        .collect()
+}
+
+/// A sort on its way to another place.
+#[derive(Clone, Debug)]
+struct DraggedSort(usize);
+
+fn sort_panel(open: &Open, view: &View, over: Option<usize>) -> Vec<El> {
     let id = &open.list.id;
     let mut out: Vec<El> = view
         .sorts
@@ -1250,7 +1551,7 @@ fn sort_panel(open: &Open, view: &View) -> Vec<El> {
                 .map(|column| column.name.clone());
             let key = format!("list-sort-column-{at}");
             let (list, anchor, chosen) = (id.clone(), key.clone(), sort.column.clone());
-            let column = select(key, name.unwrap_or_default(), 200.0).on_press(
+            let column = select(key, name.unwrap_or_default(), 228.0).on_press(
                 move |s: &mut State, tx: &mut Tx| {
                     let then_list = list.clone();
                     let then = move |s: &mut State, name: &str| {
@@ -1268,20 +1569,61 @@ fn sort_panel(open: &Open, view: &View) -> Vec<El> {
             let up = sort.ascending;
             let list = id.clone();
             let order = if up { "Ascending" } else { "Descending" };
-            let order = select(format!("list-sort-order-{at}"), order.into(), 140.0).on_press(
+            let order = select(format!("list-sort-order-{at}"), order.into(), 135.0).on_press(
                 move |s: &mut State| {
                     change(s, &list, |view| view.sorts[at].ascending = !up, &["sorts"]);
                 },
             );
             let list = id.clone();
-            let gone = ui::icon_button(format!("list-sort-gone-{at}"), "Remove", Icon::Close)
+            let gone = ui::icon_button(format!("list-sort-gone-{at}"), "Remove", Icon::Trash)
                 .on_press(move |s: &mut State| {
                     let cut = |view: &mut View| {
                         view.sorts.remove(at);
                     };
                     change(s, &list, cut, &["sorts"]);
                 });
-            panel_row().child(column).child(order).child(gone)
+            let grip = el()
+                .key(format!("list-sort-grip-{at}"))
+                .role("button")
+                .label("Move the sort")
+                .cursor(Cursor::Grab)
+                .size(16.0, 32.0)
+                .center()
+                .child(Icon::Grip.el(15.0, theme::muted()))
+                .drag_payload(DraggedSort(at))
+                .drag_preview_label("Sort")
+                .on_payload_drag_end(|s: &mut State, _, _: &mut Tx| set_over(s, None));
+            let list = id.clone();
+            let mark = (over == Some(at)).then(|| {
+                el().h(2.0)
+                    .fill(theme::link())
+                    .pin(Some(12.0), Some(0.0), Some(12.0), None)
+            });
+            panel_row()
+                .accepts_payload(|_: &State, payload| {
+                    payload.downcast_ref::<DraggedSort>().is_some()
+                })
+                .on_payload_hover(move |s: &mut State, hover, _: &mut Tx| {
+                    let is_here = hover.phase() != PayloadHoverPhase::Leave;
+                    set_over(s, is_here.then_some(at));
+                })
+                .on_payload_drop_as(move |s: &mut State, from: &DraggedSort, _, _: &mut Tx| {
+                    set_over(s, None);
+                    let from = from.0;
+                    let put = |view: &mut View| {
+                        if from < view.sorts.len() {
+                            let moved = view.sorts.remove(from);
+                            view.sorts
+                                .insert(if from < at { at - 1 } else { at }, moved);
+                        }
+                    };
+                    change(s, &list, put, &["sorts"]);
+                })
+                .child(grip)
+                .child(column)
+                .child(order)
+                .child(gone)
+                .children(mark)
         })
         .collect();
     if out.is_empty() {
@@ -1302,6 +1644,12 @@ fn sort_panel(open: &Open, view: &View) -> Vec<El> {
         }),
     );
     out
+}
+
+fn set_over(s: &mut State, over: Option<usize>) {
+    if let Some(menu) = &mut s.lists.menu {
+        menu.over = over;
+    }
 }
 
 fn panel_row() -> El {
@@ -1443,6 +1791,7 @@ fn add_filter(s: &mut State, id: &Id, column: Option<&str>) {
             Kind::Checkbox => vec!["true".into()],
             _ => Vec::new(),
         },
+        group: 0,
     };
     change_filters(s, id, |view| view.filters.push(filter));
 }
@@ -1456,9 +1805,9 @@ fn change_filters(s: &mut State, id: &Id, run: impl FnOnce(&mut View)) {
         let filters = view.filters.iter().filter(|filter| is_ready(filter));
         filters.cloned().collect()
     };
-    let before = (ready(view), view.any);
+    let before = (ready(view), view.any, view.any_in.clone());
     run(view);
-    let after = (ready(view), view.any);
+    let after = (ready(view), view.any, view.any_in.clone());
     if before == after {
         return refresh(s, id);
     }
@@ -1489,8 +1838,12 @@ fn filter_panel(s: &State, open: &Open, view: &View) -> Vec<El> {
                         column: name.to_owned(),
                         operator: operator.to_owned(),
                         values: Vec::new(),
+                        group: 0,
                     };
-                    change_filters(s, &then_list, |view| view.filters[at] = filter);
+                    change_filters(s, &then_list, |view| {
+                        let group = view.filters[at].group;
+                        view.filters[at] = Filter { group, ..filter };
+                    });
                 };
                 columns_menu(s, &list, anchor.clone(), &chosen, |_| true, then, tx);
             });
@@ -1544,10 +1897,17 @@ fn filter_panel(s: &State, open: &Open, view: &View) -> Vec<El> {
             .on_press(move |s: &mut State| add_filter(s, &list, None)),
     );
     if view.filters.len() > 1 {
-        let (list, any) = (id.clone(), view.any);
+        let (list, any) = (id.clone(), view.any_in.first() == Some(&true));
         out.push(
-            toggle("list-filter-any".into(), "One filter is enough", any)
-                .on_press(move |s: &mut State| change_filters(s, &list, |view| view.any = !any)),
+            toggle("list-filter-any".into(), "One filter is enough", any).on_press(
+                move |s: &mut State| {
+                    change_filters(s, &list, |view| {
+                        view.any = !any;
+                        view.any_in.fill(!any);
+                        view.any_in.resize(view.any_in.len().max(1), !any);
+                    })
+                },
+            ),
         );
     }
     out
@@ -1576,9 +1936,8 @@ fn filter_value(s: &State, id: &Id, at: usize, column: &Column, filter: &Filter)
     match column.kind {
         Kind::Select | Kind::User | Kind::Channel | Kind::CreatedBy | Kind::EditedBy => {
             let (list, chosen) = (id.clone(), filter.values.clone());
-            let mut column = column.clone();
-            column.many = true;
-            column.kind = match column.kind {
+            let column_id = column.id.clone();
+            let kind = match column.kind {
                 Kind::CreatedBy | Kind::EditedBy => Kind::User,
                 kind => kind,
             };
@@ -1586,7 +1945,15 @@ fn filter_value(s: &State, id: &Id, at: usize, column: &Column, filter: &Filter)
                 let set = set.clone();
                 let then = move |s: &mut State, chosen, _: &mut Tx| set(s, chosen);
                 let then = std::rc::Rc::new(then);
-                pick::open(s, &list, &column, anchor.clone(), chosen.clone(), then, tx);
+                pick::open(
+                    s,
+                    &list,
+                    (&*column_id, kind, true),
+                    anchor.clone(),
+                    chosen.clone(),
+                    then,
+                    tx,
+                );
             })
         }
         Kind::Checkbox => {
@@ -1688,369 +2055,20 @@ fn keep_words(s: &mut State) {
     });
 }
 
-// ---- the dialog ----
-
-/// The dialog renames a view, and does not change a field.
-const VIEW: &str = "view";
-
-impl Field {
-    fn new(list: &Id) -> Self {
-        Self {
-            list: list.clone(),
-            column: None,
-            after: None,
-            name: TextEdit::default(),
-            kind: "text",
-            many: false,
-            choices: Vec::new(),
-            currency: "USD".into(),
-            max: 5,
-            emoji: "star".into(),
-        }
-    }
-}
-
-/// Asks for the kind of a new field, then opens the dialog for it.
-pub fn add_field(s: &mut State, id: &Id, after: Option<&str>, anchor: &str, tx: &mut Tx) {
-    finish(s, tx);
-    let rows = KINDS.iter().map(|(kind, label, icon)| {
-        let (list, after) = (id.clone(), after.map(str::to_owned));
-        Item::new(*label, *icon, move |s, tx| {
-            let mut field = Field::new(&list);
-            field.kind = kind;
-            field.after.clone_from(&after);
-            field.many = *kind == "user";
-            if *kind == "select" {
-                field.choices = ["Not started", "In progress", "Done"]
-                    .into_iter()
-                    .zip(["gray", "blue", "green"])
-                    .map(|(label, color)| new_choice(label, color))
-                    .collect();
-            }
-            s.lists.field = Some(field);
-            overlay::push(s, Overlay::ListField);
-            tx.focus_when_shown("list-field-name", false);
-        })
-        .into()
-    });
-    let rows = rows.collect();
-    menus::show(s, rows, [0.0; 2], tx);
-    menus::beside(s, anchor, Side::Bottom, Align::Start);
-    menus::width(s, 260.0);
-}
-
-fn new_choice(label: &str, color: &str) -> (Choice, TextEdit) {
-    let choice = Choice {
-        id: fresh_choice(),
-        label: label.to_owned(),
-        color: color.to_owned(),
-    };
-    (choice, TextEdit::new(label))
-}
-
-pub fn edit_field(s: &mut State, id: &Id, column: &str, tx: &mut Tx) {
-    let Some(known) = s.lists.column(id, column) else {
-        return;
-    };
-    let choices = known.choices.iter();
-    let kind = KINDS.iter().find(|(kind, ..)| *kind == known.kind_name);
-    let field = Field {
-        column: Some(known.id.clone()),
-        name: TextEdit::new(known.name.clone()),
-        // Slack's own fields have kinds that nobody can pick.
-        kind: kind.map_or("", |(kind, ..)| kind),
-        many: known.many,
-        choices: choices
-            .map(|choice| (choice.clone(), TextEdit::new(choice.label.clone())))
-            .collect(),
-        currency: known.currency.clone(),
-        max: known.max,
-        emoji: known.emoji.clone(),
-        ..Field::new(id)
-    };
-    s.lists.field = Some(field);
-    overlay::push(s, Overlay::ListField);
-    tx.focus_when_shown("list-field-name", false);
-}
-
-/// Saves what the dialog holds.
-fn save(s: &mut State, tx: &mut Tx) {
-    let Some(field) = &s.lists.field else { return };
-    let name = field.name.text.trim().to_owned();
-    if name.is_empty() {
-        return;
-    }
-    let Some(field) = s.lists.field.take() else {
-        return;
-    };
-    overlay::close(s, tx);
-    let id = field.list.clone();
-    if field.kind == VIEW {
-        let view = field.column.unwrap_or_default();
-        if let Some(open) = s.lists.lists.get_mut(&id)
-            && let Some(known) = open.list.views.iter_mut().find(|known| known.id == view)
-        {
-            known.name.clone_from(&name);
-        }
-        let params = vec![("list_id", id.to_string()), ("id", view), ("name", name)];
-        return send(s, &id, "lists.views.update", params, "rename the view");
-    }
-    let known = field.column.as_deref();
-    let known = known.and_then(|column| s.lists.column(&id, column).cloned());
-    let mut options = known.as_ref().map(options).unwrap_or_else(|| json!({}));
-    match field.kind {
-        "select" => {
-            let many = if field.many {
-                "multi_select"
-            } else {
-                "single_select"
-            };
-            options["format"] = json!(many);
-            options["choices"] = field
-                .choices
-                .iter()
-                .filter(|(_, label)| !label.text.trim().is_empty())
-                .map(|(choice, label)| {
-                    json!({"value": choice.id, "label": label.text.trim(), "color": choice.color})
-                })
-                .collect();
-        }
-        "user" | "channel" => {
-            let many = if field.many {
-                "multi_entity"
-            } else {
-                "single_entity"
-            };
-            options["format"] = json!(many);
-        }
-        "currency" => options["currency"] = json!(field.currency),
-        "rating" => {
-            options["max"] = json!(field.max);
-            options["emoji"] = json!(format!(":{}:", field.emoji));
-        }
-        _ => {}
-    }
-    let mut params = vec![
-        ("list_id", id.to_string()),
-        ("name", name),
-        ("options", options.to_string()),
-    ];
-    let list = id.clone();
-    let landed = move |s: &mut State, result: Result<Value, String>, tx: &mut Tx| {
-        if let Err(error) = result {
-            s.toast(format!("Could not save the field. {error}"), tx);
-        }
-        load(s, &list);
-    };
-    match known {
-        Some(column) => {
-            params.push(("key", column.key));
-            s.ask("lists.columns.update", params, landed);
-        }
-        None => {
-            params.push(("type", field.kind.to_owned()));
-            let view = s.lists.lists.get(&id).and_then(Open::view);
-            params.extend(view.map(|view| ("view_id", view.id.clone())));
-            let place = field.after.and_then(|after| {
-                let columns = &s.lists.lists.get(&id)?.columns;
-                let at = columns.iter().position(|field| field.column.id == after)?;
-                Some(at + 1)
-            });
-            params.extend(place.map(|place| ("position", place.to_string())));
-            s.ask("lists.columns.create", params, landed);
-        }
-    }
-}
-
-pub fn field_view(s: &State) -> El {
-    let Some(field) = &s.lists.field else {
-        return el();
-    };
-    let kind = KINDS.iter().find(|(kind, ..)| *kind == field.kind);
-    let title = match (field.kind, &field.column) {
-        (VIEW, _) => "Rename view".to_owned(),
-        (_, Some(_)) => "Edit field".to_owned(),
-        _ => format!(
-            "New {} field",
-            kind.map_or("", |(_, name, _)| name).to_lowercase()
-        ),
-    };
-    let mut body = vec![ui::labeled_field(
-        "list-field-name",
-        "Name",
-        "",
-        &field.name,
-        |s| s.lists.field.as_mut().map(|field| &mut field.name),
-    )];
-    if field.kind == "select" {
-        body.push(text("Options").font(theme::BODY_BOLD).color(theme::text()));
-        body.push(col().w_full().gap(8.0).children(choices(field)));
-    }
-    if matches!(field.kind, "select" | "user" | "channel") {
-        let on = field.many;
-        body.push(
-            toggle("list-field-many".into(), "Allow more than one", on)
-                .px(0.0)
-                .on_press(move |s: &mut State| {
-                    if let Some(field) = &mut s.lists.field {
-                        field.many = !on;
-                    }
-                }),
-        );
-    }
-    if field.kind == "currency" {
-        body.push(ui::select("list-field-currency", &field.currency).on_press(
-            |s: &mut State, tx: &mut Tx| {
-                let now = s.lists.field.as_ref().map(|field| field.currency.clone());
-                let rows = CURRENCIES.iter().map(|currency| {
-                    Item::plain(*currency, move |s, _| {
-                        if let Some(field) = &mut s.lists.field {
-                            field.currency = (*currency).to_owned();
-                        }
-                    })
-                    .checked(now.as_deref() == Some(currency))
-                    .into()
-                });
-                let rows = rows.collect();
-                menus::show(s, rows, [0.0; 2], tx);
-                menus::beside(s, "list-field-currency", Side::Bottom, Align::Start);
-            },
-        ));
-    }
-    if field.kind == "rating" {
-        let step = |key: &'static str, label: &str, icon: Icon, by: i32| {
-            ui::icon_button(key, label, icon).on_press(move |s: &mut State| {
-                if let Some(field) = &mut s.lists.field {
-                    field.max = field.max.saturating_add_signed(by).clamp(1, 10);
-                }
-            })
-        };
-        body.push(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    text("Most points")
-                        .font(theme::BODY)
-                        .color(theme::text())
-                        .grow(1.0),
-                )
-                .child(step("list-field-less", "Fewer", Icon::Minus, -1))
-                .child(
-                    text(field.max.to_string())
-                        .font(theme::BODY_BOLD)
-                        .color(theme::text())
-                        .w(24.0)
-                        .align(Align::Center),
-                )
-                .child(step("list-field-plus", "More", Icon::Plus, 1)),
-        );
-    }
-    ui::modal(
-        "list-field",
-        &title,
-        480.0,
-        body,
-        vec![
-            ui::button("list-field-cancel", "Cancel", ui::Look::Plain).on_press(overlay::close),
-            ui::button("list-field-save", "Save", ui::Look::Primary)
-                .default_button()
-                .on_press(save),
-        ],
-        overlay::close,
-    )
-}
-
-fn choices(field: &Field) -> Vec<El> {
-    let mut out: Vec<El> = Vec::new();
-    for (at, (choice, label)) in field.choices.iter().enumerate() {
-        let colors = cells::colors(&choice.color);
-        let key = format!("list-choice-color-{at}");
-        let (anchor, now) = (key.clone(), choice.color.clone());
-        let color = ui::plain_button(key, "Colour")
-            .size(36.0, 36.0)
-            .radius(8.0)
-            .border(1.0, theme::input_edge())
-            .child(
-                el().size(20.0, 20.0)
-                    .radius(4.0)
-                    .fill(colors.fill)
-                    .border(1.0, colors.edge)
-                    .center()
-                    .child(text("A").font(theme::SMALL_BOLD).color(colors.text)),
-            )
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                let rows = cells::PALETTE.iter().map(|(color, name)| {
-                    Item::plain(*name, move |s, _| {
-                        let field = s.lists.field.as_mut();
-                        let choice = field.and_then(|field| field.choices.get_mut(at));
-                        if let Some((choice, _)) = choice {
-                            choice.color = (*color).to_owned();
-                        }
-                    })
-                    .checked(*color == now)
-                    .into()
-                });
-                let rows = rows.collect();
-                menus::show(s, rows, [0.0; 2], tx);
-                menus::beside(s, anchor.clone(), Side::Bottom, Align::Start);
-                menus::width(s, 200.0);
-            });
-        out.push(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(color)
-                .child(
-                    ui::labeled_field(
-                        &format!("list-choice-{at}"),
-                        "",
-                        "Option",
-                        label,
-                        move |s| {
-                            let field = s.lists.field.as_mut()?;
-                            field.choices.get_mut(at).map(|(_, label)| label)
-                        },
-                    )
-                    .grow(1.0)
-                    .shrink(),
-                )
-                .child(
-                    ui::icon_button(format!("list-choice-gone-{at}"), "Remove", Icon::Close)
-                        .on_press(move |s: &mut State| {
-                            if let Some(field) = &mut s.lists.field {
-                                field.choices.remove(at);
-                            }
-                        }),
-                ),
-        );
-    }
-    out.push(
-        ui::menu_item("list-add-choice", Some(Icon::Plus), "Add an option")
-            .px(8.0)
-            .h(36.0)
-            .radius(6.0)
-            .hover_fill(theme::hover())
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                if let Some(field) = &mut s.lists.field {
-                    let at = field.choices.len();
-                    let color = cells::PALETTE[at % cells::PALETTE.len()].0;
-                    field.choices.push(new_choice("", color));
-                    tx.focus_when_shown(format!("list-choice-{at}"), false);
-                }
-            }),
-    );
-    out
-}
-
 /// Opens the panel of a button, for the snapshots.
 pub fn scene(s: &mut State, id: &Id, button: &'static str, tx: &mut Tx) {
     let panel = match button {
         "list-views" => Panel::Views,
         "list-filter" => Panel::Filter,
+        "list-sort" => Panel::Sort,
+        "list-hide" => Panel::Hide,
+        "list-group" => Panel::Group,
         _ => Panel::Edit,
     };
     open_panel(s, id, panel, button, tx);
+}
+
+/// The window for a new view, for the snapshots.
+pub fn scene_form(s: &mut State, id: &Id, tx: &mut Tx) {
+    show_form(s, id, None, tx);
 }

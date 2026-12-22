@@ -7,6 +7,21 @@ use rustc_hash::FxHashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
+    /// A box with a T, for a field with text.
+    TextBox,
+    /// The digits 0 and 1.
+    Digits,
+    /// A box with an arrow, for a field with choices.
+    ChoiceBox,
+    DoubleLeft,
+    DoubleRight,
+    /// A turn back, for what comes out of the archive.
+    Unarchive,
+    Subtasks,
+    Paste,
+    /// Arrows up and down.
+    Move,
+    Upload,
     AddReaction,
     Alert,
     ArrowDown,
@@ -115,7 +130,6 @@ pub enum Icon {
     Plane,
     Ball,
     Bulb,
-    Heart,
     Flag,
     Slack,
     Mail,
@@ -193,6 +207,22 @@ impl Icon {
             Self::AddReaction => {
                 "M16.2 9.2A6.8 6.8 0 1 1 10.8 3.8M7 11.5a3.5 3.5 0 0 0 6 0M7.5 8v.5M12 8v.5M15.5 2.5v5M13 5h5"
             }
+            Self::TextBox => "M3 6V3.500h7V6M6.500 3.500v6M11.500 5H17v11.500H3.500V11",
+            Self::Digits => {
+                "M6.500 5A2.500 2.500 0 0 0 4 7.500v5a2.500 2.500 0 0 0 5 0v-5A2.500 2.500 0 0 0 6.500 5zM12 7l2.500-2v10M12 15h5"
+            }
+            Self::ChoiceBox => {
+                "M3 5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM7 9l3 3 3-3"
+            }
+            Self::DoubleLeft => "M10 5l-5 5 5 5M15.500 5l-5 5 5 5",
+            Self::DoubleRight => "M10 5l5 5-5 5M4.500 5l5 5-5 5",
+            Self::Upload => "M10 13V3.500M6 7l4-4 4 4M3.500 16.500h13",
+            Self::Subtasks => {
+                "M4 3.500v9a2 2 0 0 0 2 2h4M4 7.500h6M12 5.500h5v4h-5zM12 12.500h5v4h-5z"
+            }
+            Self::Paste => "M7 4H4.500v13h11V4H13M7 2.500h6v3H7z",
+            Self::Move => "M10 3v14M7 6l3-3 3 3M7 14l3 3 3-3",
+            Self::Unarchive => "M3 4h14v3.500H3zM4 7.500V16h12V7.500M10 14V9.500M8 11.500l2-2 2 2",
             Self::Alert => "M10 3L2.5 16.5h15zM10 8.5v3.5M10 14.3v.1",
             Self::Forward => {
                 "M11.5 4l5.500 5-5.500 5v-3c-4.200 0-6.700 1.300-8.500 4.300.2-5 3.400-8 8.500-8.300z"
@@ -441,9 +471,6 @@ impl Icon {
             }
             Self::Bulb => {
                 "M7.500 14.500c0-2-2.500-3-2.500-6a5 5 0 0 1 10 0c0 3-2.500 4-2.500 6zM8 17.300h4"
-            }
-            Self::Heart => {
-                "M10 16.500S3 12.500 3 7.700a3.700 3.700 0 0 1 7-1.700 3.700 3.700 0 0 1 7 1.700c0 4.800-7 8.800-7 8.800z"
             }
             Self::Flag => "M4.500 17.500v-14M4.500 4c4-2 6.500 2 11 0v7.500c-4.500 2-7-2-11 0",
             Self::Mail => {

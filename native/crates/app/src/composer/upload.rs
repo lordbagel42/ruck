@@ -123,12 +123,13 @@ pub fn of_path(path: &Path) -> (String, Source) {
     )
 }
 
-/// Uploads files without a message. Only the user sees them until something names them.
+/// Uploads files without a message. Only the user sees them until something names them. Returns
+/// the number of the upload.
 pub fn alone(
     s: &mut State,
     files: Vec<(String, Source)>,
     then: impl FnOnce(&mut State, Result<Vec<Id>, String>, &mut Tx) + 'static,
-) {
+) -> u64 {
     let id = s.composer.upload.next();
     s.composer.upload.alone.insert(id, Box::new(then));
     let files = files.into_iter().map(|(name, source)| {
@@ -144,6 +145,7 @@ pub fn alone(
         files: files.collect(),
     };
     s.send(cmd);
+    id
 }
 
 /// Adds a picture from the clipboard.

@@ -35,8 +35,26 @@ struct Month {
     year: i32,
     month: u32,
     chosen: i64,
-    then: ThenDay,
+    /// The last day, where the user picks a range.
+    until: Option<i64>,
+    then: Picked,
 }
+
+/// What a press on a day does.
+#[derive(Clone)]
+enum Picked {
+    Day(ThenDay),
+    /// For a value that can also be empty.
+    Days {
+        range: bool,
+        /// Whether the first day is there and the last one is not.
+        half: bool,
+        then: ThenDays,
+    },
+}
+
+/// Runs with one day, with the first and last one, or with none.
+type ThenDays = Rc<dyn Fn(&mut State, Vec<i64>, &mut Tx)>;
 
 #[derive(Default)]
 pub struct Ui {
@@ -304,16 +322,68 @@ pub fn clocks(s: &mut State, anchor: &str, chosen: i64, then: Then, tx: &mut Tx)
 
 /// Opens a month below the field with this key.
 pub fn calendar(s: &mut State, anchor: &str, chosen: i64, then: ThenDay, tx: &mut Tx) {
-    let (year, month, _) = date(chosen);
+    show_month(s, anchor, &[chosen], Picked::Day(then), tx);
+}
+
+/// Opens a month for a value that can be empty, or a range with a first and a last day.
+pub fn days(s: &mut State, anchor: &str, chosen: &[i64], range: bool, then: ThenDays, tx: &mut Tx) {
+    let then = Picked::Days {
+        range,
+        half: false,
+        then,
+    };
+    show_month(s, anchor, chosen, then, tx);
+}
+
+fn show_month(s: &mut State, anchor: &str, chosen: &[i64], then: Picked, tx: &mut Tx) {
+    let first = chosen.first().copied();
+    let (year, month, _) = date(first.unwrap_or_else(|| day_of(now())));
     s.times.month = Some(Month {
         anchor: anchor.to_owned(),
         year,
         month,
-        chosen,
+        chosen: first.unwrap_or(i64::MIN),
+        until: chosen.get(1).copied(),
         then,
     });
     tx.instant();
     overlay::push(s, Overlay::Calendar);
+}
+
+fn press(s: &mut State, day: i64, tx: &mut Tx) {
+    let Some(open) = &mut s.times.month else {
+        return;
+    };
+    let days = match &mut open.then {
+        Picked::Days {
+            range: true, half, ..
+        } => {
+            if !*half {
+                *half = true;
+                (open.chosen, open.until) = (day, None);
+                return;
+            }
+            vec![open.chosen.min(day), open.chosen.max(day)]
+        }
+        _ => vec![day],
+    };
+    end(s, days, tx);
+}
+
+/// Closes the month and hands over the days.
+fn end(s: &mut State, days: Vec<i64>, tx: &mut Tx) {
+    let Some(open) = s.times.month.take() else {
+        return;
+    };
+    overlay::close(s, tx);
+    match open.then {
+        Picked::Day(then) => {
+            if let Some(day) = days.first() {
+                then(s, *day, tx);
+            }
+        }
+        Picked::Days { then, .. } => then(s, days, tx),
+    }
 }
 
 fn turn(s: &mut State, by: i32) {
@@ -341,6 +411,10 @@ pub fn calendar_view(s: &State) -> El {
         .w_full()
         .center_y()
         .child(
+            ui::icon_button("year-back", "Previous year", Icon::DoubleLeft)
+                .on_press(|s: &mut State| turn(s, -12)),
+        )
+        .child(
             ui::icon_button("month-back", "Previous month", Icon::Left)
                 .on_press(|s: &mut State| turn(s, -1)),
         )
@@ -354,6 +428,10 @@ pub fn calendar_view(s: &State) -> El {
         .child(
             ui::icon_button("month-next", "Next month", Icon::Right)
                 .on_press(|s: &mut State| turn(s, 1)),
+        )
+        .child(
+            ui::icon_button("year-next", "Next year", Icon::DoubleRight)
+                .on_press(|s: &mut State| turn(s, 12)),
         );
     let names = row()
         .w_full()
@@ -370,7 +448,11 @@ pub fn calendar_view(s: &State) -> El {
                 return el().size(36.0, 36.0);
             }
             let (_, _, number) = date(day);
-            let (chosen, past) = (day == open.chosen, day < today);
+            let chosen = day == open.chosen || Some(day) == open.until;
+            let between = open
+                .until
+                .is_some_and(|until| day > open.chosen && day < until);
+            let past = day < today;
             let mut cell = el()
                 .key(format!("day-{day}"))
                 .role("button")
@@ -389,20 +471,31 @@ pub fn calendar_view(s: &State) -> El {
                 cell = cell.fill(theme::selected()).a11y_selected(true);
             } else {
                 cell = cell.hover_fill(theme::hover());
+                if between {
+                    cell = cell.fill(theme::blue_wash());
+                }
                 if day == today {
                     cell = cell.border(1.0, theme::input_edge());
                 }
             }
-            let then = open.then.clone();
             cell.focusable(true)
                 .press_on_return()
                 .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    s.times.month = None;
-                    overlay::close(s, tx);
-                    then(s, day, tx);
-                })
+                .on_press(move |s: &mut State, tx: &mut Tx| press(s, day, tx))
         }))
+    });
+    let clear = matches!(open.then, Picked::Days { .. }).then(|| {
+        ui::plain_button("month-clear", "Clear selection")
+            .w_full()
+            .h(36.0)
+            .center()
+            .hover_fill(theme::hover())
+            .child(
+                text("Clear selection")
+                    .font(theme::LABEL_BOLD)
+                    .color(theme::text()),
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| end(s, Vec::new(), tx))
     });
     ui::surface(col())
         .key("calendar")
@@ -416,6 +509,7 @@ pub fn calendar_view(s: &State) -> El {
         .child(head)
         .child(names)
         .child(col().children(weeks))
+        .children(clear)
 }
 
 #[cfg(test)]

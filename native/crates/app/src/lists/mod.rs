@@ -1,11 +1,17 @@
 //! Lists: Slack's tables of tasks, as a page, beside a conversation or in a tab of a channel.
 
+mod about;
 mod board;
 mod cells;
+mod fields;
+mod files;
+pub mod import;
 mod item;
+pub mod keep;
 mod pick;
 pub mod scenes;
 mod table;
+pub mod templates;
 #[cfg(test)]
 mod tests;
 mod views;
@@ -16,16 +22,19 @@ use std::cell::RefCell;
 use rune::{Cursor, Cx, El, TextEdit, Tx, col, el, row, text, text_input};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
-use taut_slack::engine::{Cmd, Event};
-use taut_slack::lists::{self as model, Cell, Column, Layout, List, Section, View};
+use taut_slack::engine::{Event, Source};
+use taut_slack::lists::{self as model, Cell, Column, Kind, Layout, List, Section, View};
+use taut_slack::model::File;
 use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::state::{Page, Pane, State};
 use crate::{documents, theme, times, ui};
 
+pub use about::{details_view, pane as list_pane};
+pub use fields::{set_emoji as set_field_emoji, view as field_view};
 pub use pick::view as pick_view;
-pub use views::{field_view, menu_view};
+pub use views::{form_view, menu_view};
 
 /// The room at the left of the content.
 const LEFT: f32 = 36.0;
@@ -45,7 +54,21 @@ pub struct Ui {
     drag: table::Drag,
     pick: Option<pick::Pick>,
     menu: Option<views::Menu>,
-    field: Option<views::Field>,
+    field: Option<fields::Field>,
+    form: Option<views::Form>,
+    /// The list that the window with the details shows.
+    details: Id,
+    /// What Slack told about the files in the fields.
+    files: FxHashMap<Id, File>,
+    wanted_files: RefCell<Vec<Id>>,
+    uploads: Vec<files::Upload>,
+    templates: templates::Ui,
+    import: import::Import,
+    keep: keep::Ui,
+    /// Where people shared the item that is open.
+    related: item::Related,
+    /// The value that was copied last, with its kind of field.
+    copied: Option<(Kind, Cell)>,
 }
 
 /// A list with how this window shows it.
@@ -65,10 +88,26 @@ struct Open {
     columns: Vec<table::Field>,
     /// The comments on the items, by the root of their thread.
     talks: FxHashMap<Ts, item::Talk>,
+    /// Shows the archive in place of the items. It says whether the archive is here.
+    archive: Option<bool>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     /// Grows when `lines` changes.
     version: u64,
     look: ((u64, u64), i64),
 }
+
+/// A change of a value, to take it back.
+#[derive(Clone)]
+struct Step {
+    record: String,
+    column: String,
+    before: Option<Cell>,
+    after: Option<Cell>,
+}
+
+/// How many changes can be taken back.
+const STEPS: usize = 100;
 
 /// A text field that is open in place of a value.
 struct Edit {
@@ -95,6 +134,11 @@ enum What {
 }
 
 impl Open {
+    /// Nobody writes in the archive.
+    fn can_edit(&self) -> bool {
+        self.list.editable && self.archive.is_none()
+    }
+
     fn view(&self) -> Option<&View> {
         self.list
             .view(&self.view)
@@ -139,6 +183,26 @@ impl Ui {
     }
 }
 
+/// The title of a list that may not be here yet.
+pub fn title(s: &State, id: &Id) -> String {
+    s.lists.title(id).unwrap_or("List").to_owned()
+}
+
+/// The name of an item, and a field with its value. A list that is not here loads.
+pub fn peek(s: &State, id: &Id, record: &str, column: &str) -> (String, String) {
+    let Some(open) = s.lists.lists.get(id) else {
+        s.lists.wanted.borrow_mut().push(id.clone());
+        return Default::default();
+    };
+    let list = &open.list;
+    let value = list.column(column).map(|column| {
+        let cell = list.record(record).and_then(|record| record.cell(column));
+        let value = cell.map_or(String::new(), |cell| cells::plain(s, column, &cell));
+        format!("{}: {value}", column.name)
+    });
+    (item::name(s, list, record), value.unwrap_or_default())
+}
+
 /// The first list in a tab of a channel, for snapshots.
 pub fn first(s: &State) -> (Id, Id) {
     let store = s.store();
@@ -156,12 +220,16 @@ pub fn open_page(s: &mut State, list: &Id, tx: &mut Tx) {
 }
 
 /// Makes a list and opens it, in a tab of the channel if there is one.
-pub fn create(s: &mut State, channel: Option<Id>) {
-    let mut params = vec![("name", "Untitled list".to_owned())];
+fn make(
+    s: &mut State,
+    channel: Option<Id>,
+    mut params: Vec<(&str, String)>,
+    file: Option<(String, Source)>,
+) {
     if let Some(channel) = &channel {
         params.push(("context_channel_id", channel.to_string()));
     }
-    s.ask("lists.create", params, move |s, result, tx| match result {
+    let then = move |s: &mut State, result: Result<Value, String>, tx: &mut Tx| match result {
         Ok(made) => {
             let id = Id::new(made["list"]["id"].as_str().unwrap_or_default());
             let Some(channel) = channel else {
@@ -183,7 +251,11 @@ pub fn create(s: &mut State, channel: Option<Id>) {
             });
         }
         Err(error) => s.toast(format!("Could not make a list. {error}"), tx),
-    });
+    };
+    match file {
+        Some((name, file)) => s.ask_with_file("lists.create", params, ("file", name, file), then),
+        None => s.ask("lists.create", params, then),
+    }
 }
 
 // ---- loading ----
@@ -216,6 +288,7 @@ fn load_records(s: &mut State, mut list: List, mut known: Vec<Value>, cursor: St
         ("list_id", list.id.to_string()),
         ("include_subtasks", "true".into()),
         ("archived", "false".into()),
+        ("include_is_subscribed", "true".into()),
         ("limit", "1000".into()),
     ];
     if !cursor.is_empty() {
@@ -249,7 +322,12 @@ fn land(s: &mut State, list: List) {
     let id = list.id.clone();
     s.lists.failed.remove(&id);
     match s.lists.lists.get_mut(&id) {
-        Some(open) => open.list = list,
+        Some(open) => {
+            let old = std::mem::replace(&mut open.list, list);
+            // The archive loads on its own.
+            let old = old.records.into_iter().filter(|record| record.archived);
+            open.list.records.extend(old);
+        }
         None => {
             let open = Open {
                 view: list.first_view.clone(),
@@ -262,6 +340,9 @@ fn land(s: &mut State, list: List) {
                 lines: Vec::new(),
                 columns: Vec::new(),
                 talks: FxHashMap::default(),
+                archive: None,
+                undo: Vec::new(),
+                redo: Vec::new(),
                 version: 0,
                 look: Default::default(),
             };
@@ -313,6 +394,7 @@ pub fn tick(s: &mut State) -> bool {
             load(s, &id);
         }
     }
+    files::load(s);
     let look = (s.look(), times::day_of(times::now()));
     let old = s.lists.lists.values().filter(|open| open.look != look);
     let old: Vec<Id> = old.map(|open| open.list.id.clone()).collect();
@@ -335,9 +417,13 @@ fn refresh(s: &mut State, id: &Id) {
     let look = model::Look {
         me: &me,
         today: &today,
+        archived: open.archive.is_some(),
         name: &name,
     };
-    let view = open.view().cloned().unwrap_or_default();
+    let mut view = open.view().cloned().unwrap_or_default();
+    if open.archive.is_some() {
+        view.group = None;
+    }
     let mut ready = view.clone();
     ready.filters.retain(views::is_ready);
     let mut sections = open.list.sections(&ready, &look);
@@ -405,19 +491,79 @@ fn send(s: &mut State, id: &Id, method: &str, params: Vec<(&str, String)>, what:
 
 /// Puts a value into a cell, or clears it.
 fn set_cell(s: &mut State, id: &Id, record: &str, column: &str, cell: Option<Cell>) {
+    let known = s.lists.lists.get(id);
+    let before = known.and_then(|open| open.list.record(record)?.cells.get(column).cloned());
+    let after = cell.filter(|cell| !cell.is_empty());
+    let people = match (&before, &after) {
+        (Some(Cell::People(old)), Some(Cell::People(new))) => new
+            .iter()
+            .filter(|user| !old.contains(user))
+            .cloned()
+            .collect(),
+        (None, Some(Cell::People(new))) => new.clone(),
+        _ => Vec::new(),
+    };
+    if !write_cell(s, id, record, column, after.clone()) {
+        return;
+    }
+    let is_vote = s
+        .lists
+        .column(id, column)
+        .is_none_or(|column| column.kind != Kind::User);
+    if !is_vote && !people.is_empty() {
+        documents::share::offer(s, id, people);
+    }
+    if let Some(open) = s.lists.lists.get_mut(id) {
+        open.redo.clear();
+        if open.undo.len() >= STEPS {
+            open.undo.remove(0);
+        }
+        open.undo.push(Step {
+            record: record.to_owned(),
+            column: column.to_owned(),
+            before,
+            after,
+        });
+    }
+}
+
+/// Takes the last change of a value back, or makes it again.
+fn step_back(s: &mut State, id: &Id, again: bool, tx: &mut Tx) {
     let Some(open) = s.lists.lists.get_mut(id) else {
         return;
     };
-    let Some(column) = open.list.column(column).cloned() else {
-        return;
+    let from = if again {
+        &mut open.redo
+    } else {
+        &mut open.undo
     };
-    let editable = open.list.editable;
+    let Some(step) = from.pop() else { return };
+    let to = if again {
+        &mut open.undo
+    } else {
+        &mut open.redo
+    };
+    to.push(step.clone());
+    let cell = if again { step.after } else { step.before };
+    write_cell(s, id, &step.record, &step.column, cell);
+    table::go(s, id, &step.record, &step.column, tx);
+}
+
+/// Changes a value here and at Slack. Returns whether that was possible.
+fn write_cell(s: &mut State, id: &Id, record: &str, column: &str, cell: Option<Cell>) -> bool {
+    let Some(open) = s.lists.lists.get_mut(id) else {
+        return false;
+    };
+    let Some(column) = open.list.column(column).cloned() else {
+        return false;
+    };
+    let editable = open.can_edit();
     let Some(known) = open.list.record_mut(record) else {
-        return;
+        return false;
     };
     let cell = cell.filter(|cell| !cell.is_empty());
     if !editable || column.kind.is_fixed() || known.cell(&column) == cell {
-        return;
+        return false;
     }
     let mut out = model::cell_json(&column, cell.as_ref());
     out["row_id"] = json!(record);
@@ -428,21 +574,34 @@ fn set_cell(s: &mut State, id: &Id, record: &str, column: &str, cell: Option<Cel
         ("cells", json!([out]).to_string()),
     ];
     send(s, id, "lists.cells.update", params, "change the item");
+    true
 }
 
 /// Adds an item at the end of a section, or as a part of another one, and writes its name.
 fn add(s: &mut State, id: &Id, section: Option<Cell>, parent: Option<&str>, tx: &mut Tx) {
     finish(s, tx);
-    let Some(open) = s.lists.lists.get(id).filter(|open| open.list.editable) else {
+    let Some(open) = s.lists.lists.get(id).filter(|open| open.can_edit()) else {
         return;
     };
     let Some(view) = open.view() else { return };
-    let mut fields = Vec::new();
-    let group = view.group.as_ref();
+    let mut cells = Vec::new();
+    let group = view.group.as_ref().map(|group| group.column.as_str());
     if let (Some(group), Some(cell)) = (group, &section)
-        && let Some(column) = open.list.column(&group.column)
+        && let Some(column) = open.list.column(group)
     {
-        fields.push(model::cell_json(column, Some(cell)));
+        cells.push(model::cell_json(column, Some(cell)));
+    }
+    for (column, values) in fields::defaults(open) {
+        if section.is_some() && Some(column.id.as_str()) == group {
+            continue;
+        }
+        let ids = || values.iter().map(|id| Id::new(id)).collect();
+        let cell = match column.kind {
+            Kind::User => Cell::People(ids()),
+            Kind::Channel => Cell::Channels(ids()),
+            _ => Cell::Choices(values.clone()),
+        };
+        cells.push(model::cell_json(&column, Some(&cell)));
     }
     let last = open
         .list
@@ -453,7 +612,7 @@ fn add(s: &mut State, id: &Id, section: Option<Cell>, parent: Option<&str>, tx: 
     let mut params = vec![
         ("list_id", id.to_string()),
         ("position", model::between(last, None)),
-        ("initial_fields", Value::from(fields).to_string()),
+        ("initial_fields", Value::from(cells).to_string()),
     ];
     if let Some(parent) = parent {
         params.push(("parent_record_id", parent.to_owned()));
@@ -514,7 +673,7 @@ fn put(
     before: Option<&str>,
     section: Option<(String, Option<Cell>)>,
 ) {
-    let Some(open) = s.lists.lists.get_mut(id).filter(|open| open.list.editable) else {
+    let Some(open) = s.lists.lists.get_mut(id).filter(|open| open.can_edit()) else {
         return;
     };
     let Some(view) = open.view().cloned() else {
@@ -583,7 +742,7 @@ fn put(
 /// Opens the text field of a value.
 fn start_edit(s: &mut State, id: &Id, what: What, in_pane: bool, tx: &mut Tx) {
     finish(s, tx);
-    let Some(open) = s.lists.lists.get(id).filter(|open| open.list.editable) else {
+    let Some(open) = s.lists.lists.get(id).filter(|open| open.can_edit()) else {
         return;
     };
     let mut text = match &what {
@@ -732,7 +891,13 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
     let key = format!("list-{id}-scroll");
     let width = cx.layout_size(&key).map_or(900.0, |[width, _]| width);
     let is_board = open.view().is_some_and(|view| view.layout == Layout::Board);
-    let content = if is_board {
+    let is_archive = open.archive.is_some();
+    let is_empty = open.sections.iter().all(|one| one.records.is_empty());
+    let content = if is_archive && is_empty {
+        el().w(width)
+            .child(about::empty_archive(s, open))
+            .sticky_left(0.0)
+    } else if is_board && !is_archive {
         board::view(s, open)
     } else {
         table::view(s, open)
@@ -756,7 +921,8 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
                 .child(content)
                 .child(el().size(1.0, 80.0)),
         )
-        .children(open.list.editable.then(|| {
+        .children(is_archive.then(|| about::archive_bar(id)))
+        .children(open.can_edit().then(|| {
             ui::plain_button("list-add", "New item")
                 .size(36.0, 36.0)
                 .radius(18.0)
@@ -793,7 +959,7 @@ fn top(s: &State, open: &Open) -> El {
                     .color(if empty { theme::faint() } else { color })
                     .wrap();
                 let line = line.child(shown);
-                if list.editable {
+                if open.can_edit() {
                     line.key(format!("list-{label}"))
                         .role("button")
                         .label(label.to_owned())
@@ -808,32 +974,46 @@ fn top(s: &State, open: &Open) -> El {
     let mut title_font = theme::INTRO;
     title_font.line_height = 35.0;
     let more = id.clone();
+    let names = if open.archive.is_some() {
+        let title = if list.title.is_empty() {
+            "Untitled list"
+        } else {
+            &list.title
+        };
+        col().grow(1.0).shrink().child(
+            text(format!("{title} (Archive)"))
+                .role("heading")
+                .font(title_font)
+                .color(theme::text())
+                .truncate(),
+        )
+    } else {
+        col()
+            .grow(1.0)
+            .shrink()
+            .gap(8.0)
+            .child(line(
+                What::Title,
+                "Title",
+                &list.title,
+                "Untitled list",
+                title_font,
+                theme::text(),
+            ))
+            .child(line(
+                What::About,
+                "Description",
+                &list.description,
+                "Describe how your team plans to use this list",
+                theme::BODY,
+                theme::text(),
+            ))
+    };
     let head = row()
         .w_full()
         .items_start()
         .gap(16.0)
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .gap(8.0)
-                .child(line(
-                    What::Title,
-                    "Title",
-                    &list.title,
-                    "Untitled list",
-                    title_font,
-                    theme::text(),
-                ))
-                .child(line(
-                    What::About,
-                    "Description",
-                    &list.description,
-                    "Add a description",
-                    theme::BODY,
-                    theme::text(),
-                )),
-        )
+        .child(names)
         .child(documents::share::button(s, &id).h(36.0).mx(0.0))
         .child(
             ui::plain_button("list-more", "More actions")
@@ -842,33 +1022,16 @@ fn top(s: &State, open: &Open) -> El {
                 .border(1.0, theme::border())
                 .hover_fill(theme::hover())
                 .child(Icon::More.el(20.0, theme::text()))
-                .on_press(move |s: &mut State, tx: &mut Tx| views::list_menu(s, &more, tx)),
+                .on_press(move |s: &mut State, tx: &mut Tx| about::menu(s, &more, tx)),
         );
     col()
         .pl(LEFT)
         .pr(24.0)
         .pt(24.0)
         .child(head)
-        .child(views::toolbar(s, open))
-}
-
-/// Deletes the list for everyone, after a question.
-fn delete_list(s: &mut State, id: &Id) {
-    let (gone, title) = (id.clone(), s.lists.title(id).unwrap_or("this list"));
-    let text = format!("Nobody can open “{title}” after this. You cannot take it back.");
-    crate::overlay::confirm(
-        s,
-        crate::overlay::Confirm {
-            title: "Delete this list?".into(),
-            text,
-            ok: "Delete".into(),
-            danger: true,
-            run: std::rc::Rc::new(move |s: &mut State, tx: &mut Tx| {
-                s.send(Cmd::DeleteFile(gone.clone()));
-                if s.page == Page::List(gone.clone()) {
-                    s.travel(false, tx);
-                }
-            }),
-        },
-    );
+        .child(if open.archive.is_some() {
+            el().h(24.0)
+        } else {
+            views::toolbar(s, open)
+        })
 }

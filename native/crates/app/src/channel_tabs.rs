@@ -403,8 +403,8 @@ pub fn add_menu(s: &mut State, tx: &mut Tx) {
             None => Item::more("Canvas", |_| new_canvas()).icon(Icon::Canvas),
         }
         .into(),
-        Item::new("List", Icon::CheckList, |s, _| {
-            lists::create(s, Some(s.tabs.channel.clone()));
+        Item::new("List", Icon::CheckList, |s, tx| {
+            lists::templates::open(s, Some(s.tabs.channel.clone()), tx);
         })
         .into(),
         Item::new("Link", Icon::Link, add_link).into(),

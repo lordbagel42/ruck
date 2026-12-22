@@ -48,6 +48,8 @@ pub struct Item {
     /// The keys that do the same, at the right. One letter also works while the menu is open.
     pub keys: Option<String>,
     pub more: Option<More>,
+    /// Shows a switch at the right.
+    pub switch: Option<bool>,
     /// Shows the icon large on a plate, for a menu of a few big choices.
     pub plate: bool,
     /// Makes the plate round, with this fill and icon colour.
@@ -69,6 +71,7 @@ impl Item {
             detail: None,
             keys: None,
             more: None,
+            switch: None,
             plate: false,
             tint: None,
             run: Rc::new(run),
@@ -108,6 +111,11 @@ impl Item {
 
     pub fn keys(mut self, keys: impl Into<String>) -> Self {
         self.keys = Some(keys.into());
+        self
+    }
+
+    pub fn switch(mut self, on: bool) -> Self {
+        self.switch = Some(on);
         self
     }
 
@@ -391,7 +399,18 @@ fn row_key(depth: usize, at: usize) -> String {
     format!("menu-{depth}-{at}")
 }
 
-pub fn view(s: &State, _: &mut Cx<State>) -> El {
+/// About how high a menu is.
+fn height(rows: &[Row]) -> f32 {
+    let rows = rows.iter().map(|row| match row {
+        Row::Line => 17.0,
+        Row::Item(item) if item.detail.is_some() => 44.0,
+        Row::Heading(_) | Row::Item(_) => 28.0,
+        Row::View(_) => 60.0,
+    });
+    rows.sum::<f32>() + 24.0
+}
+
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let ui = &s.menus;
     let depth = ui.levels.len().saturating_sub(1);
     let active = ui.levels.last().and_then(|level| level.active);
@@ -424,12 +443,13 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         Some((key, side, align)) => menu
             .anchored_fit(key.clone(), *side, *align, ui.gap)
             .focus_return(key.clone()),
-        None => menu.anchored_rect_fit(
-            [ui.at[0], ui.at[1], 1.0, 1.0],
-            Side::Bottom,
-            Align::Start,
-            2.0,
-        ),
+        None => {
+            // Near the end of the window, the menu goes up as far as it needs.
+            let rows = ui.levels.first().map_or(&[][..], |level| &level.rows);
+            let most = cx.window_size().1 - height(rows) - 12.0;
+            let top = ui.at[1].min(most.max(8.0));
+            menu.anchored_rect_fit([ui.at[0], top, 1.0, 1.0], Side::Bottom, Align::Start, 2.0)
+        }
     };
     let first = levels.next().map(|list| {
         list.focusable(true)
@@ -531,7 +551,9 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
     if item.more.is_some() {
         line = line.child(Icon::Right.el(15.0, color));
     } else {
-        line = line.children(item.keys.clone().map(quiet));
+        line = line
+            .children(item.keys.clone().map(quiet))
+            .children(item.switch.map(ui::track));
     }
     line
 }
@@ -560,6 +582,7 @@ fn plugin_rows<T: Clone + 'static>(
             keys: None,
             more: None,
             plate: false,
+            switch: None,
             tint: None,
             run: Rc::new(move |s, tx| {
                 s.plugins.run(&entry.plugin, &entry.item, target(&data), tx);
@@ -700,6 +723,16 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
                     s.send(cmd);
                 },
             )
+            .into(),
+        );
+    }
+    if !message.is_system() {
+        let at = id.clone();
+        rows.push(
+            Item::new("Add to list…", Icon::CheckList, move |s, tx| {
+                crate::lists::keep::open(s, &at, ts, tx);
+            })
+            .keys("V")
             .into(),
         );
     }

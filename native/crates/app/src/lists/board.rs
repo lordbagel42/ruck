@@ -1,11 +1,15 @@
 //! The board of a list: a lane for each group, with a card for each item.
 
-use rune::{Cursor, El, GrowthSpec, PointerPress, Tx, col, el, row, text};
-use taut_slack::lists::Kind;
+use std::rc::Rc;
+
+use rune::{Align, Color, Cursor, El, GrowthSpec, PointerPress, Side, Tx, col, el, row, text};
+use taut_slack::lists::{Cell, Kind};
 
 use super::cells::{self, Place, Spot};
-use super::{LEFT, Open, add, finish, item, table};
+use super::{LEFT, Open, add, fields, finish, item, table};
 use crate::icons::Icon;
+use crate::menus::{self, Item, Row};
+use crate::overlay::{self, Confirm};
 use crate::state::State;
 use crate::{theme, ui};
 
@@ -38,7 +42,7 @@ fn lane(s: &State, open: &Open, section: usize) -> El {
         ui::plain_button(format!("list-{key}-{section}"), label)
             .on_press(move |s: &mut State, tx: &mut Tx| add(s, &list, value.clone(), None, tx))
     };
-    let editable = open.list.editable;
+    let editable = open.can_edit();
     let head = row()
         .w_full()
         .h(44.0)
@@ -59,6 +63,7 @@ fn lane(s: &State, open: &Open, section: usize) -> El {
                 .color(colors.text)
                 .grow(1.0),
         )
+        .children(group_button(open, section, colors.text))
         .children(editable.then(|| {
             new("Add item", "new")
                 .size(28.0, 28.0)
@@ -120,6 +125,87 @@ fn lane(s: &State, open: &Open, section: usize) -> El {
         .child(cards)
         .child(foot);
     table::drop_at_end(lane, open, section)
+}
+
+/// The label that a lane stands for.
+fn choice_of(open: &Open, section: usize) -> Option<&str> {
+    match open.sections.get(section)?.value.as_ref()? {
+        Cell::Choices(ids) => ids.first().map(String::as_str),
+        _ => None,
+    }
+}
+
+/// The button with what a person can do with a lane, where a label makes it.
+fn group_button(open: &Open, section: usize, color: Color) -> Option<El> {
+    let column = table::grouped(open).filter(|_| open.can_edit())?.id.clone();
+    let choice = choice_of(open, section)?.to_owned();
+    let near = |section: Option<usize>| choice_of(open, section?).map(str::to_owned);
+    let left = near(section.checked_sub(1));
+    let right = near(section.checked_add(1));
+    let id = open.list.id.clone();
+    let key = format!("list-lane-more-{section}");
+    let anchor = key.clone();
+    let button = ui::plain_button(key, "More actions")
+        .size(28.0, 28.0)
+        .hover_fill(theme::hover())
+        .child(Icon::More.el(18.0, color));
+    Some(button.on_press(move |s: &mut State, tx: &mut Tx| {
+        finish(s, tx);
+        let mut rows: Vec<Row> = Vec::new();
+        let (list, name, near) = (id.clone(), column.clone(), anchor.clone());
+        rows.push(
+            Item::new("Edit group", Icon::Edit, move |s, tx| {
+                fields::edit(s, &list, &name, &near, tx);
+            })
+            .into(),
+        );
+        let sides = [
+            ("Move left", Icon::ArrowLeft, &left),
+            ("Move right", Icon::ArrowRight, &right),
+        ];
+        for (label, icon, other) in sides {
+            let Some(other) = other.clone() else { continue };
+            let (list, name, choice) = (id.clone(), column.clone(), choice.clone());
+            rows.push(
+                Item::new(label, icon, move |s, _| {
+                    fields::change_choices(s, &list, &name, |choices| {
+                        let at = |id: &str| choices.iter().position(|one| one.id == id);
+                        if let (Some(from), Some(to)) = (at(&choice), at(&other)) {
+                            let moved = choices.remove(from);
+                            choices.insert(to, moved);
+                        }
+                    });
+                })
+                .into(),
+            );
+        }
+        rows.push(Row::Line);
+        let (list, name, choice) = (id.clone(), column.clone(), choice.clone());
+        rows.push(
+            Item::new("Delete group", Icon::Trash, move |s, _| {
+                let (list, name, choice) = (list.clone(), name.clone(), choice.clone());
+                overlay::confirm(
+                    s,
+                    Confirm {
+                        title: "Delete group?".into(),
+                        text: "Its items stay in the list, without this label.".into(),
+                        ok: "Delete".into(),
+                        danger: true,
+                        run: Rc::new(move |s, _| {
+                            fields::change_choices(s, &list, &name, |choices| {
+                                choices.retain(|one| one.id != choice);
+                            });
+                        }),
+                    },
+                );
+            })
+            .danger()
+            .into(),
+        );
+        menus::show(s, rows, [0.0; 2], tx);
+        menus::beside(s, &*anchor, Side::Bottom, Align::Start);
+        menus::width(s, 220.0);
+    }))
 }
 
 fn card(s: &State, open: &Open, at: usize, colors: cells::Colors) -> El {

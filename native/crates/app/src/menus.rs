@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use rune::{Align, Cx, El, Key, KeyEvent, ScrollSpec, Side, Tx, col, el, row, text};
+use rune::{Align, Cx, El, Key, KeyEvent, Side, Tx, col, el, row, text};
 use taut_plugins::{self as plugins, Place};
 use taut_slack::engine::Cmd;
 use taut_slack::model::{Channel, Delivery, Message};

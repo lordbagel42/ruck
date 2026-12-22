@@ -6,7 +6,7 @@ use taut_slack::Id;
 use crate::icons::Icon;
 use crate::state::State;
 use crate::switcher::{self, Target};
-use crate::{theme, ui};
+use crate::{overlay, theme, ui};
 
 const SHOWN: usize = 30;
 
@@ -168,7 +168,7 @@ pub fn view(s: &State, place: &Place, key: &'static str, hint: &str, of: Of) -> 
                         .shrink()
                         .truncate(),
                 )
-                .on_hover(move |s: &mut State| of(s).at = at)
+                .on_pointer_move(move |s: &mut State, _| of(s).at = at)
                 .on_press(move |s: &mut State| choose(s, of, target.clone()))
         });
         ui::surface(col())
@@ -181,5 +181,9 @@ pub fn view(s: &State, place: &Place, key: &'static str, hint: &str, of: Of) -> 
             .min_h(0.0)
             .child(ui::scroller("place-list").child(col().w_full().py(12.0).children(rows)))
     });
-    el().w_full().child(field).children(list)
+    let field = el().w_full().child(field);
+    match list {
+        Some(list) => field.portal(overlay::POPUPS, list),
+        None => field,
+    }
 }

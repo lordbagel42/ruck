@@ -1,6 +1,6 @@
 //! Suggestions while the user types `@`, `#`, `:` or `/`.
 
-use rune::{Align, Cx, El, Key, KeyEvent, ScrollSpec, Side, Tx, col, el, row, text};
+use rune::{Align, Cx, El, Key, KeyEvent, Side, Tx, col, el, row, text};
 use taut_slack::body::{Broadcast, Inline, Style};
 use taut_slack::engine::Cmd;
 use taut_slack::store::rank;
@@ -56,10 +56,6 @@ pub struct Ui {
 }
 
 impl Ui {
-    pub fn is_open(&self, spot: &Spot) -> bool {
-        self.menu.as_ref().is_some_and(|menu| menu.spot == *spot)
-    }
-
     pub fn close(&mut self) {
         self.menu = None;
         self.ask = None;
@@ -344,7 +340,7 @@ pub fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool
         _ => return false,
     }
     if let Some(menu) = &s.composer.complete.menu {
-        tx.scroll_into_view_in("complete", format!("choice-{}", menu.active));
+        tx.scroll_into_view_in("complete-list", format!("choice-{}", menu.active));
     }
     true
 }
@@ -381,63 +377,63 @@ fn accept(s: &mut State, at: usize, tx: &mut Tx) {
     tx.focus(super::key(&menu.spot), false);
 }
 
+/// Where the text that the list completes begins, as `[x, y, w, h]` in window points.
+fn trigger_place(s: &State, menu: &Menu, cx: &mut Cx<State>) -> Option<[f32; 4]> {
+    let [x, y, w, h] = cx.caret(&super::key(&menu.spot))?;
+    let edit = s.composer.text(&menu.spot)?;
+    let typed = edit.text.get(menu.from..edit.focus)?;
+    let (width, _) = rune::text::measure(typed, &[], theme::BODY, None);
+    Some([(x - width - 16.0).max(8.0), y, w, h])
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
     let menu = s.composer.complete.menu.as_ref()?;
     if menu.choices.is_empty() {
         return None;
     }
-    let anchor = super::box_key(&menu.spot);
-    let width = cx.layout_size(&anchor).map_or(420.0, |[width, _]| width);
     let rows = menu.choices.iter().enumerate();
     let rows = rows.map(|(at, choice)| choice_view(s, menu, at, choice));
     let tall = if menu.kind == Kind::Commands {
-        370.0
+        262.0
     } else {
         220.0
     };
+    let list = ui::surface(col())
+        .key("complete")
+        .role("listbox")
+        .label("Suggestions");
+    let list = match trigger_place(s, menu, cx) {
+        Some(place) => list.anchored_rect_fit(place, Side::Top, Align::Start, 4.0),
+        None => list.anchored_fit(super::box_key(&menu.spot), Side::Top, Align::Start, 0.0),
+    };
     Some(
-        ui::surface(col())
-            .key("complete")
-            .role("listbox")
-            .label("Suggestions")
-            .anchored_fit(anchor, Side::Top, Align::Start, 4.0)
-            .w(width.clamp(300.0, 540.0))
+        list.min_w(420.0)
+            .max_w(556.0)
             .max_h(tall)
             .min_h(0.0)
-            .child(
-                col()
-                    .key("complete-list")
-                    .w_full()
-                    .shrink()
-                    .min_h(0.0)
-                    .scroll(ScrollSpec {
-                        stick_bottom: false,
-                    })
-                    .child(col().w_full().py(8.0).children(rows)),
-            ),
+            .child(ui::scroller("complete-list").child(col().w_full().py(8.0).children(rows))),
     )
 }
 
 fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
     let active = at == menu.active;
-    let (strong, faint) = if active {
-        (theme::text(), theme::text())
-    } else {
-        (theme::text(), theme::muted())
+    let store = s.store();
+    let name = |label: String| text(label).font(theme::BODY_BOLD).color(theme::text());
+    let soft = |label: String| {
+        let label = text(label).font(theme::BODY).color(theme::muted());
+        label.shrink().truncate()
     };
-    let name = |text_: String| text(text_).font(theme::BODY_BOLD).color(strong);
-    let note = |text_: String| {
-        text(text_)
-            .font(theme::LABEL)
-            .color(faint)
-            .shrink()
-            .truncate()
+    let icon = |icon: Icon| {
+        el().size(20.0, 20.0)
+            .center()
+            .child(icon.el(18.0, theme::muted()))
     };
-    let icon = |icon: Icon| el().size(20.0, 20.0).center().child(icon.el(16.0, faint));
+    let mut side = None;
     let line = row()
         .key(format!("choice-{at}"))
         .role("option")
         .a11y_selected(active)
+        .cursor(rune::Cursor::Pointer)
         .w_full()
         .h(32.0)
         .px(16.0)
@@ -445,71 +441,76 @@ fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
         .center_y();
     let line = match choice {
         Choice::Command(command) => {
-            let store = s.store();
             let known = store.commands.iter().find(|known| known.name == *command);
             let known = known.cloned().unwrap_or_default();
-            let owner = if known.app.is_empty() {
+            let mut about = if known.app.is_empty() {
                 "Slack".to_owned()
             } else {
                 known.app
             };
-            line.h(56.0)
-                .child(
-                    el().size(32.0, 32.0)
-                        .center()
-                        .radius(6.0)
-                        .fill(theme::surface())
-                        .child(Icon::Bolt.el(18.0, faint)),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .child(
-                            row().w_full().gap(4.0).child(name(command.clone())).child(
-                                text(known.usage)
-                                    .font(theme::BODY)
-                                    .color(faint)
-                                    .shrink()
-                                    .truncate(),
-                            ),
-                        )
-                        .child(note(known.description)),
-                )
-                .child(note(owner))
+            let owner = rune::Span::new(0, about.len()).weight(700.0);
+            if !known.description.is_empty() {
+                about.push_str(" · ");
+                about.push_str(&known.description);
+            }
+            line.h(60.0).child(icon(Icon::Slash).mb(20.0)).child(
+                col()
+                    .shrink()
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(4.0)
+                            .child(name(command.clone()))
+                            .children((!known.usage.is_empty()).then(|| soft(known.usage))),
+                    )
+                    .child(
+                        rune::rich(about, vec![owner])
+                            .font(theme::LABEL)
+                            .color(theme::muted())
+                            .shrink()
+                            .truncate(),
+                    ),
+            )
         }
         Choice::Item(item) => match item {
             Inline::User(id, _) => {
-                let user = s.store().user(id).cloned();
+                let user = store.user(id).cloned();
                 let shown = s.user_name(id).to_string();
-                let real = user
-                    .as_ref()
-                    .map(|user| user.real_name.clone())
-                    .filter(|real| *real != shown);
-                let status = user.as_ref().map(|user| user.status_emoji.clone());
-                let you = *id == s.store().me;
+                let real = user.as_ref().map(|user| user.real_name.clone());
+                let real = real.filter(|real| !real.is_empty() && *real != shown);
+                let mut status = Vec::new();
+                if let Some(user) = &user {
+                    if !user.status_emoji.is_empty() {
+                        status.push(body::emoji(s, &user.status_emoji, 16.0));
+                    }
+                    if !user.status_text.is_empty() {
+                        status.push(soft(user.status_text.clone()));
+                    }
+                }
+                let members = store.members(&menu.spot.channel);
+                let dm = store
+                    .channel(&menu.spot.channel)
+                    .is_some_and(|channel| channel.is_dm());
+                if !dm && members.is_some_and(|members| !members.contains(id)) {
+                    side = Some("Not in channel");
+                }
                 line.child(ui::avatar(&s.pictures, user.as_deref(), 20.0))
                     .child(name(shown))
-                    .child(ui::presence_dot(s.store().is_active(id), 9.0))
+                    .child(ui::presence_dot(store.is_active(id), 9.0))
+                    .children(real.map(soft))
+                    .children((*id == store.me).then(|| soft("(you)".into())))
                     .children(
-                        status
-                            .filter(|status| !status.is_empty())
-                            .map(|status| body::emoji(s, &status, 16.0)),
+                        (!status.is_empty())
+                            .then(|| row().ml(4.0).gap(4.0).center_y().shrink().children(status)),
                     )
-                    .children(real.map(note))
-                    .children(you.then(|| note("(you)".into())))
             }
             Inline::Usergroup { id, .. } => {
-                let store = s.store();
                 let group = store.usergroups.iter().find(|group| group.id == *id);
                 let group = group.cloned().unwrap_or_default();
-                let count = match group.count {
-                    1 => "1 member".to_owned(),
-                    count => format!("{count} members"),
-                };
+                let count = ui::count(group.count as usize, "member");
                 line.child(icon(Icon::People))
                     .child(name(format!("@{}", group.handle)))
-                    .child(note(format!("{} · {count}", group.name)))
+                    .child(soft(format!("{} • {count}", group.name)))
             }
             Inline::Broadcast(kind) => {
                 let about = match kind {
@@ -519,40 +520,61 @@ fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
                 };
                 line.child(icon(Icon::Megaphone))
                     .child(name(format!("@{}", kind.name())))
-                    .child(note(about.to_owned()))
+                    .child(soft(about.to_owned()))
             }
             Inline::Channel { id, .. } => {
-                let store = s.store();
                 let channel = store.channel(id);
                 let private = channel
                     .is_some_and(|channel| channel.kind == taut_slack::model::ChannelKind::Private);
-                let outside = channel.is_some_and(|channel| !channel.is_member);
+                if channel.is_some_and(|channel| !channel.is_member) {
+                    side = Some("Not in channel");
+                }
                 line.child(icon(if private { Icon::Lock } else { Icon::Hash }))
                     .child(name(s.channel_name(id).to_string()).shrink().truncate())
-                    .children(outside.then(|| note("Not in channel".into())))
             }
-            Inline::Emoji(shortcode) => line
-                .child(
+            Inline::Emoji(shortcode) => {
+                let code = format!(":{}:", emoji::split_tone(shortcode).0);
+                let query = menu.query.to_lowercase();
+                // The letters that the user typed stand out.
+                let typed = code.find(&query).map(|from| {
+                    rune::Span::new(from, from + query.len())
+                        .color(theme::orange())
+                        .bg(theme::mention_wash(), 0.0)
+                });
+                line.child(
                     el().size(22.0, 22.0)
                         .center()
-                        .child(body::emoji(s, shortcode, 18.0)),
+                        .child(body::emoji(s, shortcode, 20.0)),
                 )
                 .child(
-                    text(format!(":{}:", emoji::split_tone(shortcode).0))
+                    rune::rich(code, typed.into_iter().collect())
                         .font(theme::BODY)
-                        .color(strong)
+                        .color(theme::text())
                         .shrink()
                         .truncate(),
-                ),
+                )
+            }
             _ => line,
         },
     };
+    let line = line
+        .child(el().grow(1.0).min_w(16.0))
+        .children(side.map(|side| text(side).font(theme::LABEL).color(theme::muted())))
+        .children(active.then(|| {
+            text("Enter")
+                .font(theme::LABEL)
+                .color(theme::text())
+                .ml(8.0)
+                .px(4.0)
+                .radius(4.0)
+                .fill(theme::bg())
+        }));
     let line = if active {
-        line.fill(theme::accent())
+        line.fill(theme::surface())
     } else {
         line
     };
-    line.on_hover(move |s: &mut State| {
+    line.on_pointer_move(move |s: &mut State, _| {
         if let Some(menu) = &mut s.composer.complete.menu {
             menu.active = at;
         }

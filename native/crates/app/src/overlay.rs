@@ -136,11 +136,20 @@ pub fn close(s: &mut State, tx: &mut Tx) {
     s.overlay = s.overlays.below.pop();
 }
 
+/// The place over all windows for lists that belong to a field in a dialog.
+pub const POPUPS: &str = "popups";
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
     let mut out: Vec<El> = composer::suggestions(s, cx).into_iter().collect();
     if let Some(top) = &s.overlay {
         let below = s.overlays.below.iter().chain([top]);
         out.extend(below.map(|overlay| window(s, overlay, cx)));
+        out.push(
+            el().key(POPUPS)
+                .pin(None, None, None, None)
+                .size(0.0, 0.0)
+                .overlay_target(POPUPS),
+        );
     }
     if !s.overlays.toasts.is_empty() {
         out.push(toasts(s));

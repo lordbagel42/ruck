@@ -557,7 +557,7 @@ fn cell(s: &State, at: usize) -> El {
         .center()
         .radius(6.0)
         .child(body::emoji(s, name, 22.0))
-        .on_hover(move |s: &mut State| s.emoji_picker.active = Some(at))
+        .on_pointer_move(move |s: &mut State, _| s.emoji_picker.active = Some(at))
         .on_press(move |s: &mut State, tx: &mut Tx| pick(s, at, tx));
     if ui.active == Some(at) {
         cell.fill(color)

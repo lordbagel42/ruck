@@ -184,8 +184,12 @@ fn list(s: &State, spot: &Spot, ts: Ts, files: &[File]) -> Vec<El> {
         cards = cards.child(if file.is_deleted() {
             gone(file, width)
         } else {
-            let canvas = file.filetype == "quip" && files.len() == 1;
-            card(s, file, if canvas { CANVAS_CARD } else { width })
+            let width = match file.filetype.as_str() {
+                "quip" if files.len() == 1 => CANVAS_CARD,
+                "list" => GROUP_CARD,
+                _ => width,
+            };
+            card(s, file, width)
         });
     }
     if count > 0 {
@@ -425,7 +429,7 @@ fn kind(file: &File) -> (rune::Color, Icon) {
         "doc" | "docx" | "gdoc" | "odt" | "rtf" | "pages" => (color("#1d9bd1"), Icon::Document),
         "xls" | "xlsx" | "csv" | "gsheet" | "ods" | "numbers" => (color("#2bac76"), Icon::Table),
         "ppt" | "pptx" | "gpres" | "odp" | "key" => (color("#e8912d"), Icon::Image),
-        "list" => (color("#e8912d"), Icon::CheckList),
+        "list" => (color("#aa6c00"), Icon::CheckList),
         "quip" => (color("#2ba5ce"), Icon::Canvas),
         "zip" | "gz" | "tar" | "7z" | "rar" => (color("#616061"), Icon::Archive),
         _ if file.is_video() => (color("#1d9bd1"), Icon::Play),

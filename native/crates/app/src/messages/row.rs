@@ -52,6 +52,8 @@ struct Above {
     /// Repeats no name and picture.
     joined: bool,
     day: Option<String>,
+    /// The same day floats over the list, in the place of the one here.
+    floats: bool,
     new: bool,
     /// The people who came or went right after this one did.
     crowd: Vec<Id>,
@@ -77,7 +79,8 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
     let mut hash = FxHasher::default();
     message.revision.hash(&mut hash);
     s.look().hash(&mut hash);
-    (above.joined, &above.day, above.new, &above.crowd).hash(&mut hash);
+    (above.joined, &above.day, above.floats).hash(&mut hash);
+    (above.new, &above.crowd).hash(&mut hash);
     ui.is_hovered(spot, message.ts).hash(&mut hash);
     ui.is_marked(spot, message.ts).hash(&mut hash);
     ui.folds().hash(&mut hash);
@@ -117,8 +120,12 @@ fn above(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize, look: &Lo
         Some((before, _)) if when::day(before.ts.secs()) == when::day(secs) => None,
         _ => Some(when::divider(secs, when::today())),
     };
+    let in_channel = spot.thread.is_none();
     let plain = |message: &Message| {
-        !message.is_system() && !message.is_deleted() && !message.is_broadcast()
+        !message.is_system()
+            && !message.is_deleted()
+            && !message.is_broadcast()
+            && !(in_channel && message.reply_count > 0)
     };
     let joined = !new
         && day.is_none()
@@ -130,9 +137,15 @@ fn above(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize, look: &Lo
                 && !message.ephemeral
                 && Some(before.ts) != spot.thread
         });
+    let floating = s.messages.reading(spot).filter(|r| r.new_side.is_none());
+    let floats = day.is_some()
+        && floating
+            .and_then(|reading| reading.day)
+            .is_some_and(|ts| when::day(ts.secs()) == when::day(secs));
     Above {
         joined,
         day,
+        floats,
         new,
         crowd: Vec::new(),
     }
@@ -197,20 +210,20 @@ fn build(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above:
     }
     let mut out = col().w_full();
     match &above.day {
-        Some(day) => out = out.child(day_divider(message.ts, day, above.new)),
+        Some(day) => out = out.child(day_divider(message.ts, day, above)),
         None => out = out.child(new_line()),
     }
     out.child(row)
 }
 
 /// The line between two days. It takes the colour of the "New" line where both fall together.
-fn day_divider(ts: Ts, day: &str, new: bool) -> El {
-    let color = if new {
+fn day_divider(ts: Ts, day: &str, above: &Above) -> El {
+    let color = if above.new {
         theme::new_line()
     } else {
         theme::border()
     };
-    let pill = day_button(ts, day);
+    let pill = day_button(ts, day).opacity(if above.floats { 0.0 } else { 1.0 });
     let mut out = col()
         .w_full()
         .h(49.0)
@@ -222,7 +235,7 @@ fn day_divider(ts: Ts, day: &str, new: bool) -> El {
                 .fill(color),
         )
         .child(pill);
-    if new {
+    if above.new {
         out = out.child(
             el().pin(None, Some(19.0), Some(15.0), None)
                 .px(4.0)
@@ -682,7 +695,7 @@ fn replies(s: &State, spot: &Spot, message: &Message) -> El {
     }
     let last = message
         .latest_reply
-        .map(|ts| format!("Last reply {}", when::ago(ts.secs())))
+        .map(|ts| when::last_reply(ts.secs(), count, s.store().prefs.hours_24))
         .unwrap_or_default();
     let words = if count == 1 { "reply" } else { "replies" };
     let quiet = |label: String| text(label).font(theme::LABEL).color(theme::muted());

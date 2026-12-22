@@ -47,8 +47,7 @@ pub fn view(s: &State, channel: &Id, _: &mut Cx<State>) -> El {
         .min_h(0.0)
         .items_stretch()
         .child(scroller(s, &spot))
-        .children(day_pill(s, &spot))
-        .children(new_banner(s, &spot))
+        .children(new_banner(s, &spot).or_else(|| day_pill(s, &spot)))
         .children(jump_button(s, &spot))
 }
 

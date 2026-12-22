@@ -156,6 +156,19 @@ pub fn ago(secs: i64) -> String {
     }
 }
 
+/// When the newest reply came. One reply needs no word for which one it was.
+pub fn last_reply(secs: i64, count: u32, hours_24: bool) -> String {
+    let only = count == 1;
+    if day(secs) == today() {
+        let start = if only { "Today" } else { "Last reply today" };
+        format!("{start} at {}", clock(secs, hours_24))
+    } else if only {
+        ago(secs)
+    } else {
+        format!("Last reply {}", ago(secs))
+    }
+}
+
 /// Fills in Slack's date format, such as `{date_short} at {time}`.
 pub fn format(secs: i64, format: &str, hours_24: bool) -> String {
     let time = local(secs);

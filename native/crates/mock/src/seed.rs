@@ -618,7 +618,7 @@ fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
     );
     add(
         world,
-        json!({"user": "UADA", "text": "The hot loop now fits in one cache line:\n```\nfn sum(values: &[f32]) -> f32 {\n    values.chunks_exact(8)\n        .map(|chunk| chunk.iter().sum::<f32>())\n        .sum()\n}\n```\nIt is about *3 times* faster than the version from `main`."}),
+        json!({"user": "UADA", "text": "The hot loop now fits in one cache line:\n```\nfn sum(values: &[f32]) -> f32 {\n    values.chunks_exact(8)\n        .map(|chunk| chunk.iter().sum::&lt;f32&gt;())\n        .sum()\n}\n```\nIt is about *3 times* faster than the version from `main`."}),
     );
     let root = add(
         world,

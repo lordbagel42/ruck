@@ -7,7 +7,9 @@
       "!!**/dist",
       "!!**/.claude/worktrees",
       "!**/*.icon",
-      "!native/crates"
+      "!.agents/skills",
+      "!native/crates",
+      "!**/pnpm-lock.yaml"
     ]
   },
   "formatter": {

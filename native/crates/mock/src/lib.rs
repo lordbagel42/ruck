@@ -4,6 +4,7 @@
 //! The control endpoints under `/mock/` make things happen: see `native/AGENTS.md`.
 
 pub mod art;
+mod canvas;
 mod seed;
 mod server;
 mod world;

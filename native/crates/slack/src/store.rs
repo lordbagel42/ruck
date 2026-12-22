@@ -1163,6 +1163,11 @@ impl Store {
             | Event::Search { .. }
             | Event::DmOpened(_)
             | Event::Saved { .. }
+            | Event::Canvas(_)
+            | Event::CanvasFailed { .. }
+            | Event::CanvasMade(_)
+            | Event::FileChanged(_)
+            | Event::FileGone(_)
             | Event::Failed { .. }
             | Event::Called { .. }
             | Event::Fetched { .. }

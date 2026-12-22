@@ -139,6 +139,11 @@ pub struct Channel {
     /// Only some members can post.
     pub is_read_only: bool,
     pub is_thread_only: bool,
+    /// The channel's own canvas.
+    #[serde(default)]
+    pub canvas: Option<Id>,
+    #[serde(default)]
+    pub tabs: Vec<ChannelTab>,
     /// Who may post and who may reply, where Slack limits it.
     #[serde(default)]
     pub posting: Option<Limit>,
@@ -170,6 +175,28 @@ impl Limit {
                 },
                 users: decode_each(value["user"].clone()),
             }
+        })
+    }
+}
+
+/// A tab at the top of a conversation, beside its messages.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelTab {
+    pub id: String,
+    pub kind: String,
+    /// Empty where Slack uses the name of what the tab shows.
+    pub label: String,
+    pub file: Option<Id>,
+}
+
+impl ChannelTab {
+    fn from_json(value: &Value) -> Option<Self> {
+        let kind = value["type"].as_str()?;
+        Some(Self {
+            id: value["id"].as_str().unwrap_or(kind).to_owned(),
+            kind: kind.to_owned(),
+            label: value["label"].as_str().unwrap_or_default().to_owned(),
+            file: value["data"]["file_id"].as_str().map(Id::new),
         })
     }
 }
@@ -215,6 +242,15 @@ impl Channel {
             is_open: value["is_open"].as_bool().unwrap_or(true),
             is_read_only: flag("is_read_only"),
             is_thread_only: flag("is_thread_only"),
+            canvas: value["properties"]["canvas"]["file_id"]
+                .as_str()
+                .map(Id::new),
+            tabs: value["properties"]["tabs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(ChannelTab::from_json)
+                .collect(),
             posting: Limit::from_json(&value["properties"]["posting_restricted_to"]),
             replying: Limit::from_json(&value["properties"]["threads_restricted_to"]),
             last_read: ts(&value["last_read"]),

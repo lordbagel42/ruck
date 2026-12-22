@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Value, json};
 
+use crate::canvas::Canvas;
+
 /// Who receives an event.
 #[derive(Clone, Debug)]
 pub enum Audience {
@@ -63,6 +65,7 @@ pub struct World {
     pub saved: BTreeSet<(String, String, u64)>,
     pub files: HashMap<String, Content>,
     pub file_info: HashMap<String, Value>,
+    pub canvases: BTreeMap<String, Canvas>,
     pub uploads: HashMap<String, String>,
     pub next_file: u32,
     pub last_ts: u64,
@@ -583,6 +586,56 @@ impl World {
                 json!({"type": "presence_change", "user": user, "presence": presence}),
             );
         }
+    }
+
+    /// Adds a canvas, which is also a file. With a channel it becomes that channel's canvas.
+    pub fn add_canvas(&mut self, user: &str, channel: Option<&str>, mut canvas: Canvas) -> String {
+        self.next_file += 1;
+        let id = format!("F{:08}CANVAS", self.next_file);
+        canvas.channel = channel.map(str::to_owned);
+        let url = format!(
+            "{}/files/{id}/canvas",
+            self.team["url"].as_str().unwrap_or_default()
+        );
+        let at = now() / 1_000_000;
+        self.file_info.insert(
+            id.clone(),
+            json!({
+                "id": id, "name": canvas.title, "title": canvas.title, "mimetype": "application/vnd.slack-docs",
+                "filetype": "quip", "pretty_type": "Canvas", "mode": "quip", "user": user, "size": 0,
+                "created": at, "updated": at, "timestamp": at, "editable": true, "access": "owner",
+                "url_private": url, "url_private_download": url, "permalink": url, "is_channel_space": channel.is_some(),
+            }),
+        );
+        if let Some(channel) = channel
+            && let Some(state) = self.channels.get_mut(channel)
+        {
+            state.info["properties"]["canvas"] =
+                json!({"file_id": id, "is_empty": canvas.is_empty(), "quip_thread_id": id});
+            state.info["properties"]["tabs"] =
+                json!([{"id": "canvas", "type": "canvas", "label": "", "data": {"file_id": id}}]);
+        }
+        self.canvases.insert(id.clone(), canvas);
+        id
+    }
+
+    pub fn edit_canvas(&mut self, id: &str, change: &Value) -> Result<(), &'static str> {
+        let canvas = self.canvases.get_mut(id).ok_or("canvas_not_found")?;
+        canvas.change(change)?;
+        if let Some(info) = self.file_info.get_mut(id) {
+            info["title"] = json!(canvas.title);
+            info["name"] = json!(canvas.title);
+            info["updated"] = json!(now() / 1_000_000);
+        }
+        self.file_changed(id);
+        Ok(())
+    }
+
+    pub fn file_changed(&mut self, id: &str) {
+        self.emit(
+            Audience::Everyone,
+            json!({"type": "file_change", "file_id": id, "file": {"id": id}, "event_ts": ts(now())}),
+        );
     }
 
     /// Registers a file and returns Slack's file object.

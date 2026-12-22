@@ -4,6 +4,7 @@
 //! and applies [`engine::Event`]s to it. This crate does not know about the UI or about plugins.
 
 pub mod body;
+pub mod canvas;
 pub mod client;
 pub mod emoji;
 pub mod engine;

@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::art::{self, Rng};
+use crate::canvas::Canvas;
 use crate::world::{Channel, Content, World, ts};
 
 /// The user that a client signs in as by default.
@@ -427,8 +428,29 @@ pub fn world(options: &Options, base: &str) -> World {
         {"channel_section_id": "S3", "name": "Channels", "type": "channels", "next_channel_section_id": "S4", "channel_ids_page": {"channel_ids": []}},
         {"channel_section_id": "S4", "name": "Direct Messages", "type": "direct_messages", "next_channel_section_id": null, "channel_ids_page": {"channel_ids": []}},
     ]);
+    canvases(&mut world, options.now);
     world.outbox.clear();
     world
+}
+
+/// A channel canvas in `#code`, and one that Mina shared in `#ship`.
+fn canvases(world: &mut World, now: u64) {
+    let guide = "Everything a new person needs. Ask ![](@UADA) when something is missing.\n\n\
+        ## Set up\n\n1. Clone the repository\n2. Run `cargo test`\n3. Read the [guide](https://example.com/guide)\n\n\
+        ## Rules\n\n- **Small** changes\n    - One idea in each\n- *Every* fix has a test\n- ~~Force pushes~~\n\n\
+        > Ask in public, answer in threads.\n\n\
+        ## This week\n\n- [x] Move the parser :tada:\n- [ ] Measure the scroll\n- [ ] Write to ![](#C0005RUST)\n\n\
+        ```\nfn main() {\n    println!(\"hello\");\n}\n```\n\n\
+        ## Who does what\n\n| Area | Person | State |\n|---|---|---|\n| Parser | ![](@UADA) | **done** |\n| Scroll | ![](@ULEO) | open |\n\n---\n\n\
+        ![](https://example.com/blog/how-we-made-it-fast)\n";
+    world.add_canvas("UADA", Some("C0004CODE"), Canvas::new("How we work", guide));
+    let plan = "Doors open at 19:00. Bring something that moves.\n\n## Talks\n\n- Ada: a compiler in a weekend\n- Leo: sorting, but wrong\n\n## To do\n\n- [ ] Order pizza\n- [ ] Test the projector\n";
+    let id = world.add_canvas("UMINA", None, Canvas::new("Demo night", plan));
+    let file = world.file_info[&id].clone();
+    let message = json!({"type": "message", "user": "UMINA", "text": "The plan for demo night, please add your talk:", "files": [file], "ts": ts(now - 4 * 60 * MINUTE)});
+    world
+        .insert("C0003SHIP", message)
+        .expect("a seeded channel");
 }
 
 fn set_status(user: &mut Value, emoji: &str, text: &str) {

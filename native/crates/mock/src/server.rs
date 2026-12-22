@@ -18,6 +18,7 @@ use tokio::sync::{broadcast, watch};
 use tokio::time::sleep;
 
 use crate::art::{self, Rng};
+use crate::canvas::Canvas;
 use crate::seed::{CHATTER, ME};
 use crate::world::{Audience, Broadcast, Content, World, micros, now, ts};
 
@@ -744,6 +745,89 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             });
             Ok(json!({}))
         }
+        "files.info" => {
+            let world = state.lock();
+            let info = world.file_info.get(need("file")?).ok_or("file_not_found")?;
+            Ok(json!({"file": info, "comments": []}))
+        }
+        "files.list" => {
+            let world = state.lock();
+            let types = text("types");
+            let query = text("query").to_lowercase();
+            let mut files: Vec<&Value> = world
+                .file_info
+                .values()
+                .filter(|file| {
+                    let canvas = file["filetype"] == "quip";
+                    let kind = types.is_empty()
+                        || types.split(',').any(|kind| match kind {
+                            "all" => true,
+                            "canvas" | "spaces" => canvas,
+                            "images" => file["mimetype"]
+                                .as_str()
+                                .is_some_and(|m| m.starts_with("image/")),
+                            _ => false,
+                        });
+                    kind && file["title"]
+                        .as_str()
+                        .is_some_and(|title| title.to_lowercase().contains(&query))
+                        && (text("user").is_empty() || file["user"] == text("user"))
+                })
+                .collect();
+            files.sort_by_key(|file| {
+                std::cmp::Reverse((file["created"].as_u64(), file["id"].as_str()))
+            });
+            Ok(
+                json!({"files": files, "paging": {"count": files.len(), "total": files.len(), "page": 1, "pages": 1}}),
+            )
+        }
+        "files.delete" | "canvases.delete" => {
+            let id = params
+                .get("file")
+                .or_else(|| params.get("canvas_id"))
+                .ok_or("invalid_arguments")?;
+            state.change(|world| {
+                world.file_info.remove(id).ok_or("file_not_found")?;
+                world.canvases.remove(id);
+                world.files.remove(id);
+                for channel in world.channels.values_mut() {
+                    if channel.info["properties"]["canvas"]["file_id"] == id.as_str() {
+                        channel.info["properties"] = json!({});
+                    }
+                }
+                world.outbox.push(Broadcast {
+                    audience: Audience::Everyone,
+                    event: json!({"type": "file_deleted", "file_id": id}),
+                });
+                Ok(json!({}))
+            })
+        }
+        "canvases.create" | "conversations.canvases.create" => {
+            let content: Value = serde_json::from_str(text("document_content")).unwrap_or_default();
+            let content = content["markdown"].as_str().unwrap_or_default();
+            let channel = params.get("channel_id").map(String::as_str);
+            state.change(|world| {
+                if let Some(channel) = channel {
+                    visible(world, channel)?;
+                    if !world.channels[channel].info["properties"]["canvas"].is_null() {
+                        return Err("channel_canvas_already_exists");
+                    }
+                }
+                let id = world.add_canvas(me, channel, Canvas::new(text("title"), content));
+                Ok(json!({"canvas_id": id}))
+            })
+        }
+        "canvases.edit" => {
+            let changes: Value =
+                serde_json::from_str(need("changes")?).map_err(|_| "invalid_arguments")?;
+            // Slack takes one change in each call.
+            let [change] = changes.as_array().ok_or("invalid_arguments")?.as_slice() else {
+                return Err("invalid_arguments");
+            };
+            let id = need("canvas_id")?;
+            state.change(|world| world.edit_canvas(id, change))?;
+            Ok(json!({}))
+        }
         "files.getUploadURLExternal" => {
             let name = need("filename")?;
             let id = state.change(|world| {
@@ -1174,6 +1258,10 @@ async fn file(
     // Slack answers a request without credentials with its sign-in page.
     if cookie(&headers).is_none() {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    let canvas = state.lock().canvases.get(&id).map(Canvas::html);
+    if let Some(html) = canvas {
+        return Html(html).into_response();
     }
     let content = state.lock().files.get(&id).cloned();
     let bytes = match content {

@@ -343,3 +343,54 @@ fn sign_in_reads_the_token_from_the_page() {
         assert!(error.is_signed_out());
     });
 }
+
+#[test]
+fn a_canvas_is_read_and_changed() {
+    use taut_slack::canvas::{Canvas, Change, Kind};
+    let mock = mock();
+    let app = App::new(&mock, ME);
+    let channel = Id::from("C0004CODE");
+    let id = app.store.channel(&channel).unwrap().canvas.clone().unwrap();
+    let next = |app: &App| -> Canvas {
+        let end = Instant::now() + LIMIT;
+        loop {
+            assert!(Instant::now() < end, "no canvas");
+            if let Some(Event::Canvas(canvas)) = app.engine.wait(LIMIT) {
+                return *canvas;
+            }
+        }
+    };
+    app.engine.send(Cmd::Canvas(id.clone()));
+    let canvas = next(&app);
+    assert_eq!(canvas.title, "How we work");
+    let open = |canvas: &Canvas| {
+        let open = canvas
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.kind, Kind::Check { done: false, .. }));
+        open.cloned().collect::<Vec<_>>()
+    };
+    let before = open(&canvas);
+    let mut ticked = before[0].clone();
+    ticked.kind = Kind::Check {
+        depth: 0,
+        done: true,
+    };
+    app.engine.send(Cmd::EditCanvas {
+        canvas: id,
+        changes: vec![
+            Change::Replace {
+                section: ticked.id.clone(),
+                markdown: ticked.markdown(),
+            },
+            Change::InsertAfter {
+                section: ticked.id.clone(),
+                markdown: "- [ ] a*b".replace('*', "\\*"),
+            },
+        ],
+    });
+    let after = open(&next(&app));
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after[0].markdown(), "- [ ] a\\*b");
+    assert_eq!(after[1], before[1]);
+}

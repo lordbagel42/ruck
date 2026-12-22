@@ -13,6 +13,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::tungstenite;
 
 use crate::body::{self, Body};
+use crate::canvas::{self, Canvas, Change};
 use crate::client::{Client, Error, Fetch, Fetched, Session};
 use crate::id::{Id, Ts};
 use crate::model::{
@@ -224,6 +225,18 @@ pub enum Cmd {
         id: u64,
         fetch: Fetch,
     },
+    /// Loads a canvas.
+    Canvas(Id),
+    /// Changes a canvas, one change after the other, and loads it again.
+    EditCanvas {
+        canvas: Id,
+        changes: Vec<Change>,
+    },
+    NewCanvas {
+        /// The conversation it belongs to.
+        channel: Option<Id>,
+        title: String,
+    },
     Reconnect,
 }
 
@@ -359,6 +372,15 @@ pub enum Event {
         path: PathBuf,
         open: bool,
     },
+    Canvas(Box<Canvas>),
+    CanvasFailed {
+        canvas: Id,
+        error: Error,
+    },
+    CanvasMade(Id),
+    /// Someone changed a file or canvas.
+    FileChanged(Id),
+    FileGone(Id),
     /// Something the user asked for did not happen.
     Failed {
         what: &'static str,
@@ -479,10 +501,12 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
     let (socket_tx, socket_rx) = unbounded_channel();
     let (send_tx, send_rx) = unbounded_channel();
     let (user_tx, user_rx) = unbounded_channel();
+    let (canvas_tx, canvas_rx) = unbounded_channel();
     // The socket opens beside the first requests, so nothing is missed between the two.
     tokio::spawn(socket(client.clone(), socket_rx, out.clone()));
     tokio::spawn(sender(client.clone(), send_rx, out.clone()));
     tokio::spawn(user_loader(client.clone(), user_rx, out.clone()));
+    tokio::spawn(canvas_writer(client.clone(), canvas_rx, out.clone()));
     let hurry = Arc::new(tokio::sync::Notify::new());
     tokio::spawn(boot(client.clone(), out.clone(), hurry.clone()));
     while let Some(cmd) = cmds.recv().await {
@@ -502,6 +526,9 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
             }
             Cmd::WatchPresence(ids) => {
                 socket_tx.send(Signal::Presence(ids)).ok();
+            }
+            Cmd::EditCanvas { canvas, changes } => {
+                canvas_tx.send((canvas, changes)).ok();
             }
             Cmd::Reconnect => {
                 hurry.notify_waiters();
@@ -982,6 +1009,25 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 Err(error) => out.send(failed("load your threads", error)),
             }
         }
+        Cmd::Canvas(id) => load_canvas(&client, id, &out).await,
+        Cmd::NewCanvas { channel, title } => {
+            let content = json!({"type": "markdown", "markdown": ""}).to_string();
+            let mut params = vec![("title", title.as_str()), ("document_content", &content)];
+            let method = match &channel {
+                Some(channel) => {
+                    params.push(("channel_id", channel));
+                    "conversations.canvases.create"
+                }
+                None => "canvases.create",
+            };
+            match client.call(method, &params).await {
+                Ok(made) => {
+                    let id = made["canvas_id"].as_str().unwrap_or_default();
+                    out.send(Event::CanvasMade(Id::new(id)));
+                }
+                Err(error) => out.send(failed("make a canvas", error)),
+            }
+        }
         Cmd::Previews => {
             // The list is useful without the texts, so a failure needs no message.
             if let Ok(found) = client.call("client.dms", &[("count", "250")]).await {
@@ -1382,6 +1428,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
         | Cmd::Users(_)
         | Cmd::Typing { .. }
         | Cmd::WatchPresence(_)
+        | Cmd::EditCanvas { .. }
         | Cmd::Reconnect => {}
     }
 }
@@ -1484,6 +1531,73 @@ async fn user_loader(client: Client, mut queue: UnboundedReceiver<Vec<Id>>, out:
                     out.send(Event::Users(found));
                 }
             });
+        }
+    }
+}
+
+// ---- canvases ----
+
+async fn load_canvas(client: &Client, id: Id, out: &Out) {
+    const MAX_CANVAS: usize = 16 << 20;
+    let load = async {
+        let info = client.call("files.info", &[("file", &id)]).await?;
+        let file = &info["file"];
+        let url = file["url_private_download"]
+            .as_str()
+            .or_else(|| file["url_private"].as_str())
+            .unwrap_or_default();
+        let html = client.download(url, MAX_CANVAS).await?;
+        Ok::<_, Error>(Canvas {
+            id: id.clone(),
+            title: file["title"].as_str().unwrap_or_default().to_owned(),
+            editable: file["access"] != "read" && file["editable"] != false,
+            blocks: canvas::parse(&String::from_utf8_lossy(&html)),
+        })
+    };
+    match load.await {
+        Ok(canvas) => out.send(Event::Canvas(Box::new(canvas))),
+        Err(error) => out.send(Event::CanvasFailed { canvas: id, error }),
+    }
+}
+
+/// Sends changes in their order. Slack locks a canvas while it changes it, so this waits its turn.
+async fn canvas_writer(client: Client, mut queue: UnboundedReceiver<(Id, Vec<Change>)>, out: Out) {
+    while let Some((id, mut changes)) = queue.recv().await {
+        let mut also = Vec::new();
+        while let Ok((next, more)) = queue.try_recv() {
+            if next == id {
+                changes.extend(more);
+            } else {
+                also.push((next, more));
+            }
+        }
+        for (id, changes) in std::iter::once((id, changes)).chain(also) {
+            for change in changes {
+                let change = json!([change.to_json()]).to_string();
+                let params = [("canvas_id", id.as_str()), ("changes", &change)];
+                let mut wait = Duration::from_millis(250);
+                let result = loop {
+                    match client.call("canvases.edit", &params).await {
+                        Err(Error::Slack(code))
+                            if code == "canvas_editing_locked"
+                                && wait < Duration::from_secs(10) =>
+                        {
+                            sleep(wait).await;
+                            wait *= 2;
+                        }
+                        result => break result,
+                    }
+                };
+                if let Err(error) = result {
+                    out.send(Event::Failed {
+                        what: "change the canvas",
+                        error,
+                    });
+                    break;
+                }
+            }
+            // The answer has no IDs for new sections, and the next change needs them.
+            load_canvas(&client, id, &out).await;
         }
     }
 }
@@ -1746,6 +1860,8 @@ pub fn live_event(value: &Value) -> Option<Event> {
             "preferred_skin_tone" => Event::SkinTone(skin_tone(&value["value"])),
             _ => return None,
         },
+        "file_change" | "file_public" => Event::FileChanged(id("file_id")?),
+        "file_deleted" => Event::FileGone(id("file_id")?),
         "emoji_changed" if value["subtype"] == "add" => Event::Emoji(
             std::iter::once((
                 value["name"].as_str()?.to_owned(),

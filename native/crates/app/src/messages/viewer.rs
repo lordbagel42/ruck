@@ -72,7 +72,7 @@ pub fn open(s: &mut State, channel: &Id, ts: Ts, file: &Id, tx: &mut Tx) {
         .collect();
     let at = shots.iter().position(|shot| shot.id == *file).unwrap_or(0);
     if let Some((spot, ts, file)) = shots.get(at).and_then(|shot| shot.video.clone())
-        && s.messages.media.player(&file.id).is_none()
+        && !s.messages.media.has(&file.id)
     {
         media::toggle(s, &spot, ts, &file);
     }
@@ -272,7 +272,7 @@ fn picture(s: &State, shot: &Shot) -> (El, El) {
 
 /// A video with its controls below it.
 fn video(s: &State, shot: &Shot, (spot, ts, file): (&Spot, Ts, &File)) -> (El, El) {
-    let size = [file.original_w, file.original_h].map(|side| side.max(1) as f32);
+    let size = file.video_size().map(|side| side as f32);
     let mut screen = el().h_full().max_w_full().aspect_ratio(size[0] / size[1]);
     screen = match s.messages.media.player(&file.id) {
         Some(player) => screen.video(player, SurfaceFit::Fit),

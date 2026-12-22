@@ -11,7 +11,6 @@ use reqwest::{Method, StatusCode};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 use crate::model::AVATARS;
 use crate::proof::{self, Kept, Key};
@@ -889,59 +888,47 @@ impl Client {
         Ok(response.error_for_status()?)
     }
 
-    /// Downloads a file. It goes on where the connection broke.
-    async fn read(&self, url: &str, mut sink: Sink<'_>) -> Result<(), Error> {
-        let url = self.file_url(url)?;
-        let mut at = 0;
-        let mut again = AGAIN.into_iter();
-        loop {
-            let before = at;
-            let end = self.read_on(&url, &mut at, &mut sink).await;
-            if at > before {
-                again = AGAIN.into_iter();
-            }
-            match (end, again.next()) {
-                (Err(Error::Network(_)), Some(wait)) => tokio::time::sleep(wait).await,
-                (end, _) => return end,
-            }
-        }
-    }
-
     /// Starts the download of a file of any size at one of its bytes. A server that only knows
     /// whole files answers with another status than 206, and starts at the first byte.
     pub async fn open_file(&self, url: &str, from: u64) -> Result<reqwest::Response, Error> {
         self.get(&self.file_url(url)?, from).await
     }
 
+    /// Downloads a picture, up to `limit` bytes. It goes on where the connection broke.
+    pub async fn download(&self, url: &str, limit: usize) -> Result<Vec<u8>, Error> {
+        let url = self.file_url(url)?;
+        let mut out = Vec::new();
+        let mut again = AGAIN.into_iter();
+        loop {
+            let before = out.len();
+            let end = self.read_on(&url, &mut out, limit).await;
+            if out.len() > before {
+                again = AGAIN.into_iter();
+            }
+            match (end, again.next()) {
+                (Err(Error::Network(_)), Some(wait)) => tokio::time::sleep(wait).await,
+                (end, _) => return end.map(|()| out),
+            }
+        }
+    }
+
     async fn read_on(
         &self,
         url: &reqwest::Url,
-        at: &mut u64,
-        sink: &mut Sink<'_>,
+        out: &mut Vec<u8>,
+        limit: usize,
     ) -> Result<(), Error> {
-        let mut response = self.get(url, *at).await?;
-        if *at > 0 && response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-            *at = 0;
-            sink.restart().await?;
+        let mut response = self.get(url, out.len() as u64).await?;
+        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            out.clear();
         }
         while let Some(chunk) = still(response.chunk()).await? {
-            sink.put(&chunk).await?;
-            *at += chunk.len() as u64;
+            if out.len() + chunk.len() > limit {
+                return Err(Error::File("The file is too large".into()));
+            }
+            out.extend_from_slice(&chunk);
         }
         Ok(())
-    }
-
-    /// Downloads a picture, up to `limit` bytes.
-    pub async fn download(&self, url: &str, limit: usize) -> Result<Vec<u8>, Error> {
-        let mut out = Vec::new();
-        self.read(url, Sink::Memory(&mut out, limit)).await?;
-        Ok(out)
-    }
-
-    /// Downloads a file of any size to the disk.
-    pub async fn download_into(&self, url: &str, file: &mut tokio::fs::File) -> Result<(), Error> {
-        self.read(url, Sink::Disk(file)).await?;
-        file.flush().await.map_err(disk)
     }
 
     /// Uploads files, which only the user sees until something shares them. `report` hears the part
@@ -1069,41 +1056,6 @@ impl Client {
         }
         Err(Error::Network("too many redirects".into()))
     }
-}
-
-/// Where a download goes.
-enum Sink<'a> {
-    /// Memory for at most this many bytes.
-    Memory(&'a mut Vec<u8>, usize),
-    Disk(&'a mut tokio::fs::File),
-}
-
-impl Sink<'_> {
-    async fn put(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        match self {
-            Self::Memory(out, limit) if out.len() + bytes.len() > *limit => {
-                return Err(Error::File("The file is too large".into()));
-            }
-            Self::Memory(out, _) => out.extend_from_slice(bytes),
-            Self::Disk(file) => file.write_all(bytes).await.map_err(disk)?,
-        }
-        Ok(())
-    }
-
-    async fn restart(&mut self) -> Result<(), Error> {
-        match self {
-            Self::Memory(out, _) => out.clear(),
-            Self::Disk(file) => {
-                file.set_len(0).await.map_err(disk)?;
-                file.rewind().await.map_err(disk)?;
-            }
-        }
-        Ok(())
-    }
-}
-
-fn disk(error: std::io::Error) -> Error {
-    Error::File(format!("Cannot write the file: {error}"))
 }
 
 /// Ends a download that stands still.

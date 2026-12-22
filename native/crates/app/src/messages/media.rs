@@ -1,17 +1,17 @@
 //! Plays videos and recordings inside their messages. One plays at a time.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rune::{
-    Align, Cursor, Drag, El, Phase, Player, PlayerState, Side, SurfaceFit, Tx, col, el, row, text,
+    Align, Cursor, Drag, El, MediaStream, Phase, Player, PlayerState, Side, SurfaceFit, Tx, col,
+    el, row, text,
 };
 use taut_slack::client::Client;
 use taut_slack::model::File;
-use taut_slack::{Id, Ts};
+use taut_slack::{Id, Ts, trace};
 
+use super::film::Film;
 use super::{Spot, files, when};
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
@@ -21,6 +21,14 @@ use crate::{downloads, theme, ui};
 
 /// How often the time and the bars follow the player.
 const STEP: Duration = Duration::from_millis(100);
+/// How many seconds of a video must be here before it starts.
+const START: f64 = 2.0;
+/// A video with fewer seconds ahead waits for more.
+const LOW: f64 = 0.5;
+/// How many seconds a video may play without a picture.
+const BLIND: f64 = 1.5;
+/// The longest that it waits for, in seconds of the video.
+const MOST: f64 = 32.0;
 const SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
 const BARS: usize = 42;
@@ -40,9 +48,17 @@ struct Playing {
     spot: Spot,
     ts: Ts,
     file: File,
-    copy: Arc<Copy>,
-    /// `None` until the copy is complete.
+    /// The player reads this copy on the disk, because not every system's player can send the
+    /// user's credentials.
+    film: Arc<Film>,
+    /// Where else the file is, if this one does not play.
+    others: Vec<(String, String)>,
+    /// `None` until enough of the copy is here.
     player: Option<Player>,
+    /// Whether the player stands still until more of the copy is here.
+    waits: bool,
+    /// How many seconds it waits for. Each time that a slow line runs dry, it is more.
+    need: f64,
     speed: f32,
     /// Where the user drags the time to.
     target: Option<f64>,
@@ -52,17 +68,10 @@ struct Playing {
     shown: (i64, bool),
 }
 
-/// The file on the disk. The player reads it there, because not every system's player can send the
-/// user's credentials.
-struct Copy {
-    path: PathBuf,
-    end: OnceLock<Result<(), String>>,
-}
-
-impl Drop for Copy {
+impl Drop for Playing {
     fn drop(&mut self) {
-        // The system clears this folder if the player still has the file open.
-        let _ = std::fs::remove_file(&self.path);
+        // A player that waits for bytes could not end.
+        self.film.close();
     }
 }
 
@@ -79,7 +88,41 @@ struct Words {
 impl Playing {
     fn is_playing(&self) -> bool {
         // It starts as soon as it can.
-        self.player.as_ref().is_none_or(Player::is_playing)
+        self.waits || self.player.as_ref().is_none_or(Player::is_playing)
+    }
+
+    /// How many seconds after this one are here.
+    fn ahead(&self) -> f64 {
+        let length = self.length();
+        let from = if length > 0.0 {
+            self.time() / length
+        } else {
+            0.0
+        };
+        // Without a length, only the whole file is enough.
+        let part = self.film.ahead(from);
+        if part.is_finite() {
+            part * length
+        } else {
+            part
+        }
+    }
+
+    fn go(&mut self, to: f64) {
+        let Some(player) = &self.player else {
+            return;
+        };
+        let length = self.length();
+        let plays = self.waits || player.is_playing();
+        player.seek(to);
+        if self.film.end().is_none() && length > 0.0 {
+            self.film.go(to / length);
+            self.need = START;
+            self.waits = plays && self.film.ahead(to / length) * length < START;
+            if self.waits {
+                player.pause();
+            }
+        }
     }
 
     fn length(&self) -> f64 {
@@ -124,52 +167,43 @@ impl Ui {
         let playing = self.playing.as_ref()?;
         playing.player.as_ref().filter(|_| playing.file.id == *file)
     }
+
+    /// Whether the file plays or stands still, or will play when enough of it is here.
+    pub fn has(&self, file: &Id) -> bool {
+        let playing = self.playing.as_ref();
+        playing.is_some_and(|playing| playing.file.id == *file)
+    }
+}
+
+/// Where a file is and the ending of its name, the best place last. Slack makes a version of most
+/// recordings that every player reads.
+fn places(file: &File) -> Vec<(String, String)> {
+    let (easy, ext) = if file.is_audio() {
+        (&file.aac, "m4a")
+    } else {
+        (&file.mp4, "mp4")
+    };
+    let own = file.name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    let mut out = vec![(file.url_private.clone(), own.to_ascii_lowercase())];
+    if !easy.is_empty() && *easy != file.url_private {
+        out.push((easy.clone(), ext.to_owned()));
+    }
+    out
 }
 
 /// Starts to copy a file to the disk.
-fn fetch(s: &State, file: &File) -> Arc<Copy> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let easy = if file.is_audio() {
-        &file.aac
-    } else {
-        &file.mp4
-    };
-    let (url, ext) = match file.name.rsplit_once('.') {
-        _ if !easy.is_empty() => (easy.clone(), if file.is_audio() { "m4a" } else { "mp4" }),
-        Some((_, ext)) => (file.url_private.clone(), ext),
-        None => (file.url_private.clone(), ""),
-    };
-    let next = NEXT.fetch_add(1, Ordering::Relaxed);
-    let name = format!("taut-{}-{next}.{ext}", std::process::id());
-    let copy = Arc::new(Copy {
-        path: std::env::temp_dir().join(name),
-        end: OnceLock::new(),
-    });
-    let Some((client, runtime)) = network(s) else {
-        return copy;
-    };
-    let (weak, path, waker) = (Arc::downgrade(&copy), copy.path.clone(), s.waker.clone());
-    runtime.spawn(async move {
-        let work = async {
-            let mut file = tokio::fs::File::create_new(&path)
-                .await
-                .map_err(|error| error.to_string())?;
-            let done = client.download_into(&url, &mut file).await;
-            done.map_err(|error| error.to_string())
-        };
-        let end = work.await;
-        match weak.upgrade() {
-            Some(copy) => {
-                copy.end.get_or_init(|| end);
+fn fetch(s: &State, url: String, ext: &str) -> Arc<Film> {
+    let film = Arc::new(Film::new(ext));
+    if let Some((client, runtime)) = network(s) {
+        let (work, waker) = (film.clone().fetch(client, url), s.waker.clone());
+        runtime.spawn(async move {
+            work.await;
+            if let Some(waker) = waker {
+                waker();
             }
-            // The user went on before the end.
-            None => drop(tokio::fs::remove_file(&path).await),
-        }
-        if let Some(waker) = waker {
-            waker();
-        }
-    });
-    copy
+        });
+    }
+    film
 }
 
 /// What downloads need to run beside the window.
@@ -188,13 +222,20 @@ pub fn toggle(s: &mut State, spot: &Spot, ts: Ts, file: &File) {
     {
         return pause(s);
     }
-    let copy = fetch(s, file);
+    let mut others = places(file);
+    let Some((url, ext)) = others.pop() else {
+        return;
+    };
+    let film = fetch(s, url, &ext);
     s.messages.media.playing = Some(Playing {
         spot: spot.clone(),
         ts,
         file: file.clone(),
-        copy,
+        film,
+        others,
         player: None,
+        waits: false,
+        need: START,
         speed: 1.0,
         target: None,
         version: 0,
@@ -209,10 +250,12 @@ fn is_large(s: &State) -> bool {
 
 /// Stops the player, or continues it.
 fn pause(s: &mut State) {
-    let playing = s.messages.media.playing.as_ref();
-    if let Some(player) = playing.and_then(|playing| playing.player.as_ref()) {
-        if player.is_playing() {
+    if let Some(playing) = &mut s.messages.media.playing
+        && let Some(player) = &playing.player
+    {
+        if playing.is_playing() {
             player.pause();
+            playing.waits = false;
         } else {
             player.play();
         }
@@ -245,22 +288,21 @@ fn seek(s: &mut State, part: f32, end: bool) {
     };
     let to = f64::from(part.clamp(0.0, 1.0)) * playing.length();
     playing.target = (!end).then_some(to);
-    if let Some(player) = &playing.player {
-        if end {
-            player.seek(to);
-        } else if !player.is_audio() {
-            player.seek_fast(to);
-        }
+    // The picture follows the pointer only where all of the file is here.
+    if end {
+        playing.go(to);
+    } else if let Some(player) = playing.player.as_ref().filter(|player| !player.is_audio())
+        && playing.film.end().is_some()
+    {
+        player.seek_fast(to);
     }
     playing.version += 1;
 }
 
 /// Moves by seconds.
 pub fn skip(s: &mut State, by: f64) {
-    if let Some(playing) = &s.messages.media.playing
-        && let Some(player) = &playing.player
-    {
-        player.seek((player.time() + by).clamp(0.0, playing.length()));
+    if let Some(playing) = &mut s.messages.media.playing {
+        playing.go((playing.time() + by).clamp(0.0, playing.length()));
     }
     touch(s);
 }
@@ -279,16 +321,22 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         return changed;
     };
     let mut error = None;
+    let end = playing.film.end();
     if playing.player.is_none() {
-        match playing.copy.end.get() {
-            None => return changed,
+        let audio = playing.file.is_audio();
+        let enough = !audio && playing.film.has_index() && playing.ahead() >= START;
+        match &end {
             Some(Err(why)) => error = Some(why.clone()),
-            Some(Ok(())) => {
-                let path = playing.copy.path.clone();
-                let player = if playing.file.is_audio() {
-                    Player::audio(path)
-                } else {
-                    Player::file(path)
+            None if !enough => {
+                tx.wake_after(STEP);
+                return changed;
+            }
+            _ => {
+                let path = playing.film.path().to_owned();
+                let player = match &end {
+                    Some(_) if audio => Player::audio(path),
+                    Some(_) => Player::file(path),
+                    None => Player::stream(MediaStream::new(playing.film.clone())),
                 };
                 if let Some(waker) = waker {
                     player.set_waker(waker);
@@ -302,11 +350,30 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             }
         }
     }
+    let ahead = playing.ahead();
     if let Some(player) = &playing.player {
         match player.state() {
             PlayerState::Failed(why) => error = Some(why.to_string()),
             PlayerState::Ended if player.is_playing() => player.pause(),
             _ => {}
+        }
+        // macOS plays the sound of a video whose pictures it cannot read, and says nothing.
+        let blind = cfg!(target_os = "macos") && !player.is_audio();
+        if blind && player.time() > BLIND && player.presented_time().is_none() {
+            error = Some("This computer cannot show its pictures.".into());
+        }
+        if let Some(Err(why)) = &end {
+            error = Some(why.clone());
+        } else if playing.waits && (end.is_some() || ahead >= playing.need) {
+            playing.waits = false;
+            player.play();
+        } else if !playing.waits && end.is_none() && player.is_playing() && ahead < LOW {
+            playing.waits = true;
+            playing.need = (playing.need * 2.0).min(MOST);
+            player.pause();
+        }
+        if playing.waits {
+            tx.wake_after(STEP);
         }
         if player.is_playing() || player.is_seeking() {
             tx.wake_after(STEP);
@@ -319,7 +386,26 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         changed = true;
     }
     if let Some(why) = error {
-        let file = playing.file.clone();
+        // The words can hold the address of the file, so the log gets none of them.
+        trace::note(trace::What::Problem {
+            what: "player".into(),
+            code: playing.file.filetype.clone(),
+        });
+        if let Some((url, ext)) = playing.others.pop()
+            && let film = fetch(s, url, &ext)
+            && let Some(playing) = &mut s.messages.media.playing
+        {
+            playing.film.close();
+            playing.film = film;
+            playing.player = None;
+            playing.waits = false;
+            playing.version += 1;
+            tx.wake_after(STEP);
+            return true;
+        }
+        let Some(file) = s.messages.media.playing.as_ref().map(|p| p.file.clone()) else {
+            return true;
+        };
         s.messages.media.playing = None;
         s.toast(format!("Taut cannot play this file here. {why}"), tx);
         downloads::save(s, &file.url_private, &file.name, true, tx);
@@ -447,6 +533,8 @@ pub fn clock(s: &State, file: &File) -> El {
         Some(playing) if playing.player.is_none() => {
             return files::pill(Icon::Clock, "Loading…");
         }
+        // The words would move the bar away from the pointer.
+        Some(playing) if playing.waits => (Icon::Clock, playing.time()),
         Some(playing) if playing.is_playing() => (Icon::Pause, playing.time()),
         Some(playing) => (Icon::Play, playing.time()),
         None => (Icon::Play, file.duration_ms as f64 / 1e3),
@@ -461,13 +549,15 @@ pub fn video(s: &State, spot: &Spot, ts: Ts, file: &File, picture: El) -> El {
     let large = is_large(s);
     let mut out = picture;
     if let Some(player) = playing.and_then(|p| p.player.as_ref()).filter(|_| !large) {
-        out = out.child(
-            el().key("screen")
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .clip_rounded(8.0)
-                .fill(theme::hex(0))
-                .video(player, SurfaceFit::Fit),
-        );
+        let mut screen = el()
+            .key("screen")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .clip_rounded(8.0);
+        // The still stays until the first picture is there.
+        if player.presented_time().is_some() {
+            screen = screen.fill(theme::hex(0));
+        }
+        out = out.child(screen.video(player, SurfaceFit::Fit));
     }
     let (at, shown) = (spot.clone(), file.clone());
     let bar = row()
@@ -702,9 +792,8 @@ pub fn words(s: &State) -> El {
                     );
                 if time.is_some() {
                     line = line.cursor(Cursor::Pointer).on_press(move |s: &mut State| {
-                        let playing = s.messages.media.playing.as_ref();
-                        if let Some(player) = playing.and_then(|p| p.player.as_ref()) {
-                            player.seek(from);
+                        if let Some(playing) = &mut s.messages.media.playing {
+                            playing.go(from);
                         }
                     });
                 }

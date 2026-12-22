@@ -560,6 +560,10 @@ pub struct File {
     #[serde(deserialize_with = "lenient")]
     pub thumb_video: String,
     #[serde(deserialize_with = "lenient")]
+    pub thumb_video_w: u32,
+    #[serde(deserialize_with = "lenient")]
+    pub thumb_video_h: u32,
+    #[serde(deserialize_with = "lenient")]
     pub duration_ms: u64,
     /// A version of a recording that every player reads.
     #[serde(deserialize_with = "lenient")]
@@ -613,6 +617,18 @@ impl File {
 
     pub fn is_audio(&self) -> bool {
         self.mimetype.starts_with("audio/") || self.subtype == "slack_audio"
+    }
+
+    /// The width and the height of a video. Slack leaves out the first pair for some of them.
+    pub fn video_size(&self) -> [u32; 2] {
+        let sizes = [
+            [self.original_w, self.original_h],
+            [self.thumb_video_w, self.thumb_video_h],
+        ];
+        let known = sizes
+            .into_iter()
+            .find(|[wide, high]| *wide > 0 && *high > 0);
+        known.unwrap_or([480, 270])
     }
 
     /// Text that Slack shows in the message.

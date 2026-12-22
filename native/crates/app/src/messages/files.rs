@@ -179,9 +179,7 @@ fn list(s: &State, spot: &Spot, ts: Ts, files: &[File]) -> Vec<El> {
             continue;
         }
         if file.is_video() && file.trouble().is_none() {
-            let size = [file.original_w, file.original_h];
-            let picture = if size[0] == 0 { [480, 270] } else { size };
-            let picture = image(s, &file.thumb_video, picture, MAX, 8.0);
+            let picture = image(s, &file.thumb_video, file.video_size(), MAX, 8.0);
             out.push(
                 row()
                     .w_full()

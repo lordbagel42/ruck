@@ -712,6 +712,8 @@ const RAIL: &[(&str, &str, Icon, bool)] = &[
     ("dms", "DMs", Icon::Dms, true),
     ("activity", "Activity", Icon::Bell, false),
     ("unified-files", "Files", Icon::Files, true),
+    ("later", "To-dos", Icon::CheckCircle, true),
+    ("platform", "Agents & tools", Icon::Agents, true),
 ];
 
 /// Whether the rail shows a tab. Slack keeps all of them in one setting.

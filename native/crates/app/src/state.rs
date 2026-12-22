@@ -161,6 +161,7 @@ pub struct State {
     pub notifier: Notifier,
     pub simple: crate::simple::Ui,
     pub peek: Option<crate::peek::Peek>,
+    pub focus: crate::focus::Ui,
     /// Conversations the user opened, newest first.
     pub recent: Vec<Id>,
     pub trail: Trail,
@@ -309,6 +310,7 @@ impl State {
             notifier: Notifier::default(),
             simple: Default::default(),
             peek: None,
+            focus: Default::default(),
             recent: Vec::new(),
             trail: Trail::default(),
             activity: activity::Ui::default(),
@@ -1313,9 +1315,9 @@ impl State {
     /// Changes whenever a name, picture or plugin answer may look different. Use it, with the
     /// message's `revision`, as the version of a memoized row.
     pub fn look(&self) -> (u64, u64) {
-        let light = u64::from(crate::theme::is_light());
+        let light = u64::from(crate::theme::is_light()) + 2 * u64::from(crate::theme::is_focus());
         let lang = crate::lang::version() as u64;
-        let paint = self.plugins.epoch() * 32 + lang * 2 + light;
+        let paint = self.plugins.epoch() * 64 + lang * 4 + light;
         (self.store().names_version, paint)
     }
 

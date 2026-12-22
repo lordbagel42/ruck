@@ -524,12 +524,15 @@ impl World {
     fn activity(&self, me: &str, params: &Params) -> Value {
         let unread_only = params
             .get("mode")
-            .is_some_and(|mode| mode.ends_with("unreads") && !mode.contains("reads_and"));
+            .is_some_and(|mode| mode.ends_with("unreads") && !mode.contains("reads_and"))
+            || params.get("unread_only").is_some_and(|only| only == "true");
         let types = params.get("types").map_or("", String::as_str);
+        let places = params.get("channel_ids").map_or("", String::as_str);
+        let is_asked = |id: &str| places.is_empty() || places.split(',').any(|place| place == id);
         let mention = format!("<@{me}>");
         let mut out: Vec<(u64, Value)> = Vec::new();
         for (id, channel) in &self.channels {
-            if !channel.members.contains(me) {
+            if !channel.members.contains(me) || !is_asked(id) {
                 continue;
             }
             let read = self.last_read(me, id);
@@ -587,7 +590,7 @@ impl World {
             }
         }
         for ((user, id, root), subscription) in &self.subscriptions {
-            let Some(channel) = self.channels.get(id).filter(|_| user == me) else {
+            let Some(channel) = self.channels.get(id).filter(|_| user == me && is_asked(id)) else {
                 continue;
             };
             let root_ts = ts(*root);

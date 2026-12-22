@@ -508,12 +508,16 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 let entry = json!({"id": id, "last_read": ts(world.last_read(me, id)), "latest": ts(newest), "mention_count": mentions, "has_unreads": unread > 0});
                 push(&mut out[kind], entry);
             }
-            let unread = threads(&world, me)
-                .iter()
-                .filter(|thread| thread["unread_replies"] != json!([]))
-                .count();
-            out["threads"] =
-                json!({"has_unreads": unread > 0, "mention_count": 0, "unread_count": unread});
+            let mut by_channel = BTreeMap::<String, u32>::new();
+            for thread in threads(&world, me) {
+                if thread["unread_replies"] != json!([]) {
+                    let channel = thread["root_msg"]["channel"].as_str().unwrap_or_default();
+                    *by_channel.entry(channel.to_owned()).or_default() += 1;
+                }
+            }
+            let unread: u32 = by_channel.values().sum();
+            out["threads"] = json!({"has_unreads": unread > 0, "mention_count": 0, "unread_count": unread,
+                "unread_count_by_channel": by_channel, "mention_count_by_channel": {}});
             Ok(out)
         }
         "client.dms" => {

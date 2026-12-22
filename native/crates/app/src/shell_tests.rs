@@ -2,6 +2,7 @@
 
 use rune::{A11yAuditRule, Key, Mods};
 use taut_mock::{ME, Mock, Options};
+use taut_slack::model::Message;
 
 use crate::channel_tabs::{self, Tab};
 use crate::composer;
@@ -1175,6 +1176,72 @@ fn a_pane_edge_stays_under_the_pointer() {
     window.frame();
     let [now, _, w, _] = edge(&window);
     assert!((now + w / 2.0 - (x - 120.0)).abs() <= 1.0);
+}
+
+#[test]
+fn focus_mode_is_quiet_until_it_ends() {
+    let mut window = Window::new();
+    let json = serde_json::json!({
+        "user": "UADA", "text": format!("<@{ME}> look"), "ts": "1999999999.000100",
+    });
+    let mention = Message::from_json(&json).unwrap();
+    let wanted = |s: &State| crate::notify::wanted(s, &"C0004CODE".into(), &mention);
+    let ends = crate::focus::ends;
+    assert!(wanted(&window.rt.state));
+    let numbers = |window: &Window| texts(window).iter().filter(|it| *it == "2").count();
+    window.until("the counts", |s| {
+        s.store().channels().any(|channel| channel.mentions == 2)
+    });
+    let before = numbers(&window);
+
+    window.click("focus-mode");
+    window.until("no end", |s| ends(s) == 9_999_999_999);
+    assert!(!wanted(&window.rt.state));
+    // The numbers are dots now.
+    window.frame();
+    let quiet = numbers(&window);
+    assert!(quiet < before);
+    // Only the people that the user picked get through.
+    window.run(|s, _| drop(s.store_mut().set_pref("vip_users", "UADA")));
+    assert!(!wanted(&window.rt.state));
+    window.click("focus-vips");
+    assert!(wanted(&window.rt.state));
+
+    window.click("focus-length");
+    wait_for_text(&mut window, "1 hour");
+    window.rt.click_by_role("menuitem", "1 hour");
+    window.until("an end", |s| {
+        let left = ends(s) - crate::times::now();
+        (3590..=3600).contains(&left)
+    });
+    window.click("focus-mode");
+    window.until("the end", |s| ends(s) == 0);
+    window.frame();
+    assert!(numbers(&window) > quiet);
+}
+
+#[test]
+fn the_field_over_the_sidebar_finds_a_conversation() {
+    let mut window = Window::new();
+    let shown = |window: &Window, id: &str| {
+        let key = format!("channel-{id}");
+        let elements = window.rt.elements();
+        elements.iter().any(|it| it.key.as_deref() == Some(&key))
+    };
+    window.click("find-conversation");
+    window.write("GAME");
+    window.frame();
+    assert!(!shown(&window, "C0004CODE"));
+    window.press(Key::Enter);
+    assert_eq!(here(&window.rt.state), "gamedev");
+    window.frame();
+    assert!(shown(&window, "C0004CODE"));
+    window.click("find-conversation");
+    window.write("no such name");
+    wait_for_text(&mut window, "No conversations to show…");
+    window.press(Key::Escape);
+    window.frame();
+    assert!(shown(&window, "C0004CODE"));
 }
 
 /// Every view that a scene shows, for a screen reader. It takes minutes, so run it by name.

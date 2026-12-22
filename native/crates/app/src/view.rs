@@ -280,7 +280,12 @@ pub const SCENES: &[Scene] = &[
     ("downloads", |s| {
         s.scene = Some(crate::downloads::example);
     }),
-    ("more", |s| s.scene = Some(chrome::open_more_menu)),
+    ("more", |s| {
+        let hidden = r#"{"unified-files":false,"platform":false}"#;
+        s.store_mut().set_pref("tab_rail_customization", hidden);
+        s.scene = Some(chrome::open_more_menu);
+    }),
+    ("focus-mode", |s| s.scene = Some(crate::focus::toggle)),
     ("create", |s| s.scene = Some(chrome::open_create_menu)),
     ("invite", |s| s.scene = Some(crate::invite::open)),
     ("invite-guest", |s| {
@@ -686,6 +691,7 @@ pub fn set_mode(s: &State, cx: &Cx<State>) {
         Mode::Light => true,
         Mode::System => !cx.env().system_dark,
     });
+    theme::set_focus(crate::focus::is_on(s));
 }
 
 /// Draws a window. As in Slack, what changes shows at once: Rune fades each element in and out
@@ -763,8 +769,8 @@ fn draw(s: &State, cx: &mut Cx<State>) -> El {
     let panes = panes
         .h_full()
         .min_h(0.0)
-        .radius(6.0)
-        .clip_rounded(6.0)
+        .radius(theme::card_radius())
+        .clip_rounded(theme::card_radius())
         .border(if theme::is_light() { 0.0 } else { 1.0 }, theme::border())
         .fill(theme::bg())
         .children(sidebar::docked(s))
@@ -868,8 +874,8 @@ fn split_card(s: &State, width: Option<f32>, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .radius(6.0)
-        .clip_rounded(6.0)
+        .radius(theme::card_radius())
+        .clip_rounded(theme::card_radius())
         .border(if theme::is_light() { 0.0 } else { 1.0 }, theme::border())
         .fill(theme::bg())
         .children(content.map(El::w_full));

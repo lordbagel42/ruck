@@ -132,7 +132,11 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         ('5' | '%', true) => s.open_tab(Tab::Later, tx),
         ('0' | ')', true) => {
             s.enter_card(false);
-            chrome::open_more_menu(s, tx);
+            if chrome::has_more(s) {
+                chrome::open_more_menu(s, tx);
+            } else {
+                s.open_tab(Tab::Tools, tx);
+            }
         }
         ('\\' | '|', true) => return react_to_last(s, tx),
         ('d', true) => sidebar::toggle(s),

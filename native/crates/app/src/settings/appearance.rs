@@ -189,7 +189,7 @@ pub fn backdrop(s: &State, size: (f32, f32)) -> El {
     let blends = s.store().pref_on("window_background_gradients", true);
     let layer = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
     let base = layer().key("backdrop").fill(to);
-    if from == to || !blends {
+    if from == to || !blends || theme::is_focus() {
         return base;
     }
     let sweep = [

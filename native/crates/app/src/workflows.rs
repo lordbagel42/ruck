@@ -1119,7 +1119,7 @@ pub fn sidebar(s: &State) -> El {
                 .h(50.0)
                 .px(16.0)
                 .center_y()
-                .child(sidebar::title(s, "Tools"))
+                .child(sidebar::title(s, "Agents & tools"))
                 .child(spacer())
                 .child(
                     ui::plain_button("build-workflow", "New workflow")

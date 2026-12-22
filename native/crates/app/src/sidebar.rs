@@ -5,13 +5,13 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{
-    Cursor, Cx, El, GrowthSpec, PointerPress, ScrollSpec, TextEdit, Tx, col, el, memo, row, text,
-    text_input,
+    Cursor, Cx, El, GrowthSpec, Key, KeyEvent, PointerPress, ScrollSpec, TextEdit, Tx, col, el,
+    memo, row, text, text_input,
 };
 use rustc_hash::FxHashSet;
 use taut_slack::Id;
 use taut_slack::model::{Channel, ChannelKind};
-use taut_slack::store::SidebarSection;
+use taut_slack::store::{SidebarSection, Store};
 
 use crate::icons::Icon;
 use crate::messages::body;
@@ -48,6 +48,8 @@ pub struct Ui {
     /// What the user picked while the sidebar changes. `None` is the normal sidebar.
     pub picked: Option<FxHashSet<Id>>,
     pub people: People,
+    /// Only the conversations with this text in the name show.
+    find: TextEdit,
 }
 
 /// Whose conversations the sidebar shows.
@@ -61,8 +63,8 @@ pub enum People {
 }
 
 /// What the rows were made from: the store, the open page, and how many
-/// sections are closed and drafts wait. The last part is whether it changes, and its filter.
-type Seen = (u64, Page, (usize, (usize, usize)), (bool, People));
+/// sections are closed and drafts wait. The last part is whether it changes, and its filters.
+type Seen = (u64, Page, (usize, (usize, usize)), (bool, People, String));
 
 /// Sorting thousands of conversations takes long, so it happens once per change.
 #[derive(Default)]
@@ -78,7 +80,7 @@ struct Cache {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Waiting {
     pub channels: bool,
-    /// Unread direct messages.
+    /// Conversations with unread direct messages.
     pub direct: u32,
 }
 
@@ -163,11 +165,12 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
     let shown = (s.prefs.collapsed.len(), crate::drafts::counts(&store));
     let editing = s.sidebar.picked.is_some();
     let people = s.sidebar.people;
+    let query = s.sidebar.query();
     let seen = (
         store.sidebar_version,
         s.page.clone(),
         shown,
-        (editing, people),
+        (editing, people, query.clone()),
     );
     if cache.seen.as_ref() != Some(&seen) {
         cache.seen = Some(seen);
@@ -190,7 +193,7 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
         if on("enable_unified_directory_view", false) || s.page == Page::Browse {
             rows.push(Row::Directory);
         }
-        if editing {
+        if editing || !query.is_empty() {
             rows.clear();
         }
         if !rows.is_empty() {
@@ -199,6 +202,16 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
         let boost = on("boost_mentions", false);
         let mut unread = Vec::new();
         for (at, section) in cache.sections.iter().enumerate() {
+            if !query.is_empty() {
+                let all = section.channels.iter().chain(&section.muted);
+                let fits = all.filter(|id| name_has(s, &store, id, &query));
+                let mut fits = fits.peekable();
+                if fits.peek().is_some() {
+                    rows.push(Row::Section(at));
+                    rows.extend(fits.map(|id| Row::Channel(id.clone(), at)));
+                }
+                continue;
+            }
             rows.push(Row::Section(at));
             let closed = s.prefs.collapsed.contains(&section.id);
             let mentions = |id: &&Id| boost && store.channel(id).is_some_and(|c| c.mentions > 0);
@@ -244,7 +257,7 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
         };
         for channel in store.channels().filter(|c| store.is_unread(c)) {
             if channel.is_dm() {
-                waiting.direct += channel.mentions.max(1);
+                waiting.direct += 1;
             } else {
                 waiting.channels = true;
             }
@@ -264,6 +277,22 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
     (cache.list.clone(), cache.sections.clone())
 }
 
+impl Ui {
+    fn query(&self) -> String {
+        self.find.text.trim().to_lowercase()
+    }
+}
+
+/// Whether the name of a conversation, or the full name of its person, holds this text.
+fn name_has(s: &State, store: &Store, id: &Id, query: &str) -> bool {
+    if s.channel_name(id).to_lowercase().contains(query) {
+        return true;
+    }
+    let person = store.channel(id).and_then(|channel| channel.user.as_ref());
+    let person = person.and_then(|user| store.user(user));
+    person.is_some_and(|person| person.real_name.to_lowercase().contains(query))
+}
+
 impl People {
     pub const ALL: [(Self, &str); 3] = [
         (Self::Everyone, "Everyone"),
@@ -271,7 +300,7 @@ impl People {
         (Self::Outside, "Including external people"),
     ];
 
-    fn fits(self, store: &taut_slack::store::Store, channel: &Channel) -> bool {
+    fn fits(self, store: &Store, channel: &Channel) -> bool {
         if self == Self::Everyone {
             return true;
         }
@@ -348,7 +377,8 @@ pub fn width(s: &State) -> f32 {
     } else if s.prefs.sidebar_width > 0.0 {
         s.prefs.sidebar_width
     } else {
-        ((s.sidebar.window.get() - 74.0) * 0.24).floor()
+        // Slack stops here until the user drags the edge.
+        ((s.sidebar.window.get() - 74.0) * 0.24).floor().min(450.0)
     };
     width.clamp(MIN_WIDTH, most)
 }
@@ -419,6 +449,7 @@ pub fn of_tab(s: &State, tab: Tab) -> El {
             .h_full()
             .min_h(0.0)
             .child(top(s))
+            .children(s.sidebar.picked.is_none().then(|| find(s)))
             .child(conversations(s))
             .children(edit_bar(s)),
         Tab::Dms => s.prefs.chrome().draw(|| crate::dms::view(s)),
@@ -537,15 +568,127 @@ fn top(s: &State) -> El {
         )
 }
 
+/// The field that narrows down the list under it.
+fn find(s: &State) -> El {
+    const KEY: &str = "find-conversation";
+    let chrome = s.prefs.chrome();
+    let hint = "Find a conversation…";
+    let input = text_input(&s.sidebar.find, theme::LABEL)
+        .key(KEY)
+        .label("Channel or user name")
+        .single_line()
+        .placeholder(hint, chrome.text)
+        .color(chrome.strong)
+        .grow(1.0)
+        .shrink()
+        .h(26.0)
+        .align_y(rune::Align::Center)
+        .on_edit(|s: &mut State| &mut s.sidebar.find)
+        .on_key_preview(|s: &mut State, event: &KeyEvent, tx: &mut Tx| {
+            let empty = s.sidebar.find.text.is_empty();
+            match event.key {
+                Key::Escape if !empty => s.sidebar.find = TextEdit::default(),
+                Key::Escape => crate::composer::opened(s, tx),
+                Key::Down => {
+                    if let Some(first) = order(s).first() {
+                        tx.focus(format!("channel-{first}"), false);
+                    }
+                }
+                Key::Enter if !empty => {
+                    let Some(first) = order(s).into_iter().next() else {
+                        return false;
+                    };
+                    s.sidebar.find = TextEdit::default();
+                    s.open_channel(&first, tx);
+                }
+                _ => return false,
+            }
+            true
+        });
+    let clear = (!s.sidebar.find.text.is_empty()).then(|| {
+        ui::plain_button("clear-find", "Clear text")
+            .size(20.0, 20.0)
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.sidebar.find = TextEdit::default();
+                tx.focus(KEY, false);
+            })
+            .child(
+                el().size(16.0, 16.0)
+                    .radius(8.0)
+                    .center()
+                    .fill(chrome.strong)
+                    .child(Icon::Close.el(12.0, chrome.sidebar)),
+            )
+    });
+    row().w_full().pt(8.0).pb(4.0).px(8.0).child(
+        row()
+            .w_full()
+            .h(28.0)
+            .pl(5.0)
+            .pr(5.0)
+            .gap(4.0)
+            .center_y()
+            .radius(8.0)
+            .fill(theme::alpha(theme::hex(0x10_12_14), 0.6))
+            .border(1.0, theme::alpha(chrome.strong, 0.22))
+            .focus_within_ring(2.0, 0.0, theme::link())
+            .child(Icon::FindInPage.el(16.0, chrome.strong))
+            .child(input)
+            .children(clear),
+    )
+}
+
+/// What the list shows when no conversation has the text.
+fn nothing_found(s: &State) -> El {
+    let chrome = s.prefs.chrome();
+    let label = format!("Search {}", s.store().team.name);
+    col()
+        .key("nothing-found")
+        .w_full()
+        .grow(1.0)
+        .items_center()
+        .pt(42.0)
+        .px(16.0)
+        .gap(12.0)
+        .child(
+            text("No conversations to show…")
+                .font(theme::BODY)
+                .color(chrome.text),
+        )
+        .child(
+            ui::plain_button("search-everything", &label)
+                .h(28.0)
+                .px(12.0)
+                .center()
+                .border(1.0, theme::alpha(chrome.strong, 0.3))
+                .hover_fill(chrome.hover())
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    let query = std::mem::take(&mut s.sidebar.find);
+                    crate::switcher::open_search(s, query.text.trim(), tx);
+                })
+                .child(
+                    text(label)
+                        .font(theme::LABEL_BOLD)
+                        .color(chrome.strong)
+                        .shrink()
+                        .truncate(),
+                ),
+        )
+}
+
 fn conversations(s: &State) -> El {
     let (list, sections) = list(s);
+    let finding = !s.sidebar.find.text.trim().is_empty();
+    if finding && list.rows.is_empty() {
+        return nothing_found(s);
+    }
     let loading = !s.store().booted && sections.iter().all(|section| section.channels.is_empty());
     if loading {
         return skeleton(s);
     }
     let chrome = s.prefs.chrome();
     let seen = &s.sidebar.visible;
-    let editing = s.sidebar.picked.is_some();
+    let pills = s.sidebar.picked.is_none() && !finding && !theme::is_focus();
     let above = list.unread.iter().rfind(|(at, _)| *at < seen.start);
     let below = list.unread.iter().find(|(at, _)| *at >= seen.end);
     let jump = |key: &'static str, icon: Icon, (at, mention): &(usize, bool)| {
@@ -555,10 +698,10 @@ fn conversations(s: &State) -> El {
         } else {
             "More unreads"
         };
-        let (fill, ink) = if *mention {
-            (chrome.badge, chrome.on_badge)
+        let (fill, ink, edge) = if *mention {
+            (chrome.badge, chrome.on_badge, 0.0)
         } else {
-            (chrome.selected, chrome.on_selected)
+            (chrome.window, chrome.on_window, 1.0)
         };
         row()
             .key(key)
@@ -566,16 +709,17 @@ fn conversations(s: &State) -> El {
             .label(label)
             .cursor(Cursor::Pointer)
             .h(28.0)
-            .pl(10.0)
+            .pl(8.0)
             .pr(20.0)
-            .gap(6.0)
+            .gap(4.0)
             .radius(14.0)
             .center()
             .fill(fill)
+            .border(edge, theme::alpha(ink, 0.22))
             .hover_brightness(1.08)
             .shadow(2.0, 8.0, theme::shadow())
             .on_press(move |_: &mut State, tx: &mut Tx| tx.scroll_center(target.clone()))
-            .child(icon.el(14.0, ink))
+            .child(icon.el(13.0, ink))
             .child(text(label).font(theme::LABEL_BOLD).color(ink))
     };
     let count = list.rows.len();
@@ -647,12 +791,12 @@ fn conversations(s: &State) -> El {
         .child(scroller)
         .children(
             above
-                .filter(|_| !editing)
+                .filter(|_| pills)
                 .map(|at| pill(Some(8.0), None, jump("unread-above", Icon::ArrowUp, at))),
         )
         .children(
             below
-                .filter(|_| !editing)
+                .filter(|_| pills)
                 .map(|at| pill(None, Some(9.0), jump("unread-below", Icon::ArrowDown, at))),
         )
 }
@@ -855,6 +999,7 @@ pub fn shell(s: &State, selected: bool) -> El {
 }
 
 pub fn ink(s: &State, selected: bool, unread: bool) -> (rune::TextStyle, rune::Color) {
+    let unread = unread && !theme::is_focus();
     let font = if unread { theme::NAME } else { theme::BODY };
     let color = match (selected, unread) {
         (true, _) => s.prefs.chrome().on_selected,
@@ -975,8 +1120,8 @@ fn section(s: &State, section: &SidebarSection) -> El {
         "channels" => Icon::HashBox.el(16.0, chrome.text),
         "direct_messages" => Icon::Dms.el(16.0, chrome.text),
         "slack_connect" => Icon::Shared.el(16.0, chrome.text),
-        "recent_apps" => Icon::Apps.el(16.0, chrome.text),
-        _ => Icon::Folder.el(16.0, chrome.text),
+        "recent_apps" => Icon::Agents.el(16.0, chrome.text),
+        _ => Icon::Section.el(16.0, chrome.text),
     };
     let hidden = if closed {
         let store = s.store();
@@ -1092,14 +1237,18 @@ pub fn channel_mark(s: &State, channel: &Channel, color: rune::Color) -> El {
         (ChannelKind::Mpim, _) => {
             let others = channel.people.len().saturating_sub(1);
             slot.child(
-                el().size(18.0, 18.0)
+                el().size(16.0, 16.0)
                     .radius(4.0)
-                    .fill(theme::alpha(color, 0.25))
+                    .fill(color)
                     .center()
                     .child(
                         text(others.to_string())
-                            .font(theme::SMALL_BOLD)
-                            .color(color),
+                            .font(theme::BADGE)
+                            .color(theme::hex(if color.g > 0.5 {
+                                0x10_12_14
+                            } else {
+                                0xff_ff_ff
+                            })),
                     ),
             )
         }

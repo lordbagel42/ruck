@@ -273,7 +273,7 @@ fn shows_text(s: &State) -> bool {
 }
 
 /// Whether a message deserves a notification.
-fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
+pub(crate) fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
     let store = s.store();
     let level = store.push_level(channel, "desktop");
     let own = store
@@ -309,7 +309,7 @@ fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
         .split(',')
         .any(|id| id == author);
     let now = times::now();
-    let paused = s.link.paused > now || is_quiet(&store, now);
+    let paused = s.link.paused > now || is_quiet(&store, now) || crate::focus::is_on(s);
     if paused && !(vip && store.pref_on("priority_dnd_override", false)) {
         return false;
     }
@@ -373,7 +373,8 @@ fn show(s: &mut State, channel: &Id, message: &Message) {
 /// Somebody asks the user to come into a huddle.
 pub fn huddle(s: &mut State, channel: &Id, from: &Id) {
     let now = times::now();
-    if !s.prefs.notifications || s.link.paused > now || is_quiet(&s.store(), now) {
+    let quiet = is_quiet(&s.store(), now) || crate::focus::is_on(s);
+    if !s.prefs.notifications || s.link.paused > now || quiet {
         return;
     }
     let title = format!("{} invites you to a huddle", s.user_name(from));

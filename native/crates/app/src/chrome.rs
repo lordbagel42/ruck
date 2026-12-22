@@ -12,8 +12,8 @@ use crate::overlay::{self, Confirm, Overlay};
 use crate::persist::team_of;
 use crate::state::{Page, State, Tab};
 use crate::{
-    builder, directory, invite, keys, menubar, notify, settings, sidebar, sign_in, switcher, theme,
-    ui, update, workflows,
+    builder, focus, invite, keys, menubar, notify, settings, sidebar, sign_in, switcher, theme, ui,
+    update,
 };
 use taut_plugins::{Entry, Place, Target};
 
@@ -107,7 +107,7 @@ pub fn search_field(s: &State) -> El {
         .pr(6.0)
         .gap(8.0)
         .center_y()
-        .radius(6.0)
+        .radius(4.0)
         .fill(chrome.plate(0.3))
         .hover_fill(chrome.plate(0.38))
         .on_press({
@@ -134,14 +134,22 @@ pub fn search_field(s: &State) -> El {
         }))
 }
 
-/// Where the search field begins and how wide it is. It begins where the page does, as in Slack.
+/// Where the search field begins and how wide it is. As in Slack, it begins where the page does,
+/// and a wide window has it in the middle.
 pub fn search_place(s: &State, cx: &Cx<State>) -> (f32, f32) {
+    const WIDEST: f32 = 1000.0;
+    let window = cx.window_width();
     let left = if sidebar::is_docked(s) {
         RAIL + sidebar::width(s) - 1.0
     } else {
         176.0
     };
-    (left, ((cx.window_width() - left) * 0.642).min(732.0))
+    let wide = (window - left - 78.0) * 2.0 / 3.0;
+    if wide < WIDEST {
+        (left, wide)
+    } else {
+        (left.max((window - WIDEST) / 2.0 - 1.0), WIDEST)
+    }
 }
 
 fn plugin_buttons(s: &State) -> Vec<El> {
@@ -180,6 +188,7 @@ pub fn small_button(s: &State, key: &'static str, label: &str, icon: Icon) -> El
     let chrome = s.prefs.chrome();
     let (size, color) = match icon {
         Icon::Clock | Icon::Help | Icon::Bug => (20.0, chrome.on_window),
+        Icon::ArrowLeft | Icon::ArrowRight => (18.0, chrome.on_window),
         _ => (18.0, chrome.plate(0.8)),
     };
     ui::plain_button(key, label)
@@ -221,12 +230,21 @@ pub fn rail(s: &State) -> El {
             (count, _) => format!("{label}, {count} unread"),
         };
         let button = tab_button(s, key, label, icon, here).label(spoken);
-        let mark = if count > 0 && !compact {
+        // The other tabs are quieter than the open one.
+        let (fill, ink) = if here {
+            (chrome.badge, chrome.on_badge)
+        } else {
+            (chrome.plate(0.25), chrome.on_window)
+        };
+        let mark = if theme::is_focus() && count > 0 {
+            let dot = el().size(8.0, 8.0).radius(4.0).fill(fill);
+            Some(dot.pin(Some(34.0), Some(1.0), None, None))
+        } else if count > 0 && !compact {
             Some(
                 el().size(16.0, 16.0)
                     .radius(8.0)
                     .center()
-                    .fill(chrome.badge)
+                    .fill(fill)
                     .child(
                         text(if count > 9 {
                             "9+".to_owned()
@@ -234,19 +252,17 @@ pub fn rail(s: &State) -> El {
                             count.to_string()
                         })
                         .font(theme::TINY_BOLD)
-                        .color(chrome.on_badge),
+                        .color(ink),
                     )
                     .a11y_hidden()
                     .pin(Some(35.0), Some(-4.0), None, None),
             )
         } else {
             (dot || count > 0).then(|| {
-                el().size(6.0, 6.0).radius(3.0).fill(chrome.badge).pin(
-                    Some(35.0),
-                    Some(4.0),
-                    None,
-                    None,
-                )
+                el().size(6.0, 6.0)
+                    .radius(3.0)
+                    .fill(fill)
+                    .pin(Some(35.0), Some(4.0), None, None)
             })
         };
         button
@@ -317,24 +333,18 @@ pub fn rail(s: &State) -> El {
             let icons = [Icon::Files, Icon::FilesFilled];
             tab("tab-files", "Files", Tab::Files, icons, 0, false)
         }))
-        .child(tab(
-            "tab-later",
-            "Later",
-            Tab::Later,
-            [Icon::Later, Icon::LaterFilled],
-            0,
-            false,
-        ))
-        .child(
-            tab_button(
-                s,
-                "tab-more",
-                "More",
-                Icon::Dots,
-                s.tab == Tab::Tools || menus::is_open(s, "tab-more"),
-            )
-            .on_press(open_more_menu),
-        );
+        .children((!hides("later")).then(|| {
+            let icons = [Icon::CheckCircle, Icon::CheckCircleFilled];
+            tab("tab-later", "To-dos", Tab::Later, icons, 0, false)
+        }))
+        .children((!hides("platform")).then(|| {
+            let icons = [Icon::Agents, Icon::AgentsFilled];
+            tab("tab-tools", "Agents & tools", Tab::Tools, icons, 0, false)
+        }))
+        .children(has_more(s).then(|| {
+            let here = menus::is_open(s, "tab-more");
+            tab_button(s, "tab-more", "More", Icon::Dots, here).on_press(open_more_menu)
+        }));
     col()
         .key("rail")
         .role("navigation")
@@ -399,6 +409,7 @@ pub fn rail(s: &State) -> El {
                     Icon::Plus.el(20.0, chrome.plate(0.8))
                 }),
         )
+        .child(focus::button(s))
         .child(
             el().key("me")
                 .role("button")
@@ -439,7 +450,11 @@ fn tab_button(s: &State, key: &'static str, label: &'static str, icon: Icon, her
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w(52.0)
-        .h(if compact { 44.0 } else { 68.0 })
+        .h(match label {
+            _ if compact => 44.0,
+            "Agents & tools" => 80.0,
+            _ => 68.0,
+        })
         .gap(3.0)
         .items_center()
         .child(if here {
@@ -447,7 +462,11 @@ fn tab_button(s: &State, key: &'static str, label: &'static str, icon: Icon, her
         } else {
             plate
         })
-        .children((!compact).then(|| text(label).font(theme::TINY_BOLD).color(chrome.on_window)))
+        .children((!compact).then(|| {
+            let label = label.replace("Agents &", "Agents\n&");
+            let label = text(label).font(theme::TINY_BOLD).color(chrome.on_window);
+            label.wrap().align(Align::Center)
+        }))
 }
 
 pub fn workspace_icon(s: &State, name: &str, url: Option<&str>, size: f32) -> El {
@@ -831,47 +850,39 @@ fn status_box(s: &State) -> El {
         )
 }
 
-/// Opens what has no tab of its own on the rail.
+/// The tabs that a user can take off the rail: Slack's name, and the tab.
+const OPTIONAL: [(&str, Tab); 4] = [
+    ("dms", Tab::Dms),
+    ("unified-files", Tab::Files),
+    ("later", Tab::Later),
+    ("platform", Tab::Tools),
+];
+
+/// Whether the rail needs a menu for the tabs that the user took off it.
+pub fn has_more(s: &State) -> bool {
+    let mut names = OPTIONAL.iter();
+    names.any(|(name, _)| !settings::shows_tab(s, name))
+}
+
+/// Opens the tabs that the user took off the rail.
 pub fn open_more_menu(s: &mut State, tx: &mut Tx) {
-    let big = |icon, title: &str, detail: &str, run: fn(&mut State, &mut Tx)| {
-        Row::from(Item::new(title, icon, run).detail(detail).plate())
-    };
-    let mut rows = vec![
-        Row::View(|_| menu_title("More")),
-        big(
-            Icon::Tools,
-            "Tools",
-            "Create and find workflows and apps",
-            workflows::open,
-        ),
-        big(
-            Icon::Directory,
-            "Directories",
-            "Browse people, channels and user groups",
-            directory::open_people,
-        ),
-        big(
-            Icon::Drafts,
-            "Drafts & sent",
-            "Messages that wait, and what you sent",
-            crate::drafts::open,
-        ),
-        big(
-            Icon::List,
-            "Unreads",
-            "Every unread message on one page",
-            crate::unreads::open,
-        ),
-    ];
-    // The tabs that the user took off the rail.
-    if !settings::shows_tab(s, "dms") {
-        let open = |s: &mut State, tx: &mut Tx| s.open_tab(Tab::Dms, tx);
-        rows.push(big(Icon::Dms, "DMs", "Your direct messages", open));
-    }
-    if !settings::shows_tab(s, "unified-files") {
-        let open = |s: &mut State, tx: &mut Tx| s.open_tab(Tab::Files, tx);
-        let detail = "Canvases, documents and pictures";
-        rows.push(big(Icon::Files, "Files", detail, open));
+    let mut rows = vec![Row::View(|_| menu_title("More"))];
+    for (name, tab) in OPTIONAL {
+        if settings::shows_tab(s, name) {
+            continue;
+        }
+        let (icon, title, detail) = match tab {
+            Tab::Files => (Icon::Files, "Files", "Canvases, documents and pictures"),
+            Tab::Later => (Icon::CheckCircle, "To-dos", "What you saved for later"),
+            Tab::Tools => (
+                Icon::Agents,
+                "Agents & tools",
+                "Create and find workflows and apps",
+            ),
+            _ => (Icon::Dms, "DMs", "Your direct messages"),
+        };
+        let open = move |s: &mut State, tx: &mut Tx| s.open_tab(tab, tx);
+        rows.push(Item::new(title, icon, open).detail(detail).plate().into());
     }
     rows.push(Row::Line);
     let customize = |s: &mut State, _: &mut Tx| settings::open(s, "Navigation");

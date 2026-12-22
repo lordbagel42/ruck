@@ -29,6 +29,7 @@ mod emoji_picker;
 mod feedback;
 mod file_sections;
 mod files;
+mod focus;
 mod gifs;
 mod header;
 mod help;

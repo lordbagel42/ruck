@@ -79,6 +79,8 @@ pub struct Prefs {
     pub download_folder: Option<PathBuf>,
     /// Taut asks for the place of each file.
     pub download_asks: bool,
+    /// How long focus mode lasts, and 0 for no end.
+    pub focus_minutes: i64,
     /// The user closed the introduction to work with other companies.
     pub external_seen: bool,
     pub downloads: Vec<crate::downloads::Item>,
@@ -124,6 +126,7 @@ impl Default for Prefs {
             links_before: None,
             download_folder: None,
             download_asks: false,
+            focus_minutes: 0,
             external_seen: false,
             downloads: Vec::new(),
             links_borrowed: None,
@@ -199,6 +202,9 @@ impl From<Frame> for WindowPlacement {
 impl Prefs {
     /// The colours of the rail and the sidebar.
     pub fn chrome(&self) -> Chrome {
+        if theme::is_focus() {
+            return crate::looks::FOCUS;
+        }
         let light = theme::is_page_light();
         if self.sidebar_theme.starts_with('{') {
             let own = own_theme::cached(&self.sidebar_theme, |own, _| own[usize::from(light)]);

@@ -2,6 +2,20 @@
 
 use crate::theme::{Chrome, Look, alpha, hex};
 
+/// The rail and the sidebar in focus mode, also beside a light page. Nothing in it calls out.
+pub const FOCUS: Chrome = Chrome {
+    window: hex(0x21_24_28),
+    on_window: hex(0xf8_f8_f8),
+    sidebar: hex(0x17_19_1c),
+    strong: hex(0xf8_f8_f8),
+    text: alpha(hex(0xe0_e0_e0), 0.8),
+    selected: hex(0x41_45_49),
+    on_selected: hex(0xf8_f8_f8),
+    badge: hex(0xb9_ba_bd),
+    on_badge: hex(0x21_24_28),
+    presence: hex(0x3d_aa_7c),
+};
+
 /// The first one is the default, as in Slack.
 pub const LOOKS: &[Look] = &[
     Look {

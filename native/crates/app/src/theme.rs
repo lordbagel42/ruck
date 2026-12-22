@@ -1,6 +1,7 @@
 //! Slack's colours and the text styles, in one place.
 
 use std::cell::Cell;
+use std::sync::OnceLock;
 
 use rune::{Color, Family, TextStyle};
 use serde::{Deserialize, Serialize};
@@ -63,12 +64,22 @@ pub enum Mode {
 thread_local! {
     static NOW: Cell<&'static Palette> = const { Cell::new(&DARK) };
     static PAGE: Cell<&'static Palette> = const { Cell::new(&DARK) };
+    static FOCUS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Uses the dark or the light colours from the next view on.
 pub fn set_light(light: bool) {
     PAGE.set(if light { &LIGHT } else { &DARK });
     NOW.set(PAGE.get());
+}
+
+/// Uses the gray rail and sidebar of focus mode from the next view on.
+pub fn set_focus(on: bool) {
+    FOCUS.set(on);
+}
+
+pub fn is_focus() -> bool {
+    FOCUS.get()
 }
 
 /// Whether the page is light, also inside [`Chrome::draw`], where the colours can be the others.
@@ -316,6 +327,25 @@ pub struct Look {
     pub name: &'static str,
     pub light: Chrome,
     pub dark: Chrome,
+}
+
+/// The corners of the cards that hold the page. As in Slack, they follow the windows of macOS 26.
+pub fn card_radius() -> f32 {
+    static RADIUS: OnceLock<f32> = OnceLock::new();
+    *RADIUS.get_or_init(|| {
+        let file = "/System/Library/CoreServices/SystemVersion.plist";
+        let round = cfg!(target_os = "macos")
+            && std::fs::read_to_string(file).is_ok_and(|text| has_round_windows(&text));
+        if round { 12.0 } else { 6.0 }
+    })
+}
+
+/// macOS calls itself 16 when it talks to an app that was built for an older one.
+fn has_round_windows(plist: &str) -> bool {
+    let version = plist.split("<key>ProductVersion</key>").nth(1);
+    let version = version.and_then(|rest| rest.split("<string>").nth(1));
+    let major = version.and_then(|rest| rest.split('.').next());
+    major.is_some_and(|major| major.trim().parse().is_ok_and(|major: u32| major >= 16))
 }
 
 /// Makes the fill and the icon colour of each round plate in the create menu.

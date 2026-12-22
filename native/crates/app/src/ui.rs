@@ -59,6 +59,10 @@ pub fn avatar_on(s: &State, user: &str, size: f32, inks: [Color; 2]) -> El {
 
 /// How many mentions wait.
 pub fn badge(s: &State, count: u32) -> El {
+    if theme::is_focus() {
+        let dot = el().size(8.0, 8.0).radius(4.0);
+        return dot.mr(7.0).fill(s.prefs.chrome().badge);
+    }
     let label = if count > 99 {
         "99+".to_owned()
     } else {

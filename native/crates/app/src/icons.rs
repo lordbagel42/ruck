@@ -192,6 +192,7 @@ pub enum Icon {
     Message,
     Globe,
     CheckCircle,
+    CheckCircleFilled,
     /// Opens something in the side pane.
     Pane,
     /// Two cards side by side, with an arrow to the second one.
@@ -214,6 +215,12 @@ pub enum Icon {
     Connect,
     Sun,
     Moon,
+    MoonFilled,
+    /// Three dots and a star.
+    Agents,
+    AgentsFilled,
+    /// A star with 4 points.
+    Twinkle,
     MicFilled,
     MicOff,
     /// How strong a connection is.
@@ -462,7 +469,7 @@ impl Icon {
             }
             Self::BubbleFilled => "M10 3a7 7 0 1 0 0 14h6.700l-.9-3.200A7 7 0 0 0 10 3z",
             Self::Section => {
-                "M4 3.500h12a.7.7 0 0 1 .7.7v1.600a.7.7 0 0 1-.7.7H4a.7.7 0 0 1-.7-.7V4.200a.7.7 0 0 1 .7-.7zM3.300 10.500h13.400M3.300 15h9.200"
+                "M4.300 4h11.400a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H4.300a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM3.300 12h10M3.300 16h10"
             }
             Self::Folder => {
                 "M2.700 5.500a1.500 1.500 0 0 1 1.500-1.500h3.300l2 2.300h6.300a1.500 1.500 0 0 1 1.500 1.500v6.700a1.500 1.500 0 0 1-1.500 1.500H4.200a1.500 1.500 0 0 1-1.500-1.500zM2.700 9h14.600"
@@ -646,6 +653,10 @@ impl Icon {
             Self::CheckCircle => {
                 "M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM7 10.200l2.200 2.200 4-4.400"
             }
+            // The mark is a hole: it turns the other way than the circle.
+            Self::CheckCircleFilled => {
+                "M10 1.800a8.200 8.200 0 1 0 0 16.400 8.200 8.200 0 0 0 0-16.400zM6 10.300l1-1 2.200 2.200L13 7.500l1 1-4.800 5z"
+            }
             Self::Plug => {
                 "M3 17l3-3M8 7.500l4.500 4.500-1.500 1.500a3.600 3.600 0 0 1-5 0 3.600 3.600 0 0 1 0-5zM10 7l3-3M13 10l3-3M7 6.500l6.500 6.500"
             }
@@ -735,6 +746,15 @@ impl Icon {
             Self::Map => {
                 "M3 5.200l4.500-1.700 5 1.700L17 3.500v11.300l-4.500 1.700-5-1.700L3 16.500zM7.500 3.500v11.300M12.500 5.200v11.300"
             }
+            Self::MoonFilled => {
+                "M9.300 2.800a7.300 7.300 0 1 0 7.800 9.800 6.400 6.400 0 0 1-7.800-9.800z"
+            }
+            Self::Agents | Self::AgentsFilled => {
+                "M4.900 8.500a2.600 2.600 0 1 0 0-5.200 2.600 2.600 0 0 0 0 5.200zM4.900 17.700a2.600 2.600 0 1 0 0-5.200 2.600 2.600 0 0 0 0 5.200zM14.300 17.700a2.600 2.600 0 1 0 0-5.200 2.600 2.600 0 0 0 0 5.200zM14.300 2.300q.7 2.800 3.600 3.600-2.900.8-3.600 3.600-.7-2.800-3.600-3.600 2.900-.8 3.600-3.600z"
+            }
+            Self::Twinkle => {
+                "M10 1.500q1.600 6.900 8.500 8.500-6.900 1.600-8.500 8.500-1.600-6.900-8.500-8.500 6.900-1.600 8.500-8.500z"
+            }
             Self::Up => "M5.700 12l4.300-4.300 4.300 4.300",
             Self::Slack => {
                 "M8.300 3v5.300H3M17 8.300h-5.300V3M11.700 17v-5.300H17M3 11.700h5.300V17"
@@ -773,7 +793,10 @@ impl Icon {
         } else {
             1.4
         };
-        let weight = if matches!(self, Self::MessageFilled | Self::Signal) {
+        let weight = if matches!(
+            self,
+            Self::MessageFilled | Self::CheckCircleFilled | Self::Signal
+        ) {
             0.0
         } else {
             weight
@@ -802,8 +825,12 @@ impl Icon {
                 | Self::VideoFilled
                 | Self::Signal
                 | Self::MessageFilled
+                | Self::CheckCircleFilled
                 | Self::FilesFilled
                 | Self::HeartFilled
+                | Self::MoonFilled
+                | Self::Twinkle
+                | Self::AgentsFilled
         ) {
             shape = shape.fill_area(&area(self.path()), color);
         }

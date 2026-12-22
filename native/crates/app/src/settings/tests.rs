@@ -28,6 +28,7 @@ fn a_setting_changes_the_window_behind_it_and_stays() {
     window.run(|s, _| open(s, "Navigation"));
     window.click("dms");
     window.run(|s, _| s.overlay = None);
+    window.until("the author loads", |s| s.store().user("UTOMO").is_some());
     let shown = texts(&mut window);
     assert!(shown.contains("Tomo Sato"), "{shown}");
     let (rail, _) = shown.split_once("Threads\n").unwrap();

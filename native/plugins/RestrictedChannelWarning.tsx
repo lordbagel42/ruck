@@ -38,7 +38,7 @@ export default definePlugin({
           center
           wrap
         >
-          <text color="text-secondary" wrap>
+          <text color="text-secondary" wrap shrink>
             {reply
               ? 'Only certain people can post in this channel, but you can reply in threads'
               : 'Only certain people can post in this channel'}

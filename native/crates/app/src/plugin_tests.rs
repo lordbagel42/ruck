@@ -947,6 +947,15 @@ fn a_restricted_channel_asks_admins_first() {
         words.contains("Only certain people can post") && words.contains("Post anyway"),
         "{words}"
     );
+    // The notice stays in its box where the conversation is narrow.
+    test.draw(|s| {
+        let notice = s.plugins.composer_replace::<State>(&open("CGEN"));
+        vec![col().w(300.0).children(notice)]
+    });
+    for part in test.rt.elements().iter().filter(|it| it.text.is_some()) {
+        let [x, _, wide, _] = part.rect;
+        assert!(x >= 0.0 && x + wide <= 300.0, "{:?} {:?}", part.text, part.rect);
+    }
 }
 
 #[test]

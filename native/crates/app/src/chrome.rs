@@ -11,8 +11,8 @@ use crate::menus::{self, Item, Row};
 use crate::overlay::{self, Confirm, Overlay};
 use crate::state::{Page, State, Tab};
 use crate::{
-    builder, directory, invite, keys, notify, settings, sidebar, sign_in, switcher, theme, ui,
-    workflows,
+    builder, directory, invite, keys, menubar, notify, settings, sidebar, sign_in, switcher, theme,
+    ui, workflows,
 };
 use taut_plugins::{Entry, Place, Target};
 
@@ -49,6 +49,7 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
                 .pr(6.0)
                 .gap(2.0)
                 .center_y()
+                .children(menubar::button(s))
                 .children(toggle_button(s))
                 .child(spacer())
                 .child(arrow("back", "Back in history", Icon::ArrowLeft, false))
@@ -133,7 +134,7 @@ pub fn search_place(s: &State, cx: &Cx<State>) -> (f32, f32) {
     let left = if sidebar::is_docked(s) {
         RAIL + sidebar::width(s) - 1.0
     } else {
-        160.0
+        176.0
     };
     (left, ((cx.window_width() - left) * 0.642).min(732.0))
 }
@@ -891,12 +892,7 @@ pub fn open_create_menu(s: &mut State, tx: &mut Tx) {
             theme::ocean_plate(),
             "Canvas",
             "Create and share content",
-            |s, _| {
-                s.send(Cmd::NewCanvas {
-                    channel: None,
-                    title: String::new(),
-                });
-            },
+            menubar::new_canvas,
         ),
         big(
             Icon::CheckList,

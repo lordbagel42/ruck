@@ -236,6 +236,9 @@ fn open_page(s: &mut State, title: &'static str) {
     if title == "Connected accounts" {
         accounts::load(s);
     }
+    if title == "Advanced" {
+        crate::desktop::ask(s);
+    }
     s.settings.page = title;
     s.settings.plugins.close();
 }

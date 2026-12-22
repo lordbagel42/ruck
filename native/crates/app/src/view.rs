@@ -256,6 +256,12 @@ pub const SCENES: &[Scene] = &[
     ("workspace-menu", |s| {
         s.scene = Some(chrome::open_workspace_menu);
     }),
+    ("app-menu", |s| {
+        s.scene = Some(|s, tx| {
+            crate::menubar::open(s, tx);
+            crate::menus::pick(s, "File", tx);
+        });
+    }),
     ("more", |s| s.scene = Some(chrome::open_more_menu)),
     ("create", |s| s.scene = Some(chrome::open_create_menu)),
     ("invite", |s| s.scene = Some(crate::invite::open)),

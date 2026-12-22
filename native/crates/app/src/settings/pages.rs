@@ -11,7 +11,7 @@ use crate::messages::when;
 use crate::sounds::{self, Sound};
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{simple, theme};
+use crate::{desktop, simple, theme};
 
 pub struct Page {
     pub title: &'static str,
@@ -1627,6 +1627,7 @@ const ADVANCED: &[Part] = &[
     Part::Line,
     Part::Head("Other options"),
     Part::Gap(12.0),
+    Part::Own(desktop_options),
     check(
         "overloaded_message_enabled",
         false,
@@ -1646,6 +1647,32 @@ const ADVANCED: &[Part] = &[
     Part::Gap(10.0),
     Part::Own(report::view),
 ];
+
+/// What this computer does with Taut.
+fn desktop_options(s: &State, _: &mut Cx<State>) -> El {
+    let ui = &s.desktop;
+    let login = ui.at_login.map(|on| {
+        option("at-login", "Launch app on login", "", on, false)
+            .on_press(move |s: &mut State, _: &mut Tx| desktop::start_at_login(s, !on))
+    });
+    let stays = desktop::HAS_TRAY.then(|| {
+        let on = s.prefs.stays;
+        let label = "Leave app running in notification area when the window is closed";
+        option("stays", label, "", on, false).on_press(move |s: &mut State| s.prefs.stays = !on)
+    });
+    let links = ui.takes_links.map(|on| {
+        let label = "Open Slack links in Taut";
+        let note =
+            "Links from your browser and other programs open here, and not in Slack’s own app.";
+        option("takes-links", label, note, on, false)
+            .on_press(move |s: &mut State, _: &mut Tx| desktop::take_links(s, !on))
+    });
+    col()
+        .w_full()
+        .children(login)
+        .children(stays)
+        .children(links)
+}
 
 /// The channels that a search leaves out.
 fn excluded(s: &State, _: &mut Cx<State>) -> El {

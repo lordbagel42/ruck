@@ -17,6 +17,7 @@ mod composer;
 mod connect;
 mod connection;
 mod create;
+mod desktop;
 mod details;
 mod directory;
 mod dms;
@@ -41,6 +42,7 @@ mod launch;
 mod links;
 mod lists;
 mod looks;
+mod menubar;
 mod menus;
 mod messages;
 mod mobile;
@@ -56,6 +58,7 @@ mod plugin_ui;
 mod profile;
 #[cfg(test)]
 mod requests;
+mod routes;
 mod search;
 mod section_share;
 mod sections;
@@ -87,10 +90,12 @@ mod window_tests;
 mod windows;
 mod workflows;
 
+pub use desktop::claim;
 pub use launch::Launch;
 pub use notify::register;
 pub use state::State;
 
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rune::{App, AppSpec};
@@ -110,18 +115,37 @@ pub fn app(launch: Launch) -> App<State> {
         ..AppSpec::without_init("Taut", (1280.0, 800.0), view::view)
     };
     let first_copy = launch.first_copy();
-    App::new_with(spec, move || {
+    let (hidden, frame) = (launch.hidden, launch.frame());
+    let reach = Arc::new(OnceLock::new());
+    let given = reach.clone();
+    let mut app = App::new_with(spec, move || {
         let mut state = State::new(launch);
         state.kept.first_copy = first_copy;
+        state.desktop.app = given;
         state
-    })
-    .on_key_capture(keys::capture)
-    .on_focus(State::on_focus)
-    .on_quit(|s, _| s.quit())
-    .turn_scope_with_key(windows::enter, windows::leave)
-    .settle_ready(Duration::from_secs(20), |s| {
-        s.scene.is_none() && !s.huddle.stages && s.pictures.is_idle()
-    })
+    });
+    if let Some(frame) = frame {
+        app = app.window_placement(frame.into());
+    }
+    if hidden {
+        app = app.windowless();
+    }
+    app = menubar::native(app);
+    // A test that has no window needs no way back to it either.
+    reach.set(app.handle()).ok();
+    app.keep_running()
+        .release_gpu_when_closed()
+        .on_close_request(desktop::close)
+        .on_close(desktop::closed)
+        .on_open_url(desktop::on_link)
+        .on_placement(State::on_placement)
+        .on_key_capture(keys::capture)
+        .on_focus(State::on_focus)
+        .on_quit(|s, _| s.quit())
+        .turn_scope_with_key(windows::enter, windows::leave)
+        .settle_ready(Duration::from_secs(20), |s| {
+            s.scene.is_none() && !s.huddle.stages && s.pictures.is_idle()
+        })
 }
 
 /// macOS lets a process have 256 files and sockets open until it asks for more. A few workspaces

@@ -35,6 +35,7 @@ pub enum Icon {
     Download,
     Image,
     Minus,
+    Menu,
     Play,
     Pause,
     Volume,
@@ -286,6 +287,7 @@ impl Icon {
                 "M6 15.500h-.500a3.700 3.700 0 0 1-.6-7.300 5.200 5.200 0 0 1 10.200 0 3.700 3.700 0 0 1-.6 7.300H14M10 10v6.700M7.500 14.300l2.500 2.500 2.500-2.500"
             }
             Self::Minus => "M4 10h12",
+            Self::Menu => "M3 5.500h14M3 10h14M3 14.500h14",
             Self::Play => "M6.5 4l9 6-9 6z",
             Self::Pause => "M7 4.500v11M13 4.500v11",
             Self::Volume => {

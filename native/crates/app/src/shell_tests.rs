@@ -927,3 +927,45 @@ fn the_org_chart_moves_to_another_person() {
         Some(crate::state::Pane::Profile("UESME".into()))
     );
 }
+
+/// Links that the browser or a second start of Taut hands over.
+#[test]
+fn a_link_from_outside_opens_its_place() {
+    let mut window = Window::pair();
+    let arrive = |window: &mut Window, url: &str| {
+        let url = url.to_owned();
+        window.run(move |s, tx| crate::desktop::on_link(s, &url, tx));
+    };
+    window.until("the other one", |s| s.side_marks().unread);
+    let (newest, garden) = {
+        let s = &window.rt.state;
+        let store = s.store();
+        let newest = store.timeline("C0001GENERAL").unwrap().messages.last();
+        let there = s.sides[0].store.borrow();
+        let garden = there.channels().find(|channel| channel.name == "garden");
+        (newest.unwrap().ts, garden.unwrap().id.clone())
+    };
+    arrive(
+        &mut window,
+        "https://test-workspace.slack.com/archives/C0003SHIP",
+    );
+    window.until("the channel", |s| here(s) == "ship");
+    let message = format!("slack://channel?team=T0MOCK0001&id=C0001GENERAL&message={newest}");
+    arrive(&mut window, &message);
+    window.until("the message", |s| here(s) == "general");
+
+    arrive(
+        &mut window,
+        &format!("slack://channel?team=T0MOCK0002&id={garden}"),
+    );
+    window.until("the other workspace", |s| here(s) == "garden");
+    arrive(&mut window, "slack://user?team=T0MOCK0001&id=UADA");
+    window.until("the direct message", |s| {
+        s.store().channel(&s.last_channel().unwrap()).unwrap().user == Some("UADA".into())
+    });
+
+    // Nothing changes where the user cannot go.
+    arrive(&mut window, "slack://channel?team=T0NOBODY&id=C0003SHIP");
+    let news = crate::overlay::news(&window.rt.state);
+    assert!(news.contains("not signed in"), "{news}");
+}

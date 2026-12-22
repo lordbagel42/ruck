@@ -468,12 +468,11 @@ fn run(s: &mut State, tx: &mut Tx) {
 }
 
 /// Runs the item of the last menu whose label starts so, or opens the menu that it leads to.
-#[cfg(test)]
 pub fn pick(s: &mut State, label: &str, tx: &mut Tx) {
     let level = s.menus.levels.last_mut().expect("a menu is open");
     let starts = |row: &Row| matches!(row, Row::Item(item) if item.label.starts_with(label));
     level.active = level.rows.iter().position(starts);
-    assert!(level.active.is_some(), "the menu has no {label:?}");
+    debug_assert!(level.active.is_some(), "the menu has no {label:?}");
     run(s, tx);
 }
 
@@ -1048,7 +1047,7 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
     rows.push(
         Item::new("Open in Slack", Icon::External, move |s, tx| {
             let link = link(s, &id, Some(&message));
-            s.open_url(&link, tx);
+            s.browse(&link, tx);
         })
         .into(),
     );
@@ -1241,7 +1240,7 @@ fn person_end(s: &State, mut rows: Vec<Row>, user: &User) -> Vec<Row> {
     let id = user.id.clone();
     rows.push(
         Item::plain("Open in Slack", move |s, tx| {
-            s.open_url(&person_link(s, &id), tx);
+            s.browse(&person_link(s, &id), tx);
         })
         .into(),
     );
@@ -1418,7 +1417,7 @@ fn conversation_end(s: &State, rows: &mut Vec<Row>, channel: &Channel) {
     rows.push(
         Item::plain("Open in Slack", move |s, tx| {
             let link = link(s, &id, None);
-            s.open_url(&link, tx);
+            s.browse(&link, tx);
         })
         .into(),
     );

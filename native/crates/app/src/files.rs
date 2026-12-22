@@ -740,7 +740,7 @@ pub fn show(s: &mut State, file: &File, tx: &mut Tx) {
     } else if is_list(file) {
         lists::open_page(s, &file.id, tx);
     } else if file.url_private.is_empty() {
-        s.open_url(&file.permalink, tx);
+        s.browse(&file.permalink, tx);
     } else if messages::source::fits(file) {
         messages::source::open(s, file, tx);
     } else {

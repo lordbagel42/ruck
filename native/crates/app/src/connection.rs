@@ -3,14 +3,14 @@
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use rune::Tx;
+use rune::{Tx, WindowPlacement};
 use taut_mock::Mock;
 use taut_slack::client::{Error, Session, WorkspaceToken};
 use taut_slack::engine::{Cmd, Event};
 use taut_slack::model::Message;
 use taut_slack::{Engine, Id};
 
-use crate::persist::{Saved, Settings, Workspace};
+use crate::persist::{Frame, Saved, Settings, Workspace};
 use crate::state::{Page, Pane, State};
 use crate::{notify, profile, sign_in, switcher};
 
@@ -19,6 +19,7 @@ const PATIENCE: f64 = 2.0;
 /// How long after a change the workspace's copy is written.
 const COPY_AFTER: f64 = 30.0;
 const STORAGE_AFTER: f64 = 1.0;
+const FRAME_AFTER: f64 = 1.0;
 /// How many conversations the switcher remembers, newest first.
 const RECENT: usize = 100;
 /// How long the first frame waits for the copy of the workspace, instead of being empty.
@@ -108,6 +109,10 @@ pub struct Kept {
     title: String,
     title_for: Option<(u64, (u64, u64), Page)>,
     badge: u32,
+    /// Where the main window is, and when that is saved.
+    frame: Option<Frame>,
+    frame_moved: bool,
+    frame_due: Option<f64>,
     /// The copy that is read while the window is made. The first frame waits for it.
     pub first_copy: Option<mpsc::Receiver<Saved>>,
     /// The channel that the first frame shows and the first poll opens.
@@ -388,6 +393,8 @@ impl State {
         crate::documents::existing::tick(self, now, tx);
         crate::workflows::tick(self, now, tx);
         self.tick_windows();
+        crate::desktop::tick(self);
+        changed |= crate::routes::tick(self, now, tx);
         self.save(now, tx);
         self.watch_presence();
         let version = (self.store().sidebar_version, self.look(), self.page.clone());
@@ -472,6 +479,10 @@ impl State {
             self.kept.settings = self.settings_now();
             self.files.save_settings(self.kept.settings.clone());
         }
+        let moved = std::mem::take(&mut self.kept.frame_moved);
+        if due(&mut self.kept.frame_due, moved, now, FRAME_AFTER, tx) {
+            self.save_frame();
+        }
         let dirty = self.shared.storage.borrow().dirty;
         if due(&mut self.kept.storage_due, dirty, now, STORAGE_AFTER, tx) {
             self.save_storage();
@@ -510,9 +521,27 @@ impl State {
     /// The app closes. Waits until everything is saved.
     pub fn quit(&mut self) {
         self.quits();
-        self.save_storage();
-        self.save_copy();
+        self.save_now();
         self.files.finish();
+    }
+
+    /// Saves what else waits for a timer.
+    pub fn save_now(&mut self) {
+        self.save_storage();
+        self.save_frame();
+        self.save_copy();
+    }
+
+    pub fn on_placement(&mut self, at: WindowPlacement, _: &mut Tx) -> bool {
+        self.kept.frame = Some(at.into());
+        self.kept.frame_moved = true;
+        false
+    }
+
+    fn save_frame(&mut self) {
+        if let Some(frame) = self.kept.frame {
+            self.files.save_frame(frame);
+        }
     }
 
     /// Asks Slack for the presence of the people whose dot is on the screen.

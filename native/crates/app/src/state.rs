@@ -152,6 +152,8 @@ pub struct State {
     /// The window that waits for a direct message to open.
     dm_window: Option<String>,
     pub kept: Kept,
+    pub desktop: crate::desktop::Ui,
+    pub routes: crate::routes::Ui,
     pub notifier: Notifier,
     pub simple: crate::simple::Ui,
     pub peek: Option<crate::peek::Peek>,
@@ -291,6 +293,8 @@ impl State {
             windows: windows::Ui::default(),
             dm_window: None,
             kept: Kept::default(),
+            desktop: Default::default(),
+            routes: Default::default(),
             notifier: Notifier::default(),
             simple: Default::default(),
             peek: None,
@@ -1154,9 +1158,17 @@ impl State {
     }
 
     pub fn open_url(&mut self, url: &str, tx: &mut Tx) {
-        if workflows::open_link(self, url, None, tx) || documents::open_link(self, url, tx) {
+        if workflows::open_link(self, url, None, tx)
+            || documents::open_link(self, url, tx)
+            || crate::routes::open(self, url, tx)
+        {
             return;
         }
+        self.browse(url, tx);
+    }
+
+    /// Opens an address in the browser, also where Taut could show it.
+    pub fn browse(&mut self, url: &str, tx: &mut Tx) {
         if tx.open_url(url).is_err() {
             self.toast("This link cannot be opened".to_owned(), tx);
         }
@@ -1271,8 +1283,12 @@ impl State {
         (self.store().names_version, paint)
     }
 
-    pub fn on_focus(&mut self, focused: bool, _: &mut Tx) {
+    pub fn on_focus(&mut self, focused: bool, tx: &mut Tx) {
         self.window_focused = focused;
+        if focused && !self.in_window() && std::mem::take(&mut self.desktop.closed) {
+            // The new window has no focus of its own yet.
+            composer::opened(self, tx);
+        }
         if focused {
             overlay::moved(self, false);
         }

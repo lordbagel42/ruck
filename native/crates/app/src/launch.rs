@@ -10,12 +10,12 @@ use rune::Cx;
 use taut_mock::{ME, Mock};
 use taut_slack::client::Session;
 
-use crate::persist::{self, Saved};
+use crate::persist::{self, Frame, Saved};
 use crate::state::{Page, State};
 
 const HELP: &str = "\
 usage: taut [--mock [--enterprise] | --connect URL [--user ID]] [--quiet] [--messages N] [--data DIR]
-            [--times]
+            [--times] [--hidden] [LINK]
 
   --mock          open local test workspaces, no sign-in needed
   --quiet         with --mock: nobody else talks
@@ -24,7 +24,9 @@ usage: taut [--mock [--enterprise] | --connect URL [--user ID]] [--quiet] [--mes
   --connect URL   use a taut-mock server that already runs
   --user ID       with --connect: who to sign in as (default U0ME)
   --data DIR      keep settings, workspaces and plugins in this folder
-  --times         print how long the start takes. scripts/measure reads it";
+  --hidden        start behind the icon in the notification area
+  --times         print how long the start takes. scripts/measure reads it
+  LINK            open a slack:// link, or the https:// address of a channel or message";
 
 #[derive(Clone, Debug, Default)]
 pub struct Launch {
@@ -36,6 +38,7 @@ pub struct Launch {
     pub session: Option<Session>,
     pub data: Option<PathBuf>,
     pub times: bool,
+    pub hidden: bool,
 }
 
 impl Launch {
@@ -52,6 +55,16 @@ impl Launch {
         } else {
             folder
         })
+    }
+
+    /// Whether this is the user's own Taut, not one for a test.
+    pub fn is_own(&self) -> bool {
+        self.data.is_none() && self.mock.is_none() && self.session.is_none()
+    }
+
+    /// Where the main window was at the last run.
+    pub fn frame(&self) -> Option<Frame> {
+        persist::frame(&self.folder()?)
     }
 
     /// Starts to read what the window shows first, if a saved workspace opens.
@@ -78,6 +91,7 @@ impl Launch {
                 "--connect" => url = Some(value()?),
                 "--user" => user = value()?,
                 "--times" => launch.times = true,
+                "--hidden" => launch.hidden = !rune::is_headless(),
                 "--data" => launch.data = Some(value()?.into()),
                 "--help" | "-h" => return Err(HELP.to_owned()),
                 _ => {}

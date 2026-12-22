@@ -64,6 +64,10 @@ pub struct Prefs {
     pub scenery_file: Option<PathBuf>,
     /// The windows beside the main one, which open again.
     pub windows: Vec<crate::windows::Saved>,
+    /// Taut goes on behind its icon in the notification area when the main window closes.
+    pub stays: bool,
+    /// What opened Slack's links before Taut did, as the system wrote it.
+    pub links_before: Option<String>,
 }
 
 impl Default for Prefs {
@@ -92,6 +96,8 @@ impl Default for Prefs {
             scenery: String::new(),
             scenery_file: None,
             windows: Vec::new(),
+            stays: true,
+            links_before: None,
         }
     }
 }
@@ -216,6 +222,7 @@ pub struct Files {
 
 const SETTINGS: &str = "settings.json";
 const WORKSPACES: &str = "workspaces.json";
+const WINDOW: &str = "window.json";
 const STORAGE: &str = "plugin-data.json";
 
 impl Files {
@@ -239,6 +246,11 @@ impl Files {
 
     pub fn save_settings(&self, settings: Settings) {
         self.write(SETTINGS, settings);
+    }
+
+    /// Keeps where the main window is. It has a file of its own, because it changes often.
+    pub fn save_frame(&self, frame: Frame) {
+        self.write(WINDOW, frame);
     }
 
     pub fn workspaces(&self) -> Workspaces {
@@ -306,6 +318,11 @@ impl Files {
             writer.send(folder.join(name), Some(Box::new(encode)));
         }
     }
+}
+
+/// Where the main window was.
+pub fn frame(folder: &Path) -> Option<Frame> {
+    serde_json::from_slice(&fs::read(folder.join(WINDOW)).ok()?).ok()
 }
 
 /// Reads the copy of the workspace that opens at the start, while the window is made.

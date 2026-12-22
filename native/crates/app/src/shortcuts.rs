@@ -30,6 +30,7 @@ const GROUPS: &[(&str, &[Line])] = &[
         "Basics",
         &[
             link("New message", "Shift Cmd K", compose::open),
+            link("New canvas", "Shift Cmd N", crate::menubar::new_canvas),
             link("Jump to…", "Cmd K", switcher::open),
             link("Search", "Cmd G", |s, tx| {
                 switcher::open_search(s, "", tx);
@@ -63,6 +64,7 @@ const GROUPS: &[(&str, &[Line])] = &[
             line("Move focus through messages", "↑ or ↓"),
             line("Increase text size", "Cmd +"),
             line("Decrease text size", "Cmd -"),
+            line("Full screen", "F11"),
             line("Preferences", "Cmd ,"),
             line("Close or re-open right pane", "Cmd ."),
             line("Channel Info", "Shift Cmd I"),

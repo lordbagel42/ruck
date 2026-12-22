@@ -9,7 +9,7 @@ use rune::{
 };
 use taut_plugins::rules::clean_link;
 use taut_slack::body::{self, Block, Body, Inline, Style};
-use taut_slack::{Id, Ts, emoji};
+use taut_slack::{Id, emoji};
 
 use super::{apps, files, look, when};
 use crate::blocks::{self, Host};
@@ -875,11 +875,7 @@ pub fn follow(s: &mut State, id: &str, tx: &mut Tx) {
         Some(("u:", user)) => s.open_profile(&Id::new(user), tx),
         Some(("c:", channel)) => s.open_channel(&Id::new(channel), tx),
         Some(("g:", group)) => profile::group::open(s, &Id::new(group), tx),
-        _ => match permalink(s, id) {
-            Some((channel, ts, Some(root))) if root != ts => s.open_reply(&channel, root, ts, tx),
-            Some((channel, ts, _)) => s.open_message(&channel, ts, tx),
-            None => s.open_url(id, tx),
-        },
+        _ => s.open_url(id, tx),
     }
 }
 
@@ -890,24 +886,6 @@ pub fn link_menu(s: &mut State, id: &str, at: PointerPress, tx: &mut Tx) {
         _ => return,
     };
     menus::open(s, target, [at.x, at.y], tx);
-}
-
-/// The message that `https://team.slack.com/archives/C1/p1712345678123456` names, in this workspace.
-fn permalink(s: &State, url: &str) -> Option<(Id, Ts, Option<Ts>)> {
-    let (host, path) = url.split_once("://")?.1.split_once('/')?;
-    let domain = &s.store().team.domain;
-    if host != format!("{domain}.slack.com") {
-        return None;
-    }
-    let (channel, rest) = path.strip_prefix("archives/")?.split_once('/')?;
-    let (ts, query) = rest.split_once('?').unwrap_or((rest, ""));
-    let ts = Ts(ts.strip_prefix('p')?.parse().ok()?);
-    s.store().channel(channel)?;
-    let root = query
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("thread_ts="))
-        .and_then(Ts::parse);
-    Some((Id::new(channel), ts, root))
 }
 
 /// The address of a custom emoji, through its aliases.

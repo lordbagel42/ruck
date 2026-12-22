@@ -13,6 +13,7 @@ pub struct Ui {
     query: TextEdit,
 }
 
+pub const NEWS: &str = "https://slack.com/whats-new";
 const HELP: &str = "https://slack.com/help";
 
 /// The topics that Slack suggests: an emoji, the title and the page.
@@ -102,9 +103,8 @@ pub fn view(s: &State) -> El {
                 .on_press(shortcuts::toggle),
         )
         .child(
-            ui::icon_button("help-news", "What’s new", Icon::Gift).on_press(
-                |s: &mut State, tx: &mut Tx| s.open_url("https://slack.com/whats-new", tx),
-            ),
+            ui::icon_button("help-news", "What’s new", Icon::Gift)
+                .on_press(|s: &mut State, tx: &mut Tx| s.open_url(NEWS, tx)),
         )
         .child(ui::icon_button("help-close", "Close", Icon::Close).on_press(toggle));
     let title = |words: &str| text(words).font(theme::LABEL_BOLD).color(theme::muted());

@@ -11,8 +11,8 @@ use crate::emoji_picker::{self, Target};
 use crate::overlay::{self, Overlay};
 use crate::state::{Page, Pane, State, Tab};
 use crate::{
-    chrome, details, directory, lists, menus, messages, profile, search, settings, shortcuts,
-    sidebar, simple, switcher, unreads,
+    chrome, desktop, details, directory, lists, menus, messages, profile, search, settings,
+    shortcuts, sidebar, simple, switcher, unreads,
 };
 
 pub const MAC: bool = cfg!(target_os = "macos");
@@ -71,6 +71,10 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         s.travel(forward, tx);
         return true;
     }
+    if !MAC && event.key == Key::Function(11) {
+        tx.toggle_full_screen();
+        return true;
+    }
     let Key::Command(key) = event.key else {
         return false;
     };
@@ -92,6 +96,8 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         ('+' | '=', _) => simple::zoom_by(s, 1),
         ('-', false) => simple::zoom_by(s, -1),
         ('0', false) => simple::zoom_by(s, 0),
+        ('w', false) => desktop::close_by_key(s, tx),
+        ('q', false) => desktop::leave(s, tx),
         ('/', false) => shortcuts::toggle(s, tx),
         ('.', false) => {
             s.enter_card(false);
@@ -99,6 +105,7 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.open_pane(closed, tx);
         }
         ('h', false) => s.overlay = Some(Overlay::History),
+        ('n', true) => crate::menubar::new_canvas(s, tx),
         ('l', true) => directory::open(s, tx),
         ('k', true) => crate::compose::open(s, tx),
         ('m', true) => s.open_tab(Tab::Activity, tx),

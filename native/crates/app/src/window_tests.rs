@@ -195,7 +195,7 @@ fn a_window_keeps_its_workspace() {
         let store = s.store();
         let ship = store.timeline(SHIP).unwrap();
         let last = ship.messages.last().unwrap();
-        last.delivery == taut_slack::model::Delivery::Sent && ship.messages.len() == before + 1
+        last.delivery == taut_slack::model::Delivery::Sent && last.text == "from the window"
     });
     assert_eq!(window.rt.state.store().team.id, other);
 }

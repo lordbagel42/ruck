@@ -6,6 +6,9 @@ fn main() {
         Ok(launch) => {
             // For every window: the main one and the huddle.
             rune::set_app_id("app.taut.native");
+            if !taut::claim(&launch) {
+                return;
+            }
             taut::register();
             taut::app(launch).run();
         }

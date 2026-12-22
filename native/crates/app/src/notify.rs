@@ -56,7 +56,7 @@ fn keep(s: &mut State, info: &serde_json::Value) {
     }
 }
 
-fn pause(s: &mut State, until: i64) {
+pub fn pause(s: &mut State, until: i64) {
     let before = std::mem::replace(&mut s.link.paused, until);
     let minutes = (until - times::now() + 59) / 60;
     let (method, params) = if minutes > 0 {
@@ -73,25 +73,30 @@ fn pause(s: &mut State, until: i64) {
     });
 }
 
-/// How long the user can pause notifications.
-pub fn pause_rows(s: &State) -> Vec<Row> {
+/// How long the user can pause notifications, and when each choice ends.
+pub fn pauses() -> [(&'static str, i64); 5] {
     let now = times::now();
     let today = times::day_of(now);
+    [
+        ("For 30 minutes", now + 30 * 60),
+        ("For 1 hour", now + 60 * 60),
+        ("For 2 hours", now + 2 * 60 * 60),
+        ("Until tomorrow", times::at(today + 1, 9 * 60)),
+        ("Until next week", times::at(today + 7, 9 * 60)),
+    ]
+}
+
+/// The menu for that.
+pub fn pause_rows(s: &State) -> Vec<Row> {
+    let now = times::now();
     let mut rows = Vec::new();
     if s.link.paused > now {
         rows.push(Item::plain("Resume notifications", |s, _| pause(s, 0)).into());
         rows.push(Row::Line);
     }
     rows.push(Row::Heading("Pause notifications…".into()));
-    let choices = [
-        ("For 30 minutes", now + 30 * 60),
-        ("For 1 hour", now + 60 * 60),
-        ("For 2 hours", now + 2 * 60 * 60),
-        ("Until tomorrow", times::at(today + 1, 9 * 60)),
-        ("Until next week", times::at(today + 7, 9 * 60)),
-    ];
     rows.extend(
-        choices.map(|(label, until)| Row::from(Item::plain(label, move |s, _| pause(s, until)))),
+        pauses().map(|(label, until)| Row::from(Item::plain(label, move |s, _| pause(s, until)))),
     );
     rows
 }
@@ -131,7 +136,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         let found = click.info.iter().find(|(name, _)| name == key);
         found.map(|(_, value)| value.as_str())
     };
-    tx.focus_window("main");
+    crate::desktop::show(s, click.activation_token(), tx);
     if let Some(team) = get("team") {
         s.enter_workspace(&Id::new(team), false, tx);
     }

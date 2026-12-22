@@ -326,10 +326,11 @@ impl State {
     fn apply(&mut self, event: Event, tx: &mut Tx) {
         // Data that arrives must not slide into place.
         tx.instant();
+        let composing = compose::landed(self, &event, tx);
         match &event {
             Event::Search { .. } => search::landed(self, &event),
             Event::AllChannels(_) => directory::landed(self, &event),
-            Event::DmOpened(channel) => self.open_channel(&channel.clone(), tx),
+            Event::DmOpened(channel) if !composing => self.open_channel(&channel.clone(), tx),
             // This one repeats until it works, so the window shows it in place of the messages.
             Event::Failed { what, error } if *what == "load the workspace" => {
                 self.link.error = Some(error.clone());
@@ -523,31 +524,30 @@ impl State {
         self.go(Page::Threads, tx);
     }
 
+    /// The direct message with exactly these people, where the store knows one.
+    pub fn direct_with(&self, people: &[Id]) -> Option<Id> {
+        let store = self.store();
+        let mut wanted: Vec<&Id> = people.iter().filter(|id| **id != store.me).collect();
+        wanted.sort_unstable();
+        let found = store
+            .channels()
+            .find(|channel| match (&channel.user, people) {
+                (Some(user), [person]) => user == person,
+                (None, [_, _, ..]) if channel.is_dm() => {
+                    let others = channel.people.iter().filter(|id| **id != store.me);
+                    let mut others: Vec<&Id> = others.collect();
+                    others.sort_unstable();
+                    others == wanted
+                }
+                _ => false,
+            });
+        let id = found.filter(|channel| channel.is_open)?.id.clone();
+        Some(id)
+    }
+
     /// Opens the direct message with these people. Slack makes one if there is none.
     pub fn message_people(&mut self, people: &[Id], tx: &mut Tx) {
-        let known = {
-            let store = self.store();
-            let mut wanted: Vec<&Id> = people.iter().filter(|id| **id != store.me).collect();
-            wanted.sort_unstable();
-            store
-                .channels()
-                .find(|channel| match (&channel.user, people) {
-                    (Some(user), [person]) => user == person,
-                    (None, [_, _, ..]) if channel.is_dm() => {
-                        let mut in_it: Vec<&Id> = channel
-                            .people
-                            .iter()
-                            .filter(|id| **id != store.me)
-                            .collect();
-                        in_it.sort_unstable();
-                        in_it == wanted
-                    }
-                    _ => false,
-                })
-                .filter(|channel| channel.is_open)
-                .map(|channel| channel.id.clone())
-        };
-        match known {
+        match self.direct_with(people) {
             Some(channel) => self.open_channel(&channel, tx),
             None => self.send(Cmd::OpenDm(people.to_vec())),
         }

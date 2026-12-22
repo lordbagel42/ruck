@@ -19,7 +19,7 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
         .key("header")
         .w_full()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border());
-    let bar = row().w_full().h(50.0).pl(17.0).pr(14.0).center_y();
+    let bar = row().w_full().h(50.0).pl(17.0).pr(10.0).center_y();
     let Some(channel) = s.store().channel(id).cloned() else {
         return head.child(bar);
     };
@@ -275,6 +275,22 @@ fn members(s: &State, channel: &Channel) -> Option<El> {
         .members(&channel.id)
         .filter(|members| !members.is_empty())
         .unwrap_or(&channel.people);
+    // The people who wrote last stand in for the members, so the header needs no request.
+    let mut writers: Vec<Id> = Vec::new();
+    if known.is_empty() {
+        let messages = store
+            .timeline(&channel.id)
+            .map(|timeline| &timeline.messages);
+        for message in messages.into_iter().flatten().rev() {
+            if let Some(user) = message.user.as_ref().filter(|user| !writers.contains(user)) {
+                writers.push(user.clone());
+            }
+            if writers.len() == 3 {
+                break;
+            }
+        }
+    }
+    let known = if known.is_empty() { &writers } else { known };
     let count = channel.members.map_or(known.len(), |count| count as usize);
     if count == 0 {
         return None;

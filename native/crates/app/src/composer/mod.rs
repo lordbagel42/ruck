@@ -132,6 +132,39 @@ impl Ui {
     }
 }
 
+/// What the user wrote and did not send, by message box.
+pub fn unsent(s: &State) -> Vec<(Spot, Body)> {
+    let mut out: Vec<_> = waiting(s)
+        .map(|(spot, draft)| (spot.clone(), draft::read(&draft.text)))
+        .collect();
+    out.sort_by(|(a, _), (b, _)| (&a.channel, a.thread).cmp(&(&b.channel, b.thread)));
+    out
+}
+
+pub fn unsent_count(s: &State) -> usize {
+    waiting(s).count()
+}
+
+fn waiting(s: &State) -> impl Iterator<Item = (&Spot, &Draft)> {
+    s.composer.drafts.iter().filter(|(spot, draft)| {
+        spot.edit.is_none() && (!draft.text.text.trim().is_empty() || !draft.files.is_empty())
+    })
+}
+
+/// Puts a draft that Slack kept into its message box.
+pub fn take_draft(s: &mut State, kept: &taut_slack::model::Draft) {
+    let spot = Spot::new(&kept.channel, kept.thread);
+    let text = draft::fill(s, &kept.body);
+    let draft = s.composer.draft_mut(&spot);
+    draft.text = text;
+    draft.broadcast = kept.broadcast;
+}
+
+/// Throws a draft away.
+pub fn forget(s: &mut State, spot: &Spot) {
+    clear(s, spot);
+}
+
 /// The key of a box's text field.
 pub fn key(spot: &Spot) -> String {
     match (spot.thread, spot.edit) {

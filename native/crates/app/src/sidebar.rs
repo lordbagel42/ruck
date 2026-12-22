@@ -108,7 +108,7 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
         s.prefs.collapsed.len(),
         s.prefs.sidebar_show,
         s.prefs.unreads_page,
-        s.drafts.count(),
+        crate::drafts::count(s),
     );
     let seen = (store.sidebar_version, s.page.clone(), shown);
     if cache.seen.as_ref() != Some(&seen) {
@@ -120,7 +120,7 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
         if !store.threads_loaded || !store.threads.is_empty() || s.page == Page::Threads {
             rows.push(Row::Threads);
         }
-        if s.drafts.count() > 0 || s.page == Page::Drafts {
+        if crate::drafts::count(s) > 0 || s.page == Page::Drafts {
             rows.push(Row::Drafts);
         }
         if s.page == Page::Browse {
@@ -548,7 +548,7 @@ fn draw(s: &State, line: &Row, sections: &[SidebarSection]) -> El {
         }
         Row::Drafts => {
             let selected = s.page == Page::Drafts;
-            let count = s.drafts.count();
+            let count = crate::drafts::count(s);
             entry(s, "drafts", "Drafts & sent", Icon::Drafts, selected, false)
                 .children((count > 0).then(|| {
                     row()
@@ -833,8 +833,9 @@ fn channel(s: &State, id: &Id) -> El {
             user.is_some_and(|user| store.is_active(user)),
         )
     };
+    let draft = !selected && s.composer.has_draft(id);
     let facts = (
-        (s.look(), s.store().order_version),
+        (s.look(), s.store().order_version, draft),
         (selected, unread, active, s.prefs.dm_photos),
         s.prefs.sidebar_theme.clone(),
         channel.mentions,
@@ -874,6 +875,7 @@ fn channel(s: &State, id: &Id) -> El {
                     .children(status)
                     .children(tags.iter().map(ui::tag)),
             )
+            .children(draft.then(|| Icon::Edit.el(14.0, color)))
             .children((channel.mentions > 0).then(|| ui::badge(s, channel.mentions)))
     })
 }

@@ -14,8 +14,6 @@ pub struct Pages {
     /// The state and the reminder of saved messages: `(state, date_due, date_created)`.
     pub later: BTreeMap<(String, u64), (String, i64, i64)>,
     pub bookmarks: BTreeMap<String, Vec<Value>>,
-    pub drafts: Vec<Value>,
-    pub scheduled: Vec<Value>,
     /// Activity that the user has read one by one, by key.
     pub seen: BTreeSet<String>,
     next: u32,
@@ -293,21 +291,6 @@ impl World {
                     self.saved.remove(&(me.to_owned(), channel.clone(), at));
                     self.pages.later.remove(&(channel, at));
                 }
-                Ok(json!({}))
-            }
-            "drafts.list" => Ok(json!({"drafts": self.pages.drafts, "has_more": false})),
-            "drafts.create" => {
-                let id = format!("Dr{:05}", self.number());
-                let json = |key: &str| serde_json::from_str::<Value>(text(key)).unwrap_or_default();
-                let draft = json!({"id": id, "client_msg_id": text("client_msg_id"), "blocks": json("blocks"), "destinations": json("destinations"),
-                    "date_created": now() / 1_000_000, "last_updated_ts": ts(now()), "date_scheduled": text("date_scheduled").parse::<i64>().unwrap_or(0),
-                    "file_ids": [], "is_deleted": false, "is_sent": false});
-                self.pages.drafts.push(draft.clone());
-                Ok(json!({"draft": draft}))
-            }
-            "drafts.delete" => {
-                let id = need("draft_id")?;
-                self.pages.drafts.retain(|draft| draft["id"] != id);
                 Ok(json!({}))
             }
             _ => Err("unknown_method"),

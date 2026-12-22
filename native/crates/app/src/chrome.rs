@@ -75,7 +75,7 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
         }));
     // The field begins where the page does, as in Slack.
     let left = if sidebar::is_docked(s) {
-        RAIL + sidebar::width(s)
+        RAIL + sidebar::width(s) - 1.0
     } else {
         160.0
     };
@@ -193,7 +193,8 @@ pub fn rail(s: &State) -> El {
         .key("rail")
         .role("navigation")
         .label("Tabs")
-        .w(RAIL)
+        .w(RAIL - 1.0)
+        .mr(1.0)
         .h_full()
         .pt(8.0)
         .pb(20.0)
@@ -672,7 +673,19 @@ pub fn create_menu(_: &State) -> El {
             )
             .on_press(|s: &mut State, tx: &mut Tx| {
                 s.overlay = None;
-                switcher::open_people(s, tx);
+                crate::compose::open(s, tx);
+            }),
+        )
+        .child(
+            big_item(
+                "create-channel",
+                Icon::Hash,
+                "Channel",
+                "Start a group conversation by topic",
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.overlay = None;
+                crate::create::open(s, tx);
             }),
         )
 }

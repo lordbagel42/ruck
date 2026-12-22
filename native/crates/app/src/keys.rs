@@ -117,7 +117,7 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         ('[', false) => s.travel(false, tx),
         (']', false) => s.travel(true, tx),
-        ('n', false) => switcher::open_people(s, tx),
+        ('n', false) => crate::compose::open(s, tx),
         (',', false) => settings::open(s, ""),
         ('/', false) => s.overlay = Some(Overlay::Shortcuts),
         ('.', false) if s.pane.is_some() => s.open_pane(None, tx),

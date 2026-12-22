@@ -7,7 +7,7 @@ pub mod files;
 mod list;
 mod look;
 mod reactions;
-mod row;
+pub mod row;
 pub mod scenes;
 pub mod thread;
 pub mod viewer;

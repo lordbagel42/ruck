@@ -229,8 +229,8 @@ pub fn rail(s: &State) -> El {
             (count, _) => format!("{label}, {count} unread"),
         };
         let button = tab_button(s, key, label, icon, here).label(spoken);
-        // The other tabs are quieter than the open one.
-        let (fill, ink) = if here {
+        // As in Slack, only the number of the direct messages is quieter in a tab that is not open.
+        let (fill, ink) = if here || tab == Tab::Activity {
             (chrome.badge, chrome.on_badge)
         } else {
             (chrome.plate(0.25), chrome.on_window)

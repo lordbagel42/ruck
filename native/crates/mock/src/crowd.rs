@@ -302,7 +302,30 @@ fn said(world: &World, rng: &mut Rng) -> Value {
         }
         _ => text.to_owned(),
     };
-    json!({"user": world.crowd.any(rng), "text": text})
+    let mut message = json!({"user": world.crowd.any(rng), "text": text});
+    match rng.below(100) {
+        0..6 => message["files"] = json!([picture(world, rng, "scene", "png", [720, 480])]),
+        6..9 => message["files"] = json!([picture(world, rng, "film", "gif", [480, 480])]),
+        _ => {}
+    }
+    message
+}
+
+/// A photo or a film that nobody posted before.
+fn picture(world: &World, rng: &mut Rng, kind: &str, end: &str, [wide, high]: [u32; 2]) -> Value {
+    let at = rng.below(1_000_000_000);
+    let url = format!(
+        "{}/public/{kind}/{at}-{wide}x{high}.{end}",
+        world.crowd.base
+    );
+    json!({
+        "id": format!("FX{at:09}"), "name": format!("{at}.{end}"), "title": format!("{at}.{end}"),
+        "mimetype": format!("image/{end}"), "filetype": end, "mode": "hosted", "size": wide * high,
+        "url_private": url, "url_private_download": url, "permalink": url,
+        "original_w": wide, "original_h": high,
+        "thumb_360": url, "thumb_360_w": 360, "thumb_360_h": 360 * high / wide,
+        "thumb_720": url, "thumb_720_w": wide, "thumb_720_h": high,
+    })
 }
 
 /// People write in one channel, this many times a second.

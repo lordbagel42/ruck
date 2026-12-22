@@ -235,6 +235,9 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.overlay.is_none() {
         s.overlays.below.clear();
     }
+    if !is_open(s, |overlay| matches!(overlay, Overlay::Viewer)) {
+        messages::viewer::let_go(s);
+    }
     let card = profile::tick(s, now)
         | profile::said::tick(s, now, tx)
         | crate::peek::tick(s, now)

@@ -17,12 +17,20 @@ use taut_slack::engine::Source;
 use tokio::sync::Semaphore;
 
 /// Decoded pictures may take this much memory. Those on screen stay in any case.
-const BUDGET: usize = 128 << 20;
+const BUDGET: usize = 96 << 20;
+/// How often to look at the budget. A picture has no size before it is decoded, so the moment when
+/// a view asks for it is too soon.
+const TRIM_EVERY: Duration = Duration::from_millis(250);
+/// A film with more decoded bytes than this decodes again while it plays. Two minutes of a GIF
+/// would take a gigabyte. Most emoji are smaller, and dozens of them can play at once.
+const MAX_FILM: u64 = 4 << 20;
 /// The largest download that is worth decoding.
 const MAX_ENCODED: usize = 64 << 20;
 /// Pictures in lists are at most this many pixels wide or high.
 const PREVIEW_SIDE: u32 = 1024;
 const FULL_SIDE: u32 = 8192;
+/// How many pictures in full size stay, besides the previews.
+const FULL_KEPT: usize = 3;
 const DOWNLOADS: usize = 16;
 const RETRY_AFTER: Duration = Duration::from_secs(20);
 /// A long fling asks for thousands of pictures. Only the last ones can still show.
@@ -83,6 +91,7 @@ struct Entry {
 struct Known {
     entries: FxHashMap<(Box<str>, bool), Entry>,
     clock: u64,
+    trimmed: Option<Instant>,
 }
 
 struct Job {
@@ -195,6 +204,13 @@ impl Pictures {
         }
     }
 
+    /// The decoded pictures that the cache holds.
+    #[cfg(test)]
+    pub fn bytes(&self) -> usize {
+        let known = self.known.borrow();
+        known.entries.values().map(|one| one.picture.bytes()).sum()
+    }
+
     /// Whether every picture that a view asked for has loaded or failed.
     pub fn is_idle(&self) -> bool {
         self.waiting.load(Ordering::Acquire) == 0
@@ -210,6 +226,12 @@ impl Pictures {
         self.load(url, true)
     }
 
+    /// Lets go of a picture in its own size, which can take 256 MB.
+    pub fn forget_full(&self, url: &str) {
+        let key = (Box::from(url), true);
+        self.known.borrow_mut().entries.remove(&key);
+    }
+
     fn load(&self, url: &str, full: bool) -> Option<Picture> {
         if url.is_empty() {
             return None;
@@ -219,6 +241,9 @@ impl Pictures {
         let mut known = self.known.borrow_mut();
         known.clock += 1;
         let clock = known.clock;
+        if known.trimmed.is_none_or(|at| at.elapsed() > TRIM_EVERY) {
+            known.trim();
+        }
         let key = (Box::from(url), full);
         if let Some(entry) = known.entries.get_mut(&key) {
             entry.used = clock;
@@ -228,9 +253,6 @@ impl Pictures {
             if !stale {
                 return Some(entry.picture.clone());
             }
-        }
-        if clock.is_multiple_of(32) {
-            known.trim();
         }
         let picture = self.start(network, cache, waker, url, full);
         let entry = Entry {
@@ -252,15 +274,30 @@ impl Pictures {
         let state = Arc::new(Progress::default());
         // Only Rune's own cache plays animations. Its fetch threads wait here for the bytes.
         let (pixels, decoder) = if is_gif(url) {
-            let (sender, bytes) = mpsc::channel::<Vec<u8>>();
-            let image = cache.fetch_keyed(key(url), move |_| {
-                bytes
-                    .recv_timeout(Duration::from_secs(60))
-                    .map(Arc::from)
-                    .map_err(|error| ImageError(error.to_string()))
-            });
+            let limits = ImageLimits::new().with_stream_animations_over(MAX_FILM);
+            let ask = || {
+                let (sender, bytes) = mpsc::channel::<Vec<u8>>();
+                let image = cache.fetch_keyed_with_limits(key(url), limits, move |_| {
+                    bytes
+                        .recv_timeout(Duration::from_secs(60))
+                        .map(Arc::from)
+                        .map_err(|error| ImageError(error.to_string()))
+                });
+                (image, sender)
+            };
+            let (mut image, mut sender) = ask();
+            // A view can still hold a picture that this cache let go. Rune then gives the same one.
+            if image.error().is_some() {
+                cache.evict(image.id());
+                (image, sender) = ask();
+            }
             let pixels = image.pixels().clone();
+            let size = image.size();
             state.moving.set(image).ok();
+            if let Some(size) = size {
+                state.end.set(Ok(size)).ok();
+                return Picture { pixels, state };
+            }
             (pixels, Some(sender))
         } else {
             (Pixels::new(), None)
@@ -306,22 +343,34 @@ impl Pictures {
 }
 
 impl Known {
-    /// Forgets the pictures that no view asked for lately, until the rest fits.
+    /// Forgets the pictures that no view asked for lately, until the rest takes half of the budget,
+    /// so that this does not run again soon.
     fn trim(&mut self) {
-        let mut bytes: usize = self.entries.values().map(|e| e.picture.bytes()).sum();
-        if bytes <= BUDGET {
-            return;
-        }
-        let mut ages: Vec<u64> = self.entries.values().map(|entry| entry.used).collect();
+        self.trimmed = Some(Instant::now());
+        let mut ages: Vec<_> = self
+            .entries
+            .iter()
+            .map(|((_, full), entry)| (*full, entry.used, entry.picture.bytes()))
+            .collect();
         ages.sort_unstable();
-        // Half goes, so that this does not run again soon.
-        let middle = ages[ages.len() / 2];
-        self.entries.retain(|_, entry| {
-            let keep = entry.used > middle || bytes <= BUDGET / 2;
-            if !keep {
-                bytes -= entry.picture.bytes().min(bytes);
+        // The pictures in full size come last. One of them can be larger than the budget.
+        let (previews, full) = ages.split_at(ages.partition_point(|(full, ..)| !full));
+        let mut bytes: usize = previews.iter().map(|(.., size)| size).sum();
+        let mut old = 0;
+        if bytes > BUDGET {
+            for (_, used, size) in previews {
+                if bytes <= BUDGET / 2 {
+                    break;
+                }
+                bytes -= size;
+                old = *used;
             }
-            keep
+        }
+        let extra = full.len().checked_sub(FULL_KEPT + 1);
+        let old_full = extra.map_or(0, |last| full[last].1);
+        self.entries.retain(|(_, full), entry| {
+            let loads = entry.picture.state.end.get().is_none();
+            loads || entry.used > if *full { old_full } else { old }
         });
     }
 }
@@ -362,4 +411,36 @@ fn key(url: &str) -> [u8; 32] {
         part.copy_from_slice(&hasher.finish().to_le_bytes());
     }
     key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Pictures, is_gif};
+    use crate::testing::Window;
+
+    fn is_drawn(pictures: &Pictures, url: &str) -> bool {
+        pictures.get(url).is_some_and(|picture| picture.bytes() > 0)
+    }
+
+    /// The film takes 55 MB with all of its frames, and people post longer ones.
+    #[test]
+    fn a_film_does_not_stay_in_memory_whole() {
+        let mut window = Window::new();
+        let engine = window.rt.state.engine.as_ref().unwrap();
+        let url = format!(
+            "{}/public/film/a-480x480.gif",
+            engine.client().session().base_url
+        );
+        assert!(is_gif(&url));
+        window.until("the film moves", |s| is_drawn(&s.pictures, &url));
+        let held = window.rt.state.pictures.get(&url);
+        let bytes = held.as_ref().unwrap().bytes();
+        assert!(bytes < 16 << 20, "{bytes} bytes");
+
+        // The cache let it go while a row shows it. The row asks again when it is built again.
+        let s = &window.rt.state;
+        s.pictures.connect(s.engine.as_ref().unwrap());
+        let again = s.pictures.get(&url).unwrap();
+        assert!(again.size().is_some(), "it would load again and fail");
+    }
 }

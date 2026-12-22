@@ -243,9 +243,7 @@ fn crc32(bytes: &[u8]) -> u32 {
 }
 
 /// A turning ring, to check that animated pictures move.
-pub fn spinner() -> Vec<u8> {
-    const SIZE: u16 = 64;
-    const FRAMES: u32 = 16;
+pub fn spinner(size: u16, frames: u32) -> Vec<u8> {
     // Clear, then three blues.
     let inks = [
         [0; 3],
@@ -253,11 +251,11 @@ pub fn spinner() -> Vec<u8> {
         [0x36, 0xc5, 0xf0],
         [0xd8, 0xf4, 0xff],
     ];
-    moving([SIZE; 2], inks, FRAMES, true, |frame, x, y| {
-        let turn = frame as f32 / FRAMES as f32;
-        let half = f32::from(SIZE) / 2.0;
+    moving([size; 2], inks, frames, true, |frame, x, y| {
+        let turn = frame as f32 / frames as f32;
+        let half = f32::from(size) / 2.0;
         let (x, y) = (x + 0.5 - half, y + 0.5 - half);
-        if !(17.0..29.0).contains(&x.hypot(y)) {
+        if !(0.53..0.91).contains(&(x.hypot(y) / half)) {
             return 0;
         }
         let angle = (y.atan2(x) / std::f32::consts::TAU - turn).rem_euclid(1.0);
@@ -266,8 +264,7 @@ pub fn spinner() -> Vec<u8> {
 }
 
 /// A ball that jumps over the ground, in place of the films that people pick.
-pub fn jump(seed: &str, width: u16, height: u16) -> Vec<u8> {
-    const FRAMES: u32 = 12;
+pub fn jump(seed: &str, [width, height]: [u16; 2], frames: u32) -> Vec<u8> {
     let ink = |part: &str| {
         let hue = (hash(&format!("{seed}{part}")) % 360) as f32 / 360.0;
         hsl(hue, 0.55, 0.6).map(|part| (part * 255.0) as u8)
@@ -275,8 +272,8 @@ pub fn jump(seed: &str, width: u16, height: u16) -> Vec<u8> {
     let inks = [ink("sky"), ink("ground"), [0xff; 3], [0x1d, 0x1c, 0x1d]];
     let (wide, high) = (f32::from(width), f32::from(height));
     let radius = wide.min(high) * 0.16;
-    moving([width, height], inks, FRAMES, false, |frame, x, y| {
-        let time = frame as f32 / FRAMES as f32;
+    moving([width, height], inks, frames, false, |frame, x, y| {
+        let time = frame as f32 / frames as f32;
         let up = (time * std::f32::consts::TAU / 2.0).sin();
         let ground = high * 0.8;
         let far = (x - wide / 2.0).hypot(y - (ground - radius - up * high * 0.4));

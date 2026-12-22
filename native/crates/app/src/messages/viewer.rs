@@ -113,6 +113,13 @@ fn start(s: &mut State, shots: Vec<Shot>, at: usize, tx: &mut Tx) {
     tx.focus("viewer", false);
 }
 
+/// The viewer is closed, so nobody needs the large pictures.
+pub fn let_go(s: &mut State) {
+    for shot in std::mem::take(&mut s.messages.viewer.shots) {
+        s.pictures.forget_full(&shot.url);
+    }
+}
+
 impl Ui {
     fn video(&self) -> Option<(Spot, Ts, File)> {
         self.shots.get(self.at)?.video.clone()

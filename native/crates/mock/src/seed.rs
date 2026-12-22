@@ -896,7 +896,7 @@ fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
             name.rsplit_once('.').unwrap_or(("", "png")).1,
         );
         let content = if kind == "gif" {
-            Content::Bytes(crate::art::spinner())
+            Content::Bytes(crate::art::spinner(64, 16))
         } else {
             Content::Scene {
                 seed,

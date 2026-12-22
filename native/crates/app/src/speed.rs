@@ -288,3 +288,78 @@ fn speed_of_the_largest_workspace() {
     rest(&mut window, 2.0).print("all people open");
     say(&window, "at the end");
 }
+
+/// The memory of somebody who reads all day in the largest workspace: conversations with photos,
+/// films and emoji that move, long threads and the emoji picker. The server is the same as above.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "a measurement, not a check"]
+fn memory_of_a_long_day() {
+    use std::time::{Duration, Instant};
+
+    use crate::messages::tests::resident;
+
+    let url = std::env::var("TAUT_MOCK_URL").expect("TAUT_MOCK_URL");
+    let rounds = std::env::var("TAUT_ROUNDS").map_or(300, |text| text.parse().unwrap());
+    let mut window = Window::connected(&url);
+    let rest = |window: &mut Window, seconds: f64| {
+        let until = Instant::now() + Duration::from_secs_f64(seconds);
+        while Instant::now() < until {
+            window.frame();
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    };
+    rest(&mut window, 3.0);
+    let mut mine: Vec<taut_slack::Id> = {
+        let store = window.rt.state.store();
+        let mine = store.channels().filter(|channel| channel.is_member);
+        mine.map(|channel| channel.id.clone()).collect()
+    };
+    mine.sort();
+    let busy: taut_slack::Id = "CXBUSY".into();
+    let start = Instant::now();
+    for round in 0..rounds {
+        if round % 10 == 0 {
+            let store = window.rt.state.store();
+            println!(
+                "{:4.0} s  round {round:4}  {:6.1} MB  pictures {:6.1} MB  {} people",
+                start.elapsed().as_secs_f64(),
+                resident(),
+                window.rt.state.pictures.bytes() as f64 / 1e6,
+                store.users().count(),
+            );
+        }
+        let place = if round % 5 == 4 {
+            &busy
+        } else {
+            &mine[round * 7 % mine.len()]
+        };
+        window.run(|s, tx| s.open_channel(place, tx));
+        rest(&mut window, 0.3);
+        for _ in 0..40 {
+            window.rt.wheel(800.0, 400.0, 250.0);
+            window.frame();
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        rest(&mut window, 0.5);
+        if round % 20 == 10 {
+            window.run(|s, tx| {
+                crate::emoji_picker::open(
+                    s,
+                    crate::emoji_picker::Target::default(),
+                    "composer",
+                    tx,
+                );
+            });
+            for _ in 0..200 {
+                window.rt.wheel(900.0, 500.0, -300.0);
+                window.frame();
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            window.press(Key::Escape);
+        }
+    }
+    window.run(|s, tx| s.open_channel(&mine[0], tx));
+    rest(&mut window, 5.0);
+    println!("at rest {:6.1} MB", resident());
+}

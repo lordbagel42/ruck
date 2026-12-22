@@ -2685,21 +2685,25 @@ async fn public(Path((kind, name)): Path<(String, String)>) -> Response {
 
 fn drawn(kind: &str, name: &str) -> Vec<u8> {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    // `cat-3-220x140` has that size.
+    let sides = stem.rsplit_once('-').and_then(|(_, size)| {
+        let (wide, high) = size.split_once('x')?;
+        Some([wide.parse::<u16>().ok()?, high.parse::<u16>().ok()?])
+    });
+    let sides = sides.map(|sides| sides.map(|side| side.clamp(1, 1024)));
     match kind {
         "avatar" => art::avatar(stem),
-        "emoji" if name.ends_with(".gif") => art::spinner(),
+        // The emoji of the crowd are as large as people make them.
+        "emoji" if name.ends_with(".gif") && stem.contains('-') => art::spinner(128, 24),
+        "emoji" if name.ends_with(".gif") => art::spinner(64, 16),
         "emoji" => art::emoji(stem),
-        // `cat-3-220x140` is a film of that size.
-        "gif" => {
-            let sides = stem
-                .rsplit_once('-')
-                .and_then(|(_, size)| size.split_once('x'));
-            let side = |text: &str| text.parse().unwrap_or(100_u16).clamp(1, 640);
-            let (wide, high) = sides.map_or((220, 140), |(w, h)| (side(w), side(h)));
-            art::jump(stem, wide, high)
+        "gif" => art::jump(stem, sides.unwrap_or([220, 140]), 12),
+        "film" => art::jump(stem, sides.unwrap_or([480, 480]), 60),
+        "scene" if name.ends_with(".gif") => art::spinner(64, 16),
+        "scene" => {
+            let [wide, high] = sides.unwrap_or([320, 200]);
+            art::scene(stem, wide.into(), high.into())
         }
-        "scene" if name.ends_with(".gif") => art::spinner(),
-        "scene" => art::scene(stem, 320, 200),
         "gradient" => art::gradient(stem, 320, 200),
         _ => Vec::new(),
     }

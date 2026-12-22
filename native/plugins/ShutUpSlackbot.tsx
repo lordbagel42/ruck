@@ -44,6 +44,7 @@ export default definePlugin({
   authors: ['<@U06UYA5GMB5|Jeremy>', '<@U080A3QP42C|Rowan>'],
   category: 'Messages',
   enabledByDefault: true,
+  slack: ['conversations.history', 'conversations.mark'],
 
   start(taut) {
     /** Marks a DM as read where every unread message in it is such a notice. */

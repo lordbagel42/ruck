@@ -20,6 +20,14 @@ export default definePlugin({
   authors: ['<@U06UYA5GMB5|Jeremy>'],
   category: 'Message Box',
   hackClubOnly: true,
+  slack: [
+    'permissions/info',
+    'channels/membership',
+    'conversations.replies',
+    'chat.command',
+    'apps.actions.v2.execute',
+    'views.submit',
+  ],
 
   start(taut) {
     /** `channel:ts` and who sent that ping. */

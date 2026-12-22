@@ -47,6 +47,7 @@ export default definePlugin({
   category: 'Messages',
   enabledByDefault: true,
   hackClubOnly: true,
+  slack: ['client.appCommands', 'apps.actions.v2.execute', 'views.submit'],
   config: {
     autoSave: opt(
       false,

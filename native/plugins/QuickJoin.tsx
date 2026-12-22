@@ -8,6 +8,7 @@ export default definePlugin({
     'Adds "Join channel" to the right-click menu of channels you\'re not in',
   authors: ['<@U06UYA5GMB5|Jeremy>', '<@U080A3QP42C|Rowan>'],
   category: 'App',
+  slack: ['conversations.join'],
 
   start(taut) {
     taut.channels.menu({

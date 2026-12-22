@@ -27,6 +27,7 @@ export default definePlugin({
   description: "Shows on someone's profile when they were last seen",
   authors: ['<@U06UYA5GMB5|Jeremy>', '<@U080A3QP42C|Rowan>'],
   category: 'People',
+  slack: ['search.modules.messages'],
   config: {
     searchMessages: opt(true, 'Finds their latest message with Slack search'),
     watchActivity: opt(

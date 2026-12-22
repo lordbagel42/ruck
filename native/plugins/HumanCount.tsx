@@ -10,6 +10,7 @@ export default definePlugin({
     "Leaves apps, and optionally guests, out of the channel header's member count",
   authors: ['<@U06UYA5GMB5|Jeremy>', '<@U080A3QP42C|Rowan>'],
   category: 'People',
+  slack: ['users/counts'],
   config: {
     excludeGuests: opt(false, 'Also leave out guests'),
   },

@@ -28,6 +28,12 @@ declare module 'taut' {
     hackClubOnly?: boolean
     /** Hosts that `taut.fetch` may reach and pictures may come from, such as `api.example.com`. */
     hosts?: string[]
+    /**
+     * Methods of Slack that the plugin may call as the user, such as `reactions.get`. `send` needs
+     * `chat.postMessage`, `react` needs `reactions.add`, `join` needs `conversations.join` and
+     * `markRead` needs `conversations.mark`. Taut shows this list before someone adds the plugin.
+     */
+    slack?: string[]
     /** Options for the settings. Write a plain value, or use `opt` to add help. */
     config?: C
     start(taut: Taut<C>): void
@@ -483,7 +489,7 @@ declare module 'taut' {
     field(key: string): string
 
     /**
-     * Calls a method of Slack's Web API as the user. It rejects when Slack answers with an error.
+     * Calls a method in the plugin's `slack` list as the user. It rejects when Slack answers with an error.
      * Methods about sign-in are not available. A name with a slash, such as `users/info`, is a
      * lookup in the service that Slack's own app uses for people and channels.
      */

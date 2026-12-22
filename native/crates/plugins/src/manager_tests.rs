@@ -178,7 +178,7 @@ fn requests_settle_and_storage_is_kept() {
     let plugins = plugins(&[(
         "R",
         r"
-export default { name: 'R', enabledByDefault: true, hosts: ['ok.example'], start(taut) {
+export default { name: 'R', enabledByDefault: true, hosts: ['ok.example'], slack: ['users.info'], start(taut) {
   taut.messages.action({ label: (m) => 'Save ' + m.ts, when: (m) => m.text !== '', async run(m) {
     const answer = await taut.slack('users.info', { user: m.user, deep: { a: 1 } })
     taut.storage.set('name', answer.user.name)
@@ -267,6 +267,7 @@ fn a_folder_of_plugins_loads_and_reloads() {
     let mut plugins = plugins(&[("Nick", "export default { name: 'Old', start() {} }")]);
     plugins.folder = Some(folder.clone());
     plugins.load_folder();
+    plugins.read_all();
     let names: Vec<_> = plugins
         .list
         .iter()
@@ -289,5 +290,121 @@ fn a_folder_of_plugins_loads_and_reloads() {
         plugins.member_name(&user(&plugins)).as_deref(),
         Some("Countess!")
     );
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_plugin_does_only_what_it_says() {
+    let plugins = plugins(&[(
+        "P",
+        r"
+import { definePlugin } from 'taut'
+const tried = []
+const attempt = (what, run) => { try { run(); tried.push(what) } catch (error) { tried.push(error.message) } }
+export default definePlugin({ name: 'P', enabledByDefault: true, slack: ['reactions.add'], start(taut) {
+  attempt('react', () => taut.react('C1', '1.000001', 'eyes'))
+  attempt('send', () => taut.send('C1', 'hi'))
+  attempt('mark', () => taut.markRead('C1'))
+  taut.slack('auth.test').catch((error) => tried.push(error.message))
+  taut.members.name(() => tried.join('; '))
+} })",
+    )]);
+    let ada = user(&plugins);
+    let missing = |method: &str| format!("{method} is not in this plugin's `slack` list");
+    let tried = plugins.member_name(&ada).unwrap();
+    let expected = [
+        "react".to_owned(),
+        missing("chat.postMessage"),
+        missing("conversations.mark"),
+        missing("auth.test"),
+    ];
+    assert_eq!(tried, expected.join("; "));
+    let actions = plugins.take_actions();
+    assert!(matches!(&actions[..], [(_, Action::React { .. })]));
+
+    // A look at a file reads what it says, and what the file does reaches nothing.
+    let peek = plugins.preview(
+        "Peek",
+        r"
+import { taut } from 'taut'
+taut.storage.set('seen', 1)
+taut.copy('secret')
+export default { name: 'Peek' }",
+    );
+    assert!(peek.error().unwrap().contains("in `start` or later"));
+    let peek = plugins.preview(
+        "Peek",
+        "export default { name: 'Peek!', hosts: ['a.example'], slack: ['chat.postMessage'],
+           enabledByDefault: true, start() { throw new Error('it ran') } }",
+    );
+    assert_eq!(peek.error(), None);
+    assert!(!peek.enabled);
+    assert_eq!(peek.meta.name, "Peek!");
+    assert_eq!(peek.meta.hosts, ["a.example"]);
+    assert_eq!(peek.meta.slack, ["chat.postMessage"]);
+    assert!(plugins.preview("X", "<!doctype html>").error().is_some());
+    assert!(plugins.preview("X", "export const a = 1").error().is_some());
+    assert!(plugins.take_actions().is_empty());
+    assert!(plugins.shared.storage.borrow().data.is_empty());
+}
+
+#[test]
+fn a_plugin_can_be_added_updated_and_removed() {
+    let folder = std::env::temp_dir().join(format!("taut-added-{}", std::process::id()));
+    let old = "export default { name: 'Old', enabledByDefault: true, start() {} }";
+    let mut plugins = plugins(&[("Nick", old)]);
+    plugins.folder = Some(folder.clone());
+    let ada = user(&plugins);
+    let from = "https://a.example/Nick.tsx";
+    plugins.install("Nick", NICKNAMES, Some(from)).unwrap();
+    assert_eq!(plugins.member_name(&ada).as_deref(), Some("Lovelace!"));
+    assert_eq!(plugins.settings.origins["Nick"], from);
+    plugins.set_option("Nick", "suffix", json!("?"));
+    plugins.set_enabled("Nick", false);
+
+    let new = NICKNAMES.replace("Lovelace", "Countess");
+    plugins.install("Nick", &new, Some(from)).unwrap();
+    assert_eq!(plugins.member_name(&ada).as_deref(), Some("Countess?"));
+    let files = || std::fs::read_dir(&folder).unwrap().count();
+    assert_eq!(files(), 1);
+
+    let storage = json!({"names": {}});
+    let data = |plugins: &Plugins| plugins.shared.storage.borrow().data.clone();
+    plugins
+        .shared
+        .storage
+        .borrow_mut()
+        .data
+        .insert("Nick".into(), storage);
+    plugins.remove("Nick").unwrap();
+    assert_eq!(files(), 0);
+    assert_eq!(plugins.settings, Settings::default());
+    assert!(data(&plugins).is_empty());
+    let left: Vec<_> = plugins
+        .list
+        .iter()
+        .map(|plugin| &*plugin.meta.name)
+        .collect();
+    assert_eq!(left, ["Old"], "Taut's own plugin is back");
+    assert!(plugins.list[0].is_running());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_plugin_that_never_starts_costs_time_once() {
+    let folder = std::env::temp_dir().join(format!("taut-stuck-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let stuck = "while (true) {}\nexport default { name: 'S', enabledByDefault: true, start() {} }";
+    std::fs::write(folder.join("S.tsx"), stuck).unwrap();
+    let mut first = plugins(&[]);
+    first.folder = Some(folder.clone());
+    first.load_folder();
+    assert!(first.list[0].error().unwrap().contains("turned it off"));
+    assert!(!first.settings.enabled["S"]);
+    let mut second = plugins(&[]);
+    (second.folder, second.settings) = (Some(folder.clone()), first.settings.clone());
+    let start = std::time::Instant::now();
+    second.load_folder();
+    assert!(start.elapsed() < TIME_LIMIT / 2, "nothing runs it again");
     std::fs::remove_dir_all(folder).unwrap();
 }

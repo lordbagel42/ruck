@@ -15,6 +15,7 @@ use taut_slack::huddles::Huddle;
 use taut_slack::model::{Channel, ChannelKind, Message, User};
 use taut_slack::{Id, Store, Ts};
 
+use crate::manager::Meta;
 use crate::rules::{self, LinkRule, TextRule};
 
 /// Everything a plugin can hook with a function. `on.<event>` hooks are separate.
@@ -193,7 +194,11 @@ pub struct Registry {
     pub shortcuts: Vec<(Shortcut, JsFn)>,
     pub settings: FxHashMap<String, Data>,
     /// Hosts that `taut.fetch` may reach.
-    pub hosts: Vec<String>,
+    hosts: Vec<String>,
+    /// Methods of Slack that the plugin may call.
+    slack: Vec<String>,
+    /// Whether `start` runs or ran. What the file does before that must not reach the user.
+    started: bool,
 }
 
 /// What the app's own `ui` nodes know about the plugin that draws them.
@@ -223,6 +228,24 @@ impl Owner {
 impl Registry {
     pub fn hooks(&self, hook: Hook) -> &[JsFn] {
         &self.hooks[hook as usize]
+    }
+
+    /// Lets the plugin do what it says about itself.
+    pub fn allow(&mut self, meta: &Meta) {
+        self.hosts.clone_from(&meta.hosts);
+        self.slack.clone_from(&meta.slack);
+        self.started = true;
+    }
+
+    fn check_started(&self) -> Result<(), String> {
+        let early = || "do this in `start` or later".to_owned();
+        self.started.then_some(()).ok_or_else(early)
+    }
+
+    fn check_method(&self, method: &str) -> Result<(), String> {
+        let known = self.slack.iter().any(|allowed| allowed == method);
+        let missing = || format!("{method} is not in this plugin's `slack` list");
+        known.then_some(()).ok_or_else(missing)
     }
 }
 
@@ -557,6 +580,15 @@ fn act(ctx: &mut HostCtx<'_>, args: &DirectArgs<'_>, scope: &Scope<'_>) -> Resul
         "closeModal" => Action::CloseModal,
         _ => return Err(format!("there is no action {name}")),
     };
+    let registry = scope.registry.borrow();
+    registry.check_started()?;
+    match &action {
+        Action::Send { .. } => registry.check_method("chat.postMessage")?,
+        Action::React { .. } => registry.check_method("reactions.add")?,
+        Action::Join(_) => registry.check_method("conversations.join")?,
+        Action::MarkRead(_) => registry.check_method("conversations.mark")?,
+        _ => {}
+    }
     push(scope.shared, scope.id, action);
     Ok(Val::UNDEFINED)
 }
@@ -597,6 +629,7 @@ fn modal(ctx: &mut HostCtx<'_>, args: &DirectArgs<'_>, scope: &Scope<'_>) -> Res
         render,
         on_submit,
     };
+    scope.registry.borrow().check_started()?;
     scope.shared.clear_fields(scope.id);
     push(scope.shared, scope.id, Action::Modal(modal));
     Ok(Val::UNDEFINED)
@@ -686,11 +719,16 @@ fn request(
         _ => Vec::new(),
     };
     let action = match kind.as_deref() {
-        Some("slack") => Action::Slack {
-            request,
-            method: input.get("method").as_str().unwrap_or_default().to_owned(),
-            params: pairs(input.get("params")),
-        },
+        Some("slack") => {
+            let method = input.get("method").as_str().unwrap_or_default().to_owned();
+            let allowed = registry.borrow().check_method(&method);
+            allowed.map_err(JsError::type_error)?;
+            Action::Slack {
+                request,
+                method,
+                params: pairs(input.get("params")),
+            }
+        }
         Some("fetch") => {
             let url = input.get("url").as_str().unwrap_or_default().to_owned();
             if !allowed(&url, &registry.borrow().hosts) {

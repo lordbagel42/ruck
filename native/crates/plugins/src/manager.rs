@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -43,6 +44,8 @@ const SETTLE: f64 = 0.08;
 pub struct Settings {
     pub enabled: BTreeMap<String, bool>,
     pub options: BTreeMap<String, serde_json::Map<String, Value>>,
+    /// Where the plugins came from that the user added from the web.
+    pub origins: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +80,8 @@ pub struct Meta {
     pub enabled_by_default: bool,
     pub options: Vec<Opt>,
     pub hosts: Vec<String>,
+    /// The methods of Slack that it may call as the user.
+    pub slack: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +116,13 @@ pub struct Bundled {
 }
 
 impl Plugin {
+    fn bundled(Bundled { id, source, code }: &Bundled) -> Self {
+        let sources = Sources::new()
+            .with("init.tsx", *source)
+            .with_psbc("init.tsx", *code);
+        Self::new(Rc::from(*id), Origin::Bundled, sources)
+    }
+
     fn new(id: Rc<str>, origin: Origin, sources: Sources) -> Self {
         let meta = Meta {
             name: id.to_string(),
@@ -137,6 +149,11 @@ impl Plugin {
             registry: self.registry.clone(),
             shared: shared.clone(),
         }
+    }
+
+    /// The text of a plugin that is one file.
+    pub fn source(&self) -> Option<&str> {
+        self.sources.get("init.tsx")
     }
 
     /// Why the plugin does not run.
@@ -347,6 +364,7 @@ type Options = Rc<dyn Fn(Owner) -> ScriptOptions>;
 
 pub struct Plugins {
     pub list: Vec<Plugin>,
+    bundled: Vec<Bundled>,
     pub shared: Rc<Shared>,
     pub settings: Settings,
     options: Options,
@@ -370,7 +388,8 @@ impl Plugins {
         options: impl Fn(Owner) -> ScriptOptions + 'static,
     ) -> Self {
         let mut plugins = Self {
-            list: Vec::with_capacity(bundled.len()),
+            list: bundled.iter().map(Plugin::bundled).collect(),
+            bundled: bundled.to_vec(),
             shared,
             settings,
             options: Rc::new(options),
@@ -382,23 +401,17 @@ impl Plugins {
             hack_club: false,
             watcher: None,
         };
-        for Bundled { id, source, code } in bundled {
-            let sources = Sources::new()
-                .with("init.tsx", *source)
-                .with_psbc("init.tsx", *code);
-            plugins
-                .list
-                .push(Plugin::new(Rc::from(*id), Origin::Bundled, sources));
-        }
-        // A bundled plugin that is off costs nothing until someone looks at the settings.
-        let on = |plugin: &Plugin| {
-            let choice = plugins.settings.enabled.get(&*plugin.id).copied();
-            choice.unwrap_or_else(|| on_by_default(&plugin.sources))
-        };
-        let wanted: Vec<bool> = plugins.list.iter().map(on).collect();
+        let wanted: Vec<bool> = plugins.list.iter().map(|one| plugins.is_on(one)).collect();
         plugins.boot_all(|at, _| wanted[at]);
         plugins.load_folder();
         plugins
+    }
+
+    /// Whether the plugin runs, without a look into it. One that is off costs nothing until
+    /// someone looks at the settings.
+    fn is_on(&self, plugin: &Plugin) -> bool {
+        let choice = self.settings.enabled.get(&*plugin.id).copied();
+        choice.unwrap_or_else(|| on_by_default(&plugin.sources))
     }
 
     pub fn set_waker(&mut self, waker: Waker) {
@@ -456,7 +469,30 @@ impl Plugins {
     }
 
     /// Starts the plugin's VM, reads what it says about itself and runs it if it is on.
-    fn boot(&self, plugin: &mut Plugin) {
+    fn boot(&mut self, plugin: &mut Plugin) {
+        let choice = self.settings.enabled.get(&*plugin.id).copied();
+        let late = self.launch(plugin, &self.shared, choice);
+        if late && plugin.origin != Origin::Bundled && choice != Some(false) {
+            // Else each start of the app would wait for it.
+            self.settings.enabled.insert(plugin.id.to_string(), false);
+            plugin.enabled = false;
+            *plugin.error.borrow_mut() =
+                Some("It took too long to start, so Taut turned it off.".to_owned());
+        }
+        self.shared.refresh();
+    }
+
+    /// Reads what a file says about itself, before the user adds it. It does not start, and what
+    /// it does meanwhile reaches nothing.
+    pub fn preview(&self, id: &str, source: &str) -> Plugin {
+        let sources = Sources::new().with("init.tsx", source);
+        let mut plugin = Plugin::new(Rc::from(id), Origin::User(PathBuf::new()), sources);
+        self.launch(&mut plugin, &Rc::default(), Some(false));
+        plugin
+    }
+
+    /// Returns whether it took too long.
+    fn launch(&self, plugin: &mut Plugin, shared: &Rc<Shared>, choice: Option<bool>) -> bool {
         plugin.script = None;
         plugin.registry = Rc::default();
         *plugin.error.borrow_mut() = None;
@@ -465,14 +501,13 @@ impl Plugins {
         plugin.read = true;
         let hack_club = self.hack_club;
         let found: Rc<RefCell<Option<(Meta, bool)>>> = Rc::default();
-        let choice = self.settings.enabled.get(&*plugin.id).copied();
         let chosen = self.settings.options.get(&*plugin.id).cloned();
         let options = {
-            let (id, shared) = (plugin.id.clone(), self.shared.clone());
+            let (id, shared) = (plugin.id.clone(), shared.clone());
             let (bound, started) = (plugin.registry.clone(), plugin.registry.clone());
             let found = found.clone();
             let log_id = plugin.id.clone();
-            (self.options)(plugin.owner(&self.shared))
+            (self.options)(plugin.owner(&shared))
                 .time_limit(TIME_LIMIT)
                 .memory_limit(MEMORY_LIMIT)
                 .on_log(move |level, line| eprintln!("[{log_id}] {level:?}: {line}"))
@@ -481,10 +516,15 @@ impl Plugins {
                     let plugin = ctx.obj_get_str(module, "default").unwrap_or(module);
                     let meta = read_meta(ctx, plugin);
                     let enabled = choice.unwrap_or(meta.enabled_by_default);
-                    started.borrow_mut().hosts.clone_from(&meta.hosts);
                     let config = merged(&meta.options, chosen.as_ref());
                     let runs = enabled && (hack_club || !meta.hack_club_only);
+                    if runs {
+                        started.borrow_mut().allow(&meta);
+                    }
                     *found.borrow_mut() = Some((meta, enabled));
+                    if ctx.obj_get_str(plugin, "start").is_none() {
+                        return Err(JsError::missing("a plugin needs `start(taut)`"));
+                    }
                     if runs {
                         start(ctx, plugin, &config)?;
                     }
@@ -502,19 +542,21 @@ impl Plugins {
         if plugin.meta.name.is_empty() {
             plugin.meta.name = plugin.id.to_string();
         }
+        let mut late = false;
         if let Some(error) = script.error() {
             trace::error("plugin", &plugin.id);
+            late = error.kind == ErrorKind::Timeout;
             *plugin.error.borrow_mut() = Some(error.message);
         } else if plugin.enabled && (hack_club || !plugin.meta.hack_club_only) {
             if let Some(waker) = &self.waker {
                 script.set_waker(waker.clone());
             }
             plugin.script = Some(script);
-            if self.shared.store.borrow().booted {
+            if shared.store.borrow().booted {
                 self.emit_to(plugin, "ready", |_| Vec::new());
             }
         }
-        self.shared.refresh();
+        late
     }
 
     /// Whether the open workspace is Hack Club's.
@@ -575,13 +617,26 @@ impl Plugins {
             Origin::Bundled => true,
             Origin::User(_) => found.iter().any(|(id, ..)| **id == *plugin.id),
         });
+        // Taut's own plugin comes back when the user's one with its name is gone.
+        for (at, bundled) in self.bundled.clone().iter().enumerate() {
+            if self.get(bundled.id).is_none() {
+                let mut plugin = Plugin::bundled(bundled);
+                if self.is_on(&plugin) {
+                    self.boot(&mut plugin);
+                }
+                self.list.insert(at.min(self.list.len()), plugin);
+            }
+        }
         for (id, path, sources) in found {
             let known = self.list.iter().position(|plugin| *plugin.id == *id);
             if known.is_some_and(|at| self.list[at].sources == sources) {
                 continue;
             }
             let mut plugin = Plugin::new(Rc::from(id), Origin::User(path), sources);
-            self.boot(&mut plugin);
+            // At the start, one that is off waits like a bundled one.
+            if self.is_on(&plugin) || self.waker.is_some() {
+                self.boot(&mut plugin);
+            }
             // A user's plugin replaces a bundled one with the same name.
             match known {
                 Some(at) => self.list[at] = plugin,
@@ -589,6 +644,60 @@ impl Plugins {
             }
         }
         self.shared.refresh();
+    }
+
+    /// Writes a plugin that the user looked at to the folder, in the place of an older one, and
+    /// turns it on. `origin` is its address on the web.
+    pub fn install(&mut self, id: &str, source: &str, origin: Option<&str>) -> io::Result<()> {
+        let folder = self.folder.clone().ok_or(io::ErrorKind::NotFound)?;
+        let known = self.get(id).map(|plugin| plugin.origin.clone());
+        let path = match known {
+            Some(Origin::User(path)) if path.is_dir() => {
+                let text = format!("{} is a folder that you made", path.display());
+                return Err(io::Error::other(text));
+            }
+            Some(Origin::User(path)) => path,
+            _ => folder.join(format!("{id}.tsx")),
+        };
+        std::fs::create_dir_all(&folder)?;
+        // A file with a dot is not a plugin, so nothing reads one that is half written.
+        let part = folder.join(format!(".{id}.part"));
+        std::fs::write(&part, source)?;
+        std::fs::rename(part, path)?;
+        self.settings.enabled.insert(id.to_owned(), true);
+        match origin {
+            Some(origin) => self
+                .settings
+                .origins
+                .insert(id.to_owned(), origin.to_owned()),
+            None => self.settings.origins.remove(id),
+        };
+        self.load_folder();
+        // The same text as before does not start again on its own.
+        if self.get(id).is_some_and(|plugin| !plugin.enabled) {
+            self.restart(id);
+        }
+        Ok(())
+    }
+
+    /// Deletes a plugin of the user with its options and what it saved.
+    pub fn remove(&mut self, id: &str) -> io::Result<()> {
+        let Some(Origin::User(path)) = self.get(id).map(|plugin| plugin.origin.clone()) else {
+            return Ok(());
+        };
+        if path.is_dir() {
+            std::fs::remove_dir_all(path)?;
+        } else {
+            std::fs::remove_file(path)?;
+        }
+        self.settings.enabled.remove(id);
+        self.settings.options.remove(id);
+        self.settings.origins.remove(id);
+        let mut storage = self.shared.storage.borrow_mut();
+        storage.dirty |= storage.data.remove(id).is_some();
+        drop(storage);
+        self.load_folder();
+        Ok(())
     }
 
     /// Runs timers, finished requests and reloads. Returns whether the window must redraw.
@@ -1271,6 +1380,7 @@ fn read_meta(ctx: &HostCtx<'_>, plugin: Val) -> Meta {
         enabled_by_default: get("enabledByDefault").as_bool().unwrap_or(false),
         options,
         hosts: strings("hosts"),
+        slack: strings("slack"),
     }
 }
 

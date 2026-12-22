@@ -621,6 +621,12 @@ pub const SCENES: &[Scene] = &[
     ("preferences-plugin", |s| {
         s.scene = Some(|s, _| settings::open_plugin(s, "Nicknames"));
     }),
+    ("preferences-plugin-add", |s| {
+        s.scene = Some(|s, _| settings::add_plugin_scene(s, false));
+    }),
+    ("preferences-plugin-review", |s| {
+        s.scene = Some(|s, _| settings::add_plugin_scene(s, true));
+    }),
     ("update", |s| s.scene = Some(|s, _| s.update_ready = true)),
     ("offline", |s| {
         s.scene = Some(|s, _| s.link.offline = true);

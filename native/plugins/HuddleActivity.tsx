@@ -41,6 +41,7 @@ export default definePlugin({
   authors: ['<@U09KKMHLS15|Izie>', '<@U06UYA5GMB5|Jeremy>'],
   category: 'People',
   enabledByDefault: true,
+  slack: ['huddles.listBackgrounds'],
   config: {
     toasts: opt.choice('all', 'Which toasts to show', [
       { value: 'all', label: 'Everything' },

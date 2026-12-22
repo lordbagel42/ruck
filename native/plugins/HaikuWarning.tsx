@@ -28,6 +28,7 @@ export default definePlugin({
   category: 'Message Box',
   hackClubOnly: true,
   hosts: ['raw.githubusercontent.com'],
+  slack: ['channels/membership'],
   config: {
     warning: opt.choice('banner', 'How to warn you about a haiku', [
       { value: 'banner', label: 'A banner as you type' },

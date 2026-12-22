@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use super::add_plugin::EXAMPLE;
 use super::*;
 use crate::launch::Launch;
 use crate::testing::Window;
@@ -128,6 +129,7 @@ fn a_new_plugin_loads_and_shows_its_mistakes() {
     let folder = s.plugins.folder().expect("a folder").to_path_buf();
     let path = plugins::write_new(&folder).expect("a new plugin");
     s.plugins.load_folder();
+    s.plugins.read_all();
     let error = |s: &State| {
         let plugin = s.plugins.get("MyPlugin").expect("the new plugin");
         plugin.error().map(|error| error.to_string())
@@ -137,10 +139,105 @@ fn a_new_plugin_loads_and_shows_its_mistakes() {
 
     std::fs::write(&path, "import { definePlugin } from 'taut'\nnope(").unwrap();
     s.plugins.load_folder();
+    s.plugins.read_all();
     assert!(error(&s).is_some());
     // The second one does not replace the first.
     let second = plugins::write_new(&folder).unwrap();
     assert_ne!(second, path);
+    std::fs::remove_dir_all(&data).ok();
+}
+
+/// A web server that always answers with one plugin.
+fn serve(file: std::sync::Arc<std::sync::Mutex<String>>) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/Deadlines.tsx", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in server.incoming().flatten() {
+            BufReader::new(&stream).read_line(&mut String::new()).ok();
+            let body = file.lock().unwrap().clone();
+            let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length:";
+            write!(stream, "{head} {}\r\n\r\n{body}", body.len()).ok();
+        }
+    });
+    url
+}
+
+#[test]
+fn a_plugin_from_the_web_runs_only_after_a_look_at_it() {
+    let data = std::env::temp_dir().join(format!("taut-web-plugin-{}", std::process::id()));
+    std::fs::remove_dir_all(&data).ok();
+    let mock = taut_mock::Options {
+        chatter: false,
+        ..taut_mock::Options::default()
+    };
+    let mut window = Window::open((1280.0, 800.0), Some(mock), Some(data.clone()));
+    window.loaded();
+    let file = std::sync::Arc::new(std::sync::Mutex::new(EXAMPLE.to_owned()));
+    let url = serve(file.clone());
+
+    window.run(|s, _| open(s, "Taut"));
+    window.click("plugin-add-page");
+    window.click("plugin-address");
+    window.write("ftp://a.example/A.tsx");
+    window.click("plugin-get");
+    assert!(texts(&mut window).contains("This is not an https:// address."));
+    let command = rune::Mods {
+        cmd: true,
+        ..rune::Mods::NONE
+    };
+    window.click("plugin-address");
+    window.press_with(rune::Key::Text("a".into()), command);
+    window.write(&url);
+    window.press(rune::Key::Enter);
+    let review = |window: &mut Window| {
+        let start = Instant::now();
+        while !texts(window).contains("What it can do") {
+            let late = start.elapsed() > Duration::from_secs(20);
+            assert!(!late, "no review: {}", texts(window));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        texts(window)
+    };
+    let shown = review(&mut window);
+    for part in [
+        "Add Deadlines?",
+        "Sends data to dates.example",
+        "Calls Slack’s reactions.add: reacts as you",
+    ] {
+        assert!(shown.contains(part), "{part} is not in {shown}");
+    }
+    let plugin = |window: &Window| {
+        let plugin = window.rt.state.plugins.get("Deadlines");
+        plugin.map(|plugin| (plugin.meta.description.clone(), plugin.is_running()))
+    };
+    assert_eq!(plugin(&window), None);
+    window.click("plugin-add");
+    assert_eq!(plugin(&window), Some(("Shows dates".to_owned(), true)));
+
+    // The same file again changes nothing.
+    window.click("plugin-update");
+    window.until("Taut has the answer", |s| {
+        s.settings.plugins.adding.is_none()
+    });
+    let new = EXAMPLE
+        .replace("Shows", "Sends")
+        .replace("['reactions.add']", "['reactions.add', 'chat.delete']");
+    *file.lock().unwrap() = new;
+    window.click("plugin-update");
+    let shown = review(&mut window);
+    assert!(
+        shown.contains("chat.delete: deletes your messages\nNEW"),
+        "{shown}"
+    );
+    assert_eq!(shown.matches("NEW").count(), 1);
+    assert_eq!(plugin(&window), Some(("Shows dates".to_owned(), true)));
+    window.click("plugin-add");
+    assert_eq!(plugin(&window), Some(("Sends dates".to_owned(), true)));
+
+    window.click("plugin-remove");
+    window.click("confirm-ok");
+    assert_eq!(plugin(&window), None);
     std::fs::remove_dir_all(&data).ok();
 }
 

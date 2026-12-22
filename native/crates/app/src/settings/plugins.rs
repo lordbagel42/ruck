@@ -7,8 +7,9 @@ use rune::{Cursor, Cx, El, TextEdit, Tx, col, row, spacer, text};
 use serde_json::Value;
 use taut_plugins::{Opt, OptKind, Origin, Plugin};
 
-use super::{field, heading, line, option, select, small, words};
+use super::{add_plugin, field, heading, line, option, select, small, words};
 use crate::icons::Icon;
+use crate::overlay::{self, Confirm};
 use crate::state::State;
 use crate::theme;
 use crate::ui::{self, Look};
@@ -40,15 +41,27 @@ pub struct Ui {
     filter: Filter,
     /// The plugin whose settings are open.
     open: Option<Rc<str>>,
+    /// The page that adds a plugin.
+    pub(super) adding: Option<add_plugin::Ui>,
 }
 
 impl Ui {
     pub fn close(&mut self) {
         self.open = None;
+        self.adding = None;
+    }
+
+    /// Shows the settings of one plugin.
+    pub(super) fn show(&mut self, id: Rc<str>) {
+        self.close();
+        self.open = Some(id);
     }
 }
 
 pub fn view(s: &State, _: &mut Cx<State>) -> Vec<El> {
+    if let Some(adding) = &s.settings.plugins.adding {
+        return add_plugin::view(s, adding);
+    }
     let open = s.settings.plugins.open.as_ref();
     match open.and_then(|id| s.plugins.get(id)) {
         Some(plugin) => detail(s, plugin),
@@ -59,7 +72,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> Vec<El> {
 /// Opens the settings of one plugin.
 pub fn open(s: &mut State, id: &str) {
     super::open(s, "Taut");
-    s.settings.plugins.open = Some(Rc::from(id));
+    s.settings.plugins.show(Rc::from(id));
 }
 
 // ---- the list ----
@@ -82,6 +95,10 @@ fn list(s: &State) -> Vec<El> {
         row()
             .gap(8.0)
             .pb(14.0)
+            .child(
+                ui::small_button("plugin-add-page", "Add Plugin", Look::Primary)
+                    .on_press(add_plugin::open),
+            )
             .child(
                 ui::small_button("plugin-folder", "Open Plugin Folder", Look::Plain)
                     .on_press(open_folder),
@@ -229,7 +246,7 @@ fn first_line(text: &str) -> String {
 }
 
 /// Slack's `<address|label>` as the links of [`words`].
-fn links(text: &str) -> String {
+pub(super) fn links(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some((before, link)) = rest.split_once('<') {
@@ -253,10 +270,9 @@ fn links(text: &str) -> String {
 
 // ---- one plugin ----
 
-fn detail(s: &State, plugin: &Plugin) -> Vec<El> {
-    let (id, on) = (plugin.id.clone(), plugin.enabled);
-    let meta = &plugin.meta;
-    let back = row()
+/// The way back to the list.
+pub(super) fn back(run: fn(&mut State)) -> El {
+    let link = row()
         .key("plugin-back")
         .role("button")
         .label("Plugins")
@@ -268,12 +284,60 @@ fn detail(s: &State, plugin: &Plugin) -> Vec<El> {
         .pb(10.0)
         .child(Icon::Left.el(16.0, theme::link()))
         .child(text("Plugins").font(theme::BODY).color(theme::link()))
-        .on_press(|s: &mut State, tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             tx.instant();
-            s.settings.plugins.open = None;
+            run(s);
         });
+    row().w_full().child(link).child(spacer())
+}
+
+/// What the user can do with a plugin that did not come with Taut.
+fn own(s: &State, plugin: &Plugin, path: &Path) -> El {
+    let (id, name) = (plugin.id.clone(), plugin.meta.name.clone());
+    let update = s.plugins.settings.origins.get(&*id).map(|_| {
+        let id = id.clone();
+        ui::small_button("plugin-update", "Check for Update", Look::Plain)
+            .on_press(move |s: &mut State, tx: &mut Tx| add_plugin::update(s, &id, tx))
+    });
+    let shown = path.to_owned();
+    let open = ui::small_button("plugin-open-file", "Open File", Look::Plain).on_press(
+        move |s: &mut State, tx: &mut Tx| {
+            if tx.open_path(&shown).is_err() {
+                s.toast(format!("The plugin is {}", shown.display()), tx);
+            }
+        },
+    );
+    let file = path.display().to_string();
+    let remove =
+        ui::small_button("plugin-remove", "Remove", Look::Danger).on_press(move |s: &mut State| {
+            let id = id.clone();
+            overlay::confirm(
+                s,
+                Confirm {
+                    title: format!("Remove {name}?"),
+                    text: format!("This deletes {file}, the plugin’s settings and what it saved."),
+                    ok: "Remove".into(),
+                    danger: true,
+                    run: Rc::new(move |s, tx| match s.plugins.remove(&id) {
+                        Ok(()) => s.settings.plugins.open = None,
+                        Err(error) => s.toast(format!("Taut cannot remove it: {error}"), tx),
+                    }),
+                },
+            );
+        });
+    row()
+        .gap(8.0)
+        .pt(20.0)
+        .children(update)
+        .child(open)
+        .child(remove)
+}
+
+fn detail(s: &State, plugin: &Plugin) -> Vec<El> {
+    let (id, on) = (plugin.id.clone(), plugin.enabled);
+    let meta = &plugin.meta;
     let mut out = vec![
-        row().w_full().child(back).child(spacer()),
+        back(|s| s.settings.plugins.open = None),
         heading(&meta.name, theme::PREFS_TITLE).pb(4.0),
     ];
     let mut facts = Vec::new();
@@ -323,6 +387,11 @@ fn detail(s: &State, plugin: &Plugin) -> Vec<El> {
     out.extend(options);
     if !panel.is_empty() {
         out.push(col().key("plugin-panel").w_full().children(panel));
+    }
+    if let Origin::User(path) = &plugin.origin {
+        out.push(line());
+        out.push(add_plugin::abilities(meta, None));
+        out.push(own(s, plugin, path));
     }
     out
 }
@@ -482,6 +551,7 @@ fn number_value(number: f64) -> Value {
 
 // ---- the folder ----
 
+pub(super) const NO_FOLDER: &str = "This window keeps no files, so it has no plugin folder.";
 const TYPES: &str = include_str!("../../../../plugins/taut.d.ts");
 const TSCONFIG: &str = include_str!("../../../../plugins/tsconfig.json");
 const TEMPLATE: &str = include_str!("template.tsx");
@@ -500,10 +570,7 @@ fn prepare(folder: &Path) -> std::io::Result<()> {
 
 pub fn open_folder(s: &mut State, tx: &mut Tx) {
     let Some(folder) = s.plugins.folder().map(Path::to_path_buf) else {
-        return s.toast(
-            "This window keeps no files, so it has no plugin folder.".into(),
-            tx,
-        );
+        return s.toast(NO_FOLDER.into(), tx);
     };
     if let Err(error) = prepare(&folder) {
         return s.toast(format!("Could not use {}. {error}", folder.display()), tx);
@@ -516,16 +583,13 @@ pub fn open_folder(s: &mut State, tx: &mut Tx) {
 /// Writes a new plugin that already does something, and opens its settings.
 fn create(s: &mut State, tx: &mut Tx) {
     let Some(folder) = s.plugins.folder().map(Path::to_path_buf) else {
-        return s.toast(
-            "This window keeps no files, so it has no plugin folder.".into(),
-            tx,
-        );
+        return s.toast(NO_FOLDER.into(), tx);
     };
     match write_new(&folder) {
         Ok(path) => {
             s.plugins.load_folder();
             let id = path.file_stem().unwrap_or_default().to_string_lossy();
-            s.settings.plugins.open = Some(Rc::from(&*id));
+            s.settings.plugins.show(Rc::from(&*id));
             if tx.open_path(&path).is_err() {
                 s.toast(format!("The new plugin is {}", path.display()), tx);
             }

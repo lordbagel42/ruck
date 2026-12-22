@@ -33,6 +33,7 @@ export default definePlugin({
   authors: ['<@U06UYA5GMB5|Jeremy>'],
   category: 'Messages',
   enabledByDefault: true,
+  slack: ['conversations.replies'],
 
   start(taut) {
     /** `channel:ts` to the sender, or an empty text where the bot named nobody. */

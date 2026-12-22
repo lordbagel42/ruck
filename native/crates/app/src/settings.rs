@@ -4,6 +4,7 @@
 //! Slack's name. The store has the value, and Slack keeps it for the user's other apps.
 
 mod accounts;
+mod add_plugin;
 mod appearance;
 mod custom_theme;
 mod devices;
@@ -31,9 +32,10 @@ use crate::state::State;
 use crate::{profile, theme, ui};
 
 pub use accounts::{Window as Account, window as account_view};
+pub use add_plugin::scene as add_plugin_scene;
 pub use appearance::backdrop;
 pub use custom_theme::{import_view, pick_view as color_view};
-pub use devices::{follow as use_devices, scene as test_devices, shows as shows_devices, tick};
+pub use devices::{follow as use_devices, scene as test_devices, shows as shows_devices};
 pub use effects::sync;
 pub use pages::{DAYS, set_zone, shows_tab, zone_select};
 pub use plugins::open as open_plugin;
@@ -97,6 +99,11 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
     if changed {
         opened(s);
     }
+}
+
+/// Takes the answers that other threads gave. Returns whether something visible changed.
+pub fn tick(s: &mut State, tx: &mut Tx) -> bool {
+    devices::tick(s) | add_plugin::tick(s, tx)
 }
 
 /// Another workspace is open now, which can have another theme.

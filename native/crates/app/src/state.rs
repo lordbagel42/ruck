@@ -523,7 +523,7 @@ impl State {
         changed |= emoji_picker::tick(self, now);
         changed |= canvas::tick(self, now, tx);
         changed |= lists::tick(self);
-        changed |= settings::tick(self);
+        changed |= settings::tick(self, tx);
         changed |= huddle::tick(self, now, tx);
         changed |= crate::huddles_page::tick(self, now, tx);
         gifs::tick(self, now);

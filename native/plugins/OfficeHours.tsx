@@ -91,6 +91,14 @@ export default definePlugin({
   description: 'Sets you out of office or away on a weekly schedule',
   authors: ['<@U06UYA5GMB5|Jeremy>', '<@U080A3QP42C|Rowan>'],
   category: 'People',
+  slack: [
+    'users.profile.get',
+    'users.profile.set',
+    'presence.set',
+    'dnd.info',
+    'dnd.setSnooze',
+    'dnd.endSnooze',
+  ],
   config: {
     pauseNotifications: opt(
       false,

@@ -11,6 +11,7 @@ export default definePlugin({
   authors: ['<@U06UYA5GMB5|Jeremy>'],
   category: 'Messages',
   enabledByDefault: true,
+  slack: ['conversations.replies'],
   config: {
     step: opt.number(100, 'Replies to move each step', { min: 1, max: 1000 }),
   },

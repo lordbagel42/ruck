@@ -11,6 +11,7 @@ export default definePlugin({
   description: 'Copies the list of people who reacted to a message',
   authors: ['<@U06UYA5GMB5|Jeremy>', '<@U080A3QP42C|Rowan>'],
   category: 'Messages',
+  slack: ['users.info', 'reactions.get'],
   config: {
     format: opt.choice('mentions', 'How each person is written', [
       { value: 'mentions', label: 'Mentions (<@U123>)' },

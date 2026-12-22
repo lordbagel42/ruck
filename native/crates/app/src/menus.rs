@@ -40,6 +40,8 @@ pub type More = Rc<dyn Fn(&State) -> Vec<Row>>;
 pub struct Item {
     pub label: String,
     pub icon: Option<Icon>,
+    /// Shows this emoji in place of the icon.
+    pub emoji: String,
     /// Whose picture it shows.
     pub user: Option<Id>,
     pub danger: bool,
@@ -72,6 +74,7 @@ impl Item {
         Self {
             label: label.into(),
             icon: Some(icon),
+            emoji: String::new(),
             user: None,
             danger: false,
             off: false,
@@ -105,6 +108,11 @@ impl Item {
 
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn emoji(mut self, emoji: &str) -> Self {
+        emoji.clone_into(&mut self.emoji);
         self
     }
 
@@ -736,7 +744,9 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
     line = line
         .children(person)
         .children(item.icon.map(|icon| {
-            if item.plate {
+            if !item.emoji.is_empty() {
+                messages::body::emoji(s, &item.emoji, 18.0)
+            } else if item.plate {
                 let chrome = s.prefs.chrome();
                 let (size, radius, [fill, ink]) = match item.tint {
                     Some(tint) => (40.0, 20.0, tint),
@@ -807,6 +817,7 @@ fn plugin_rows<T: Clone + 'static>(
         rows.push(Row::Item(Item {
             label: entry.label.clone(),
             icon: entry.icon.as_deref().and_then(Icon::named),
+            emoji: String::new(),
             user: None,
             danger: false,
             off: false,

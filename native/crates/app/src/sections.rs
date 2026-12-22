@@ -15,7 +15,9 @@ use crate::overlay::{self, Overlay};
 use crate::sidebar::People;
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{create, directory, emoji_picker, header, section_share, settings, sweep, theme};
+use crate::{
+    create, directory, emoji_picker, file_sections, header, section_share, settings, sweep, theme,
+};
 
 #[derive(Default)]
 pub struct Ui {
@@ -34,6 +36,8 @@ pub struct Ui {
     only: bool,
     /// The channel that the user joined just now.
     joined: Option<Id>,
+    /// The window is for a section of files, and a new one takes these.
+    files: Option<Rc<[Id]>>,
 }
 
 /// Which conversations the window lists.
@@ -532,6 +536,27 @@ pub fn edit(s: &mut State, id: Option<&str>, picked: Vec<Id>, tx: &mut Tx) {
     tx.focus_when_shown("section-name", false);
 }
 
+/// Opens the same window for a section of files. A new one takes these files.
+pub fn edit_files(
+    s: &mut State,
+    id: Option<String>,
+    name: &str,
+    emoji: String,
+    files: Rc<[Id]>,
+    tx: &mut Tx,
+) {
+    s.sections = Ui {
+        id,
+        name: TextEdit::new(name),
+        emoji,
+        joined: s.sections.joined.take(),
+        files: Some(files),
+        ..Ui::default()
+    };
+    overlay::push(s, Overlay::Section);
+    tx.focus_when_shown("section-name", false);
+}
+
 /// Opens the window with the conversations of a section.
 pub fn manage(s: &mut State, id: &str, tx: &mut Tx) {
     start(s, Some(id));
@@ -593,6 +618,12 @@ fn save(s: &mut State, tx: &mut Tx) {
     let name = s.sections.name.text.trim().to_owned();
     let (known, choosing) = (s.sections.id.clone(), s.sections.choosing);
     if name.is_empty() && !choosing {
+        return;
+    }
+    if let Some(files) = s.sections.files.take() {
+        overlay::close(s, tx);
+        let emoji = std::mem::take(&mut s.sections.emoji);
+        file_sections::save(s, known, name, emoji, files);
         return;
     }
     match known {
@@ -683,6 +714,8 @@ pub fn edit_view(s: &State) -> El {
         return conversations_view(s);
     }
     let new = s.sections.id.is_none();
+    let of_files = s.sections.files.is_some();
+    let steps = new && !of_files;
     let emoji = &s.sections.emoji;
     let mark = if emoji.is_empty() {
         Icon::Smile.el(20.0, theme::muted())
@@ -708,7 +741,11 @@ pub fn edit_view(s: &State) -> El {
             ui::labeled_field(
                 "section-name",
                 "",
-                "Ex: Project Beta",
+                if of_files {
+                    "Enter a section name"
+                } else {
+                    "Ex: Project Beta"
+                },
                 &s.sections.name,
                 |s| Some(&mut s.sections.name),
             )
@@ -717,7 +754,7 @@ pub fn edit_view(s: &State) -> El {
         );
     let ok = ui::button(
         "section-save",
-        if new { "Next" } else { "Save" },
+        if steps { "Next" } else { "Save" },
         Look::Primary,
     );
     let ok = if s.sections.name.text.trim().is_empty() {
@@ -725,21 +762,31 @@ pub fn edit_view(s: &State) -> El {
     } else {
         ok.default_button().on_press(save)
     };
-    let label = rune::text("Section name")
-        .font(theme::BODY_BOLD)
-        .color(theme::text());
+    let label = rune::text(if of_files {
+        "Name your section"
+    } else {
+        "Section name"
+    })
+    .font(theme::BODY_BOLD)
+    .color(theme::text());
     ui::modal(
         "section",
-        if new {
-            "Create a section"
-        } else {
-            "Rename section"
+        match (of_files, new) {
+            (false, true) => "Create a section",
+            (false, false) => "Rename section",
+            (true, true) => "Create a sidebar section",
+            (true, false) => "Rename this section",
         },
         480.0,
         vec![label, field],
         vec![
-            ui::step(new.then_some("Step 1 of 2")),
-            ui::button("section-cancel", "Cancel", Look::Plain).on_press(overlay::close),
+            ui::step(steps.then_some("Step 1 of 2")),
+            ui::button(
+                "section-cancel",
+                if of_files { "Close" } else { "Cancel" },
+                Look::Plain,
+            )
+            .on_press(overlay::close),
             ok,
         ],
         overlay::close,

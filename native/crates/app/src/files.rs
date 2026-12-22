@@ -13,17 +13,32 @@ use crate::menus::{self, Item, Row};
 use crate::messages::{self, when};
 use crate::overlay;
 use crate::state::{Page, Pane, State};
-use crate::{canvas, documents, lists, search, sidebar, theme, ui};
+use crate::{canvas, documents, file_sections, lists, search, sidebar, theme, ui};
 
 /// How long the user must stop typing before Slack is asked.
 const PAUSE: f64 = 0.25;
 
-struct Entry {
-    file: File,
+#[derive(Clone)]
+pub struct Entry {
+    pub file: File,
     user: Id,
     created: i64,
-    updated: i64,
-    viewed: i64,
+    pub updated: i64,
+    pub viewed: i64,
+}
+
+impl Entry {
+    pub fn new(value: &Value) -> Option<Self> {
+        let created = value["created"].as_i64().unwrap_or(0);
+        let time = |name: &str| value[name].as_i64().filter(|at| *at > 0);
+        Some(Self {
+            user: Id::new(value["user"].as_str().unwrap_or_default()),
+            created,
+            updated: time("updated").unwrap_or(created),
+            viewed: time("last_read").unwrap_or(created),
+            file: serde_json::from_value(value.clone()).ok()?,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -48,6 +63,7 @@ pub struct Ui {
     sort: Sort,
     /// Words such as `from:@ada` and `in:#general`.
     filters: String,
+    pub sections: file_sections::Ui,
 }
 
 impl Default for Ui {
@@ -63,6 +79,7 @@ impl Default for Ui {
             by: By::Anyone,
             sort: Sort::Viewed,
             filters: String::new(),
+            sections: file_sections::Ui::default(),
         }
     }
 }
@@ -70,6 +87,11 @@ impl Default for Ui {
 impl Ui {
     pub fn filters(&self) -> &str {
         &self.filters
+    }
+
+    /// A file of the list.
+    pub fn entry(&self, id: &Id) -> Option<&Entry> {
+        self.list.entries.iter().find(|entry| entry.file.id == *id)
     }
 
     /// Who shared the files in the list.
@@ -149,11 +171,11 @@ impl Sort {
     }
 }
 
-fn is_list(file: &File) -> bool {
+pub fn is_list(file: &File) -> bool {
     file.filetype == "list"
 }
 
-fn is_canvas(file: &File) -> bool {
+pub fn is_canvas(file: &File) -> bool {
     matches!(&*file.filetype, "quip" | "canvas")
 }
 
@@ -178,17 +200,7 @@ impl List {
     fn add(&mut self, found: &Value) {
         // A search calls them items.
         let files = found["files"].as_array().or(found["items"].as_array());
-        let files = files.into_iter().flatten().filter_map(|value| {
-            let created = value["created"].as_i64().unwrap_or(0);
-            let time = |name: &str| value[name].as_i64().filter(|at| *at > 0);
-            Some(Entry {
-                user: Id::new(value["user"].as_str().unwrap_or_default()),
-                created,
-                updated: time("updated").unwrap_or(created),
-                viewed: time("last_read").unwrap_or(created),
-                file: serde_json::from_value(value.clone()).ok()?,
-            })
-        });
+        let files = files.into_iter().flatten().filter_map(Entry::new);
         self.entries.extend(files);
         let total = found["pagination"]["total_count"].as_u64();
         self.total = total.map_or(self.entries.len(), |total| total as usize);
@@ -236,6 +248,7 @@ pub fn open(s: &mut State, tx: &mut Tx) {
         s.files_page.list = List::loading();
     }
     ask(s, 1);
+    file_sections::load(s);
 }
 
 /// What the page asks Slack for.
@@ -355,13 +368,26 @@ pub fn sidebar(s: &State) -> El {
                 Item::new("List", Icon::CheckList, new_list)
                     .detail("Track and manage projects")
                     .into(),
+                file_sections::new_section()
+                    .detail("Group and organize your files")
+                    .into(),
             ];
             menus::show(s, rows, [0.0; 2], tx);
             menus::beside(s, "files-add", Side::Bottom, Align::Start);
         },
     );
+    let settings = sidebar::tool(s, "files-settings", "More options", Icon::Gear)
+        .on_press(file_sections::open_settings);
+    let list = ui::scroller("file-sections")
+        .grow(1.0)
+        .min_h(0.0)
+        .children(entries)
+        .children(file_sections::view(s));
+    let bar = s.prefs.chrome().draw(|| file_sections::bar(s));
     col()
         .w_full()
+        .h_full()
+        .min_h(0.0)
         .child(
             row()
                 .w_full()
@@ -371,10 +397,12 @@ pub fn sidebar(s: &State) -> El {
                 .center_y()
                 .child(sidebar::title(s, "Files"))
                 .child(rune::spacer())
+                .child(settings)
                 .child(add),
         )
         .child(el().h(4.0))
-        .children(entries)
+        .child(list)
+        .children(bar)
 }
 
 fn new_canvas(s: &mut State) {
@@ -538,6 +566,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                         *ui = Ui {
                             list: std::mem::take(&mut ui.list),
                             view: ui.view,
+                            sections: std::mem::take(&mut ui.sections),
                             // Every kind, because the usual ones can be why nothing shows.
                             kinds: Vec::new(),
                             ..Ui::default()
@@ -680,6 +709,7 @@ fn draw(s: &State, entry: &Entry, detail: String) -> El {
                         .truncate(),
                 ),
         )
+        .children((is_canvas(file) || is_list(file)).then(|| file_sections::star(s, file)))
         .children(load)
         .child(quiet(button.clone(), "More actions", Icon::More).on_press(
             move |s: &mut State, tx: &mut Tx| {
@@ -705,7 +735,7 @@ pub fn show(s: &mut State, file: &File, tx: &mut Tx) {
     }
 }
 
-fn actions(file: &File) -> Vec<Row> {
+pub fn actions(file: &File) -> Vec<Row> {
     let (opened, saved, link, gone) = (file.clone(), file.clone(), file.clone(), file.clone());
     let split = match file {
         file if is_canvas(file) => Some(Pane::Canvas(file.id.clone())),
@@ -755,6 +785,7 @@ fn actions(file: &File) -> Vec<Row> {
     if let Some(split) = split {
         rows.splice(1..1, [menus::split_row(split, false)]);
     }
+    rows.insert(0, file_sections::move_item(&file.id).into());
     rows
 }
 

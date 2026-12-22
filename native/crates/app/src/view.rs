@@ -11,9 +11,9 @@ use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
     activity, builder, canvas, channel_tabs, chrome, compose, composer, details, directory,
-    documents, drafts, files, header, huddle, huddles_page, lists, messages, overlay, own_theme,
-    peek, plugin_ui, profile, search, settings, shortcuts, sidebar, sign_in, simple, switcher,
-    theme, ui, unreads, workflows,
+    documents, drafts, file_sections, files, header, huddle, huddles_page, lists, messages,
+    overlay, own_theme, peek, plugin_ui, profile, search, settings, shortcuts, sidebar, sign_in,
+    simple, switcher, theme, ui, unreads, workflows,
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -107,6 +107,7 @@ pub const SCENES: &[Scene] = &[
             tx.scroll_into_view("profile-org-chart");
         });
     }),
+    ("files-bulk", |s| s.scene = Some(file_sections::scene)),
     ("channel-files", |s| {
         s.scene = Some(|s, tx| channel_tabs::show(s, channel_tabs::Tab::Files, tx));
     }),

@@ -468,6 +468,16 @@ pub fn tile(file: &File) -> El {
         .child(icon.el(20.0, theme::white(1.0)))
 }
 
+/// The same for a line of a list.
+pub fn small_tile(file: &File) -> El {
+    let (color, icon) = kind(file);
+    el().size(20.0, 20.0)
+        .center()
+        .radius(4.0)
+        .fill(color)
+        .child(icon.el(12.0, theme::white(1.0)))
+}
+
 fn card(s: &State, file: &File, width: f32) -> El {
     let opened = file.clone();
     let head = row()

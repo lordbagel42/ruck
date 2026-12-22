@@ -80,6 +80,8 @@ pub struct World {
     pub workflows: crate::workflows::Workflows,
     pub connect: crate::connect::Connect,
     pub admin: crate::channel_admin::Admin,
+    /// The sections of the Files sidebar, the highest first.
+    pub collections: Vec<Value>,
     pub files: HashMap<String, Content>,
     pub file_info: HashMap<String, Value>,
     pub canvases: BTreeMap<String, Canvas>,

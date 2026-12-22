@@ -81,6 +81,11 @@ impl World {
                 self.admin_call(method, params)
             }
             "users.profile.relationships.getOrgChart" => self.org_chart(&need("user")?),
+            _ if method.starts_with("files.collections.")
+                || method.starts_with("files.favorites.") =>
+            {
+                self.collection_call(method, params)
+            }
             _ if method.starts_with("sharedInvites.") => self.connect_call(me, method, params),
             "entities.refs.list" => {
                 Ok(self.links_to(params.get("entity_url").map_or("", String::as_str)))

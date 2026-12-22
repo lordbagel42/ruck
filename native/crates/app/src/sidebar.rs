@@ -650,7 +650,6 @@ fn conversations(s: &State) -> El {
 /// What happens to the conversations that the user picked.
 fn edit_bar(s: &State) -> Option<El> {
     let count = s.sidebar.picked.as_ref()?.len();
-    let chrome = s.prefs.chrome();
     let done = ui::button("sidebar-done", "Done", Look::Plain)
         .h(36.0)
         .grow(1.0)
@@ -659,6 +658,21 @@ fn edit_bar(s: &State) -> Option<El> {
         .h(36.0)
         .grow(1.0)
         .on_press(crate::sections::open_move);
+    let clear = |s: &mut State| s.sidebar.picked = Some(FxHashSet::default());
+    Some(
+        pick_bar(s, "sidebar-edit", count, clear).child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .children((count > 0).then_some(to))
+                .child(done),
+        ),
+    )
+}
+
+/// The place under the sidebar with the number of picked things. The buttons go into it.
+pub fn pick_bar(s: &State, key: &'static str, count: usize, clear: fn(&mut State)) -> El {
+    let chrome = s.prefs.chrome();
     let clear = || {
         row()
             .child(text(" | ").font(theme::LABEL).color(chrome.text))
@@ -672,40 +686,31 @@ fn edit_bar(s: &State) -> Option<El> {
                     .font(theme::LABEL)
                     .color(chrome.text)
                     .border_sides([0.0, 0.0, 1.0, 0.0], chrome.text)
-                    .on_press(|s: &mut State| s.sidebar.picked = Some(FxHashSet::default())),
+                    .on_press(clear),
             )
     };
-    Some(
-        col()
-            .key("sidebar-edit")
-            .w_full()
-            .px(16.0)
-            .pt(16.0)
-            .pb(24.0)
-            .gap(14.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], chrome.edge())
-            .child(
-                row()
-                    .child(
-                        text(format!("{count} selected"))
-                            .role("status")
-                            .font(theme::LABEL)
-                            .color(chrome.text),
-                    )
-                    .children((count > 0).then(clear)),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .children((count > 0).then_some(to))
-                    .child(done),
-            ),
-    )
+    col()
+        .key(key)
+        .w_full()
+        .px(16.0)
+        .pt(16.0)
+        .pb(24.0)
+        .gap(14.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], chrome.edge())
+        .child(
+            row()
+                .child(
+                    text(format!("{count} selected"))
+                        .role("status")
+                        .font(theme::LABEL)
+                        .color(chrome.text),
+                )
+                .children((count > 0).then(clear)),
+        )
 }
 
-/// The box before a conversation while the sidebar changes.
-fn pick_box(s: &State, on: bool) -> El {
+/// The box before a line while the sidebar changes.
+pub fn pick_box(s: &State, on: bool) -> El {
     let chrome = s.prefs.chrome();
     let shape = el().size(14.0, 14.0).radius(3.0).center();
     if on {
@@ -811,7 +816,8 @@ fn draw(s: &State, line: &Row, sections: &[SidebarSection]) -> El {
     }
 }
 
-fn shell(s: &State, selected: bool) -> El {
+/// A line of the sidebar.
+pub fn shell(s: &State, selected: bool) -> El {
     if s.prefs.simple {
         return crate::simple::plate(s)
             .h(WIDE_ROW - 12.0)
@@ -838,7 +844,7 @@ fn shell(s: &State, selected: bool) -> El {
     }
 }
 
-fn ink(s: &State, selected: bool, unread: bool) -> (rune::TextStyle, rune::Color) {
+pub fn ink(s: &State, selected: bool, unread: bool) -> (rune::TextStyle, rune::Color) {
     let font = if unread { theme::NAME } else { theme::BODY };
     let color = match (selected, unread) {
         (true, _) => s.prefs.chrome().on_selected,
@@ -899,6 +905,50 @@ fn add(s: &State, one: &'static Add) -> El {
         )
 }
 
+/// The line with the name of a section. Under the pointer, an arrow replaces its mark.
+pub fn section_head(s: &State, name: &str, mark: El, closed: bool) -> El {
+    let chrome = s.prefs.chrome();
+    let chevron = if closed {
+        Icon::CaretRight
+    } else {
+        Icon::CaretDown
+    };
+    let slot = || el().size(20.0, 20.0).center();
+    row()
+        .key("section-button")
+        .role("button")
+        .label(name.to_owned())
+        .expanded(!closed)
+        .hover_group()
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(ROW)
+        .mx(8.0)
+        .pl(6.0)
+        .pr(2.0)
+        .gap(6.0)
+        .center_y()
+        .radius(6.0)
+        .child(
+            slot()
+                .child(slot().child(mark).group_opacity(1.0, 0.0))
+                .child(
+                    slot()
+                        .pin(Some(0.0), Some(0.0), None, None)
+                        .child(chevron.el(16.0, chrome.text))
+                        .group_opacity(0.0, 1.0),
+                ),
+        )
+        .child(
+            text(name.to_owned())
+                .font(theme::BODY)
+                .color(chrome.text)
+                .shrink()
+                .truncate(),
+        )
+}
+
 fn section(s: &State, section: &SidebarSection) -> El {
     let chrome = s.prefs.chrome();
     let closed = s.prefs.collapsed.contains(&section.id);
@@ -912,12 +962,6 @@ fn section(s: &State, section: &SidebarSection) -> El {
         "recent_apps" => Icon::Apps.el(16.0, chrome.text),
         _ => Icon::Folder.el(16.0, chrome.text),
     };
-    let chevron = if closed {
-        Icon::CaretRight
-    } else {
-        Icon::CaretDown
-    };
-    let slot = || el().size(20.0, 20.0).center();
     let hidden = if closed {
         let store = s.store();
         let waits = |id: &&Id| store.channel(id).is_some_and(|c| store.is_unread(c));
@@ -958,22 +1002,7 @@ fn section(s: &State, section: &SidebarSection) -> El {
     let (over, target) = (section.id.clone(), section.id.clone());
     let takes = !section.direct;
     let dropping = s.sidebar.over.as_deref() == Some(&*section.id);
-    let head = row()
-        .key("section-button")
-        .role("button")
-        .label(section.name.clone())
-        .expanded(!closed)
-        .hover_group()
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .h(ROW)
-        .mx(8.0)
-        .pl(6.0)
-        .pr(2.0)
-        .gap(6.0)
-        .center_y()
-        .radius(6.0)
+    let head = section_head(s, &section.name, mark, closed)
         .on_press(move |s: &mut State| {
             if !s.prefs.collapsed.remove(&id) {
                 s.prefs.collapsed.insert(id.clone());
@@ -996,23 +1025,6 @@ fn section(s: &State, section: &SidebarSection) -> El {
                 s.sidebar.over = None;
                 crate::sections::place(s, &moved.0, Some(&target));
             },
-        )
-        .child(
-            slot()
-                .child(slot().child(mark).group_opacity(1.0, 0.0))
-                .child(
-                    slot()
-                        .pin(Some(0.0), Some(0.0), None, None)
-                        .child(chevron.el(16.0, chrome.text))
-                        .group_opacity(0.0, 1.0),
-                ),
-        )
-        .child(
-            text(section.name.clone())
-                .font(theme::BODY)
-                .color(chrome.text)
-                .shrink()
-                .truncate(),
         )
         .children((hidden > 0).then(|| {
             text(hidden.to_string())

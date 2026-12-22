@@ -472,6 +472,7 @@ pub fn world(options: &Options, base: &str) -> World {
     keep(&mut world, options.now);
     world.seed_connect(options.now);
     world.seed_admin();
+    world.seed_collections();
     world.seed_workflows(|minutes| ts(options.now - minutes * MINUTE));
     past_huddles(&mut world, options.now);
     world

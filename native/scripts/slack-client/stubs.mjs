@@ -161,7 +161,6 @@ export default {
     viewers: [],
     should_subscribe_and_ping: true,
   }),
-  'files.collections.list': () => ({ ok: true, collections: [] }),
 
   'client.init': () => ({
     ok: true,

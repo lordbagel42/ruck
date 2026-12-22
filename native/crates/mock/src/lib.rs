@@ -9,6 +9,7 @@ mod builder;
 mod canvas;
 mod channel_admin;
 mod chime;
+mod collections;
 mod connect;
 mod documents;
 mod huddles;

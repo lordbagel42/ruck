@@ -16,7 +16,7 @@ use taut_slack::{Engine, Id, Store, Ts, store};
 
 use crate::connection::{Kept, Link};
 use crate::images::Pictures;
-use crate::launch::Launch;
+use crate::launch::{self, Launch};
 use crate::notify::Notifier;
 use crate::overlay::Overlay;
 use crate::persist::{self, Files, Prefs, Workspaces};
@@ -143,6 +143,7 @@ pub struct State {
     pub times: times::Ui,
 
     pub launch: Launch,
+    pub started: launch::Start,
     pub mock: Option<Mock>,
     pub waker: Option<Waker>,
     pub names: RefCell<Names>,
@@ -255,6 +256,7 @@ impl State {
             sign_in: sign_in::Ui::default(),
             switcher: switcher::Ui::default(),
             times: times::Ui::default(),
+            started: launch::Start::now(),
             launch,
             mock: None,
             waker: None,
@@ -357,6 +359,7 @@ impl State {
                 self.settle(tx);
             }
         }
+        self.started.tell(self.launch.times);
         let mut changed = self.plugins.poll(now, tx);
         while let Some(event) = self.engine.as_ref().and_then(Engine::poll) {
             self.apply(event, tx);

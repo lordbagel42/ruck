@@ -372,6 +372,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         return huddle::window_view(s, cx);
     }
     set_mode(s, cx);
+    s.started.viewed(s, cx);
     plugin_ui::sync(s, cx.window_size());
     let root = el()
         .key("root")

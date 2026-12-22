@@ -54,6 +54,8 @@ mod sides;
 mod sign_in;
 mod simple;
 mod sounds;
+#[cfg(test)]
+mod speed;
 mod state;
 mod switcher;
 #[cfg(test)]

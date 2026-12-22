@@ -1,0 +1,75 @@
+#!/bin/bash
+# Prints how fast the optimized app is: the start with a saved workspace, memory, the CPU at rest,
+# and the time of a channel switch and of a scroll frame. Linux only; needs Xvfb, xdotool and jq.
+#
+#   scripts/measure            everything
+#   scripts/measure app        only the app in a window
+#   scripts/measure frames     only the frames, without a window
+#
+# A virtual screen draws on the CPU, so a real graphics card gives better numbers than `app` does.
+set -e
+cd "$(dirname "$0")/.."
+what=${1:-all}
+target=${CARGO_TARGET_DIR:-target}/fast
+port=4190
+dir=$(mktemp -d)
+pids=()
+trap 'kill "${pids[@]}" 2>/dev/null || true; rm -rf "$dir"' EXIT
+
+row() { printf '%-34s %s\n' "$1" "$2"; }
+
+app() {
+	cargo build -q --profile fast --features tooling -p taut -p taut-mock
+	"$target/taut-mock" --port $port --quiet >"$dir/mock.log" 2>&1 & pids+=($!)
+	Xvfb :97 -screen 0 1280x800x24 >"$dir/screen.log" 2>&1 & pids+=($!)
+	export DISPLAY=:97
+	unset WAYLAND_DISPLAY
+	sleep 1
+	mkdir "$dir/data"
+	jq -n --arg url "http://127.0.0.1:$port" '{active: "T0MOCK0001", list: [{id: "T0MOCK0001", name: "Test Workspace",
+		icon: null, session: {base_url: $url, token: "xoxc-mock-U0ME", cookie: "xoxd-mock-U0ME"}}]}' >"$dir/data/workspaces.json"
+	open() {
+		"$target/taut" --data "$dir/data" --times >"$dir/out" 2>"$dir/err" & pid=$!
+		pids+=($pid)
+		for _ in $(seq 100); do grep -q '^full' "$dir/out" && return; sleep 0.1; done
+		echo "the app showed no messages:" >&2
+		cat "$dir/out" "$dir/err" >&2
+		exit 1
+	}
+	# The first start loads everything from the network and saves a copy.
+	open
+	row 'first start, nothing saved' "$(awk '$1 == "full" {print $2 " ms"}' "$dir/out")"
+	sleep 8
+	kill $pid; wait $pid 2>/dev/null || true
+	for _ in 1 2 3 4 5 6 7; do
+		open
+		cat "$dir/out" >>"$dir/starts"
+		sleep 1.5
+		kill $pid; wait $pid 2>/dev/null || true
+	done
+	middle() { awk -v key="$1" '$1 == key {print $2}' "$dir/starts" | sort -n | sed -n 4p; }
+	row 'start to main()' "$(middle main) ms"
+	row 'start to first full frame' "$(middle full) ms"
+	row 'starts with an empty frame first' "$(grep -c 'empty-first true' "$dir/starts" || true) of 7"
+
+	memory() { awk '/^Rss/ {rss = $2} /^Private/ {own += $2} END {printf "%.0f MB, %.0f MB of it private\n", rss / 1024, own / 1024}' /proc/$pid/smaps_rollup; }
+	cpu() { awk '{sub(/.*\) /, ""); print $12 + $13}' /proc/$pid/stat; }
+	open
+	sleep 10
+	row 'memory at rest' "$(memory)"
+	before=$(cpu); sleep 20; after=$(cpu)
+	row 'CPU at rest, over 20 s' "$(awk -v used=$((after - before)) -v rate="$(getconf CLK_TCK)" 'BEGIN {printf "%.2f %%\n", used / rate / 20 * 100}')"
+	xdotool mousemove 800 300 click 1
+	for _ in $(seq 50); do xdotool key alt+Down; sleep 0.15; done
+	sleep 5
+	row 'memory after 50 switches' "$(memory)"
+	row 'threads' "$(ls /proc/$pid/task | wc -l)"
+}
+
+frames() {
+	cargo test -q --profile fast --features tooling -p taut speed -- --ignored --nocapture --test-threads 1 |
+		grep ' ms$'
+}
+
+[ "$what" = frames ] || app
+[ "$what" = app ] || frames

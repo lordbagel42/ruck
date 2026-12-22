@@ -1,21 +1,28 @@
 //! Command-line flags. Rune reads its own flags, such as `--snap`, from the same line.
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::time::Duration;
+
+use rune::Cx;
 
 use taut_mock::{ME, Mock};
 use taut_slack::client::Session;
 
 use crate::persist;
+use crate::state::{Page, State};
 
 const HELP: &str = "\
 usage: taut [--mock | --connect URL [--user ID]] [--quiet] [--messages N] [--data DIR]
+            [--times]
 
   --mock          open local test workspaces, no sign-in needed
   --quiet         with --mock: nobody else talks
   --messages N    with --mock: messages in #general
   --connect URL   use a taut-mock server that already runs
   --user ID       with --connect: who to sign in as (default U0ME)
-  --data DIR      keep settings, workspaces and plugins in this folder";
+  --data DIR      keep settings, workspaces and plugins in this folder
+  --times         print how long the start takes. scripts/measure reads it";
 
 #[derive(Clone, Debug, Default)]
 pub struct Launch {
@@ -26,6 +33,7 @@ pub struct Launch {
     /// Use this session instead of the saved one.
     pub session: Option<Session>,
     pub data: Option<PathBuf>,
+    pub times: bool,
 }
 
 impl Launch {
@@ -59,6 +67,7 @@ impl Launch {
                 "--messages" => messages = Some(value()?.parse().map_err(|_| HELP.to_owned())?),
                 "--connect" => url = Some(value()?),
                 "--user" => user = value()?,
+                "--times" => launch.times = true,
                 "--data" => launch.data = Some(value()?.into()),
                 "--help" | "-h" => return Err(HELP.to_owned()),
                 _ => {}
@@ -76,4 +85,56 @@ impl Launch {
         });
         Ok(launch)
     }
+}
+
+/// Watches the start for `--times`: when a frame first shows a conversation with its messages.
+#[derive(Default)]
+pub struct Start {
+    main: Duration,
+    empty: Cell<bool>,
+    full: Cell<bool>,
+    said: bool,
+}
+
+impl Start {
+    pub fn now() -> Self {
+        Self {
+            main: age(),
+            ..Self::default()
+        }
+    }
+
+    /// Runs with each view. Asks for a wake right after the first full frame.
+    pub fn viewed(&self, s: &State, cx: &Cx<State>) {
+        if !s.launch.times || self.full.get() {
+            return;
+        }
+        let store = s.store();
+        let full = match &s.page {
+            Page::Channel(id) => store.timeline(id).is_some_and(|it| !it.messages.is_empty()),
+            _ => false,
+        };
+        self.full.set(full);
+        if full {
+            cx.wake_at_unix(cx.unix_ms());
+        } else {
+            self.empty.set(true);
+        }
+    }
+
+    /// Runs after each frame.
+    pub fn tell(&mut self, times: bool) {
+        if !times || self.said || !self.full.get() {
+            return;
+        }
+        self.said = true;
+        let millis = |age: Duration| age.as_secs_f64() * 1e3;
+        println!("main {:.1}", millis(self.main));
+        println!("full {:.1}", millis(age()));
+        println!("empty-first {}", self.empty.get());
+    }
+}
+
+fn age() -> Duration {
+    rune::process_age().unwrap_or_default()
 }

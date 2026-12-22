@@ -9,6 +9,7 @@ pub mod client;
 pub mod emoji;
 pub mod engine;
 pub mod id;
+pub mod lists;
 pub mod model;
 pub mod store;
 

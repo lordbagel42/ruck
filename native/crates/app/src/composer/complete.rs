@@ -158,8 +158,8 @@ pub fn tick(s: &mut State, now: f64) -> bool {
     if let Some((_, kind, query)) = ui.ask.take_if(|(due, ..)| *due <= now) {
         ui.asked.clone_from(&query);
         s.send(match kind {
-            Kind::Channels => Cmd::FindChannels(query),
-            _ => Cmd::FindUsers(query),
+            Kind::Channels => Cmd::FindChannels { query },
+            _ => Cmd::FindUsers { query },
         });
     }
     let version = s.store().names_version;

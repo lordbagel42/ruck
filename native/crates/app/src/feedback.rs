@@ -413,13 +413,17 @@ fn card(s: &State, form: &Form) -> El {
         .max_len(trace::LONGEST)
         .w_full()
         .min_h(90.0)
-        .max_h(200.0)
         .px(12.0)
-        .py(8.0)
+        .py(8.0);
+    let input = spelling::field(s, input, words, |s| Some(&mut s.feedback.words));
+    // A field grows with its text, and this is what scrolls when it is long.
+    let input = ui::scroller("feedback-text")
+        .min_h(90.0)
+        .max_h(200.0)
         .radius(8.0)
         .border(1.0, theme::input_edge())
-        .focus_within_ring(2.0, 0.0, theme::link());
-    let input = spelling::field(s, input, words, |s| Some(&mut s.feedback.words));
+        .focus_within_ring(2.0, 0.0, theme::link())
+        .child(input);
     let place = form.part.as_ref().map(|part| name(&part.path));
     let place = place.filter(|name| !name.is_empty());
     let small = |words: String| text(words).font(theme::LABEL).color(theme::muted());
@@ -734,5 +738,28 @@ mod tests {
         window.press(Key::Escape);
         assert!(!is_open(&window.rt.state));
         assert_eq!(window.rt.state.feedback.words.text, "Half a sentence");
+    }
+
+    #[test]
+    fn a_long_description_scrolls_in_its_box() {
+        let mut window = opened();
+        window.click("feedback-whole");
+        window.until("the user can write", |s| {
+            let form = s.feedback.form.as_ref();
+            form.is_some_and(|form| form.step == Step::Write)
+        });
+        window.frame();
+        window.write(&"One more line\n".repeat(30));
+        window.frame();
+        let all = window.rt.elements();
+        let of = |key: &str| {
+            let mut found = all.iter().filter(|it| it.path.ends_with(key));
+            found.next().expect("it shows").rect
+        };
+        let (area, words) = (of("feedback-text"), of("feedback-words"));
+        assert!(area[3] <= 200.0 && words[3] > area[3], "{area:?} {words:?}");
+        // The end, where the user writes, shows.
+        let (bottom, end) = (area[1] + area[3], words[1] + words[3]);
+        assert!((bottom - end).abs() < 12.0, "{area:?} {words:?}");
     }
 }

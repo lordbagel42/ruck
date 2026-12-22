@@ -157,19 +157,30 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
         .child(list)
 }
 
+/// Loads the page that the reader is near. Rows tell that only when they move, so a page that
+/// failed is asked for again from here once the network is back.
+pub fn load_more(s: &mut State, spot: &Spot) {
+    let near = s.messages.reading(spot).map(|reading| reading.near);
+    let [older, newer] = near.unwrap_or_default();
+    if older {
+        let cmd = s.store_mut().load_older(&spot.channel);
+        s.send(cmd);
+    }
+    if newer {
+        let cmd = s.store_mut().load_newer(&spot.channel);
+        s.send(cmd);
+    }
+}
+
 /// Loads pages before the reader gets to them. Returns whether the window changes.
 fn visible(s: &mut State, spot: &Spot, rows: &VisibleRows) -> bool {
     let range = rows.overlapping.clone();
     if spot.thread.is_none() {
-        let older = (range.start < AHEAD)
-            .then(|| s.store_mut().load_older(&spot.channel))
-            .flatten();
-        s.send(older);
         let count = timeline(&s.store(), spot).map_or(0, |timeline| timeline.messages.len());
-        if range.end + AHEAD / 2 > count {
-            let newer = s.store_mut().load_newer(&spot.channel);
-            s.send(newer);
+        if let Some(reading) = s.messages.reading_mut(spot) {
+            reading.near = [range.start < AHEAD, range.end + AHEAD / 2 > count];
         }
+        load_more(s, spot);
     }
     load_pictures(s, spot, &range);
     let line = s.messages.new_line(spot);

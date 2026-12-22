@@ -630,6 +630,17 @@ fn a_page_that_fails_loads_again_only_when_asked() {
         store.load_older(&channel),
         Some(Cmd::History { before: Some(at), .. }) if at == Ts::parse("5.0").unwrap()
     ));
+
+    // The network came back, and only then the page of before gives up.
+    let failed = || Event::HistoryFailed {
+        channel: channel.clone(),
+        error: Error::Network("gone".into()),
+    };
+    store.apply(Event::Connected { first: false }, Instant::now());
+    store.apply(failed(), Instant::now());
+    assert!(store.load_older(&channel).is_some(), "it loads by itself");
+    store.apply(failed(), Instant::now());
+    assert!(store.load_older(&channel).is_none(), "but not for ever");
 }
 
 #[test]

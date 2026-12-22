@@ -58,6 +58,8 @@ pub struct Timeline {
     pub loading_newer: bool,
     /// Why the next page did not load. It loads again when the user asks or the socket opens.
     pub page_error: Option<Error>,
+    /// Taut asked for a page before it connected again, so a failure says nothing about now.
+    asked_before: bool,
     /// The messages do not reach the newest one, because the user jumped back.
     pub detached: bool,
     /// Events may have been missed since the messages were loaded.
@@ -1858,6 +1860,7 @@ impl Store {
                     for timeline in self.timelines.values_mut().chain(self.replies.values_mut()) {
                         timeline.stale = true;
                         timeline.version += u64::from(timeline.page_error.take().is_some());
+                        timeline.asked_before = timeline.loading_older || timeline.loading_newer;
                     }
                 }
             }
@@ -1994,7 +1997,8 @@ impl Store {
             } => self.history(channel, messages, has_more, before, after, around),
             Event::HistoryFailed { channel, error } => {
                 if let Some(timeline) = self.timelines.get_mut(&channel) {
-                    if timeline.loading_older || timeline.loading_newer {
+                    let asked_before = std::mem::take(&mut timeline.asked_before);
+                    if (timeline.loading_older || timeline.loading_newer) && !asked_before {
                         timeline.page_error = Some(error.clone());
                     }
                     timeline.loading_older = false;

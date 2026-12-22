@@ -208,10 +208,16 @@ fn reading_and_writing_go_on_after_a_time_without_a_network() {
     assert!(shows(&reader, "so messages can’t be sent yet"));
     assert_eq!(reader.count(), count);
 
+    // Taut gives up on the page, and the reader rests where it would be.
+    let spot = reader.spot.clone();
+    reader.window.until("the page fails", |s| {
+        let store = s.store();
+        super::timeline(&store, &spot).unwrap().page_error.is_some()
+    });
+
     network(&reader, false);
     reader.window.until("Taut is online", |s| !s.link.offline);
-    // The page that the reader waits for comes by itself.
-    let spot = reader.spot.clone();
+    // The page comes by itself.
     reader.window.until("older messages load", |s| {
         super::timeline(&s.store(), &spot).unwrap().messages.len() > count
     });

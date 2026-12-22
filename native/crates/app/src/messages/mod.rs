@@ -119,6 +119,8 @@ struct Reading {
     under: bool,
     /// More than a screen above the end.
     far: bool,
+    /// Near the oldest and the newest message that are loaded.
+    near: [bool; 2],
     /// The newest message that was read before these. The "New" line comes after it.
     new_line: Option<Ts>,
     /// Where the "New" line is while the reader has not reached it.
@@ -139,6 +141,7 @@ impl Reading {
             at_bottom: false,
             under: false,
             far: false,
+            near: [false; 2],
             new_line: None,
             new_side: None,
             day: None,
@@ -598,6 +601,10 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
         Event::Threads { .. } => thread::landed(s),
         Event::History { channel, .. } => {
             for spot in spots(s, channel, None) {
+                // The rows tell again where the reader is in the longer list.
+                if let Some(reading) = s.messages.reading_mut(&spot) {
+                    reading.near = [false; 2];
+                }
                 aim(s, &spot, tx);
             }
         }
@@ -715,6 +722,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     for spot in &spots {
         changed |= follow_own(s, spot, tx);
         changed |= read(s, spot);
+        list::load_more(s, spot);
     }
     changed
 }

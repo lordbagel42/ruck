@@ -132,8 +132,24 @@ impl Window {
         self.frame();
     }
 
+    /// Presses the middle of an element, as a pointer does. `Runtime::click` ends all motion
+    /// first, and that moves a list to its end.
+    #[track_caller]
     pub fn click(&mut self, key: &str) {
-        self.rt.click(key);
+        self.frame();
+        // It can be outside the part of a list that shows.
+        let near = key.to_owned();
+        self.run(move |_, tx| tx.scroll_into_view(near));
+        let Some((x, y)) = self.rt.find(key) else {
+            panic!("there is no {key}");
+        };
+        self.click_at(x, y);
+    }
+
+    pub fn click_at(&mut self, x: f32, y: f32) {
+        self.rt.pointer_move(x, y);
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_up(x, y);
         self.frame();
     }
 

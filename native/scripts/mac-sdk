@@ -1,0 +1,21 @@
+#!/bin/bash
+# Packs what scripts/cross needs of Xcode into FILE, a .tar.zst. Run it on a Mac with the Xcode that
+# Taut shall build with. It belongs to Apple: never put it into Git or a public place.
+#
+#   scripts/mac-sdk FILE
+#   pnpm dlx wrangler@4 r2 object put taut-native/private/macos-sdk-VERSION.tar.zst --remote --file FILE
+#
+# Then change `sdk` in scripts/cross, and `swift` to the version that `swiftc --version` prints here.
+set -euo pipefail
+[ $# = 1 ] || { sed -n '2,8s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+tools=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+rsync -a --exclude usr/share --exclude iOSSupport "$(xcrun --sdk macosx --show-sdk-path)/" "$out/MacOSX.sdk/"
+cp -R "$tools/swift/macosx" "$out/swift"
+cp "$tools"/clang/*/lib/darwin/libclang_rt.osx.a "$out/"
+chmod -R u+w "$out"
+# lld does not know Apple's newest processors, and stops at their name.
+grep -rl 'arm64e\.x1-' "$out" --include='*.tbd' | xargs sed -i '' 's/arm64e\.x1-/arm64-/g'
+COPYFILE_DISABLE=1 tar -C "$out" -cf - . | zstd -19 -T0 -qf -o "$1"
+ls -lh "$1"

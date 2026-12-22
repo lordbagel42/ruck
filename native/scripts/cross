@@ -1,0 +1,125 @@
+#!/bin/bash
+# Builds for Macs with Apple silicon on Linux.
+#
+#   scripts/cross scripts/package
+#   scripts/cross cargo check -p taut
+#
+# It runs any command with Apple's SDK, a compiler for C and Swift, and what else a Mac would have.
+# It loads them once to ~/.cache/taut-cross, or TAUT_CROSS. Needs the packages lld, llvm, cmake,
+# nasm, xorriso, zstd, libssl-dev, zlib1g-dev, libbz2-dev and liblzma-dev. The SDK comes from the private part of
+# the bucket, with the same access as scripts/publish. scripts/mac-sdk makes a new one. Taut's
+# certificate signs the app, if TAUT_MAC_P12_B64 and TAUT_MAC_P12_PASSWORD are set.
+set -euo pipefail
+[ $# -gt 0 ] || { sed -n '2,12s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+sdk=27.3
+swift=6.4.4 # as in Xcode, because it reads what that compiler wrote
+rcodesign=0.29.0
+libdmg=fa1f1561cad074f5bd75811d3914a4d6191679e1
+export TAUT_CROSS=${TAUT_CROSS:-$HOME/.cache/taut-cross}
+tools=$TAUT_CROSS/tools-$swift-$rcodesign mac=$TAUT_CROSS/sdk-$sdk
+
+if [ ! -d "$tools" ]; then
+	new=$tools.new
+	rm -rf "$new" && mkdir -p "$new/bin"
+	system=$(. /etc/os-release && echo "$ID$VERSION_ID")
+	[[ $system = debian* ]] && folder=$system || folder=${system//./}
+	name=swift-$swift-RELEASE
+	# Only the compilers. The rest is 3 GB.
+	curl -fsSL "https://download.swift.org/swift-$swift-release/$folder/$name/$name-$system.tar.gz" |
+		tar -xz -C "$new" --strip-components=1 --wildcards \
+			'*/usr/bin/swift-frontend' '*/usr/bin/swift-driver' '*/usr/bin/swiftc' '*/usr/bin/swift' \
+			'*/usr/bin/clang' '*/usr/bin/clang++' '*/usr/bin/clang-[0-9]*' '*/usr/lib/clang' \
+			'*/usr/lib/swift/clang' '*/usr/lib/swift/apinotes' '*/usr/lib/swift/host' \
+			'*/usr/lib/swift/linux/*.so*'
+	curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$rcodesign/apple-codesign-$rcodesign-x86_64-unknown-linux-musl.tar.gz" |
+		tar -xz -C "$new/bin" --strip-components=1 --wildcards '*/rcodesign'
+	git init -q "$new/dmg"
+	git -C "$new/dmg" fetch -q --depth 1 https://github.com/mozilla/libdmg-hfsplus "$libdmg"
+	git -C "$new/dmg" checkout -q FETCH_HEAD
+	cmake -S "$new/dmg" -B "$new/dmg/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=-w -Wno-deprecated >/dev/null
+	cmake --build "$new/dmg/build" -t dmg-bin >/dev/null
+	mv "$new/dmg/build/dmg/dmg" "$new/bin/dmg" && rm -rf "$new/dmg"
+	mv "$new" "$tools"
+fi
+
+if [ ! -d "$mac" ]; then
+	new=$mac.new account=2fa4104b17af8808577f12883fa657b1 file=private/macos-sdk-$sdk.tar.zst
+	rm -rf "$new" && mkdir -p "$new"
+	if [ -n "${TAUT_R2_KEY:-}" ]; then
+		curl -fsS --aws-sigv4 aws:amz:auto:s3 --user "$TAUT_R2_KEY" -o "$new.zst" \
+			"https://$account.r2.cloudflarestorage.com/taut-native/$file"
+	else
+		CLOUDFLARE_ACCOUNT_ID=$account pnpm dlx wrangler@4 r2 object get "taut-native/$file" --remote --file "$new.zst"
+	fi
+	zstd -dc "$new.zst" | tar -x -C "$new"
+	rm "$new.zst"
+	mv "$new" "$mac"
+fi
+
+# Where Swift looks for its own parts. Those for Linux would hide the ones of the SDK.
+shims=$TAUT_CROSS/shims
+rm -rf "$shims" && mkdir -p "$shims/bin" "$shims/usr/bin" "$shims/usr/lib/swift"
+ln -s "$tools"/usr/lib/swift/{clang,apinotes,host} "$shims/usr/lib/swift/"
+ln -s "$mac/swift" "$shims/usr/lib/swift/macosx"
+lld=$(ls /usr/bin/ld64.lld* | sort -V | tail -1)
+shim() { cat >"$shims/bin/$1" && chmod +x "$shims/bin/$1"; }
+for tool in ar ranlib libtool-darwin; do
+	ln -s "$(ls /usr/bin/llvm-$tool* | sort -V | tail -1)" "$shims/bin/llvm-$tool"
+done
+ln -s llvm-libtool-darwin "$shims/bin/libtool"
+ln -s "$tools/bin/rcodesign" "$tools/bin/dmg" "$shims/bin/"
+for c in clang clang++; do
+	shim "mac-$c" <<-END
+		#!/bin/bash
+		exec "$tools/usr/bin/$c" --target=arm64-apple-macosx\${MACOSX_DEPLOYMENT_TARGET:-13.0} -isysroot "$mac/MacOSX.sdk" \\
+			--ld-path=$lld "\$@"
+	END
+done
+shim swiftc <<END
+#!/bin/bash
+exec "$tools/usr/bin/swiftc" -sdk "$mac/MacOSX.sdk" -resource-dir "$shims/usr/lib/swift" \\
+	-use-ld=lld -Xclang-linker --ld-path=$lld "\$@"
+END
+# The build scripts of the crates ask it for Apple's tools.
+shim xcrun <<END
+#!/bin/bash
+[ "\$1" = --sdk ] && shift 2
+case \$1 in
+--show-sdk-path) echo "$mac/MacOSX.sdk" ;;
+--show-sdk-version) echo $sdk ;;
+--find) echo "$shims/usr/bin/\$2" ;;
+*) exec "\$@" ;;
+esac
+END
+# And scripts/package asks for these, each in one way.
+shim plutil <<'END'
+#!/usr/bin/env python3
+import plistlib, sys
+for name in sys.argv[2:]:
+    plistlib.load(open(name, "rb"))
+END
+shim security <<'END'
+#!/bin/bash
+[ -z "${TAUT_MAC_P12_B64:-}" ] || base64 -d <<<"$TAUT_MAC_P12_B64" |
+	openssl pkcs12 -legacy -passin env:TAUT_MAC_P12_PASSWORD -nokeys 2>/dev/null |
+	openssl x509 -noout -fingerprint -sha1 | tr -d :
+END
+shim codesign <<'END'
+#!/bin/bash
+# --force --timestamp=none --sign NAME APP
+[ "$4" != - ] || exec rcodesign sign "$5"
+exec rcodesign sign --timestamp-url none --p12-file <(base64 -d <<<"$TAUT_MAC_P12_B64") \
+	--p12-password-file <(printf %s "$TAUT_MAC_P12_PASSWORD") "$5"
+END
+shim hdiutil <<'END'
+#!/bin/bash
+# create -quiet -volname NAME -srcfolder FOLDER FILE
+# The older format of Macs, HFS+, would get marks that break the signature.
+xorrisofs -quiet -V "$4" -R -o "$7.image" "$6" && dmg dmg "$7.image" "$7" >/dev/null && rm "$7.image"
+END
+
+export PATH=$shims/bin:$PATH SDKROOT=$mac/MacOSX.sdk
+export CC_aarch64_apple_darwin=mac-clang CXX_aarch64_apple_darwin=mac-clang++
+export AR_aarch64_apple_darwin=llvm-ar RANLIB_aarch64_apple_darwin=llvm-ranlib
+export CARGO_BUILD_TARGET=aarch64-apple-darwin CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=mac-clang
+exec "$@"

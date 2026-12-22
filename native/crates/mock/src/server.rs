@@ -23,6 +23,7 @@ use crate::enterprise::Org;
 use crate::requests::Record;
 use crate::seed::CHATTER;
 use crate::sign_in;
+use crate::weather::{self, Weather};
 use crate::world::{Audience, Broadcast, Content, World, micros, now, ts};
 
 type Answer = Result<Value, &'static str>;
@@ -51,6 +52,7 @@ pub struct State {
     latency: Arc<AtomicU64>,
     /// How many bytes of a file go out in a second. 0 is all at once.
     trickle: Arc<AtomicU64>,
+    pub(crate) weather: Weather,
     calls: Arc<Mutex<HashMap<String, u64>>>,
     record: Arc<Mutex<Record>>,
     pub(crate) meetings: crate::chime::Meetings,
@@ -73,6 +75,7 @@ impl State {
             faults: Arc::default(),
             latency: Arc::default(),
             trickle: Arc::default(),
+            weather: Weather::default(),
             calls: Arc::default(),
             record: Arc::default(),
             meetings: Default::default(),
@@ -109,6 +112,14 @@ impl State {
         }
     }
 
+    /// Breaks or repairs the network, as [`Weather::change`] reads it.
+    pub fn set_network(&self, input: &Value) {
+        self.weather.change(input);
+        if self.weather.is_offline() {
+            self.kick.send_modify(|count| *count += 1);
+        }
+    }
+
     /// Runs a change and sends the events it caused.
     pub(crate) fn change<T>(&self, change: impl FnOnce(&mut World) -> T) -> T {
         let mut world = self.lock();
@@ -138,6 +149,10 @@ pub async fn serve(listener: tokio::net::TcpListener, state: State) {
         .route("/files/{id}/{name}", get(file))
         .route("/public/{kind}/{name}", get(public))
         .route("/mock/{action}", post(control))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            weather::pass,
+        ))
         .layer(DefaultBodyLimit::max(200 << 20))
         .with_state(state);
     if let Err(error) = axum::serve(listener, app).await {
@@ -528,13 +543,10 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         "users.info" => {
             let world = state.lock();
             if let Some(ids) = params.get("users") {
-                let users: Vec<_> = ids
-                    .split(',')
-                    .filter_map(|id| world.users.get(id))
-                    .collect();
+                let users: Vec<_> = ids.split(',').filter_map(|id| world.person(id)).collect();
                 return Ok(json!({"users": users}));
             }
-            let user = world.users.get(need("user")?).ok_or("user_not_found")?;
+            let user = world.person(need("user")?).ok_or("user_not_found")?;
             Ok(json!({"user": user}))
         }
         "users.list" => {
@@ -557,15 +569,14 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         "users.profile.get" => {
             let world = state.lock();
             let user = world
-                .users
-                .get(params.get("user").map_or(me, String::as_str))
+                .person(params.get("user").map_or(me, String::as_str))
                 .ok_or("user_not_found")?;
             Ok(json!({"profile": user["profile"]}))
         }
         "users.profile.getSections" => {
             let world = state.lock();
             let id = params.get("user").map_or(me, String::as_str);
-            let user = world.users.get(id).ok_or("user_not_found")?;
+            let user = world.person(id).ok_or("user_not_found")?;
             let (said, file) = world.said.get(id).cloned().unwrap_or_default();
             let element = |id: &str, key: &str, kind: &str| {
                 json!({
@@ -785,8 +796,19 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             let world = state.lock();
             let channel = need("channel")?;
             visible(&world, channel)?;
+            let channel = &world.channels[channel];
+            let start: usize = text("cursor").parse().unwrap_or(0);
+            let limit = limit(100);
+            let all = channel.members.iter().cloned();
+            let page: Vec<_> = all
+                .chain(world.crowd.ids(channel.crowd))
+                .skip(start)
+                .take(limit)
+                .collect();
+            let more = start + limit < channel.members.len() + channel.crowd;
+            let next = more.then(|| (start + limit).to_string());
             Ok(
-                json!({"members": world.channels[channel].members, "response_metadata": {"next_cursor": ""}}),
+                json!({"members": page, "response_metadata": {"next_cursor": next.unwrap_or_default()}}),
             )
         }
         "conversations.history" => {
@@ -1586,6 +1608,7 @@ fn lookup(state: &State, what: &str, headers: &HeaderMap, body: &str) -> Json<Va
     }
     let wanted = || input["updated_ids"].as_object().into_iter().flatten();
     let query = input["query"].as_str().unwrap_or_default().to_lowercase();
+    let most = input["count"].as_u64().unwrap_or(30) as usize;
     let holds = |value: &Value| {
         value
             .as_str()
@@ -1595,9 +1618,7 @@ fn lookup(state: &State, what: &str, headers: &HeaderMap, body: &str) -> Json<Va
         return Json(answer);
     }
     let found: Vec<Value> = match what {
-        "users/info" => wanted()
-            .filter_map(|(id, _)| world.users.get(id).cloned())
-            .collect(),
+        "users/info" => wanted().filter_map(|(id, _)| world.person(id)).collect(),
         "usergroups/info" => usergroups()
             .into_iter()
             .filter(|group| {
@@ -1639,8 +1660,20 @@ fn lookup(state: &State, what: &str, headers: &HeaderMap, body: &str) -> Json<Va
                 });
                 let from = input["marker"].as_str().and_then(|at| at.parse().ok());
                 let from: usize = from.unwrap_or(0);
-                let next = Some(from + page).filter(|next| *next < users.len());
-                let page: Vec<Value> = users.into_iter().skip(from).take(page).collect();
+                let known = users.len();
+                let crowd = match input["channels"].as_array() {
+                    Some(channels) => {
+                        let crowd = |id: &Value| Some(world.channels.get(id.as_str()?)?.crowd);
+                        channels.iter().filter_map(crowd).min().unwrap_or(0)
+                    }
+                    None => world.crowd.len(),
+                };
+                let next = Some(from + page).filter(|next| *next < known + crowd);
+                let mut found: Vec<Value> = users.into_iter().skip(from).take(page).collect();
+                let more = page - found.len();
+                let from = from.saturating_sub(known);
+                found.extend(world.crowd.page(from, more.min(crowd.saturating_sub(from))));
+                let page = found;
                 let next = next.map(|next| next.to_string()).unwrap_or_default();
                 return Json(json!({"ok": true, "results": page, "next_marker": next}));
             }
@@ -1654,6 +1687,7 @@ fn lookup(state: &State, what: &str, headers: &HeaderMap, body: &str) -> Json<Va
                     || holds(&user["profile"]["display_name"])
             })
             .cloned()
+            .chain(world.crowd.named(&query).take(most))
             .collect(),
         "channels/search" => world
             .channels
@@ -1665,6 +1699,7 @@ fn lookup(state: &State, what: &str, headers: &HeaderMap, body: &str) -> Json<Va
                     && (channel.info["is_private"] != true || channel.members.contains(user))
             })
             .filter_map(|(id, _)| world.channel_info(user, id))
+            .take(most)
             .collect(),
         // Nobody may call everyone in #random.
         "permissions/info" => {
@@ -1805,7 +1840,12 @@ fn is_kind(file: &Value, kind: &str) -> bool {
 
 /// Finds files by their title, with the filters `type:`, `from:` and `in:`.
 /// One page of what a search found, and the facts about the pages.
-fn page_of(module: &str, params: &Params, found: Vec<Value>, most: usize) -> Value {
+fn page_of(
+    module: &str,
+    params: &Params,
+    found: impl ExactSizeIterator<Item = Value>,
+    most: usize,
+) -> Value {
     let number = |name: &str| params.get(name).and_then(|text| text.parse().ok());
     let count = number("count").unwrap_or(20).clamp(1, most);
     let page = number("page").unwrap_or(1).max(1);
@@ -1907,14 +1947,20 @@ fn search_people(world: &World, query: &str, params: &Params) -> Value {
         all.map(|(value, count)| json!({"value": value, "facet_count": count, "checked": false}))
             .collect::<Vec<_>>()
     };
+    let everyone = [&titles, &towns, &kinds, &teams]
+        .iter()
+        .all(|list| list.is_empty());
     let titles = count(&|user| {
         let title = user["profile"]["title"].as_str();
         title.unwrap_or_default().to_owned()
     });
     let hints = json!({"title": titles, "location": count(&home_town)});
-    let found = found.into_iter().cloned().collect();
+    let mut found: Vec<Value> = found.into_iter().cloned().collect();
+    if everyone {
+        found.extend(world.crowd.named(&query).take(600));
+    }
     // Small pages, so that a test workspace has more than one.
-    let mut page = page_of("people", params, found, 12);
+    let mut page = page_of("people", params, found.into_iter(), 12);
     page["filter_suggestions"] = hints;
     page
 }
@@ -1954,7 +2000,7 @@ fn search_channels(world: &World, me: &str, query: &str, params: &Params) -> Val
         })
         .map(|channel| {
             let mine = channel.members.contains(me);
-            (&channel.info, channel.members.len(), mine)
+            (&channel.info, channel.members.len() + channel.crowd, mine)
         })
         .collect();
     found.sort_by_key(|(info, members, _)| {
@@ -1978,7 +2024,7 @@ fn search_channels(world: &World, me: &str, query: &str, params: &Params) -> Val
         item["is_member"] = json!(mine);
         item
     });
-    page_of("channels", params, found.collect(), 100)
+    page_of("channels", params, found, 100)
 }
 
 fn search_files(world: &World, me: &str, query: &str, params: &Params) -> Value {
@@ -2767,6 +2813,11 @@ async fn control(
         // How many bytes of a file go out in a second, so that a download takes its time.
         "trickle" => {
             state.trickle(input["rate"].as_u64().unwrap_or(0));
+            Ok(json!({}))
+        }
+        // Breaks the network, or repairs it.
+        "network" => {
+            state.set_network(&input);
             Ok(json!({}))
         }
         "disconnect" => {

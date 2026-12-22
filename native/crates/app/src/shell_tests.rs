@@ -28,7 +28,7 @@ fn here(s: &State) -> String {
     }
 }
 
-fn texts(window: &Window) -> Vec<String> {
+pub(crate) fn texts(window: &Window) -> Vec<String> {
     let elements = window.rt.elements().into_iter();
     elements.filter_map(|it| it.text).collect()
 }
@@ -937,7 +937,11 @@ fn a_link_from_outside_opens_its_place() {
         let url = url.to_owned();
         window.run(move |s, tx| crate::desktop::on_link(s, &url, tx));
     };
-    window.until("the other one", |s| s.side_marks().unread);
+    window.until("both workspaces", |s| {
+        let store = s.store();
+        let general = store.timeline("C0001GENERAL");
+        s.side_marks().unread && general.is_some_and(|t| !t.messages.is_empty())
+    });
     let (newest, garden) = {
         let s = &window.rt.state;
         let store = s.store();

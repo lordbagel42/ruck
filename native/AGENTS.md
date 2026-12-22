@@ -34,6 +34,7 @@ Make things happen in a running `taut-mock` with `POST /mock/<action>` and JSON.
 | `fail` | `method`, `error`, `times`, `retry_after`: the next calls of a method fail |
 | `latency` | `ms`, for every call |
 | `trickle` | `rate`: files go out with this many bytes a second, 0 for all at once |
+| `network` | `offline` breaks every request and socket until it is false. `lose` with a method does the work and loses the answer. `cut` breaks a file after so many bytes. Both take `times` |
 | `disconnect` | none, drops every socket |
 | `requests` | none, returns the requests since the last call, without IDs, times and tokens. The first call starts the record |
 | `state` | none, returns the calls made, channels and users |

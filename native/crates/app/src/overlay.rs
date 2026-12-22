@@ -169,6 +169,8 @@ pub struct Never {
 struct Toast {
     id: u64,
     text: String,
+    /// Says that there is no connection, in bold words before the text.
+    offline: bool,
     /// A button that does more, such as take it back.
     button: Option<(&'static str, Run)>,
     until: f64,
@@ -190,6 +192,14 @@ pub fn toast(s: &mut State, text: String, tx: &mut Tx) {
     toast_with(s, text, None, tx);
 }
 
+/// Says that there is no connection, and what that means here.
+pub fn offline_toast(s: &mut State, text: String, tx: &mut Tx) {
+    toast_with(s, text, None, tx);
+    if let Some(toast) = s.overlays.toasts.last_mut() {
+        toast.offline = true;
+    }
+}
+
 /// Shows news with a button.
 pub fn toast_with(s: &mut State, text: String, button: Option<(&'static str, Run)>, tx: &mut Tx) {
     let ui = &mut s.overlays;
@@ -203,6 +213,7 @@ pub fn toast_with(s: &mut State, text: String, button: Option<(&'static str, Run
     ui.toasts.push(Toast {
         id: ui.count,
         text,
+        offline: false,
         button,
         until,
     });
@@ -397,6 +408,13 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
     }
 }
 
+/// Slack's words for a missing connection, with what the user can do.
+pub fn offline_words(rest: &str) -> El {
+    let start = "No connection.";
+    let bold = rune::Span::new(0, start.len()).weight(700.0);
+    rune::rich(format!("{start} {rest}"), vec![bold])
+}
+
 fn toasts(s: &State, cards: Vec<El>) -> El {
     let toasts = col().key("toasts").gap(8.0);
     // The toolbar of a huddle stays free, because its window is small.
@@ -427,12 +445,20 @@ fn toasts(s: &State, cards: Vec<El>) -> El {
                 .py(6.0)
                 .gap(8.0)
                 .center_y()
+                .children(toast.offline.then(|| {
+                    let icon = crate::icons::Icon::Offline;
+                    icon.el(20.0, theme::text())
+                }))
                 .child(
-                    text(toast.text.clone())
-                        .font(theme::LABEL)
-                        .color(theme::text())
-                        .shrink()
-                        .wrap(),
+                    if toast.offline {
+                        offline_words(&toast.text)
+                    } else {
+                        text(toast.text.clone())
+                    }
+                    .font(theme::LABEL)
+                    .color(theme::text())
+                    .shrink()
+                    .wrap(),
                 )
                 .children(button)
                 .child(

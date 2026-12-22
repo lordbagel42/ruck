@@ -132,19 +132,23 @@ impl World {
                 Some(json!({"ok": true, "counts": counts, "next_marker": ""}))
             }
             "channels/membership" => {
-                let members = &self.channels.get(input["channel"].as_str()?)?.members;
+                let channel = self.channels.get(input["channel"].as_str()?)?;
+                let inside =
+                    |id: &str| channel.members.contains(id) || self.crowd.holds(id, channel.crowd);
                 let users = input["users"].as_array()?.iter();
                 let (inside, outside): (Vec<_>, Vec<_>) =
-                    users.partition(|user| user.as_str().is_some_and(|id| members.contains(id)));
+                    users.partition(|user| user.as_str().is_some_and(inside));
                 Some(json!({"ok": true, "members": inside, "non_members": outside}))
             }
             "users/counts" => {
-                let members = &self.channels.get(input["channel"].as_str()?)?.members;
+                let channel = self.channels.get(input["channel"].as_str()?)?;
+                let members = &channel.members;
                 let is = |id: &String, what: &str| self.users[id][what] == true;
                 let count = |what: &str| members.iter().filter(|id| is(id, what)).count();
                 let (apps, guests) = (count("is_bot"), count("is_restricted"));
+                let all = members.len() + channel.crowd;
                 let counts = json!({
-                    "members": members.len(), "people": members.len() - apps, "guests": guests,
+                    "members": all, "people": all - apps, "guests": guests,
                     "apps": apps, "agents": 0, "invited": 0,
                 });
                 Some(json!({"ok": true, "counts": counts}))
@@ -159,7 +163,12 @@ impl World {
                 // Small pages, so that a test workspace has more than one.
                 let from = input["marker"].as_str().and_then(|at| at.parse().ok());
                 let from: usize = from.unwrap_or(0);
-                let most = if what == "emojis/list" { 5 } else { usize::MAX };
+                let count = input["count"].as_u64().unwrap_or(250) as usize;
+                let most = match what {
+                    "emojis/info" => usize::MAX,
+                    "emojis/list" if self.crowd.len() == 0 => 5,
+                    _ => count,
+                };
                 let next = Some(from.saturating_add(most)).filter(|next| *next < names.len());
                 let page = names.into_iter().skip(from).take(most);
                 let page = page.map(

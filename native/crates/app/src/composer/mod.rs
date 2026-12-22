@@ -908,6 +908,10 @@ fn filled(s: &State, content: &[Block]) -> TextEdit {
 
 fn submit(s: &mut State, spot: &Spot, tx: &mut Tx) {
     s.composer.complete.close();
+    if s.link.offline {
+        let when = "You’ll be able to send messages as soon as you’re back online.";
+        return overlay::offline_toast(s, when.into(), tx);
+    }
     if spot.edit.is_some() {
         return save_edit(s, spot, tx);
     }
@@ -1884,6 +1888,7 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
     };
     let written = draft.is_some_and(|draft| !draft.text.text.trim().is_empty());
     let ready = written || draft.is_some_and(|draft| !draft.files.is_empty());
+    let ready = ready && !s.link.offline;
     let mut line = row().h(41.0).px(7.0).pb(7.0).gap(4.0).center_y();
     line = if slim {
         line.h(39.5).pb(0.0)
@@ -2155,6 +2160,25 @@ fn send_buttons(spot: &Spot, ready: bool) -> El {
 /// The line under the box: who types, and how to break a line.
 fn status_line(s: &State, spot: &Spot) -> El {
     let line = row().w_full().h(24.0).pl(12.0).pr(8.0).gap(8.0).center_y();
+    if s.link.offline {
+        let long = s
+            .composer
+            .text(spot)
+            .is_some_and(|edit| edit.text.chars().nth(2).is_some());
+        let words = if long {
+            "Slack is trying to connect, so messages can’t be sent yet."
+        } else {
+            "Slack is trying to connect."
+        };
+        let words = text(words).font(theme::SMALL).color(theme::muted());
+        let icon = Icon::Offline.el(12.0, theme::muted());
+        return line
+            .gap(4.0)
+            .role("status")
+            .key("offline")
+            .child(words.shrink().truncate())
+            .child(icon);
+    }
     let people: Vec<(Id, String)> = {
         let store = s.store();
         let shown = store.pref_on("show_typing", true);

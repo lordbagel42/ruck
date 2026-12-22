@@ -764,6 +764,11 @@ impl Message {
         })
     }
 
+    /// Whether Slack has it. Every message of others has.
+    pub fn is_sent(&self) -> bool {
+        self.delivery == Delivery::Sent
+    }
+
     pub fn is_reply(&self) -> bool {
         self.thread_ts.is_some_and(|root| root != self.ts)
     }

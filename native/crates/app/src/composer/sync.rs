@@ -146,10 +146,21 @@ pub fn remove(s: &mut State, draft: model::Draft) {
     s.send(Cmd::DropDraft(Box::new(draft)));
 }
 
+/// The connection is back. What the user wrote without one goes to Slack now.
+pub fn resume(s: &mut State, tx: &mut Tx) {
+    let now = tx.clock();
+    let boxes = s.composer.drafts.iter_mut();
+    for (_, draft) in boxes.filter(|(spot, draft)| spot.is_new() && !draft.text.text.is_empty()) {
+        // This does nothing for a draft that Slack has already.
+        draft.due.get_or_insert(now + REST);
+    }
+    tx.wake_at(now + REST);
+}
+
 /// Slack told about drafts. The store has them already.
 pub fn landed(s: &mut State, event: &Event) {
     match event {
-        Event::Boot(_) => s.send(Cmd::Drafts),
+        Event::Boot(_) | Event::BootAgain(_) => s.send(Cmd::Drafts),
         Event::Drafts(_) => {
             let drafts = s.store().drafts.clone();
             for draft in drafts {

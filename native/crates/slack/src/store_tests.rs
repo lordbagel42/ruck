@@ -536,6 +536,73 @@ fn a_snapshot_restores_what_was_open() {
 }
 
 #[test]
+fn what_slack_never_got_stays_for_the_next_start() {
+    let mut store = store();
+    store.open(&"C1".into());
+    store.apply(
+        history(
+            &[message("5.0", "U2", "a"), message("6.0", "U2", "b")],
+            true,
+        ),
+        Instant::now(),
+    );
+    store.send(say("in the channel"));
+    let root = Ts::parse("5.0").unwrap();
+    let mut reply = say("in a thread");
+    reply.thread = Some(root);
+    store.send(reply);
+    // This channel was never open.
+    let mut elsewhere = say("elsewhere");
+    elsewhere.channel = "C2".into();
+    store.send(elsewhere);
+    let json = serde_json::to_vec(&store.snapshot()).unwrap();
+    let mut fresh = Store::default();
+    fresh.restore(serde_json::from_slice(&json).unwrap());
+    let failed = |messages: &[Arc<Message>], text: &str| {
+        let mut all = messages.iter();
+        all.any(|m| m.text == text && m.delivery == Delivery::Failed)
+    };
+    assert_eq!(texts(&fresh), ["a", "b", "in the channel"]);
+    assert!(failed(
+        &fresh.timeline("C1").unwrap().messages,
+        "in the channel"
+    ));
+    assert!(failed(&fresh.timeline("C2").unwrap().messages, "elsewhere"));
+    let thread = &fresh.thread(&"C1".into(), root).unwrap().messages;
+    assert!(failed(thread, "in a thread"));
+
+    // Newer messages came, and Slack has the first one after all.
+    let id = fresh.timeline("C1").unwrap().messages[2]
+        .client_msg_id
+        .clone();
+    let mut arrived = message("7.0", "U1", "in the channel");
+    arrived["client_msg_id"] = json!(id);
+    fresh.apply(history(&[arrived], true), Instant::now());
+    assert_eq!(texts(&fresh), ["in the channel"]);
+}
+
+#[test]
+fn a_page_that_fails_loads_again_only_when_asked() {
+    let mut store = store();
+    let channel: Id = "C1".into();
+    store.open(&channel);
+    store.apply(history(&[message("5.0", "U2", "b")], true), Instant::now());
+    assert!(store.load_older(&channel).is_some());
+    let error = Error::Network("gone".into());
+    let failed = Event::HistoryFailed {
+        channel: channel.clone(),
+        error,
+    };
+    store.apply(failed, Instant::now());
+    assert!(store.load_older(&channel).is_none());
+    store.forgive_page(&channel);
+    assert!(matches!(
+        store.load_older(&channel),
+        Some(Cmd::History { before: Some(at), .. }) if at == Ts::parse("5.0").unwrap()
+    ));
+}
+
+#[test]
 fn sidebar_places_each_channel_once() {
     let mut store = store();
     store.sections = vec![Section {

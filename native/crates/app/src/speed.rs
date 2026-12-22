@@ -134,3 +134,157 @@ fn speed_of_a_large_copy() {
     })
     .print("read and restore the copy");
 }
+
+/// What the app does on a workspace as large as the largest ones. Start
+/// `taut-mock --quiet --large 5 --port 4041` first, and run this with
+/// `TAUT_MOCK_URL=http://127.0.0.1:4041`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "a measurement, not a check"]
+fn speed_of_the_largest_workspace() {
+    use std::time::{Duration, Instant};
+
+    use crate::messages::tests::resident;
+
+    let url = std::env::var("TAUT_MOCK_URL").expect("TAUT_MOCK_URL");
+    let start = Instant::now();
+    let mut window = Window::connected(&url);
+    println!("shows messages after {} ms", start.elapsed().as_millis());
+    let say = |window: &Window, what: &str| {
+        let store = window.rt.state.store();
+        println!(
+            "{what:<34} {:6.1} MB, knows {} people, {} channels, {} emoji",
+            resident(),
+            store.users().count(),
+            store.channels().count(),
+            store.emoji.len(),
+        );
+    };
+    let rest = |window: &mut Window, seconds: f64| {
+        let until = Instant::now() + Duration::from_secs_f64(seconds);
+        let mut times = Vec::new();
+        while Instant::now() < until {
+            let start = Instant::now();
+            window.frame();
+            times.push(start.elapsed().as_secs_f64() * 1e3);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        Times::from(times)
+    };
+    rest(&mut window, 3.0);
+    say(&window, "after the start");
+    let busy: taut_slack::Id = "CXBUSY".into();
+    window.run(|s, tx| s.open_channel(&busy, tx));
+    rest(&mut window, 0.5);
+    let root = window.rt.state.store().timeline(&busy).and_then(|open| {
+        let mut all = open.messages.iter();
+        all.find(|message| message.reply_count >= 1_000)
+            .map(|root| root.ts)
+    });
+    assert!(root.is_some(), "the thread with many replies is new enough");
+    Times::of(600, |at| {
+        window
+            .rt
+            .wheel(200.0, 500.0, if at < 300 { -200.0 } else { 200.0 });
+        window.rt.frame(1.0 / 120.0);
+    })
+    .print("scroll the sidebar");
+    let alt = Mods {
+        alt: true,
+        ..Mods::NONE
+    };
+    let switches = |window: &mut Window, what: &str| {
+        let mut times = Vec::new();
+        for _ in 0..100 {
+            let start = Instant::now();
+            window.press_with(Key::Down, alt);
+            times.push(start.elapsed().as_secs_f64() * 1e3);
+            rest(window, 0.1);
+        }
+        Times::from(times).print(what);
+        for _ in 0..100 {
+            window.press_with(Key::Up, alt);
+        }
+        say(window, "");
+    };
+    switches(&mut window, "to 100 channels, not loaded");
+    switches(&mut window, "to the same channels again");
+
+    let ctrl = Mods {
+        cmd: true,
+        ctrl: true,
+        ..Mods::NONE
+    };
+    let keys = |window: &mut Window, what: &str, text: &str| {
+        let mut times = Vec::new();
+        for _ in 0..4 {
+            for letter in text.chars() {
+                let start = Instant::now();
+                window.write(&letter.to_string());
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+                times.extend(rest(window, 0.12).0);
+            }
+            for _ in text.chars() {
+                window.press(Key::Backspace);
+            }
+        }
+        Times::from(times).print(what);
+        say(window, "");
+    };
+    window.press_with(Key::Command('k'), ctrl);
+    keys(&mut window, "a key in the switcher", "robotics-help-24");
+    window.press(Key::Escape);
+    rest(&mut window, 0.3);
+
+    window.run(|s, tx| s.open_channel(&busy, tx));
+    rest(&mut window, 1.0);
+    window.run(|_, tx| tx.focus("composer", false));
+    rest(&mut window, 0.5);
+    keys(&mut window, "write a mention", "@hassan");
+    keys(&mut window, "write an emoji", ":parrot-s");
+    window.run(|s, tx| {
+        crate::emoji_picker::open(s, crate::emoji_picker::Target::default(), "composer", tx);
+    });
+    rest(&mut window, 0.5).print("the emoji picker opens");
+    keys(&mut window, "a key in the emoji picker", "parrot");
+    let (x, y) = (900.0, 500.0);
+    let mut times = Vec::new();
+    for _ in 0..900 {
+        window.rt.wheel(x, y, -300.0);
+        let start = Instant::now();
+        window.rt.frame(1.0 / 120.0);
+        times.push(start.elapsed().as_secs_f64() * 1e3);
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    Times::from(times).print("scroll the emoji picker");
+    say(&window, "");
+    window.press(Key::Escape);
+    rest(&mut window, 0.3);
+
+    rest(&mut window, 60.0).print("a busy channel for a minute");
+    say(&window, "");
+    if let Some(root) = root {
+        let start = Instant::now();
+        window.run(|s, tx| s.open_thread(&busy, root, tx));
+        window.until("the thread loads", |s| {
+            let store = s.store();
+            store
+                .thread(&busy, root)
+                .is_some_and(|thread| thread.messages.len() > 1_000)
+        });
+        println!("1,000 replies after {} ms", start.elapsed().as_millis());
+        Times::of(1200, |at| {
+            window
+                .rt
+                .wheel(1100.0, 400.0, if at < 600 { 200.0 } else { -200.0 });
+            window.rt.frame(1.0 / 120.0);
+        })
+        .print("scroll the thread");
+        say(&window, "");
+    }
+    window.run(crate::directory::open);
+    rest(&mut window, 2.0).print("all channels open");
+    window.run(crate::directory::open_people);
+    rest(&mut window, 2.0).print("all people open");
+    say(&window, "at the end");
+}

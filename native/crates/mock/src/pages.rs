@@ -251,7 +251,7 @@ impl World {
                     Channel {
                         info,
                         members: [me.to_owned()].into(),
-                        messages: BTreeMap::new(),
+                        ..Channel::default()
                     },
                 );
                 Ok(json!({"channel": self.channel_info(me, &id)}))
@@ -539,7 +539,7 @@ impl World {
                 && channel
                     .members
                     .iter()
-                    .any(|user| self.users[user]["is_bot"] == true)
+                    .any(|user| self.person(user).is_some_and(|user| user["is_bot"] == true))
             {
                 let unread = channel.messages.range(read + 1..).count();
                 out.push((*at, json!({"key": format!("bot_dm_bundle-{id}"), "feed_ts": ts(*at), "is_unread": unread > 0,

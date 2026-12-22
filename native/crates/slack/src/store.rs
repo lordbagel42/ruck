@@ -27,6 +27,8 @@ use crate::model::{
 const MAX_TIMELINES: usize = 40;
 /// How many messages a conversation keeps after the user leaves it.
 const MAX_IDLE_MESSAGES: usize = 200;
+/// An open conversation keeps this many while it only follows the newest one.
+const MAX_FOLLOWED_MESSAGES: usize = 1_000;
 /// Gives each store its own range of versions.
 static STORES: AtomicU64 = AtomicU64::new(1);
 /// The filter of the sidebar where each section has its own.
@@ -50,6 +52,8 @@ pub struct Timeline {
     pub has_more: bool,
     pub loading_older: bool,
     pub loading_newer: bool,
+    /// Why the next page did not load. It loads again when the user asks or the socket opens.
+    pub page_error: Option<Error>,
     /// The messages do not reach the newest one, because the user jumped back.
     pub detached: bool,
     /// Events may have been missed since the messages were loaded.
@@ -110,11 +114,27 @@ impl Timeline {
         true
     }
 
-    /// Drops the oldest messages.
+    /// The oldest and the newest message that Slack knows.
+    fn first_sent(&self) -> Option<Ts> {
+        self.messages.iter().find(|m| m.is_sent()).map(|m| m.ts)
+    }
+
+    fn last_sent(&self) -> Option<Ts> {
+        let mut newest = self.messages.iter().rev();
+        newest.find(|m| m.is_sent()).map(|m| m.ts)
+    }
+
+    fn has_unsent(&self) -> bool {
+        self.messages.iter().chain(&self.late).any(|m| !m.is_sent())
+    }
+
+    /// Drops the oldest messages, but none that Slack never got.
     fn shorten(&mut self, keep: usize) {
         let extra = self.messages.len().saturating_sub(keep);
         if extra > 0 {
-            self.messages.drain(..extra);
+            let old: Vec<_> = self.messages.drain(..extra).collect();
+            let unsent = old.into_iter().filter(|m| !m.is_sent());
+            self.messages.splice(..0, unsent);
             self.has_more = true;
             self.version += 1;
         }
@@ -136,7 +156,7 @@ impl Timeline {
     /// Merges a page that ends at the newest message.
     fn merge_newest(&mut self, page: Vec<Arc<Message>>, has_more: bool) {
         let first = page.first().map_or(Ts(u64::MAX), |message| message.ts);
-        let gap = has_more && self.messages.last().is_none_or(|last| last.ts < first);
+        let gap = has_more && self.last_sent().is_none_or(|last| last < first);
         // The page is what Slack had when it answered. What came later stays, as it is now.
         let mut keep: Vec<_> = self
             .messages
@@ -321,6 +341,8 @@ pub struct Store {
     /// The conversations with new messages since the socket opened, and which of these name the
     /// user, while the counts are on their way.
     uncounted: Option<FxHashMap<Id, Vec<Ts>>>,
+    /// What the user read and Slack did not hear yet.
+    marking: FxHashMap<Id, Ts>,
     /// The newest message that the counts include, where the socket did not bring it yet.
     counted: FxHashMap<Id, Ts>,
     chosen: Chosen,
@@ -387,6 +409,16 @@ impl Store {
                 *timeline = Timeline::default();
             }
             timeline.shorten(PAGE);
+        }
+    }
+
+    /// Lets go of old messages while the user stays at the newest ones for a long time.
+    pub fn limit_followed(&mut self, channel: &Id) {
+        if let Some(timeline) = self.timelines.get_mut(channel)
+            && !timeline.loading_older
+            && timeline.messages.len() > MAX_FOLLOWED_MESSAGES
+        {
+            timeline.shorten(MAX_IDLE_MESSAGES);
         }
     }
 
@@ -1171,13 +1203,25 @@ impl Store {
         })
     }
 
+    /// The page that failed may load again.
+    pub fn forgive_page(&mut self, channel: &Id) {
+        if let Some(timeline) = self.timelines.get_mut(channel)
+            && timeline.page_error.take().is_some()
+        {
+            timeline.version += 1;
+        }
+    }
+
     /// Call when the user nears the oldest loaded message.
     pub fn load_older(&mut self, channel: &Id) -> Option<Cmd> {
         let timeline = self.timelines.get_mut(channel)?;
         if timeline.loading_older || !timeline.has_more || timeline.load != Load::Ready {
             return None;
         }
-        let before = timeline.messages.first()?.ts;
+        if timeline.page_error.is_some() {
+            return None;
+        }
+        let before = timeline.first_sent()?;
         timeline.loading_older = true;
         Some(Cmd::History {
             channel: channel.clone(),
@@ -1189,6 +1233,9 @@ impl Store {
     pub fn load_newer(&mut self, channel: &Id) -> Option<Cmd> {
         let timeline = self.timelines.get_mut(channel)?;
         if timeline.loading_newer || !timeline.detached || timeline.load != Load::Ready {
+            return None;
+        }
+        if timeline.page_error.is_some() {
             return None;
         }
         let after = timeline.messages.last()?.ts;
@@ -1204,10 +1251,10 @@ impl Store {
         let known = self.message(channel, root).cloned();
         let timeline = self.replies.entry((channel.clone(), root)).or_default();
         timeline.used = used;
-        if timeline.messages.is_empty()
+        if timeline.get(root).is_none()
             && let Some(root) = known
         {
-            timeline.messages.push(root);
+            timeline.put(root);
         }
         let load = !matches!(timeline.load, Load::Loading)
             && (timeline.stale || timeline.load != Load::Ready);
@@ -1238,6 +1285,7 @@ impl Store {
             let oldest = self
                 .timelines
                 .iter()
+                .filter(|(_, timeline)| !timeline.has_unsent())
                 .min_by_key(|(_, timeline)| timeline.used)
                 .map(|(id, _)| id.clone());
             let Some(oldest) = oldest else { break };
@@ -1247,6 +1295,7 @@ impl Store {
             let oldest = self
                 .replies
                 .iter()
+                .filter(|(_, timeline)| !timeline.has_unsent())
                 .min_by_key(|(_, timeline)| timeline.used)
                 .map(|(key, _)| key.clone());
             let Some(oldest) = oldest else { break };
@@ -1282,6 +1331,12 @@ impl Store {
             delivery: Delivery::Sending,
             ..Message::default()
         };
+        // Also where the user never opened it, so that a failure has a place.
+        self.timelines.entry(outgoing.channel.clone()).or_default();
+        if let Some(root) = outgoing.thread {
+            let key = (outgoing.channel.clone(), root);
+            self.replies.entry(key).or_default();
+        }
         self.place(&outgoing.channel, Arc::new(message), true);
         Cmd::Send(outgoing)
     }
@@ -1382,6 +1437,7 @@ impl Store {
         state.has_unreads = false;
         state.mentions = 0;
         self.sidebar_version += 1;
+        self.marking.insert(channel.clone(), newest);
         Some(Cmd::Mark {
             channel: channel.clone(),
             ts: newest,
@@ -1398,9 +1454,13 @@ impl Store {
         state.has_unreads = false;
         state.mentions = 0;
         self.sidebar_version += 1;
-        (!state.last_read.is_zero()).then(|| Cmd::Mark {
-            channel: channel.clone(),
-            ts: state.last_read,
+        let ts = state.last_read;
+        (!ts.is_zero()).then(|| {
+            self.marking.insert(channel.clone(), ts);
+            Cmd::Mark {
+                channel: channel.clone(),
+                ts,
+            }
         })
     }
 
@@ -1468,10 +1528,12 @@ impl Store {
         let state = self.channels.get_mut(channel)?;
         state.last_read = Ts(ts.0.saturating_sub(1));
         state.has_unreads = true;
+        let ts = state.last_read;
         self.sidebar_version += 1;
+        self.marking.insert(channel.clone(), ts);
         Some(Cmd::Mark {
             channel: channel.clone(),
-            ts: state.last_read,
+            ts,
         })
     }
 
@@ -1608,7 +1670,18 @@ impl Store {
 
     pub fn apply(&mut self, event: Event, now: Instant) {
         match event {
-            Event::Boot(boot) => self.boot(*boot),
+            Event::Boot(boot) => self.boot(*boot, false),
+            Event::BootAgain(boot) => {
+                // The first answer may be on its way still.
+                if self.booted {
+                    self.boot(*boot, true);
+                }
+            }
+            Event::MarkEnded { channel, ts } => {
+                if self.marking.get(&channel) == Some(&ts) {
+                    self.marking.remove(&channel);
+                }
+            }
             Event::Connected { first } => {
                 self.connected = true;
                 // What the socket missed never comes.
@@ -1617,6 +1690,7 @@ impl Store {
                 if !first {
                     for timeline in self.timelines.values_mut().chain(self.replies.values_mut()) {
                         timeline.stale = true;
+                        timeline.version += u64::from(timeline.page_error.take().is_some());
                     }
                 }
             }
@@ -1714,6 +1788,9 @@ impl Store {
             } => self.history(channel, messages, has_more, before, after, around),
             Event::HistoryFailed { channel, error } => {
                 if let Some(timeline) = self.timelines.get_mut(&channel) {
+                    if timeline.loading_older || timeline.loading_newer {
+                        timeline.page_error = Some(error.clone());
+                    }
                     timeline.loading_older = false;
                     timeline.loading_newer = false;
                     timeline.version += 1;
@@ -1957,7 +2034,8 @@ impl Store {
         }
     }
 
-    fn boot(&mut self, boot: Boot) {
+    /// `counted` where no other counts are on their way.
+    fn boot(&mut self, boot: Boot, counted: bool) {
         self.me = boot.me;
         self.team = boot.team;
         self.is_away = boot.is_away;
@@ -1984,7 +2062,7 @@ impl Store {
         }
         // The socket can open before the list is here. It asked for counts of its own, which are
         // still on their way.
-        let uncounted = self.uncounted.clone();
+        let uncounted = self.uncounted.clone().filter(|_| !counted);
         self.count(boot.counts);
         self.uncounted = uncounted;
         self.names_version += 1;
@@ -2042,8 +2120,15 @@ impl Store {
 
     fn count(&mut self, counts: Vec<crate::model::Count>) {
         let uncounted = self.uncounted.take().unwrap_or_default();
-        for count in counts {
+        for mut count in counts {
             if let Some(channel) = self.channels.get_mut(&count.id) {
+                if let Some(read) = self.marking.get(&count.id) {
+                    count.last_read = *read;
+                    count.has_unreads = count.latest > *read;
+                    if !count.has_unreads {
+                        count.mention_count = 0;
+                    }
+                }
                 // The socket was faster than this answer, which misses the newest messages.
                 if let Some(new) = uncounted.get(&count.id)
                     && channel.latest > count.latest
@@ -2101,9 +2186,11 @@ impl Store {
         // The user may have jumped elsewhere while a page loaded. Then it does not belong here.
         if let Some(before) = before {
             timeline.loading_older = false;
-            if timeline.messages.first().is_some_and(|m| m.ts == before) {
+            if timeline.first_sent() == Some(before) {
                 timeline.has_more = has_more;
                 timeline.messages.splice(..0, messages);
+                // A message that Slack never got can be older than all of these.
+                timeline.messages.sort_by_key(|message| message.ts);
                 timeline.version += 1;
             }
         } else if let Some(after) = after {
@@ -2321,12 +2408,28 @@ impl Store {
                 let from = timeline.messages.len().saturating_sub(60);
                 let messages = timeline.messages[from..]
                     .iter()
-                    .filter(|message| message.delivery == Delivery::Sent)
+                    .filter(|message| message.is_sent())
                     .cloned()
                     .collect();
                 (id.clone(), messages)
             })
             .collect();
+        let channels = self.timelines.iter();
+        let threads = self
+            .replies
+            .iter()
+            .map(|((id, _), timeline)| (id, timeline));
+        let mut unsent: Vec<(Id, Arc<Message>)> = Vec::new();
+        for (id, timeline) in channels.chain(threads) {
+            for message in timeline.messages.iter().chain(&timeline.late) {
+                // One in a thread can show in the channel, too.
+                let is_new =
+                    |(_, known): &(Id, Arc<Message>)| known.client_msg_id != message.client_msg_id;
+                if !message.is_sent() && unsent.iter().all(is_new) {
+                    unsent.push((id.clone(), message.clone()));
+                }
+            }
+        }
         Snapshot {
             version: SNAPSHOT_VERSION,
             me: self.me.clone(),
@@ -2344,6 +2447,7 @@ impl Store {
             emoji: self.emoji.clone(),
             settings: self.settings.clone(),
             messages,
+            unsent,
         }
     }
 
@@ -2386,9 +2490,32 @@ impl Store {
                 },
             );
         }
+        self.put_unsent(snapshot.unsent);
         self.names_version += 1;
         self.order_version += 1;
         self.sidebar_version += 1;
+    }
+
+    /// Brings back only what Slack never got, where the network was faster than the copy.
+    pub fn restore_unsent(&mut self, snapshot: Snapshot) {
+        if snapshot.me == self.me && snapshot.team.id == self.team.id {
+            self.put_unsent(snapshot.unsent);
+        }
+    }
+
+    fn put_unsent(&mut self, unsent: Vec<(Id, Arc<Message>)>) {
+        for (id, mut message) in unsent {
+            Arc::make_mut(&mut message).delivery = Delivery::Failed;
+            let same = |known: &Arc<Message>| known.client_msg_id == message.client_msg_id;
+            let timeline = self.timelines.entry(id.clone()).or_default();
+            if timeline.messages.iter().any(same) {
+                continue;
+            }
+            if let Some(root) = message.thread_ts {
+                self.replies.entry((id.clone(), root)).or_default();
+            }
+            self.place(&id, message, true);
+        }
     }
 }
 
@@ -2408,6 +2535,9 @@ pub struct Snapshot {
     #[serde(default)]
     settings: Map<String, Value>,
     messages: Vec<(Id, Vec<Arc<Message>>)>,
+    /// What the user wrote and Slack never got, or never said that it did.
+    #[serde(default)]
+    unsent: Vec<(Id, Arc<Message>)>,
 }
 
 /// How well a query matches names that are in lowercase, one on each line. 0 is best: the whole

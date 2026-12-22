@@ -26,6 +26,8 @@ pub struct Channel {
     /// Slack's channel object, without per-user fields.
     pub info: Value,
     pub members: BTreeSet<String>,
+    /// How many people of the crowd are here too.
+    pub crowd: usize,
     /// Every message and reply, by timestamp in microseconds.
     pub messages: BTreeMap<u64, Value>,
 }
@@ -53,6 +55,7 @@ pub struct World {
     /// The user that a client signs in as by default.
     pub me: String,
     pub users: BTreeMap<String, Value>,
+    pub crowd: crate::crowd::Crowd,
     pub channels: BTreeMap<String, Channel>,
     pub emoji: BTreeMap<String, String>,
     pub sections: Value,
@@ -116,6 +119,11 @@ pub fn now() -> u64 {
 }
 
 impl World {
+    pub fn person(&self, id: &str) -> Option<Value> {
+        let known = self.users.get(id).cloned();
+        known.or_else(|| self.crowd.person(id))
+    }
+
     /// A timestamp that no other message has.
     pub fn next_ts(&mut self) -> u64 {
         self.last_ts = now().max(self.last_ts + 1);
@@ -486,7 +494,7 @@ impl World {
         let mut info = channel.info.clone();
         let (unread, mentions, newest) = self.unread(user, id);
         info["is_member"] = json!(channel.members.contains(user));
-        info["num_members"] = json!(channel.members.len());
+        info["num_members"] = json!(channel.members.len() + channel.crowd);
         info["last_read"] = json!(ts(self.last_read(user, id)));
         info["latest"] = json!(ts(newest));
         info["unread_count_display"] = json!(unread);
@@ -503,7 +511,7 @@ impl World {
     }
 
     pub fn direct_message(&mut self, people: &BTreeSet<String>) -> Result<String, &'static str> {
-        if people.iter().any(|user| !self.users.contains_key(user)) {
+        if people.iter().any(|user| self.person(user).is_none()) {
             return Err("user_not_found");
         }
         let existing = self
@@ -525,7 +533,7 @@ impl World {
         );
         let handles: Vec<_> = people
             .iter()
-            .filter_map(|user| self.users[user]["name"].as_str())
+            .filter_map(|user| Some(self.person(user)?["name"].as_str()?.to_owned()))
             .collect();
         let info = if group {
             json!({"id": id, "name": format!("mpdm-{}-1", handles.join("--")), "is_mpim": true, "is_private": true, "created": now() / 1_000_000})
@@ -537,7 +545,7 @@ impl World {
             Channel {
                 info,
                 members: people.clone(),
-                messages: BTreeMap::new(),
+                ..Channel::default()
             },
         );
         Ok(id)

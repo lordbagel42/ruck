@@ -402,6 +402,10 @@ impl State {
                 notify::load(self);
                 self.restore_windows(tx);
             }
+            Event::BootAgain(_) => {
+                notify::load(self);
+                composer::sync::resume(self, tx);
+            }
             Event::Canvas(_) | Event::CanvasFailed { .. } => canvas::landed(self, &notice, tx),
             Event::Message { channel, .. } => self.store_mut().limit(channel),
             Event::HuddleEntry { .. }

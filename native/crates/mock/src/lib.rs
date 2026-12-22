@@ -11,6 +11,7 @@ mod channel_admin;
 mod chime;
 mod collections;
 mod connect;
+mod crowd;
 mod documents;
 mod enterprise;
 mod huddles;
@@ -23,6 +24,7 @@ mod runs;
 mod seed;
 mod server;
 mod sign_in;
+mod weather;
 mod workflows;
 mod world;
 
@@ -45,6 +47,9 @@ pub struct Options {
     pub rush: u32,
     /// The newest message's time in Unix seconds. `None` means now.
     pub now: Option<u64>,
+    /// 100,000 people, 30,000 channels, 15,000 emoji, and a channel where somebody writes this many
+    /// times a second. `None` keeps the workspace small.
+    pub large: Option<u32>,
     /// Another, smaller workspace, for a client that is in two of them.
     pub second: bool,
     /// The workspace belongs to an Enterprise organization.
@@ -60,6 +65,7 @@ impl Default for Options {
             chatter: true,
             rush: 0,
             now: None,
+            large: None,
             second: false,
             enterprise: false,
         }
@@ -88,6 +94,7 @@ impl Mock {
             &seed::Options {
                 seed: options.seed,
                 second: options.second,
+                large: options.large.is_some(),
                 messages: options.messages,
                 now: options.now.map_or_else(world::now, |secs| secs * 1_000_000),
             },
@@ -101,6 +108,9 @@ impl Mock {
         }
         if options.rush > 0 {
             runtime.spawn(server::rush(state.clone(), options.seed, options.rush));
+        }
+        if let Some(rate) = options.large.filter(|rate| *rate > 0) {
+            runtime.spawn(crowd::write(state.clone(), options.seed, rate));
         }
         runtime.spawn(server::serve(listener, state.clone()));
         Ok(Self {
@@ -119,6 +129,11 @@ impl Mock {
         self.state
             .change(|world| world.post(channel, message))
             .expect("the message arrives");
+    }
+
+    /// Breaks or repairs the network, with the fields of `/mock/network`.
+    pub fn set_network(&self, input: &serde_json::Value) {
+        self.state.set_network(input);
     }
 
     /// The time of the message with this many older ones in its channel.

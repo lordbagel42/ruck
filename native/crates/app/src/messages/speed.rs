@@ -11,19 +11,25 @@ use crate::testing::Window;
 
 const MESSAGES: usize = 10_000;
 
-pub(crate) struct Times(Vec<f64>);
+pub(crate) struct Times(pub(crate) Vec<f64>);
+
+impl From<Vec<f64>> for Times {
+    fn from(mut times: Vec<f64>) -> Self {
+        times.sort_by(f64::total_cmp);
+        Self(times)
+    }
+}
 
 impl Times {
     pub(crate) fn of(count: usize, mut run: impl FnMut(usize)) -> Self {
-        let mut times: Vec<f64> = (0..count)
+        let times: Vec<f64> = (0..count)
             .map(|at| {
                 let start = Instant::now();
                 run(at);
                 start.elapsed().as_secs_f64() * 1e3
             })
             .collect();
-        times.sort_by(f64::total_cmp);
-        Self(times)
+        Self::from(times)
     }
 
     fn at(&self, part: f64) -> f64 {

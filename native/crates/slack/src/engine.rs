@@ -1,9 +1,10 @@
 //! The background half of the client. It takes [`Cmd`]s, talks to Slack on its own threads and
 //! hands decoded [`Event`]s back. The UI thread never waits for it.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -339,6 +340,8 @@ pub enum Cmd {
 #[derive(Clone, Debug)]
 pub enum Event {
     Boot(Box<Boot>),
+    /// The same after a time without a connection.
+    BootAgain(Box<Boot>),
     /// The socket is open. After the first time, history may have gaps.
     Connected {
         first: bool,
@@ -361,6 +364,11 @@ pub enum Event {
     Unmoved(Id),
     Muted(Vec<Id>),
     Counts(Vec<Count>),
+    /// Slack knows what the user read, or refused to hear it.
+    MarkEnded {
+        channel: Id,
+        ts: Ts,
+    },
     Members {
         channel: Id,
         users: Vec<Id>,
@@ -649,6 +657,13 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
     // The socket opens beside the first requests, so nothing is missed between the two.
     tokio::spawn(socket(client.clone(), socket_rx, out.clone()));
     tokio::spawn(sender(client.clone(), send_rx, out.clone()));
+    tokio::spawn({
+        let (client, out) = (client.clone(), out.clone());
+        async move {
+            let reason = client.session_ended().await;
+            out.send(Event::SignedOut(reason.to_string()));
+        }
+    });
     tokio::spawn(finder(
         client.clone(),
         find_rx,
@@ -777,6 +792,15 @@ async fn boot(client: Client, out: Out, hurry: Arc<tokio::sync::Notify>) {
     if let Ok(found) = client.call("experiments.getByUser", &[]).await {
         let on = found["assignments"][MUTE_EXPERIMENT]["group"] == "on";
         out.send(Event::Pref(MUTE_EXPERIMENT.into(), on.into()));
+    }
+}
+
+/// Loads what the socket missed: channels that the user joined or left, sections and settings.
+/// Slack's own client asks for all of it, too.
+async fn boot_again(client: Client, out: Out) {
+    match load_boot(&client).await {
+        Ok(boot) => out.send(Event::BootAgain(Box::new(boot))),
+        Err(_) => refresh_counts(client, out),
     }
 }
 
@@ -1050,6 +1074,17 @@ async fn all_created(created: &mut tokio::sync::broadcast::Receiver<Id>, files: 
 /// Whether Slack refused because nothing had to change.
 fn already(error: &Error) -> bool {
     matches!(error, Error::Slack(code) if code.starts_with("already_") || code.starts_with("no_") || code.starts_with("not_"))
+}
+
+/// Calls a method that says what the user has read until Slack hears it, so that nothing is unread
+/// again after a time without a network. A failure needs no message.
+async fn until_heard(client: &Client, method: &str, params: &[(&str, &str)]) {
+    for attempt in 0..TRIES {
+        match client.call(method, params).await {
+            Err(error) if passes(&error) => sleep(pause(attempt)).await,
+            _ => return,
+        }
+    }
 }
 
 async fn execute(client: Client, cmd: Cmd, out: Out) {
@@ -1477,15 +1512,15 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 Err(error) => out.send(failed("change the reaction", error)),
             }
         }
-        Cmd::Mark { channel, ts } => {
-            let ts = ts.to_string();
+        Cmd::Mark { channel, ts: at } => {
+            let ts = at.to_string();
             let params = [
                 ("channel", channel.as_str()),
                 ("ts", &ts),
                 ("reason", "viewed"),
             ];
-            // The next mark repairs a lost one, so a failure needs no message.
-            client.call("conversations.mark", &params).await.ok();
+            until_heard(&client, "conversations.mark", &params).await;
+            out.send(Event::MarkEnded { channel, ts: at });
         }
         Cmd::MarkThread {
             channel,
@@ -1500,7 +1535,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 ("ts", &ts),
                 ("read", if read { "true" } else { "false" }),
             ];
-            client.call("subscriptions.thread.mark", &params).await.ok();
+            until_heard(&client, "subscriptions.thread.mark", &params).await;
         }
         Cmd::Follow { channel, root, on } => {
             let (root, now) = (root.to_string(), Ts::now().to_string());
@@ -1971,8 +2006,20 @@ fn next_cursor(page: &Value) -> String {
         .to_owned()
 }
 
-/// Sends one message at a time, so that messages arrive in the order the user wrote them.
+/// Sends the messages of each conversation one after the other, in the order the user wrote them.
 async fn sender(client: Client, mut queue: UnboundedReceiver<Outgoing>, out: Out) {
+    let mut lanes: FxHashMap<Id, UnboundedSender<Outgoing>> = FxHashMap::default();
+    while let Some(message) = queue.recv().await {
+        let lane = lanes.entry(message.channel.clone()).or_insert_with(|| {
+            let (lane, queue) = unbounded_channel();
+            tokio::spawn(send_in_order(client.clone(), queue, out.clone()));
+            lane
+        });
+        lane.send(message).ok();
+    }
+}
+
+async fn send_in_order(client: Client, mut queue: UnboundedReceiver<Outgoing>, out: Out) {
     while let Some(message) = queue.recv().await {
         let thread = message.thread.map(|ts| ts.to_string());
         let blocks = message
@@ -2018,12 +2065,54 @@ async fn sender(client: Client, mut queue: UnboundedReceiver<Outgoing>, out: Out
                     .map(Arc::new)
                     .ok_or_else(|| Error::Slack("no_message_returned".into()))
             });
-        out.send(Event::Sent {
-            channel: message.channel,
-            thread: message.thread,
-            client_msg_id: message.client_msg_id,
-            result,
-        });
+        let ended = |message: Outgoing, result| {
+            out.send(Event::Sent {
+                channel: message.channel,
+                thread: message.thread,
+                client_msg_id: message.client_msg_id,
+                result,
+            });
+        };
+        let lost = match &result {
+            Err(error @ Error::Network(_)) => Some(error.clone()),
+            _ => None,
+        };
+        ended(message, result);
+        // What the user wrote after a message that got lost must not arrive before it.
+        while let Some(error) = &lost
+            && let Ok(message) = queue.try_recv()
+        {
+            ended(message, Err(error.clone()));
+        }
+    }
+}
+
+/// Looks something up until Slack answers. Nobody asks a second time for the name of a person, so
+/// a lost question would leave the name out until the next start.
+async fn found(client: &Client, what: &str, args: Value) -> Value {
+    for attempt in 0..TRIES {
+        match client.edge(what, args.clone()).await {
+            Ok(mut page) => return page["results"].take(),
+            Err(error) if passes(&error) => sleep(pause(attempt)).await,
+            Err(_) => break,
+        }
+    }
+    Value::Null
+}
+
+/// How often the engine repeats what the user does not see fail. That is an hour without a network.
+const TRIES: u32 = 120;
+
+fn pause(attempt: u32) -> Duration {
+    Duration::from_secs(1 << attempt.min(5)).min(Duration::from_secs(30))
+}
+
+/// Whether the same call can work later.
+fn passes(error: &Error) -> bool {
+    match error {
+        Error::Network(_) => true,
+        Error::Slack(code) => code == "ratelimited",
+        Error::File(_) => false,
     }
 }
 
@@ -2063,9 +2152,8 @@ async fn finder(
         for ids in groups.chunks(USERS_PER_CALL) {
             let (client, out, args) = (client.clone(), out.clone(), json!({"ids": ids}));
             tokio::spawn(async move {
-                if let Ok(found) = client.edge("usergroups/info", args).await {
-                    out.send(Event::Usergroups(usergroups(&found["results"])));
-                }
+                let found = found(&client, "usergroups/info", args).await;
+                out.send(Event::Usergroups(usergroups(&found)));
             });
         }
         for names in emoji.chunks(USERS_PER_CALL) {
@@ -2076,9 +2164,8 @@ async fn finder(
             let (client, out) = (client.clone(), out.clone());
             tokio::spawn(async move {
                 let args = json!({"updated_ids": names});
-                if let Ok(found) = client.edge("emojis/info", args).await {
-                    out.send(Event::Emoji(custom_emoji(&found["results"])));
-                }
+                let found = found(&client, "emojis/info", args).await;
+                out.send(Event::Emoji(custom_emoji(&found)));
             });
         }
         let is_channel = |id: &Id| id.starts_with(['C', 'G']);
@@ -2102,19 +2189,12 @@ async fn finder(
                 if channels {
                     // Slack leaves out the ones that the user may not see.
                     let args = json!({"check_membership": true, "updated_ids": ids});
-                    if let Ok(page) = client.edge("channels/info", args).await {
-                        let found = page["results"].as_array().into_iter().flatten();
-                        out.send(Event::Channels(
-                            found.filter_map(Channel::from_json).collect(),
-                        ));
-                    }
+                    let found = found(&client, "channels/info", args).await;
+                    out.send(Event::Channels(self::channels(&found)));
                     return;
                 }
                 let args = json!({"check_interaction": true, "include_profile_only_users": true, "updated_ids": ids});
-                let found = match client.edge("users/info", args).await {
-                    Ok(page) => users(&page["results"]),
-                    Err(_) => Vec::new(),
-                };
+                let found = users(&found(&client, "users/info", args).await);
                 if !found.is_empty() {
                     out.send(Event::Users(found));
                 }
@@ -2217,9 +2297,15 @@ enum Signal {
 #[derive(Default)]
 struct Watched {
     presence: Vec<Id>,
-    people: Vec<Id>,
+    /// The people that the app met last, the newest at the end.
+    people: VecDeque<Id>,
+    /// The same people.
+    known: FxHashSet<Id>,
     lists: Vec<Id>,
 }
+
+/// A new socket asks for the news of at most this many people.
+const MOST_PEOPLE: usize = 2_000;
 
 impl Watched {
     /// Keeps what the next socket must ask for. Gives the frames that ask on this one.
@@ -2230,8 +2316,12 @@ impl Watched {
                 vec![presence_frame(&self.presence)]
             }
             Signal::People(mut ids) => {
-                ids.retain(|id| !self.people.contains(id));
-                self.people.extend_from_slice(&ids);
+                ids.retain(|id| self.known.insert(id.clone()));
+                self.people.extend(ids.iter().cloned());
+                let old = self.people.len().saturating_sub(MOST_PEOPLE);
+                for id in self.people.drain(..old) {
+                    self.known.remove(&id);
+                }
                 people_frames(&ids).collect()
             }
             Signal::List(id) if !self.lists.contains(&id) => {
@@ -2245,7 +2335,8 @@ impl Watched {
     fn all(&self) -> Vec<Value> {
         let presence = (!self.presence.is_empty()).then(|| presence_frame(&self.presence));
         let lists = self.lists.iter().map(list_frame);
-        let others = people_frames(&self.people).chain(lists);
+        let people: Vec<Id> = self.people.iter().cloned().collect();
+        let others = people_frames(&people).chain(lists);
         presence.into_iter().chain(others).collect()
     }
 }
@@ -2265,8 +2356,31 @@ fn list_frame(id: &Id) -> Value {
 }
 
 const PING_EVERY: Duration = Duration::from_secs(15);
+/// A clock that jumps this far means that the computer slept.
+const SLEPT: Duration = Duration::from_secs(5);
+/// How long the socket waits where Slack limits it without a time.
+const LIMITED_FOR: Duration = Duration::from_secs(30);
 /// A socket this quiet is dead, even where the system still calls it open.
 const SILENCE_LIMIT: Duration = Duration::from_secs(40);
+
+/// Ends when the computer comes back from sleep, or when its clock jumps for another reason. The
+/// clock that the timers use stands still during a sleep, so no timeout ever sees one.
+async fn woken() {
+    const LOOK_EVERY: Duration = Duration::from_secs(2);
+    let mut before = (SystemTime::now(), Instant::now());
+    loop {
+        sleep(LOOK_EVERY).await;
+        let now = (SystemTime::now(), Instant::now());
+        let real = now.0.duration_since(before.0).unwrap_or_default();
+        if real > (now.1 - before.1) + SLEPT {
+            return;
+        }
+        before = now;
+    }
+}
+
+/// The longest wait before the next socket. A lost network comes back without a word.
+const LONGEST_WAIT: Duration = Duration::from_secs(15);
 
 async fn socket(client: Client, mut frames: UnboundedReceiver<Signal>, out: Out) {
     let mut first = true;
@@ -2285,17 +2399,36 @@ async fn socket(client: Client, mut frames: UnboundedReceiver<Signal>, out: Out)
         if opened.elapsed() > Duration::from_secs(60) {
             wait = Duration::from_millis(500);
         }
+        if let Ok(End::Limited(pause)) = result {
+            wait = wait.max(pause);
+        }
+        if matches!(result, Ok(End::Woken) | Err(Error::Network(_))) {
+            client.renew();
+        }
+        if matches!(result, Ok(End::Woken)) {
+            wait = Duration::from_millis(500);
+        }
         out.send(Event::Disconnected { retry_in: wait });
-        let deadline = Instant::now() + wait;
+        let deadline = tokio::time::sleep(wait);
+        let woken = woken();
+        tokio::pin!(deadline, woken);
         // A reconnect request ends the wait.
-        while let Ok(frame) = tokio::time::timeout_at(deadline, frames.recv()).await {
-            match frame {
-                Some(Signal::Reconnect) => break,
-                Some(signal) => drop(watched.add(signal)),
-                None => return,
+        loop {
+            tokio::select! {
+                () = &mut deadline => break,
+                () = &mut woken => {
+                    client.renew();
+                    wait = Duration::from_millis(250);
+                    break;
+                }
+                frame = frames.recv() => match frame {
+                    Some(Signal::Reconnect) => break,
+                    Some(signal) => drop(watched.add(signal)),
+                    None => return,
+                },
             }
         }
-        wait = (wait * 2).min(Duration::from_secs(30));
+        wait = (wait * 2).min(LONGEST_WAIT);
     }
 }
 
@@ -2331,13 +2464,23 @@ async fn refresh_huddles(client: Client, out: Out) {
     }
 }
 
+/// Why a socket ended without an error.
+enum End {
+    /// Slack or the app closed it.
+    Closed,
+    /// The computer slept.
+    Woken,
+    /// Slack wants no new socket for this long.
+    Limited(Duration),
+}
+
 async fn listen(
     client: &Client,
     frames: &mut UnboundedReceiver<Signal>,
     watched: &mut Watched,
     out: &Out,
     first: &mut bool,
-) -> Result<(), Error> {
+) -> Result<End, Error> {
     let network = |error: tungstenite::Error| Error::Network(error.to_string());
     let address = client.call("client.getWebSocketURL", &[]).await?;
     let start = "?agent=client&org_wide_aware=true&eac_cache_ts=true&cache_ts=0&name_tagging=true\
@@ -2391,8 +2534,11 @@ async fn listen(
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut heard = Instant::now();
     let mut ping_id = 0u64;
+    let woken = woken();
+    tokio::pin!(woken);
     loop {
         tokio::select! {
+            () = &mut woken => return Ok(End::Woken),
             incoming = stream.next() => {
                 heard = Instant::now();
                 let frame = match incoming {
@@ -2410,16 +2556,26 @@ async fn listen(
                         let error = &value["error"];
                         let code = error["code"].as_i64().unwrap_or(0);
                         report::note("socket", &format!("error_{code}"));
+                        let limits = ["rate_limited", "ratelimited", "Ratelimited", "backend_overloaded"];
+                        if error["msg"].as_str().is_some_and(|msg| limits.contains(&msg)) {
+                            let pause = error["retry_after"].as_u64().map(Duration::from_secs);
+                            return Ok(End::Limited(pause.unwrap_or(LIMITED_FOR)));
+                        }
                     }
                     "hello" => {
-                        out.send(Event::Connected { first: std::mem::take(first) });
+                        let first = std::mem::take(first);
+                        out.send(Event::Connected { first });
+                        if first {
+                            refresh_counts(client.clone(), out.clone());
+                        } else {
+                            tokio::spawn(boot_again(client.clone(), out.clone()));
+                        }
                         for frame in watched.all() {
                             stream.send(text(frame)).await.map_err(network)?;
                         }
-                        refresh_counts(client.clone(), out.clone());
                         tokio::spawn(refresh_huddles(client.clone(), out.clone()));
                     }
-                    "goodbye" => return Ok(()),
+                    "goodbye" => return Ok(End::Closed),
                     "file_created" => {
                         if let Some(id) = value["file_id"].as_str() {
                             // Nobody listens while no upload runs.
@@ -2454,7 +2610,7 @@ async fn listen(
             }
             frame = frames.recv() => match frame {
                 Some(Signal::Frame(frame)) => stream.send(text(frame)).await.map_err(network)?,
-                Some(Signal::Reconnect) | None => return Ok(()),
+                Some(Signal::Reconnect) | None => return Ok(End::Closed),
                 Some(signal) => {
                     for frame in watched.add(signal) {
                         stream.send(text(frame)).await.map_err(network)?;

@@ -955,8 +955,7 @@ pub fn page(s: &State, cx: &mut Cx<State>) -> El {
         .grow(1.0)
         .shrink()
         .h_full()
-        .min_h(0.0)
-        .children(offline(s));
+        .min_h(0.0);
     match &s.page {
         Page::Empty => match &s.link.error {
             Some(error) => page.center().child(
@@ -1005,42 +1004,6 @@ fn start_workflow(s: &mut State, id: &str, tx: &mut Tx) {
     let link = format!("https://slack.com/shortcuts/{id}/0123456789abcdef");
     let on = Some(("C0017HELP".into(), taut_slack::Ts::default()));
     workflows::open_link(s, &link, on, tx);
-}
-
-/// Says that the connection is gone, over the page that still shows the last known content.
-fn offline(s: &State) -> Option<El> {
-    (s.link.offline && s.page != Page::Empty).then(|| {
-        row()
-            .key("offline")
-            .role("status")
-            .w_full()
-            .min_h(36.0)
-            .px(18.0)
-            .gap(8.0)
-            .center_y()
-            .fill(theme::raised())
-            .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-            .child(Icon::Offline.el(18.0, theme::yellow()))
-            .child(
-                text("No connection to Slack. Taut tries again by itself.")
-                    .font(theme::LABEL)
-                    .color(theme::text())
-                    .grow(1.0)
-                    .shrink()
-                    .truncate(),
-            )
-            .child(
-                text("Reconnect now")
-                    .key("reconnect")
-                    .role("button")
-                    .font(theme::LABEL_BOLD)
-                    .color(theme::link())
-                    .focusable(true)
-                    .press_on_return()
-                    .cursor(rune::Cursor::Pointer)
-                    .on_press(|s: &mut State, _: &mut Tx| s.reconnect()),
-            )
-    })
 }
 
 /// The page beside a list from which nothing is picked yet.

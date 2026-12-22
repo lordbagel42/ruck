@@ -8,7 +8,7 @@ use reqwest::multipart::{Form, Part};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 use crate::{Id, magic, report};
 
@@ -194,7 +194,18 @@ const UPLOAD_LIMIT: Duration = Duration::from_secs(60 * 60);
 const FILE_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// How many bytes an upload sends between two reports.
 const PART: usize = 128 << 10;
+/// How long a download may stand still.
+const STALL: Duration = Duration::from_secs(30);
 
+/// The waits before a request goes out again that got lost on its way.
+const AGAIN: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(2)];
+/// Slack says these where it failed on its own.
+const BROKEN: [&str; 4] = [
+    "internal_error",
+    "fatal_error",
+    "service_unavailable",
+    "request_timeout",
+];
 /// How often one call is retried after Slack rate-limits it.
 const MAX_RETRIES: u32 = 4;
 /// A call fails at once where Slack wants a longer pause than this.
@@ -205,7 +216,11 @@ const MAX_FETCH: usize = 32 << 20;
 
 #[derive(Clone)]
 pub struct Client {
-    http: reqwest::Client,
+    http: Arc<Mutex<reqwest::Client>>,
+    /// Counts the times that every connection was given up.
+    renewed: tokio::sync::watch::Sender<u32>,
+    /// Slack said that the user is signed out. Some methods say it for other reasons, too.
+    doubted: Arc<tokio::sync::Notify>,
     /// Follows no redirects. For plugins.
     plain: reqwest::Client,
     session: Arc<Session>,
@@ -247,7 +262,9 @@ impl Client {
     pub fn new(mut session: Session) -> Result<Self, Error> {
         session.base_url = session.base_url.trim_end_matches('/').to_owned();
         Ok(Self {
-            http: http().build()?,
+            http: Arc::new(Mutex::new(http().build()?)),
+            renewed: tokio::sync::watch::channel(0).0,
+            doubted: Arc::default(),
             plain: http().redirect(reqwest::redirect::Policy::none()).build()?,
             session: Arc::new(session),
             edge: Arc::default(),
@@ -255,6 +272,34 @@ impl Client {
             for_workspace: Arc::default(),
             pauses: Arc::default(),
         })
+    }
+
+    fn http(&self) -> reqwest::Client {
+        let http = self.http.lock().unwrap_or_else(PoisonError::into_inner);
+        http.clone()
+    }
+
+    /// Gives up every connection. After a sleep or in another network they are dead, and nothing
+    /// says so: a request on one of them would wait for a minute. Questions that wait for an
+    /// answer go out again.
+    pub(crate) fn renew(&self) {
+        if let Ok(new) = http().build() {
+            *self.http.lock().unwrap_or_else(PoisonError::into_inner) = new;
+            self.renewed.send_modify(|times| *times += 1);
+        }
+    }
+
+    /// Waits until Slack ends the session, and says why.
+    pub(crate) async fn session_ended(&self) -> Error {
+        loop {
+            self.doubted.notified().await;
+            match self.call("auth.test", &[]).await {
+                Err(error) if error.is_signed_out() => return error,
+                Err(Error::Network(_)) => self.doubted.notify_one(),
+                _ => {}
+            }
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
     }
 
     pub fn session(&self) -> &Session {
@@ -310,7 +355,7 @@ impl Client {
         let mut form = Vec::with_capacity(params.len() + 1);
         form.push(("token", token));
         form.extend_from_slice(params);
-        let request = || self.http.post(url.clone()).form(&form);
+        let request = || self.http().post(url.clone()).form(&form);
         self.ask(method, plugin, request).await
     }
 
@@ -323,6 +368,7 @@ impl Client {
     ) -> Result<Value, Error> {
         let pauses = || self.pauses.lock().unwrap_or_else(PoisonError::into_inner);
         let mut turn = None;
+        let mut again = AGAIN.into_iter();
         for attempt in 0..=MAX_RETRIES {
             if turn.is_none() {
                 let pause = pauses().get(method).cloned();
@@ -337,14 +383,41 @@ impl Client {
                 }
                 tokio::time::sleep(left).await;
             }
-            let response = request()
-                .header("Cookie", format!("d={}", self.session.cookie))
-                .send()
-                .await?;
-            let wait = retry_after(&response);
-            let result = answer(method, plugin, response).await;
+            let mut renewed = self.renewed.subscribe();
+            let sent = request().header("Cookie", format!("d={}", self.session.cookie));
+            let sent = async {
+                match sent.send().await {
+                    Ok(response) => {
+                        let wait = retry_after(&response);
+                        (true, wait, answer(method, plugin, response).await)
+                    }
+                    Err(error) => (!error.is_connect(), None, Err(error.into())),
+                }
+            };
+            let (reached, wait, result) = tokio::select! {
+                end = sent => end,
+                _ = renewed.changed() => {
+                    (true, None, Err(Error::Network("the connection was lost".into())))
+                }
+            };
+            let lost = match &result {
+                Err(Error::Network(_)) => true,
+                Err(Error::Slack(code)) => BROKEN.contains(&code.as_str()),
+                _ => false,
+            };
+            // What Slack never got can go out again, and it is safe to ask the same twice.
+            if lost
+                && (!reached || only_asks(method))
+                && let Some(wait) = again.next()
+            {
+                tokio::time::sleep(wait).await;
+                continue;
+            }
             if !matches!(&result, Err(Error::Slack(code)) if code == LIMITED) {
                 pauses().remove(method);
+                if !plugin && result.as_ref().is_err_and(Error::is_signed_out) {
+                    self.doubted.notify_one();
+                }
                 return result;
             }
             let until = Instant::now() + wait.unwrap_or(Duration::from_secs(1 << attempt));
@@ -374,21 +447,20 @@ impl Client {
         name: String,
         bytes: Vec<u8>,
     ) -> Result<Value, Error> {
-        let mut form = Form::new()
-            .text("token", self.session.token.clone())
-            .part(field, Part::bytes(bytes).file_name(name));
-        for (key, value) in params {
-            form = form.text(key.clone(), value.clone());
-        }
-        let response = self
-            .http
-            .post(format!("{}/api/{method}", self.session.base_url))
-            .timeout(UPLOAD_LIMIT)
-            .header("Cookie", format!("d={}", self.session.cookie))
-            .multipart(form)
-            .send()
-            .await?;
-        answer(method, false, response).await
+        let request = || {
+            let part = Part::bytes(bytes.clone()).file_name(name.clone());
+            let mut form = Form::new()
+                .text("token", self.session.token.clone())
+                .part(field.clone(), part);
+            for (key, value) in params {
+                form = form.text(key.clone(), value.clone());
+            }
+            self.http()
+                .post(format!("{}/api/{method}", self.session.base_url))
+                .timeout(UPLOAD_LIMIT)
+                .multipart(form)
+        };
+        self.ask(method, false, request).await
     }
 
     /// Searches the workspace's people or channels, as Slack's own client does. `what` is `users`
@@ -451,7 +523,7 @@ impl Client {
         }
         let body = args.to_string();
         let request = || {
-            self.http
+            self.http()
                 .post(url.clone())
                 .header("Content-Type", "text/plain;charset=UTF-8")
                 .body(body.clone())
@@ -538,53 +610,89 @@ impl Client {
         same_origin || slack
     }
 
-    /// Makes a request for a file, with credentials only where the address is Slack's.
-    fn get(&self, url: &str) -> Result<reqwest::RequestBuilder, Error> {
-        let url = if url.starts_with('/') {
-            format!("{}{url}", self.session.base_url)
-        } else {
-            url.to_owned()
-        };
-        let url = parse_url(&url)?;
-        let mut request = self.http.get(url.clone());
-        if self.owns(&url) {
+    fn file_url(&self, url: &str) -> Result<reqwest::Url, Error> {
+        if url.starts_with('/') {
+            return parse_url(&format!("{}{url}", self.session.base_url));
+        }
+        parse_url(url)
+    }
+
+    /// Starts a download from a byte on, with credentials only where the address is Slack's.
+    async fn get(&self, url: &reqwest::Url, from: u64) -> Result<reqwest::Response, Error> {
+        let mut request = self.http().get(url.clone()).timeout(FILE_LIMIT);
+        if from > 0 {
+            request = request.header("Range", format!("bytes={from}-"));
+        }
+        if self.owns(url) {
             request = request
                 .bearer_auth(&self.session.token)
                 .header("Cookie", format!("d={}", self.session.cookie));
         }
-        Ok(request)
+        let response = still(request.send()).await?;
+        let status = response.status();
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let wait = retry_after(&response).unwrap_or_default();
+            tokio::time::sleep(wait.min(LONGEST_PAUSE)).await;
+            return Err(Error::Network("Slack asks for a pause".into()));
+        }
+        if status.is_client_error() {
+            return Err(Error::Slack(format!("http_{}", status.as_u16())));
+        }
+        Ok(response.error_for_status()?)
+    }
+
+    /// Downloads a file. It goes on where the connection broke.
+    async fn read(&self, url: &str, mut sink: Sink<'_>) -> Result<(), Error> {
+        let url = self.file_url(url)?;
+        let mut at = 0;
+        let mut again = AGAIN.into_iter();
+        loop {
+            let before = at;
+            let end = self.read_on(&url, &mut at, &mut sink).await;
+            if at > before {
+                again = AGAIN.into_iter();
+            }
+            match (end, again.next()) {
+                (Err(Error::Network(_)), Some(wait)) => tokio::time::sleep(wait).await,
+                (end, _) => return end,
+            }
+        }
     }
 
     /// Starts the download of a file of any size at one of its bytes. A server that only knows
     /// whole files answers with another status than 206, and starts at the first byte.
     pub async fn open_file(&self, url: &str, from: u64) -> Result<reqwest::Response, Error> {
-        let mut request = self.get(url)?.timeout(FILE_LIMIT);
-        if from > 0 {
-            request = request.header("Range", format!("bytes={from}-"));
+        self.get(&self.file_url(url)?, from).await
+    }
+
+    async fn read_on(
+        &self,
+        url: &reqwest::Url,
+        at: &mut u64,
+        sink: &mut Sink<'_>,
+    ) -> Result<(), Error> {
+        let mut response = self.get(url, *at).await?;
+        if *at > 0 && response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            *at = 0;
+            sink.restart().await?;
         }
-        Ok(request.send().await?.error_for_status()?)
+        while let Some(chunk) = still(response.chunk()).await? {
+            sink.put(&chunk).await?;
+            *at += chunk.len() as u64;
+        }
+        Ok(())
     }
 
     /// Downloads a picture, up to `limit` bytes.
     pub async fn download(&self, url: &str, limit: usize) -> Result<Vec<u8>, Error> {
-        let mut response = self.get(url)?.send().await?.error_for_status()?;
         let mut out = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            if out.len() + chunk.len() > limit {
-                return Err(Error::Network("the file is too large".into()));
-            }
-            out.extend_from_slice(&chunk);
-        }
+        self.read(url, Sink::Memory(&mut out, limit)).await?;
         Ok(out)
     }
 
     /// Downloads a file of any size to the disk.
     pub async fn download_into(&self, url: &str, file: &mut tokio::fs::File) -> Result<(), Error> {
-        let disk = |error: std::io::Error| Error::File(format!("Cannot write the file: {error}"));
-        let mut response = self.open_file(url, 0).await?;
-        while let Some(chunk) = response.chunk().await? {
-            file.write_all(&chunk).await.map_err(disk)?;
-        }
+        self.read(url, Sink::Disk(file)).await?;
         file.flush().await.map_err(disk)
     }
 
@@ -625,21 +733,34 @@ impl Client {
             let slot = self.call("files.getUploadURL", &params).await?;
             let url = slot["upload_url"].as_str().unwrap_or_default();
             let size = bytes.len();
-            let report = report.clone();
-            // The connection takes a part when it has sent the one before.
-            let parts = (0..size).step_by(PART).map(move |at| {
-                report((before + at) as f32 / total.max(1) as f32);
-                Ok::<_, std::io::Error>(bytes[at..size.min(at + PART)].to_vec())
-            });
-            let body = reqwest::Body::wrap_stream(futures_util::stream::iter(parts));
-            let part = Part::stream_with_length(body, size as u64).file_name(name.clone());
-            self.http
-                .post(url)
-                .timeout(UPLOAD_LIMIT)
-                .multipart(Form::new().part("file", part))
-                .send()
-                .await?
-                .error_for_status()?;
+            let bytes = Arc::new(bytes);
+            let mut again = AGAIN.into_iter();
+            // Nobody sees the file before the last step, so all of it can go out again.
+            loop {
+                let (report, bytes) = (report.clone(), bytes.clone());
+                // The connection takes a part when it has sent the one before.
+                let parts = (0..size).step_by(PART).map(move |at| {
+                    report((before + at) as f32 / total.max(1) as f32);
+                    Ok::<_, std::io::Error>(bytes[at..size.min(at + PART)].to_vec())
+                });
+                let body = reqwest::Body::wrap_stream(futures_util::stream::iter(parts));
+                let part = Part::stream_with_length(body, size as u64).file_name(name.clone());
+                let sent = self
+                    .http()
+                    .post(url)
+                    .timeout(UPLOAD_LIMIT)
+                    .multipart(Form::new().part("file", part));
+                let end = sent.send().await.and_then(|got| got.error_for_status());
+                match (end, again.next()) {
+                    (Ok(_), _) => break,
+                    (Err(error), Some(wait))
+                        if !error.status().is_some_and(|s| s.is_client_error()) =>
+                    {
+                        tokio::time::sleep(wait).await;
+                    }
+                    (Err(error), _) => return Err(error.into()),
+                }
+            }
             before += size;
             file["id"] = slot["file"].clone();
             done.push(file);
@@ -702,6 +823,78 @@ impl Client {
         }
         Err(Error::Network("too many redirects".into()))
     }
+}
+
+/// Where a download goes.
+enum Sink<'a> {
+    /// Memory for at most this many bytes.
+    Memory(&'a mut Vec<u8>, usize),
+    Disk(&'a mut tokio::fs::File),
+}
+
+impl Sink<'_> {
+    async fn put(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        match self {
+            Self::Memory(out, limit) if out.len() + bytes.len() > *limit => {
+                return Err(Error::File("The file is too large".into()));
+            }
+            Self::Memory(out, _) => out.extend_from_slice(bytes),
+            Self::Disk(file) => file.write_all(bytes).await.map_err(disk)?,
+        }
+        Ok(())
+    }
+
+    async fn restart(&mut self) -> Result<(), Error> {
+        match self {
+            Self::Memory(out, _) => out.clear(),
+            Self::Disk(file) => {
+                file.set_len(0).await.map_err(disk)?;
+                file.rewind().await.map_err(disk)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn disk(error: std::io::Error) -> Error {
+    Error::File(format!("Cannot write the file: {error}"))
+}
+
+/// Ends a download that stands still.
+async fn still<T>(work: impl Future<Output = Result<T, reqwest::Error>>) -> Result<T, Error> {
+    match tokio::time::timeout(STALL, work).await {
+        Ok(end) => Ok(end?),
+        Err(_) => Err(Error::Network("the download stands still".into())),
+    }
+}
+
+/// Whether a method only reads, by the words that Slack uses in its names.
+fn only_asks(method: &str) -> bool {
+    let last = method.rsplit(['.', '/']).next().unwrap_or_default();
+    let words = [
+        "get",
+        "list",
+        "info",
+        "history",
+        "replies",
+        "search",
+        "counts",
+        "init",
+        "channels",
+        "dms",
+        "members",
+        "test",
+        "genericInfo",
+        "feed",
+        "featured",
+        "appCommands",
+        "membership",
+    ];
+    let is_word = |rest: &str| !rest.starts_with(|c: char| c.is_ascii_lowercase());
+    method.starts_with("search.")
+        || words
+            .iter()
+            .any(|word| last.strip_prefix(word).is_some_and(is_word))
 }
 
 fn parse_url(url: &str) -> Result<reqwest::Url, Error> {

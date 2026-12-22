@@ -196,6 +196,7 @@ pub struct Options {
     pub seed: u64,
     /// Make the second workspace.
     pub second: bool,
+    pub large: bool,
     /// Messages in `#general`. Other channels get a share of it.
     pub messages: usize,
     /// The time of the newest message, in microseconds.
@@ -475,6 +476,9 @@ pub fn world(options: &Options, base: &str) -> World {
     world.seed_collections();
     world.seed_workflows(|minutes| ts(options.now - minutes * MINUTE));
     past_huddles(&mut world, options.now);
+    if options.large {
+        crate::crowd::fill(&mut world, options.now, base);
+    }
     world
 }
 

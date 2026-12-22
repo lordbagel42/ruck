@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use rune::{Cursor, Cx, El, GrowthSpec, ScrollSpec, Tx, VisibleRows, col, el, row, text};
 use taut_slack::model::ChannelKind;
-use taut_slack::store::Load;
+use taut_slack::store::{Load, Timeline};
 use taut_slack::{Id, Ts};
 
 use super::row::{Spot, is_empty_tombstone};
@@ -12,7 +12,7 @@ use super::thread::count_line;
 use super::{Side, timeline, to_end, when};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{canvas, lists, theme, ui};
+use crate::{canvas, lists, overlay, theme, ui};
 
 /// Loads the next page when this few messages are left above what shows.
 const AHEAD: usize = 60;
@@ -55,12 +55,13 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
         return waiting();
     };
     match (&timeline.load, timeline.messages.is_empty()) {
-        (Load::Failed(error), true) => return failed(spot, &error.to_string()),
         (Load::Ready, _) | (_, false) => {}
+        _ if s.link.offline => return no_connection(),
+        (Load::Failed(error), _) => return failed(spot, &error.to_string()),
         _ => return waiting(),
     }
     let (count, version) = (timeline.messages.len() + 1, timeline.version);
-    let more = (timeline.has_more, timeline.detached);
+    let more = (timeline.has_more, timeline.detached, s.link.offline);
     let (keys, rows, seen, end, far) = (
         spot.clone(),
         spot.clone(),
@@ -275,6 +276,30 @@ fn waiting() -> El {
     out
 }
 
+/// In place of messages that nobody can load now.
+fn no_connection() -> El {
+    let title = row()
+        .gap(6.0)
+        .center_y()
+        .child(Icon::Offline.el(28.0, theme::text()))
+        .child(
+            text("No connection")
+                .font(theme::INTRO)
+                .color(theme::text()),
+        );
+    let caption = text("Go online to get the latest messages.")
+        .font(theme::LABEL)
+        .color(theme::text());
+    col()
+        .key("offline-page")
+        .w_full()
+        .grow(1.0)
+        .center()
+        .gap(8.0)
+        .child(title)
+        .child(caption)
+}
+
 fn failed(spot: &Spot, error: &str) -> El {
     let spot = spot.clone();
     col()
@@ -308,6 +333,39 @@ fn failed(spot: &Spot, error: &str) -> El {
 fn lead(s: &State, spot: &Spot, has_more: bool) -> El {
     if spot.thread.is_some() {
         return el().h(10.0);
+    }
+    if has_more && s.link.offline {
+        return row()
+            .w_full()
+            .h(48.0)
+            .gap(4.0)
+            .center()
+            .child(Icon::Offline.el(14.0, theme::text()))
+            .child(
+                overlay::offline_words("Go online to load more messages.")
+                    .font(theme::LABEL)
+                    .color(theme::text()),
+            );
+    }
+    let broken = |timeline: &Timeline| timeline.page_error.is_some();
+    if has_more && s.store().timeline(&spot.channel).is_some_and(broken) {
+        let channel = spot.channel.clone();
+        let again = ui::link("older-again", "Try again").on_press(move |s: &mut State| {
+            s.store_mut().forgive_page(&channel);
+            let older = s.store_mut().load_older(&channel);
+            s.send(older);
+        });
+        return row()
+            .w_full()
+            .h(48.0)
+            .gap(4.0)
+            .center()
+            .child(
+                text("Older messages did not load.")
+                    .font(theme::LABEL)
+                    .color(theme::text()),
+            )
+            .child(again);
     }
     if has_more {
         return el().w_full().h(48.0).center().child(

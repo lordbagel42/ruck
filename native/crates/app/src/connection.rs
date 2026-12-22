@@ -42,6 +42,10 @@ pub struct Link {
     lost_at: Option<f64>,
     /// The connection is gone for long enough that the user should know.
     pub offline: bool,
+    /// The copy of the last run was read, or is about to be.
+    asked_copy: bool,
+    /// When it was gone, in Unix seconds.
+    pub last_online: i64,
     /// Why the workspace does not load.
     pub error: Option<Error>,
     /// When the pause of notifications ends, in Unix seconds. Slack keeps it for all of the
@@ -91,6 +95,7 @@ impl Link {
             }
             Event::Disconnected { .. } if self.lost_at.is_none() => {
                 self.lost_at = Some(tx.clock());
+                self.last_online = taut_slack::Ts::now().secs();
                 tx.wake_after(std::time::Duration::from_secs_f64(PATIENCE));
             }
             Event::Failed { what, error } if *what == "load the workspace" => {
@@ -187,6 +192,7 @@ impl State {
                 Some(copy) => self.first_copy(id, &copy),
                 None => self.files.load_copy(id, self.waker.clone()),
             };
+            self.link.asked_copy = true;
         }
     }
 
@@ -274,6 +280,9 @@ impl State {
                 let team = self.store().team.id.clone();
                 self.drop_side(&team);
                 self.remember();
+                if self.link.keep && !std::mem::replace(&mut self.link.asked_copy, true) {
+                    self.link.copy = self.files.load_copy(&team, self.waker.clone());
+                }
                 self.keep_active(&team);
                 self.first_page(tx);
                 crate::activity::open(self);
@@ -281,6 +290,15 @@ impl State {
                 // Only now, so that the open workspace has the network for itself.
                 self.start_sides();
                 self.restore_windows(tx);
+            }
+            Event::BootAgain(_) => {
+                self.first_page(tx);
+                crate::activity::open(self);
+                crate::notify::load(self);
+                crate::composer::sync::resume(self, tx);
+                if self.page == Page::Threads {
+                    self.send(Cmd::Threads { before: None });
+                }
             }
             Event::Connected { .. } => self.refresh_open(),
             _ => {}
@@ -292,6 +310,8 @@ impl State {
     pub fn signed_out(&mut self, reason: &str) {
         let address = self.link.session.take().map(|session| session.base_url);
         let test = !self.link.keep;
+        // It holds what the user wrote and Slack never got.
+        self.save_copy();
         self.link.keep = false;
         self.leave_workspace();
         self.sign_in = sign_in::Ui::again(address.filter(|_| !test), reason);
@@ -458,6 +478,7 @@ impl State {
             self.recent = copy.recent;
         }
         if self.store().booted {
+            self.store_mut().restore_unsent(copy.store);
             return None;
         }
         self.store_mut().restore(copy.store);

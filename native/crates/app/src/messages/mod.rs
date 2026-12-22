@@ -19,7 +19,7 @@ pub mod source;
 pub(crate) mod speed;
 pub mod spoken;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod thread;
 pub mod viewer;
 pub mod when;
@@ -527,6 +527,10 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
             }
         }
         Event::Message { channel, message } => {
+            let mut open = s.messages.open.iter();
+            if open.all(|reading| reading.spot.channel != *channel || reading.at_bottom) {
+                s.store_mut().limit_followed(channel);
+            }
             if message.user.as_ref() == Some(&s.store().me) {
                 return;
             }

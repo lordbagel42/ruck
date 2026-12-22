@@ -1,4 +1,5 @@
-//! `taut-mock [--port N] [--messages N] [--seed N] [--quiet] [--second] [--enterprise] [--rush N]`
+//! `taut-mock [--port N] [--messages N] [--seed N] [--quiet] [--second] [--enterprise] [--rush N]
+//! [--large N]`
 
 use taut_mock::{Mock, Options};
 
@@ -19,12 +20,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--messages" => options.messages = number()? as usize,
             "--seed" => options.seed = number()?,
             "--rush" => options.rush = u32::try_from(number()?)?,
+            "--large" => options.large = Some(u32::try_from(number()?)?),
             "--quiet" => options.chatter = false,
             "--second" => options.second = true,
             "--enterprise" => options.enterprise = true,
             _ => {
                 println!(
-                    "usage: taut-mock [--port N] [--messages N] [--seed N] [--quiet] [--second] [--enterprise] [--rush N]"
+                    "usage: taut-mock [--port N] [--messages N] [--seed N] [--quiet] [--second] [--enterprise] [--rush N] [--large N]"
                 );
                 return Ok(());
             }

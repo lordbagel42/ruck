@@ -502,3 +502,149 @@ fn new_files_are_shared_once_slack_has_made_them() {
         app.last(&general).files.len() == 2
     });
 }
+
+fn with_text<'a>(app: &'a App, channel: &Id, text: &str) -> Vec<&'a taut_slack::model::Message> {
+    let messages = app.store.timeline(channel).unwrap().messages.iter();
+    let all = messages.filter(|message| message.text == text);
+    all.map(|message| &**message).collect()
+}
+
+#[test]
+fn a_message_is_there_once_when_its_answer_gets_lost() {
+    let mock = mock();
+    let general = Id::from("C0001GENERAL");
+    let mut app = App::new(&mock, ME);
+    app.open(&general);
+    let lose = serde_json::json!({"lose": "chat.postMessage"});
+    control(&app, &mock, "network", lose);
+    app.say(&general, "did it arrive?");
+    app.until("the message is sent", |app| {
+        app.last(&general).delivery == Delivery::Sent && app.last(&general).text == "did it arrive?"
+    });
+    // The lost answer comes as an error after the socket brought the message.
+    let end = Instant::now() + Duration::from_millis(500);
+    app.until("the error is here", |_| Instant::now() > end);
+    let all = with_text(&app, &general, "did it arrive?");
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].delivery, Delivery::Sent);
+}
+
+#[test]
+fn messages_without_a_network_wait_for_the_user_in_their_order() {
+    let mock = mock();
+    let general = Id::from("C0001GENERAL");
+    let mut app = App::new(&mock, ME);
+    app.open(&general);
+    let offline = |on: bool| serde_json::json!({"offline": on});
+    control(&app, &mock, "network", offline(true));
+    app.until("the socket closes", |app| !app.store.connected);
+    app.say(&general, "one");
+    app.say(&general, "two");
+    app.until("both fail", |app| {
+        let failed = |text| {
+            let all = with_text(app, &general, text);
+            all.len() == 1 && all[0].delivery == Delivery::Failed
+        };
+        failed("one") && failed("two")
+    });
+    control(&app, &mock, "network", offline(false));
+    app.until("the socket opens again", |app| app.store.connected);
+    let again = app.store.open(&general).expect("old history loads again");
+    app.engine.send(again);
+    for text in ["one", "two"] {
+        let failed = with_text(&app, &general, text)[0].ts;
+        let retry = app.store.retry(&general, failed).unwrap();
+        app.engine.send(retry);
+    }
+    app.until("both arrive", |app| {
+        let sent = |text| with_text(app, &general, text)[0].delivery == Delivery::Sent;
+        sent("one") && sent("two")
+    });
+    let own = app.store.timeline(&general).unwrap().messages.iter();
+    let own: Vec<_> = own.rev().take(2).map(|m| m.text.clone()).collect();
+    assert_eq!(own, ["two", "one"]);
+}
+
+#[test]
+fn names_and_read_marks_survive_a_time_without_a_network() {
+    let mock = mock();
+    let general = Id::from("C0001GENERAL");
+    let mut app = App::new(&mock, ME);
+    app.open(&general);
+    mock.say(
+        &general,
+        serde_json::json!({"user": "UADA", "text": "look"}),
+    );
+    app.until("the message arrives", |app| {
+        app.last(&general).text == "look"
+    });
+    let offline = |on: bool| serde_json::json!({"offline": on});
+    control(&app, &mock, "network", offline(true));
+    app.until("the socket closes", |app| !app.store.connected);
+    assert!(app.store.user("UQUINN").is_none());
+    let wanted = app.store.take_wanted().unwrap();
+    app.engine.send(wanted);
+    let mark = app.store.mark_read(&general).unwrap();
+    app.engine.send(mark);
+    let end = Instant::now() + Duration::from_secs(1);
+    app.until("some time passes", |_| Instant::now() > end);
+    assert!(!mock.has_read(ME, &general));
+    control(&app, &mock, "network", offline(false));
+    app.until("the counts come before the mark is heard", |app| {
+        app.store.connected
+    });
+    app.until("the name comes", |app| app.store.user("UQUINN").is_some());
+    app.until("Slack hears what was read", |_| mock.has_read(ME, &general));
+    assert!(!app.store.channel(&general).unwrap().has_unreads);
+}
+
+#[test]
+fn a_download_goes_on_where_it_broke() {
+    let mock = mock();
+    let app = App::new(&mock, ME);
+    let client = app.engine.client().clone();
+    let url = format!("{}/public/scene/lake.png", mock.url());
+    let load = |url: &str| {
+        let (client, url) = (client.clone(), url.to_owned());
+        wait(&app, async move { client.download(&url, 10 << 20).await })
+    };
+    let whole = load(&url).unwrap();
+    control(
+        &app,
+        &mock,
+        "network",
+        serde_json::json!({"cut": 1000, "times": 2}),
+    );
+    assert!(load(&url).unwrap() == whole);
+    control(
+        &app,
+        &mock,
+        "network",
+        serde_json::json!({"cut": 0, "times": 9}),
+    );
+    assert!(load(&url).is_err());
+}
+
+#[test]
+fn the_app_hears_that_slack_ended_the_session() {
+    let mock = mock();
+    let app = App::new(&mock, ME);
+    let refuse = |method: &str, times: u64| {
+        let fault = serde_json::json!({"method": method, "error": "invalid_auth", "times": times});
+        control(&app, &mock, "fail", fault);
+    };
+    let ended = |limit: Duration| {
+        let end = Instant::now() + limit;
+        std::iter::from_fn(|| (Instant::now() < end).then(|| app.engine.wait(end - Instant::now())))
+            .flatten()
+            .any(|event| matches!(event, Event::SignedOut(_)))
+    };
+    // One method can refuse a token that is good.
+    refuse("drafts.list", 1);
+    app.engine.send(Cmd::Drafts);
+    assert!(!ended(Duration::from_secs(1)));
+    refuse("drafts.list", 1);
+    refuse("auth.test", 9);
+    app.engine.send(Cmd::Drafts);
+    assert!(ended(LIMIT + Duration::from_secs(5)));
+}

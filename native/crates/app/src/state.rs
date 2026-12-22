@@ -1040,6 +1040,22 @@ impl State {
             self.send(Cmd::CountMembers(channel.clone()));
         }
         self.show_channel(channel, tx);
+        self.say_offline(channel, tx);
+    }
+
+    /// Says how old the messages of a conversation are, where no newer ones can come.
+    fn say_offline(&mut self, channel: &Id, tx: &mut Tx) {
+        if !self.link.offline {
+            return;
+        }
+        let shows = |open: &store::Timeline| !open.messages.is_empty();
+        let text = if self.store().timeline(channel).is_some_and(shows) {
+            let when = crate::messages::when::ago(self.link.last_online);
+            format!("Last updated {when}.")
+        } else {
+            "Go online to get the latest messages.".to_owned()
+        };
+        overlay::offline_toast(self, text, tx);
     }
 
     fn show_channel(&mut self, channel: &Id, tx: &mut Tx) {

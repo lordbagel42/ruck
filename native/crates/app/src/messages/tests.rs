@@ -4,6 +4,7 @@ use serde_json::json;
 use taut_slack::{Id, Ts};
 
 use super::Spot;
+use crate::shell_tests::texts;
 use crate::testing::Window;
 
 /// Where the list is in a window of 1280 by 800.
@@ -143,6 +144,49 @@ fn older_messages_load_above_without_moving_what_shows() {
         }
     }
     assert!(loads > 0 && reader.count() > first, "older messages load");
+}
+
+#[test]
+fn reading_and_writing_go_on_after_a_time_without_a_network() {
+    let mut reader = Reader::new("general");
+    let network = |reader: &Reader, offline: bool| {
+        let mock = reader.window.rt.state.mock.as_ref().unwrap();
+        mock.set_network(&json!({"offline": offline}));
+    };
+    let shows = |reader: &Reader, words: &str| {
+        let mut all = texts(&reader.window).into_iter();
+        all.any(|text| text.contains(words))
+    };
+    network(&reader, true);
+    reader.window.until("Taut is offline", |s| s.link.offline);
+    let count = reader.count();
+    while !shows(&reader, "Go online to load more messages.") {
+        reader.scroll(200.0);
+    }
+    // Enter keeps the text, and says why.
+    reader.window.click("composer");
+    reader.window.write("later then");
+    reader.window.press(rune::Key::Enter);
+    reader.rest();
+    assert!(shows(&reader, "as soon as you’re back online"));
+    assert!(shows(&reader, "so messages can’t be sent yet"));
+    assert_eq!(reader.count(), count);
+
+    network(&reader, false);
+    reader.window.until("Taut is online", |s| !s.link.offline);
+    // The page that the reader waits for comes by itself.
+    let spot = reader.spot.clone();
+    reader.window.until("older messages load", |s| {
+        super::timeline(&s.store(), &spot).unwrap().messages.len() > count
+    });
+    reader.window.press(rune::Key::Enter);
+    reader.window.until("the message is sent", |s| {
+        let store = s.store();
+        let messages = &super::timeline(&store, &spot).unwrap().messages;
+        messages
+            .last()
+            .is_some_and(|m| m.text == "later then" && m.is_sent())
+    });
 }
 
 #[test]
@@ -338,7 +382,7 @@ fn the_large_card_of_a_link_opens_after_a_rest_and_stays_under_the_pointer() {
 
 /// The memory of this process that is in use, in MB.
 #[cfg(target_os = "linux")]
-fn resident() -> f64 {
+pub(crate) fn resident() -> f64 {
     let sizes = std::fs::read_to_string("/proc/self/statm").unwrap();
     let pages: f64 = sizes.split(' ').nth(1).unwrap().parse().unwrap();
     pages * 4096.0 / 1e6

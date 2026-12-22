@@ -74,7 +74,7 @@ fn message(s: &State, channel: &Id, at: usize) -> El {
                 .shrink()
                 .child(
                     text(s.user_name(&id).to_string())
-                        .font(theme::BODY_BOLD)
+                        .font(theme::NAME)
                         .color(theme::STRONG),
                 )
                 .children(body::view(s, &message.body)),

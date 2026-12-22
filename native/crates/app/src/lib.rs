@@ -34,7 +34,7 @@ pub fn app(launch: Launch) -> App<State> {
     let spec = AppSpec {
         min_size: Some((640.0, 420.0)),
         fonts: theme::FONTS,
-        families: ("Geist", "Geist Mono"),
+        families: ("Lato", "Geist Mono"),
         scenes: view::SCENES,
         setup: Some(State::setup),
         poll: Some(State::poll),

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Downloads the styles of Slack's current web client to /tmp/slack-ref, for looking up exact sizes,
+# colours and states. They are Slack's: read values from them, and never commit them.
+#
+#   native/scripts/slack-reference                       download, once
+#   native/scripts/slack-reference p-channel_sidebar__   print every rule whose selector has the text
+set -euo pipefail
+out=/tmp/slack-ref
+agent='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36'
+if [ ! -s "$out/client.css" ]; then
+  mkdir -p "$out"
+  curl -fsSL --compressed -A "$agent" https://app.slack.com/client -o "$out/client.html"
+  grep -oE '[a-zA-Z0-9_-]+(-gantry-v2-styles|-boot-styles)\.[0-9a-f]+\.min\.css' "$out/client.html" | sort -u |
+    while read -r file; do
+      curl -fsSL --compressed "https://a.slack-edge.com/bv1-13-br/$file"
+      echo
+    done |
+    # One declaration or selector on each line.
+    sed -e 's/}/}\n/g' -e 's/{/ {\n  /g' -e 's/;/;\n  /g' >"$out/client.css.part"
+  mv "$out/client.css.part" "$out/client.css"
+fi
+[ $# -gt 0 ] || { echo "$out/client.css"; exit; }
+awk -v want="$1" 'BEGIN { RS = "}\n" } index(substr($0, 1, index($0, "{")), want) { print $0 "}" }' "$out/client.css"

@@ -37,6 +37,14 @@ Make things happen in a running `taut-mock` with `POST /mock/<action>` and JSON.
 
 When Slack does something the mock does not, teach the mock first.
 
+## Copy Slack's interface
+
+The goal is a close copy of Slack's current desktop client in its dark theme, and every feature it has. Do not design your own look.
+
+- `native/scripts/slack-reference TEXT` prints the rules of Slack's live stylesheet whose selector contains `TEXT`. Take sizes, spacing, radii, colours and states from it. Colours are `--dt_color-*` tokens in `.sk-client-theme--dark`.
+- The files belong to Slack. Read values from them. Never commit them, their icons or their pictures: draw icons that match in shape and weight.
+- Text is Lato, which Slack uses: 400 for text, 700 for bold, 900 for names and titles.
+
 ## Where things live
 
 - `crates/slack`: protocol, sync engine (network threads) and `Store` (UI thread). No UI.
@@ -54,6 +62,6 @@ Look up Rune methods in `/tmp/src/rune/docs/api-index.md` before you guess, for 
 - Never hold `store_mut()` while you call a plugin, and never hold any store borrow across a call that takes `&mut State`. Clone the `Arc` you need, drop the borrow, then call.
 - Read users with `store.user(id)`. A miss is recorded and loaded, and `names_version` grows when it lands.
 - Tokens and cookies go only to Slack's hosts. `Client` enforces this. Never log them.
-- Use colours and text styles from `theme.rs`, and parts from `ui.rs` and `icons.rs`. Look like Slack's dark theme.
+- Use colours and text styles from `theme.rs`, and parts from `ui.rs` and `icons.rs`. The names follow Slack's tokens.
 - Rune does not shrink items by default. Put `.min_h(0.0)` on each parent above a scroller and `.shrink()` on text that must truncate.
 - Tests go beside the code. Test what callers rely on, against the mock where the network matters.

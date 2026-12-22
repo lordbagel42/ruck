@@ -3,8 +3,11 @@
 use rune::{Color, Family, TextStyle};
 
 pub const FONTS: &[&[u8]] = &[
-    include_bytes!("../assets/fonts/Geist-Variable.ttf"),
-    include_bytes!("../assets/fonts/Geist-Italic-Variable.ttf"),
+    include_bytes!("../assets/fonts/Lato-Regular.ttf"),
+    include_bytes!("../assets/fonts/Lato-Italic.ttf"),
+    include_bytes!("../assets/fonts/Lato-Bold.ttf"),
+    include_bytes!("../assets/fonts/Lato-BoldItalic.ttf"),
+    include_bytes!("../assets/fonts/Lato-Black.ttf"),
     include_bytes!("../assets/fonts/GeistMono-Variable.ttf"),
 ];
 
@@ -35,7 +38,12 @@ const fn linear(byte: u32) -> f32 {
     (cube * cube * cube * cube) as f32
 }
 
-/// White at an opacity, for borders and hover fills over any surface.
+/// A colour at an opacity.
+const fn alpha(color: Color, a: f32) -> Color {
+    Color { a, ..color }
+}
+
+/// White at an opacity.
 pub const fn white(a: f32) -> Color {
     Color {
         r: 1.0,
@@ -45,31 +53,49 @@ pub const fn white(a: f32) -> Color {
     }
 }
 
+// Slack's own names are in the comments. `native/scripts/slack-reference --dt_color` lists them.
+
+/// `base-pry`: the page.
 pub const BG: Color = hex(0x1a1d21);
-pub const SIDEBAR: Color = hex(0x121016);
-pub const RAISED: Color = hex(0x222529);
-pub const TEXT: Color = hex(0xd1d2d3);
-pub const STRONG: Color = hex(0xf8f8f8);
-pub const MUTED: Color = hex(0xababad);
-pub const LINK: Color = hex(0x1d9bd1);
+/// `base-ter`: menus, dialogs, pills and hovered rows.
+pub const RAISED: Color = hex(0x212428);
+/// The window behind the page, with the tab rail and the sidebar.
+pub const SIDEBAR: Color = hex(0x19171d);
+/// `content-pry`: names, titles and message text.
+pub const TEXT: Color = hex(0xf8f8f8);
+pub const STRONG: Color = TEXT;
+/// `content-sec`: times, descriptions and icons.
+pub const MUTED: Color = hex(0xb9babd);
+/// `content-ter`: placeholders.
+pub const FAINT: Color = hex(0x9a9b9e);
+/// `content-hgl-1`.
+pub const LINK: Color = hex(0x2ba5ce);
 pub const SELECTED: Color = hex(0x1164a3);
-pub const GREEN: Color = hex(0x007a5a);
-pub const RED: Color = hex(0xe01e5a);
-pub const ORANGE: Color = hex(0xe8912d);
-pub const BORDER: Color = white(0.13);
-pub const HOVER: Color = white(0.06);
-pub const PRESS: Color = white(0.1);
+/// `base-inv-hgl-2`: primary buttons.
+pub const GREEN: Color = hex(0x177e56);
+/// `base-inv-imp`: danger buttons and badges.
+pub const RED: Color = hex(0xd3305d);
+pub const ORANGE: Color = hex(0xdea700);
+/// `otl-ter`: dividers.
+pub const BORDER: Color = alpha(hex(0x797c81), 0.3);
+/// `otl-sec`: edges of inputs, menus and buttons.
+pub const EDGE: Color = alpha(hex(0x797c81), 0.5);
+/// `base-pry-hover` and `base-pry-pressed`.
+pub const HOVER: Color = alpha(hex(0xf8f8f8), 0.08);
+pub const PRESS: Color = alpha(hex(0xf8f8f8), 0.18);
 
 /// Message text.
 pub const BODY: TextStyle = style(15.0, 400.0, 22.0);
 pub const BODY_BOLD: TextStyle = style(15.0, 700.0, 22.0);
-pub const TITLE: TextStyle = style(18.0, 700.0, 24.0);
+/// An author's name.
+pub const NAME: TextStyle = style(15.0, 900.0, 22.0);
+pub const TITLE: TextStyle = style(18.0, 900.0, 24.0);
 pub const LABEL: TextStyle = style(13.0, 400.0, 18.0);
 pub const LABEL_BOLD: TextStyle = style(13.0, 700.0, 18.0);
 pub const SMALL: TextStyle = style(12.0, 400.0, 16.0);
 pub const CODE: TextStyle = TextStyle {
     family: Family::Mono,
-    ..style(12.5, 400.0, 18.0)
+    ..style(12.0, 400.0, 18.0)
 };
 
 const fn style(size: f32, weight: f32, line_height: f32) -> TextStyle {
@@ -84,7 +110,7 @@ pub fn color(name: &str) -> Option<Color> {
         "muted" => MUTED,
         "red" => RED,
         "orange" => ORANGE,
-        "green" => hex(0x2bac76),
+        "green" => hex(0x3daa7c),
         "blue" => LINK,
         _ => {
             let digits = name.trim_start_matches('#');

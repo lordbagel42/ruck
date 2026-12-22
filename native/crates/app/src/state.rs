@@ -404,14 +404,16 @@ impl State {
             }
             Action::Insert(text) => composer::insert(self, &text, tx),
             Action::Modal(modal) => {
-                self.overlay = Some(Overlay::Plugin {
-                    plugin: plugin.clone(),
-                    modal,
-                });
+                let plugin = plugin.clone();
+                // A plugin's next dialog takes the place of its last one.
+                if matches!(self.overlay, Some(Overlay::Plugin { .. })) {
+                    overlay::close(self, tx);
+                }
+                overlay::push(self, Overlay::Plugin { plugin, modal });
             }
             Action::CloseModal => {
                 if matches!(self.overlay, Some(Overlay::Plugin { .. })) {
-                    self.overlay = None;
+                    overlay::close(self, tx);
                 }
             }
             Action::Slack {

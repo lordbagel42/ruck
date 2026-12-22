@@ -135,6 +135,14 @@ export default {
     }
   },
   'users.prefs.get': () => ({ ok: true, prefs }),
+  'users.emailtoken.get': () => ({ ok: true, email_forwarding_addresses: [] }),
+  'users.emailVerificationStatus.get': () => ({ ok: true, emails: [] }),
+  'emails.info': () => ({ ok: true, emails: [] }),
+  'signin.findWorkspaces': () => ({
+    ok: true,
+    currentTeams: [],
+    currentOrgs: [],
+  }),
   'drafts.list': () => ({ ok: true, drafts: [], has_more: false }),
   'bookmarks.list': () => ({ ok: true, bookmarks: [] }),
   'megaphone.notifications.list': () => ({ ok: true, notifications: {} }),

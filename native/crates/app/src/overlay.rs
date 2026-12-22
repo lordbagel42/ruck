@@ -284,14 +284,14 @@ fn plugin_view(s: &State, plugin: &Rc<str>, modal: &Modal) -> El {
     )
 }
 
-/// Closes the plugin's window and gives the plugin what its fields hold.
+/// Gives the plugin what its fields hold. The `taut` module closes the window, unless the plugin
+/// wants to keep it open.
 fn submit(s: &mut State, tx: &mut Tx) {
-    let below = s.overlays.below.pop();
-    let Some(Overlay::Plugin { plugin, modal }) = std::mem::replace(&mut s.overlay, below) else {
+    let Some(Overlay::Plugin { plugin, modal }) = &s.overlay else {
         return;
     };
-    tx.instant();
-    if let Some(submit) = &modal.on_submit {
-        s.plugins.submit(&plugin, submit, tx);
+    match (plugin.clone(), modal.on_submit.clone()) {
+        (plugin, Some(submit)) => s.plugins.submit(&plugin, &submit, tx),
+        (_, None) => close(s, tx),
     }
 }

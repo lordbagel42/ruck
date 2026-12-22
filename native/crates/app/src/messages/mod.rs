@@ -64,6 +64,7 @@ pub struct Ui {
     pictures_seen: u64,
     pub viewer: viewer::Ui,
     pub media: media::Ui,
+    page: thread::Page,
     pub source: source::Ui,
 }
 
@@ -148,12 +149,21 @@ impl Ui {
     }
 
     fn new_line(&self, spot: &Spot) -> Option<Ts> {
-        self.reading(spot)?.new_line
+        match self.reading(spot) {
+            Some(reading) => reading.new_line,
+            None => self.page.line(spot),
+        }
     }
 
     /// Changes whenever the reader folds something.
-    fn folds(&self) -> [usize; 3] {
-        [self.folded.len(), self.unfolded.len(), self.released.len()]
+    fn folds(&self) -> [usize; 4] {
+        let page = self.page.folds();
+        [
+            self.folded.len(),
+            self.unfolded.len(),
+            self.released.len(),
+            page,
+        ]
     }
 }
 
@@ -227,6 +237,9 @@ pub fn opened(s: &mut State, tx: &mut Tx) {
         }),
         _ => None,
     };
+    if s.page != Page::Threads {
+        s.messages.page = thread::Page::default();
+    }
     media::leave(s, |spot| {
         [&page, &pane]
             .into_iter()
@@ -381,6 +394,7 @@ fn to_end(s: &mut State, spot: &Spot, tx: &mut Tx) {
 /// Something arrived and is in the store now.
 pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
     match event {
+        Event::Threads { .. } => thread::landed(s),
         Event::History { channel, .. } => {
             let spot = Spot {
                 channel: channel.clone(),
@@ -454,6 +468,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= hint.tick(now, tx);
     }
     changed |= media::poll(s, tx);
+    changed |= thread::read_visible(s);
     changed |= source::poll(s);
     let pictures = s.pictures.changes();
     if pictures != s.messages.pictures_seen {

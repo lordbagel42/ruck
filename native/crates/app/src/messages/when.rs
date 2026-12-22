@@ -86,6 +86,19 @@ pub fn short(secs: i64, hours_24: bool) -> String {
     format!("{day}{}{clock}", lang::open().at)
 }
 
+/// The same with the day as a number in a row: `Mar 4th at 9:41 AM`.
+pub fn stamp(secs: i64, hours_24: bool) -> String {
+    let day = relative(secs, today()).map_or_else(
+        || {
+            let time = local(secs);
+            let year = (today() - day(secs) > 300).then_some(time.year);
+            lang::open().date(time.month, time.day, year, true, true)
+        },
+        str::to_owned,
+    );
+    format!("{day}{}{}", lang::open().at, clock(secs, hours_24))
+}
+
 /// `Just now`, `5 minutes ago`, `Today at 9:41 AM`, `Sunday at 9:41 AM` or `Mar 4 at 9:41 AM`,
 /// for the messages of a thread.
 pub fn long(secs: i64, hours_24: bool) -> String {

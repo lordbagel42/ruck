@@ -70,12 +70,19 @@ pub fn id(url: &str, label: Option<&str>) -> String {
     }
 }
 
+/// The two parts of the ID of a doubtful link: its label and its address.
+fn doubtful(id: &str) -> Option<(&str, &str)> {
+    id.strip_prefix(DOUBTFUL)?.split_once(BETWEEN)
+}
+
+/// Where the link with this ID leads.
+pub fn address(id: &str) -> &str {
+    doubtful(id).map_or(id, |(_, url)| url)
+}
+
 /// Asks about a doubtful link. Returns the address of any other one.
 pub fn check<'a>(s: &mut State, id: &'a str, tx: &mut Tx) -> Option<&'a str> {
-    let Some((label, url)) = id
-        .strip_prefix(DOUBTFUL)
-        .and_then(|rest| rest.split_once(BETWEEN))
-    else {
+    let Some((label, url)) = doubtful(id) else {
         return Some(id);
     };
     if s.store().pref_on("suppress_link_warning", false) {

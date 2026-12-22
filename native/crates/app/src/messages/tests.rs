@@ -688,6 +688,44 @@ fn links_to_messages_say_who_and_where() {
     });
 }
 
+#[test]
+fn a_link_to_a_message_opens_it_in_a_card() {
+    let mut reader = Reader::new("design");
+    let find = |reader: &Reader, words: &str| {
+        let mut all = reader.window.rt.elements().into_iter();
+        let found = all.find(|it| it.text.as_ref().is_some_and(|text| text.contains(words)));
+        found.map(|it| it.rect)
+    };
+    let shows = |reader: &Reader| {
+        let rect = find(reader, "said it before");
+        rect.is_some_and(|[_, y, ..]| (LIST.start + 200.0..LIST.end).contains(&y))
+    };
+    for _ in 0..200 {
+        if shows(&reader) {
+            break;
+        }
+        reader.scroll(60.0);
+        reader.rest();
+    }
+    // The card shows what a chip and a link with its own words lead to.
+    let mut seen = Vec::new();
+    let [x, y, width, _] = find(&reader, "said it before").expect("the message with links");
+    for step in 0..(width / 40.0) as usize {
+        reader.window.rt.pointer_move(900.0, 12.0);
+        (0..30).for_each(|_| reader.window.frame());
+        assert!(
+            find(&reader, "The hot loop now fits").is_none(),
+            "it closes"
+        );
+        let at = x + 20.0 + 40.0 * step as f32;
+        reader.window.rt.pointer_move(at, y + 11.0);
+        (0..40).for_each(|_| reader.window.frame());
+        seen.push(find(&reader, "The hot loop now fits").is_some());
+    }
+    seen.dedup();
+    assert_eq!(seen, [false, true, false, true, false]);
+}
+
 /// The memory of this process that is in use, in MB.
 #[cfg(target_os = "linux")]
 pub(crate) fn resident() -> f64 {

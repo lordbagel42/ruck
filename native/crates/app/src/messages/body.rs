@@ -16,12 +16,10 @@ use super::{apps, files, find, look, when};
 use crate::blocks::{self, Host};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{cards, images, links, menus, profile, search, theme, ui, workflows};
+use crate::{cards, images, links, menus, profile, routes, search, theme, ui, workflows};
 
 /// More emoji than this in a message keep their usual size.
 const MAX_JUMBO: usize = 23;
-/// How much of a message its link shows while the pointer rests on it.
-const PREVIEW: usize = 300;
 const EMOJI: f32 = 22.0;
 const JUMBO: f32 = 32.0;
 /// How far each level of a list moves in.
@@ -720,6 +718,7 @@ impl<'a> Run<'a> {
         };
         let chip = PillStyle::new().bg(bg).fg(color);
         let chip = chip.radius(2.0).pad_x(2.0).margin_x(0.0);
+        let hidden = label.is_some() && !active;
         let start = self.text.len();
         let split = match label {
             // Room for the words that are on their way.
@@ -747,6 +746,9 @@ impl<'a> Run<'a> {
         if let Some(at) = split {
             self.pills.push((at..range.end, chip.icon(&LOCKED)));
         }
+        if hidden {
+            self.helps.push((range.clone(), cards::NO_ACCESS.into()));
+        }
         if !active {
             return;
         }
@@ -759,10 +761,6 @@ impl<'a> Run<'a> {
         let mut link = Link::new(range, id).hover(LinkPaint::new().bg(theme::link_wash_hover()));
         if !url.is_empty() {
             link = link.href(url.to_owned());
-        }
-        if let Some(message) = cards::said(linked.as_deref()) {
-            let words = cards::words(self.s, message);
-            link = link.help(words.chars().take(PREVIEW).collect::<String>());
         }
         self.links.push(link);
     }
@@ -840,7 +838,9 @@ impl<'a> Run<'a> {
                 let mut link = Link::new(range, id)
                     .href(url.clone())
                     .hover(LinkPaint::new().underline(theme::link()));
-                if shown != url {
+                // The pointer opens the message in a card.
+                let is_message = || routes::own_message(self.s, url, *style).is_some();
+                if shown != url && !is_message() {
                     link = link.help(url.clone());
                 }
                 self.links.push(link);

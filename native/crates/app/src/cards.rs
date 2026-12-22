@@ -2,17 +2,20 @@
 
 use std::sync::Arc;
 
-use rune::{El, Tx, col};
+use rune::{El, Tx, col, row, text};
 use rustc_hash::FxHashMap;
 use serde_json::{Value, json};
 use taut_slack::body::{Block, Body, Inline, Style};
-use taut_slack::model::Message;
+use taut_slack::model::{ChannelKind, Message};
 use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
-use crate::messages::body;
+use crate::messages::body::{self, Paint};
+use crate::messages::{row as row_parts, when};
 use crate::state::State;
-use crate::{search, ui};
+use crate::{search, theme, ui};
+
+pub const NO_ACCESS: &str = "You don’t have access to this message (it may be private, in a workspace you’re not a part of, or deleted)";
 
 /// What a list waits for.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -157,11 +160,6 @@ pub fn retry(notice: El, load: &Load, again: fn(&mut State)) -> El {
     }))
 }
 
-/// The message, where it has words to show and not only files.
-pub fn said(message: Option<&Message>) -> Option<&Message> {
-    message.filter(|message| !message.body.is_empty())
-}
-
 /// The first lines of what somebody wrote, with a mark where more follows.
 pub fn first_lines(s: &State, content: &Body, lines: usize) -> Vec<Inline> {
     let plain = |words: &str| Inline::Text(words.to_owned(), Style::default());
@@ -203,6 +201,123 @@ pub fn first_lines(s: &State, content: &Body, lines: usize) -> Vec<Inline> {
         }
     }
     out
+}
+
+/// Slack cuts the message on this card here.
+const LINES: usize = 4;
+const LETTERS: usize = 500;
+
+/// The message that a link leads to, for the card over the link. `None` until it loads.
+pub fn over_link(s: &State, channel: &Id, ts: Ts) -> Option<El> {
+    let linked = s.store().linked(channel, ts)?;
+    let card = ui::surface(col())
+        .key("message-card")
+        .role("dialog")
+        .label("Preview of the message")
+        .w(340.0)
+        .px(12.0)
+        .py(12.0)
+        .gap(12.0)
+        .radius(8.0)
+        .fill(theme::bg());
+    let words = |words: &str| {
+        let words = text(words.to_owned()).font(theme::BODY);
+        words.color(theme::body()).w_full().wrap()
+    };
+    let Some(message) = linked else {
+        return Some(card.child(words(NO_ACCESS)));
+    };
+    let user = message.user.as_ref();
+    let hidden = user.is_some_and(|user| s.store().is_hidden(user));
+    let profile = user.and_then(|user| s.store().user(user).cloned());
+    let head = row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(match &message.icon_url {
+            Some(url) => ui::picture(&s.pictures, url, 36.0),
+            None => ui::avatar(&s.pictures, profile.as_deref(), 36.0),
+        })
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(
+                    text(ui::author(s, &message))
+                        .font(theme::NAME)
+                        .color(theme::text())
+                        .w_full()
+                        .truncate(),
+                )
+                .child(place(s, channel, &message)),
+        );
+    let said = if hidden {
+        words(row_parts::HIDDEN)
+    } else if message.body.is_empty() {
+        words(&self::words(s, &message)).max_lines(LINES)
+    } else {
+        // As in Slack, code ends the preview.
+        let mut blocks = message.body.iter();
+        let code = blocks.position(|block| matches!(block, Block::Code(_)));
+        let code = code.filter(|at| *at > 0);
+        let words = message.body[..code.unwrap_or(message.body.len())].to_vec();
+        let mut lines = first_lines(s, &words, LINES);
+        if code.is_some() {
+            lines.push(Inline::Text("…".into(), Style::default()));
+        }
+        cut(&mut lines, LETTERS);
+        let paint = Paint {
+            jumbo: false,
+            ..Paint::default()
+        };
+        body::run(s, &lines, paint).max_lines(LINES)
+    };
+    let hours_24 = s.store().prefs.hours_24;
+    let time = text(when::stamp(ts.secs(), hours_24))
+        .font(theme::SMALL)
+        .color(theme::muted());
+    Some(card.child(head).child(said).child(time))
+}
+
+/// Where a message is, under the name of its author.
+fn place(s: &State, channel: &Id, message: &Message) -> El {
+    let quiet = |words: String| {
+        let words = text(words).font(theme::CAPTION_BOLD);
+        words.color(theme::muted())
+    };
+    let known = s.store().channel(channel).cloned();
+    let is_dm = known.as_ref().is_some_and(|channel| channel.is_dm());
+    let private = known.is_some_and(|channel| channel.kind == ChannelKind::Private);
+    let icon = if private { Icon::Lock } else { Icon::Hash };
+    let name = match is_dm {
+        true => "Direct Message".to_owned(),
+        false => s.channel_name(channel).to_string(),
+    };
+    let is_reply = message.thread_ts.is_some_and(|root| root != message.ts);
+    row()
+        .w_full()
+        .center_y()
+        .children(is_reply.then(|| quiet("Thread in ".to_owned())))
+        .children((!is_dm).then(|| icon.el(13.0, theme::muted()).mr(1.0)))
+        .child(quiet(name).shrink().truncate())
+}
+
+/// Keeps this many letters of a text.
+fn cut(items: &mut Vec<Inline>, most: usize) {
+    let mut left = most;
+    for at in 0..items.len() {
+        let Inline::Text(text, _) = &mut items[at] else {
+            continue;
+        };
+        if let Some((end, _)) = text.char_indices().nth(left) {
+            text.truncate(end);
+            text.push('…');
+            items.truncate(at + 1);
+            return;
+        }
+        left -= text.chars().count();
+    }
 }
 
 /// The text of a message on one line.

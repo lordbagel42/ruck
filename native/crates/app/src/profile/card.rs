@@ -1,21 +1,22 @@
-//! The small profile that opens over a name or a photo when the pointer rests on it.
+//! The card that opens when the pointer rests on a name, a photo or a link to a message.
 
 use rune::{Align, Cursor, Cx, El, Side, Tx, col, row, text};
-use taut_slack::Id;
+use taut_slack::body::{Inline, Style};
 use taut_slack::engine::Cmd;
+use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::state::{Page, State};
-use crate::theme;
 use crate::ui::{self, Look};
+use crate::{cards, links, routes, theme};
 
 /// How many seconds the pointer rests before the card opens.
 const REST: f64 = 0.45;
-/// How many seconds it has to get from the name to the card.
+/// How many seconds it has to get from there to the card.
 const LEAVE: f64 = 0.25;
 
 pub struct Card {
-    user: Id,
+    of: Of,
     at: At,
     page: Page,
     opens: f64,
@@ -25,8 +26,27 @@ pub struct Card {
 }
 
 #[derive(Clone, PartialEq)]
+enum Of {
+    Person(Id),
+    Message(Id, Ts),
+}
+
+impl Of {
+    /// What the link with this ID opens a card of.
+    fn link(s: &State, id: &str) -> Option<Self> {
+        if let Some(user) = id.strip_prefix("u:") {
+            return Some(Self::Person(Id::new(user)));
+        }
+        match routes::own_message(s, links::address(id), Style::default())? {
+            Inline::Message { channel, ts, .. } => Some(Self::Message(channel, ts)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
 enum At {
-    /// A name in a text, in window points.
+    /// A link in a text, in window points.
     Rect([f32; 4]),
     /// The key of a photo.
     Key(String),
@@ -34,8 +54,15 @@ enum At {
 
 /// The pointer came to a link in a message, or left it.
 pub fn hover_link(s: &mut State, id: Option<&str>, rect: Option<[f32; 4]>, tx: &mut Tx) {
-    match (id.and_then(|id| id.strip_prefix("u:")), rect) {
-        (Some(user), Some(rect)) => enter(s, Id::new(user), At::Rect(rect), tx),
+    let of = id.and_then(|id| Of::link(s, id));
+    match (of, rect) {
+        (Some(of), Some(rect)) => {
+            if let Of::Message(channel, ts) = &of {
+                // It loads while the pointer rests.
+                s.store().linked(channel, *ts);
+            }
+            enter(s, of, At::Rect(rect), tx);
+        }
         _ => leave(s, tx),
     }
 }
@@ -43,15 +70,15 @@ pub fn hover_link(s: &mut State, id: Option<&str>, rect: Option<[f32; 4]>, tx: &
 /// The pointer came to the photo with this key, or left it.
 pub fn hover_avatar(s: &mut State, user: &Id, key: &str, on: bool, tx: &mut Tx) {
     if on {
-        enter(s, user.clone(), At::Key(key.to_owned()), tx);
+        enter(s, Of::Person(user.clone()), At::Key(key.to_owned()), tx);
     } else {
         leave(s, tx);
     }
 }
 
-fn enter(s: &mut State, user: Id, at: At, tx: &mut Tx) {
+fn enter(s: &mut State, of: Of, at: At, tx: &mut Tx) {
     if let Some(card) = &mut s.profile.card
-        && card.user == user
+        && card.of == of
         && card.at == at
     {
         card.closes = None;
@@ -59,7 +86,7 @@ fn enter(s: &mut State, user: Id, at: At, tx: &mut Tx) {
     }
     let opens = tx.clock() + REST;
     s.profile.card = Some(Card {
-        user,
+        of,
         at,
         page: s.page.clone(),
         opens,
@@ -109,7 +136,10 @@ pub fn is_over_card(s: &State) -> bool {
 /// The person on the open card, whose dot must be right.
 pub fn person(s: &State) -> Option<&Id> {
     let card = s.profile.card.as_ref();
-    card.filter(|card| card.open).map(|card| &card.user)
+    match &card.filter(|card| card.open)?.of {
+        Of::Person(user) => Some(user),
+        Of::Message(..) => None,
+    }
 }
 
 pub fn close(s: &mut State) {
@@ -118,7 +148,33 @@ pub fn close(s: &mut State) {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
     let card = s.profile.card.as_ref().filter(|card| card.open)?;
-    let user = s.store().user(&card.user).cloned()?;
+    let out = match &card.of {
+        Of::Person(user) => profile(s, user, cx)?,
+        Of::Message(channel, ts) => cards::over_link(s, channel, *ts)?,
+    };
+    let out = out.on_hover_change(|s: &mut State, on, tx| {
+        if let Some(card) = &mut s.profile.card {
+            card.inside = on;
+        }
+        if !on {
+            leave(s, tx);
+        }
+    });
+    let out = match (&card.at, &card.of) {
+        (At::Rect(rect), Of::Person(_)) => {
+            out.anchored_rect(*rect, Side::Bottom, Align::Start, 6.0)
+        }
+        (At::Rect(rect), Of::Message(..)) => {
+            out.anchored_rect(*rect, Side::Top, Align::Start, 12.0)
+        }
+        (At::Key(key), _) => out.anchored(key.clone(), Side::Right, Align::Start, 6.0),
+    };
+    // Keeps presses on the card away from the messages under it.
+    Some(out.cursor(Cursor::Default).on_press(|_: &mut State| {}))
+}
+
+fn profile(s: &State, user: &Id, cx: &mut Cx<State>) -> Option<El> {
+    let user = s.store().user(user).cloned()?;
     let me = user.id == s.store().me;
     let active = s.store().is_active(&user.id);
     let quiet = |words: &str, font, color| {
@@ -246,20 +302,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
         .w(340.0)
         .radius(8.0)
         .fill(theme::bg())
-        .on_hover_change(|s: &mut State, on, tx| {
-            if let Some(card) = &mut s.profile.card {
-                card.inside = on;
-            }
-            if !on {
-                leave(s, tx);
-            }
-        })
         .child(top)
         .child(bottom);
-    let out = match &card.at {
-        At::Rect(rect) => out.anchored_rect(*rect, Side::Bottom, Align::Start, 6.0),
-        At::Key(key) => out.anchored(key.clone(), Side::Right, Align::Start, 6.0),
-    };
-    // Keeps presses on the card away from the messages under it.
-    Some(out.cursor(Cursor::Default).on_press(|_: &mut State| {}))
+    Some(out)
 }

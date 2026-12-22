@@ -1391,7 +1391,9 @@ fn links(world: &mut World, channel: &str, now: u64, base: &str) {
         elements.push(words(", "));
         elements.extend(first(other).map(|at| link(other, at)));
     }
-    elements.extend([words(" and "), hidden]);
+    let url = format!("{base}/archives/C0001GENERAL/p{public}");
+    let labeled = json!({"type": "link", "url": url, "text": "said it before"});
+    elements.extend([words(" and "), hidden, words(". Ada "), labeled]);
     let message = json!({"type": "message", "user": "UTOMO", "ts": ts(now - 61 * MINUTE), "text": "These say it better than I can",
         "blocks": [{"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": elements}]}]});
     world.insert(channel, message).expect("a seeded channel");

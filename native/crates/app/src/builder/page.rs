@@ -695,13 +695,22 @@ fn case_card(s: &State, step: &Step, at: usize) -> El {
     let rule = match &step.rule {
         Some(rule) => {
             let value = form::as_words(&rule.value);
-            let shown = pick::words(s, branch::kind(s, &rule.target).as_str(), &value);
+            let kind = branch::kind(s, &rule.target);
+            let shown = match &rule.value {
+                Value::Array(all) => {
+                    let names = all
+                        .iter()
+                        .map(|one| pick::words(s, &kind, &form::as_words(one)));
+                    names.collect::<Vec<_>>().join(", ")
+                }
+                _ => pick::words(s, &kind, &value),
+            };
             row()
                 .gap(4.0)
                 .center_y()
                 .child(plain("If"))
                 .child(token(&label(s, &rule.target)))
-                .child(plate(branch::operator(&rule.operator), None))
+                .child(plate(branch::operator(&rule.operator, &kind), None))
                 .child(if value.starts_with("{{") {
                     token(&shown)
                 } else {

@@ -470,8 +470,12 @@ fn channels(s: &State, about: Option<&str>, hint: &'static str) -> El {
         set,
     )
     .on_press(move |s: &mut State, tx: &mut Tx| {
-        let kind = ("channel_id", Vec::new());
-        pick::open_many(s, "start-channels", kind, now.clone(), set, tx);
+        let want = pick::Want {
+            kind: "channel_id".to_owned(),
+            chosen: now.clone(),
+            ..pick::Want::default()
+        };
+        pick::open_many(s, "start-channels", want, set, tx);
     });
     let field = match about {
         Some(about) => col()

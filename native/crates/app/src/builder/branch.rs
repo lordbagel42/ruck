@@ -9,7 +9,7 @@ use taut_slack::body::{self, Inline};
 use super::flow::{
     CASE, Function, Kind, Rule, SWITCH, Step, Var, is_token, read_words, write_words,
 };
-use super::form::{as_words, choices, insert_button, insert_into, line};
+use super::form::{as_words, choices, day_field, insert_button, insert_into, line};
 use super::{
     Frame, REQUIRED, Window, cancel, close, frame, fresh_id, main_button, missing, note, pick,
     quiet, said, save_step, show, titled, vars,
@@ -30,19 +30,32 @@ const COLORS: [(&str, &str, u32); 6] = [
     ("lagoon", "Blue", 0x0a_77_a7),
     ("indigo", "Indigo", 0x33_49_ab),
 ];
-const OPERATORS: [(&str, &str); 12] = [
-    ("EQUALS", "equals"),
-    ("NOT_EQUALS", "is not equal to"),
-    ("IS_EMPTY_OR_NULL", "is empty"),
-    ("IS_NOT_EMPTY_OR_NULL", "is not empty"),
-    ("CONTAINS", "contains"),
-    ("DOES_NOT_CONTAIN", "does not contain"),
-    ("RICH_TEXT_CONTAINS", "contains"),
-    ("RICH_TEXT_DOES_NOT_CONTAIN", "does not contain"),
-    ("GREATER_THAN", "is greater than"),
-    ("LESS_THAN", "is less than"),
-    ("GREATER_THAN_OR_EQUAL", "is greater than or equal to"),
-    ("LESS_THAN_OR_EQUAL", "is less than or equal to"),
+/// Slack's name for each comparison, what people read, and what they read for a day or a time.
+const OPERATORS: [(&str, &str, &str); 16] = [
+    ("EQUALS", "equals", ""),
+    ("NOT_EQUALS", "is not equal to", ""),
+    ("IS_EMPTY_OR_NULL", "is empty", ""),
+    ("IS_NOT_EMPTY_OR_NULL", "is not empty", ""),
+    ("CONTAINS", "contains", ""),
+    ("DOES_NOT_CONTAIN", "does not contain", ""),
+    ("RICH_TEXT_CONTAINS", "contains", ""),
+    ("RICH_TEXT_DOES_NOT_CONTAIN", "does not contain", ""),
+    ("GREATER_THAN", "is greater than", "is after"),
+    ("LESS_THAN", "is less than", "is before"),
+    (
+        "GREATER_THAN_OR_EQUAL",
+        "is greater than or equal to",
+        "is on or after",
+    ),
+    (
+        "LESS_THAN_OR_EQUAL",
+        "is less than or equal to",
+        "is on or before",
+    ),
+    ("CONTAINS_ANY_OF", "contains any of", ""),
+    ("CONTAINS_ALL_OF", "contains all of", ""),
+    ("CONTAINS_ONLY", "contains only", ""),
+    ("DOES_NOT_CONTAIN_ANY_OF", "does not contain any of", ""),
 ];
 
 /// Where a new branch goes.
@@ -65,18 +78,25 @@ pub struct Ui {
     operator: String,
     /// The value, where the user types it.
     typed: TextEdit,
-    /// The value, where the user picks it.
-    picked: String,
+    /// The value, where the user picks it. Only an answer with more than one choice takes several.
+    picked: Vec<String>,
     name: TextEdit,
     tried: bool,
 }
 
-pub fn operator(id: &str) -> &'static str {
+pub fn operator(id: &str, kind: &str) -> &'static str {
     // Slack's names come with and without the last letter.
     let same = |known: &str| known == id || id.strip_suffix('S') == Some(known);
-    let mut all = OPERATORS.iter();
-    all.find(|(known, _)| same(known))
-        .map_or("matches", |(_, label)| label)
+    let found = OPERATORS.iter().find(|(known, ..)| same(known));
+    match found {
+        Some((_, _, of_day)) if is_day(kind) && !of_day.is_empty() => of_day,
+        Some((_, label, _)) => label,
+        None => "matches",
+    }
+}
+
+fn is_day(kind: &str) -> bool {
+    matches!(kind, "date" | "timestamp")
 }
 
 fn variable(s: &State, target: &str) -> Option<Var> {
@@ -84,7 +104,12 @@ fn variable(s: &State, target: &str) -> Option<Var> {
     flow.var(s.builder.trigger.as_deref(), target)
 }
 
-/// The type of what a rule looks at.
+/// Whether a rule looks at an answer with more than one choice.
+fn is_many(s: &State, target: &str) -> bool {
+    variable(s, target).is_some_and(|var| var.kind == "array")
+}
+
+/// The type of what a rule looks at, or of each of its parts.
 pub fn kind(s: &State, target: &str) -> String {
     let Some(var) = variable(s, target) else {
         return String::new();
@@ -100,7 +125,7 @@ pub fn kind(s: &State, target: &str) -> String {
 fn operators(kind: &str) -> &'static [usize] {
     match kind {
         "rich_text" | "expanded_rich_text" => &[2, 3, 6, 7],
-        "array" => &[2, 3, 4, 5],
+        "array" => &[1, 2, 3, 12, 13, 14, 15],
         "string" | "" => &[0, 1, 2, 3, 4, 5],
         "number" | "integer" | "date" | "timestamp" => &[0, 1, 2, 3, 8, 9, 10, 11],
         _ => &[0, 1, 2, 3],
@@ -120,8 +145,10 @@ fn picks(s: &State, target: &str) -> bool {
         "usergroup_id",
         "list_id",
         "canvas_id",
+        "date",
+        "timestamp",
     ];
-    choices || known.contains(&&*kind(s, target))
+    is_many(s, target) || choices || known.contains(&&*kind(s, target))
 }
 
 // ---- opening ----
@@ -160,7 +187,8 @@ fn new() -> Step {
 fn enter(s: &mut State, step: Step, place: Place, tx: &mut Tx) {
     let rule = step.rule.clone();
     let known = matches!(place, Place::Known);
-    let value = rule.as_ref().map(|rule| as_words(&rule.value));
+    let rule_values = rule.as_ref().map(|rule| rule.value.clone());
+    let value = rule_values.as_ref().map(as_words);
     let value = value.unwrap_or_default();
     let name = body::mrkdwn(&body::escape(&step.name));
     let name = match &name[..] {
@@ -175,7 +203,13 @@ fn enter(s: &mut State, step: Step, place: Place, tx: &mut Tx) {
         },
         operator: rule.map(|rule| rule.operator).unwrap_or_default(),
         typed: draft::paragraph(s, &read_words(&value)),
-        picked: value,
+        picked: match rule_values {
+            Some(Value::Array(all)) => all.iter().map(as_words).collect(),
+            _ => Some(value)
+                .filter(|one| !one.is_empty())
+                .into_iter()
+                .collect(),
+        },
         name: draft::paragraph(s, &name),
         step,
         place,
@@ -201,8 +235,10 @@ fn written(s: &State) -> Step {
     step.rule = (ui.target != FALLBACK).then(|| {
         let value = if is_test(&ui.operator) {
             Value::Null
-        } else if picks(s, &ui.target) {
+        } else if is_many(s, &ui.target) {
             ui.picked.clone().into()
+        } else if picks(s, &ui.target) {
+            ui.picked.first().cloned().unwrap_or_default().into()
         } else {
             write_words(&draft::inlines(&ui.typed, 0..ui.typed.text.len())).into()
         };
@@ -338,35 +374,47 @@ fn value_field(s: &State, wrong: bool) -> El {
     let ui = &s.builder.branch;
     let var = variable(s, &ui.target).unwrap_or_default();
     let of = kind(s, &ui.target);
-    if !var.choices.is_empty() && !is_token(&ui.picked) {
-        let list = var.choices.into_iter().map(|one| (one.clone(), one));
-        return choices(
-            "branch-value".into(),
-            &ui.picked,
-            list.collect(),
-            wrong,
-            |s, value, _| s.builder.branch.picked = value,
+    let picked = ui.picked.first().map_or("", String::as_str);
+    let one = |s: &mut State, value: String, _: &mut Tx| s.builder.branch.picked = vec![value];
+    if var.kind == "array" {
+        let change = |s: &mut State, all: Vec<String>, _: &mut Tx| s.builder.branch.picked = all;
+        let hint = "Choose options…";
+        return pick::many(s, ("branch-value", hint), &of, &ui.picked, wrong, change).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                let want = pick::Want {
+                    kind: of.clone(),
+                    vars: known(s),
+                    choices: var.choices.clone(),
+                    chosen: s.builder.branch.picked.clone(),
+                    ..pick::Want::default()
+                };
+                pick::open_many(s, "branch-value", want, change, tx);
+            },
         );
     }
+    if !var.choices.is_empty() && !is_token(picked) {
+        let list = var.choices.into_iter().map(|one| (one.clone(), one));
+        return choices("branch-value".into(), picked, list.collect(), wrong, one);
+    }
+    let choose = move |s: &mut State, kind: &str, tx: &mut Tx| {
+        let want = pick::Want {
+            kind: kind.to_owned(),
+            vars: known(s),
+            chosen: s.builder.branch.picked.clone(),
+            ..pick::Want::default()
+        };
+        pick::open(s, "branch-value", want, Rc::new(one), tx);
+    };
+    if is_day(&of) {
+        let set = |s: &mut State, value: Value| s.builder.branch.picked = vec![as_words(&value)];
+        let kind = of.clone();
+        let insert = move |s: &mut State, tx: &mut Tx| choose(s, &kind, tx);
+        return day_field(s, "branch-value", (picked, &of), wrong, set, insert);
+    }
     if picks(s, &ui.target) {
-        return pick::field(
-            s,
-            "branch-value",
-            &of,
-            &ui.picked,
-            "Choose an option…",
-            wrong,
-        )
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            let want = pick::Want {
-                kind: of.clone(),
-                vars: known(s),
-                chosen: vec![s.builder.branch.picked.clone()],
-                ..pick::Want::default()
-            };
-            let then = |s: &mut State, id: String, _: &mut Tx| s.builder.branch.picked = id;
-            pick::open(s, "branch-value", want, Rc::new(then), tx);
-        });
+        let hint = "Choose an option…";
+        return pick::field(s, "branch-value", &of, picked, hint, wrong)
+            .on_press(move |s: &mut State, tx: &mut Tx| choose(s, &of, tx));
     }
     let field = line(s, "branch-value", "Value", "", &ui.typed, wrong, |s| {
         Some(&mut s.builder.branch.typed)
@@ -400,8 +448,8 @@ fn rule(s: &State, wrong: [Option<&'static str>; 3]) -> El {
             .map(|var| var.kind)
             .unwrap_or_default();
         let list = operators(&kind).iter().map(|at| {
-            let (id, label) = OPERATORS[*at];
-            (id.to_owned(), label.to_owned())
+            let id = OPERATORS[*at].0;
+            (id.to_owned(), operator(id, &kind).to_owned())
         });
         // The menu knows `…_OR_EQUALS` without its last letter.
         let now = match ui.operator.strip_suffix("_OR_EQUALS") {
@@ -526,10 +574,18 @@ mod tests {
 
     #[test]
     fn an_operator_has_one_name_in_both_spellings() {
-        assert_eq!(operator("LESS_THAN_OR_EQUAL"), "is less than or equal to");
-        assert_eq!(operator("LESS_THAN_OR_EQUALS"), "is less than or equal to");
-        assert_eq!(operator("EQUALS"), "equals");
-        assert_eq!(operator("CONTAINS"), "contains");
+        assert_eq!(
+            operator("LESS_THAN_OR_EQUAL", "number"),
+            "is less than or equal to"
+        );
+        assert_eq!(
+            operator("LESS_THAN_OR_EQUALS", "number"),
+            "is less than or equal to"
+        );
+        assert_eq!(operator("EQUALS", "number"), "equals");
+        assert_eq!(operator("CONTAINS", "string"), "contains");
+        assert_eq!(operator("LESS_THAN_OR_EQUAL", "date"), "is on or before");
+        assert_eq!(operator("EQUALS", "date"), "equals");
     }
 
     #[test]

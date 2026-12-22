@@ -24,6 +24,8 @@ pub struct Pick {
     /// The short type that the field takes. Nothing offers only variables.
     kind: String,
     vars: Vec<Var>,
+    /// The answers of a question with its own choices.
+    choices: Vec<String>,
     /// A choice before all others: its value, its name, and what it does.
     first: Option<(String, String, String)>,
     chosen: Vec<String>,
@@ -39,6 +41,7 @@ pub struct Pick {
 pub struct Want {
     pub kind: String,
     pub vars: Vec<Var>,
+    pub choices: Vec<String>,
     pub first: Option<(String, String, String)>,
     pub chosen: Vec<String>,
     pub many: bool,
@@ -53,6 +56,7 @@ pub fn open(s: &mut State, anchor: impl Into<String>, want: Want, then: Then, tx
     s.builder.pick = Some(Pick {
         anchor: anchor.into(),
         vars: want.vars,
+        choices: want.choices,
         first: want.first,
         kind: want.kind,
         chosen: want.chosen,
@@ -138,6 +142,15 @@ fn lines(s: &State, pick: &Pick) -> Vec<Line> {
             id: id.clone(),
             name: name.clone(),
             detail: detail.clone(),
+        });
+    }
+    let fits = |one: &&String| one.to_lowercase().contains(&query);
+    for (at, one) in pick.choices.iter().filter(fits).enumerate() {
+        out.push(Line {
+            heading: (at == 0).then(|| "Options".to_owned()),
+            id: one.clone(),
+            name: one.clone(),
+            detail: String::new(),
         });
     }
     let mut group: Option<&str> = None;
@@ -533,18 +546,11 @@ pub fn many(
 pub fn open_many(
     s: &mut State,
     key: &str,
-    (kind, vars): (&str, Vec<Var>),
-    values: Vec<String>,
+    want: Want,
     change: impl Fn(&mut State, Vec<String>, &mut Tx) + 'static,
     tx: &mut Tx,
 ) {
-    let want = Want {
-        kind: kind.to_owned(),
-        vars,
-        chosen: values,
-        many: true,
-        ..Want::default()
-    };
+    let want = Want { many: true, ..want };
     let then = move |s: &mut State, _, tx: &mut Tx| {
         let chosen = s.builder.pick.as_ref().map(|pick| pick.chosen.clone());
         change(s, chosen.unwrap_or_default(), tx);

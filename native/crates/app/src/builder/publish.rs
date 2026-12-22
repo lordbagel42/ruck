@@ -680,7 +680,12 @@ fn many(
     let now = values.to_vec();
     pick::many(s, (key, hint), kind, values, wrong, set).on_press(
         move |s: &mut State, tx: &mut Tx| {
-            pick::open_many(s, key, (kind, Vec::new()), now.clone(), set, tx);
+            let want = pick::Want {
+                kind: kind.to_owned(),
+                chosen: now.clone(),
+                ..pick::Want::default()
+            };
+            pick::open_many(s, key, want, set, tx);
         },
     )
 }

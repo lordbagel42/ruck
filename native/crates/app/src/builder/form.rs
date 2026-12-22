@@ -907,30 +907,36 @@ fn question_rows(s: &State) -> El {
     )
 }
 
-fn day_field(s: &State, path: &str, value: &str, kind: &str, wrong: bool) -> El {
+/// The field for a day or a time, as its value and its type say.
+pub fn day_field(
+    s: &State,
+    key: &str,
+    (value, kind): (&str, &str),
+    wrong: bool,
+    set: impl Fn(&mut State, Value) + Clone + 'static,
+    insert: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
     let shown = if kind == "date" {
         crate::blocks::read_day(value).map(times::day_name)
     } else {
         value.parse().ok().map(|secs| times::name(s, secs))
     };
     let field = match shown {
-        Some(shown) => ui::picker(&field_key(path), Icon::Calendar, &shown),
-        None => pick::field(s, &field_key(path), kind, value, "Choose a day…", wrong),
+        Some(shown) => ui::picker(key, Icon::Calendar, &shown),
+        None => pick::field(s, key, kind, value, "Choose a day…", wrong),
     };
-    let (to, kind, key) = (path.to_owned(), kind.to_owned(), field_key(path));
-    let (from, of) = (path.to_owned(), kind.clone());
-    let anchor = key.clone();
+    let (is_day, anchor) = (kind == "date", key.to_owned());
     let field = field.on_press(move |s: &mut State, tx: &mut Tx| {
-        let to = to.clone();
-        if of == "date" {
+        let set = set.clone();
+        if is_day {
             let today = times::day_of(times::now());
             let then = move |s: &mut State, day: i64, _: &mut Tx| {
                 let (year, month, day) = times::date(day);
-                set(s, &to, format!("{year}-{month:02}-{day:02}").into());
+                set(s, format!("{year}-{month:02}-{day:02}").into());
             };
             times::calendar(s, &anchor, today, Rc::new(then), tx);
         } else {
-            let then = move |s: &mut State, at: i64, _: &mut Tx| set(s, &to, at.into());
+            let then = move |s: &mut State, at: i64, _: &mut Tx| set(s, at.into());
             times::ask(s, "Choose a time", "Done", Rc::new(then), tx);
         }
     });
@@ -939,9 +945,7 @@ fn day_field(s: &State, path: &str, value: &str, kind: &str, wrong: bool) -> El 
         .gap(6.0)
         .center_y()
         .child(el().grow(1.0).w(0.0).child(field))
-        .child(insert_button(&key, move |s, tx| {
-            choose_one(s, &from, &kind, tx)
-        }))
+        .child(insert_button(key, insert))
 }
 
 fn control(s: &State, path: &str, param: &Param, inputs: &Value, wrong: Option<&str>) -> El {
@@ -990,13 +994,28 @@ fn control(s: &State, path: &str, param: &Param, inputs: &Value, wrong: Option<&
             let opened = change.clone();
             pick::many(s, (&key, hint), &param.item, &values, bad, change).on_press(
                 move |s: &mut State, tx: &mut Tx| {
-                    let vars = known(s);
-                    pick::open_many(s, &key, (&kind, vars), all.clone(), opened.clone(), tx);
+                    let want = pick::Want {
+                        kind: kind.clone(),
+                        vars: known(s),
+                        chosen: all.clone(),
+                        ..pick::Want::default()
+                    };
+                    pick::open_many(s, &key, want, opened.clone(), tx);
                 },
             )
         }
         "reaction" => emoji_field(s, path, &as_words(value)),
-        kind @ ("date" | "timestamp") => day_field(s, path, &as_words(value), kind, bad),
+        kind @ ("date" | "timestamp") => {
+            let (from, of) = (own.clone(), kind.to_owned());
+            day_field(
+                s,
+                &field_key(path),
+                (&as_words(value), kind),
+                bad,
+                move |s, value| set(s, &own, value),
+                move |s, tx| choose_one(s, &from, &of, tx),
+            )
+        }
         kind if !is_text(param) => {
             let of = kind.to_owned();
             pick::field(s, &field_key(path), kind, &as_words(value), CHOOSE, bad)

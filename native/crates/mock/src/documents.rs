@@ -296,7 +296,12 @@ impl World {
                 )
             }
             "files.share" => {
-                let files: Vec<Value> = list(text("files"))
+                let ids = list(text("files"));
+                // A guess at what Slack does. It shows a client that does not wait.
+                if ids.iter().any(|id| self.making.contains(id)) {
+                    return Err("file_not_found");
+                }
+                let files: Vec<Value> = ids
                     .iter()
                     .filter_map(|id| self.file_info.get(id).cloned())
                     .collect();

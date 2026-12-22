@@ -88,6 +88,8 @@ pub struct World {
     pub lists: BTreeMap<String, crate::lists::Records>,
     pub list_history: BTreeMap<String, crate::list_history::History>,
     pub uploads: HashMap<String, (String, String)>,
+    /// Uploaded files that `file_created` did not name yet.
+    pub making: std::collections::BTreeSet<String>,
     pub huddles: crate::huddles::Huddles,
     pub documents: crate::documents::Documents,
     pub next_file: u32,

@@ -1008,6 +1008,21 @@ const WITH_METADATA: (&str, &str) = ("include_all_metadata", "true");
 /// The store knows people already.
 const NO_PROFILES: (&str, &str) = ("no_user_profile", "true");
 
+/// How long to wait for the news that a new file exists. The socket can be closed just then.
+const CREATED_LIMIT: Duration = Duration::from_secs(5);
+
+/// Slack's client shares a file only after the socket says that it exists.
+async fn all_created(created: &mut tokio::sync::broadcast::Receiver<Id>, files: &[Id]) {
+    let mut missing: FxHashSet<&Id> = files.iter().collect();
+    while !missing.is_empty() {
+        match created.recv().await {
+            Ok(id) => drop(missing.remove(&id)),
+            // Some names are lost, so nothing says when the last one is there.
+            Err(_) => return,
+        }
+    }
+}
+
 /// Whether Slack refused because nothing had to change.
 fn already(error: &Error) -> bool {
     matches!(error, Error::Slack(code) if code.starts_with("already_") || code.starts_with("no_") || code.starts_with("not_"))
@@ -1765,11 +1780,15 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                     out.send(Event::Upload { id, progress });
                 }
             };
-            let share = async |files: &[Id]| {
+            let mut created = client.created.subscribe();
+            let mut share = async |files: &[Id]| {
                 // Without a conversation, only the user sees the files.
                 if channel.is_empty() {
                     return Ok(());
                 }
+                timeout(CREATED_LIMIT, all_created(&mut created, files))
+                    .await
+                    .ok();
                 let files: Vec<&str> = files.iter().map(Id::as_str).collect();
                 let (files, request) = (files.join(","), crate::store::client_msg_id());
                 let blocks = body::to_blocks(&comment).to_string();
@@ -2350,6 +2369,12 @@ async fn listen(
                         tokio::spawn(refresh_huddles(client.clone(), out.clone()));
                     }
                     "goodbye" => return Ok(()),
+                    "file_created" => {
+                        if let Some(id) = value["file_id"].as_str() {
+                            // Nobody listens while no upload runs.
+                            client.created.send(Id::new(id)).ok();
+                        }
+                    }
                     // These events say too little, so the list loads again.
                     kind if kind.starts_with("channel_section") => {
                         tokio::spawn(refresh_sections(client.clone(), out.clone()));

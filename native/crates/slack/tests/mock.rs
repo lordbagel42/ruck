@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use taut_mock::{ME, Mock, Options};
-use taut_slack::engine::Outgoing;
+use taut_slack::engine::{Outgoing, Source};
 use taut_slack::model::Delivery;
 use taut_slack::{Client, Cmd, Engine, Error, Event, Id, Session, Store};
 
@@ -477,4 +477,28 @@ fn the_last_choice_wins_where_an_earlier_one_is_slow() {
     toggle(&mut here);
     there.until("the vote goes", |app| !voted(app));
     there.until("the vote comes back", voted);
+}
+
+/// The mock refuses a file until the socket says that it exists.
+#[test]
+fn new_files_are_shared_once_slack_has_made_them() {
+    let mock = mock();
+    let general = Id::from("C0001GENERAL");
+    let mut app = App::new(&mock, ME);
+    app.open(&general);
+    let file = |name: &str| {
+        let bytes = Source::Bytes(name.as_bytes().into());
+        (name.to_owned(), String::new(), bytes)
+    };
+    app.engine.send(Cmd::Upload {
+        id: 1,
+        channel: general.clone(),
+        thread: None,
+        comment: taut_slack::body::parse(&serde_json::Value::Null, "two files"),
+        broadcast: false,
+        files: vec![file("one.txt"), file("two.txt")],
+    });
+    app.until("the files arrive", |app| {
+        app.last(&general).files.len() == 2
+    });
 }

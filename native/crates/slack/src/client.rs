@@ -102,6 +102,8 @@ pub struct Client {
     session: Arc<Session>,
     /// Where Slack answers lookups of people and channels, and until when that holds.
     edge: Arc<tokio::sync::Mutex<Option<(String, Instant)>>>,
+    /// The socket names each file here when Slack has made it.
+    pub(crate) created: tokio::sync::broadcast::Sender<Id>,
 }
 
 /// A file to upload.
@@ -133,6 +135,7 @@ impl Client {
             plain: http().redirect(reqwest::redirect::Policy::none()).build()?,
             session: Arc::new(session),
             edge: Arc::default(),
+            created: tokio::sync::broadcast::channel(256).0,
         })
     }
 

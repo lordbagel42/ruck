@@ -102,10 +102,9 @@ const KNOWN: &[(&str, &str)] = &[
     (
         "files.share.",
         "Seen: Slack’s client sent one text file with words from the box of a channel. It also \
-         sent draft_id, broadcast, from_share_modal, skip_dlp_user_warning and an empty unfurl. It \
-         shares when the socket says file_created, and Taut when files.completeUpload answers. Not \
-         checked: whether Slack can refuse a file that is this new. The names for threads and \
-         several files are from the code of Slack’s client, and no act shows them",
+         sent draft_id, broadcast, from_share_modal, skip_dlp_user_warning and an empty unfurl. \
+         The names for threads and several files are from the code of Slack’s client, and no act \
+         shows them",
     ),
     (
         "drafts.create.blocks",

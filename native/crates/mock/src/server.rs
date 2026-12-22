@@ -1292,7 +1292,8 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                         }
                         Content::Scene { .. } => String::new(),
                     };
-                    let mut added = world.add_file_as(id, &name, mimetype(&name), content, &state.base);
+                    let mut added =
+                        world.add_file_as(id, &name, mimetype(&name), content, &state.base);
                     if matches!(&*kind, "slack_audio" | "slack_name_pronunciation") {
                         added["subtype"] = kind.into();
                         added["mimetype"] = "audio/mp4".into();
@@ -1306,11 +1307,8 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                         added["preview"] = preview.into();
                     }
                     world.file_info.insert(id.to_owned(), added.clone());
-                    // Slack's client shares the file when it hears this.
-                    world.emit(
-                        Audience::User(me.into()),
-                        json!({"type": "file_created", "file_id": id, "file": {"id": id}, "user_id": me}),
-                    );
+                    world.making.insert(id.to_owned());
+                    tokio::spawn(make_file(state.clone(), id.to_owned(), me.to_owned()));
                     files.push(added);
                 }
                 Ok(json!({"files": files}))
@@ -2119,6 +2117,18 @@ async fn answer(state: State, channel: String, me: String, message: Value) {
         reply["thread_ts"] = json!(thread);
     }
     state.change(|world| world.post(&channel, reply)).ok();
+}
+
+/// Slack needs a moment for a new file. Its client shares the file when it hears this.
+async fn make_file(state: State, id: String, me: String) {
+    sleep(Duration::from_millis(200)).await;
+    state.change(|world| {
+        world.making.remove(&id);
+        world.emit(
+            Audience::User(me.clone()),
+            json!({"type": "file_created", "file_id": id, "file": {"id": id}, "user_id": me}),
+        );
+    });
 }
 
 /// Posts a scheduled message when its time comes, if it still waits for that time.

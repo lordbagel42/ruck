@@ -230,12 +230,14 @@ fn look(s: &mut State, at: PointerEvent, tx: &mut Tx) {
     }
 }
 
-/// Chooses the part under the pointer. With Shift the user can go on and choose more.
+/// Chooses the part under the pointer. With Shift or the primary shortcut key the user can go on
+/// and choose more.
 fn pick(s: &mut State, tx: &mut Tx) {
     let Some(form) = &s.feedback.form else { return };
     let [x, y] = form.at;
     // The clock of an answer such as this one stands at zero.
-    let (now, more) = (tx.clock(), tx.mods().shift);
+    let (now, mods) = (tx.clock(), tx.mods());
+    let more = mods.shift || mods.cmd;
     settled(tx, move |_, tx| {
         tx.elements_at(x, y, move |s: &mut State, found, tx| {
             let part = nearest(&found);
@@ -541,7 +543,10 @@ fn placed(card: El, part: Option<[f32; 4]>, (width, height): (f32, f32)) -> El {
 
 fn guide(chosen: usize) -> El {
     let words = match chosen {
-        0 => "Click what is wrong, or Shift-click several parts".to_owned(),
+        0 => {
+            let key = if crate::keys::MAC { "⌘" } else { "Ctrl" };
+            format!("Click what is wrong, or hold Shift or {key} to choose several parts")
+        }
         _ => format!("{} chosen", ui::count(chosen, "part")),
     };
     let next = match chosen {
@@ -945,20 +950,16 @@ mod tests {
         assert!(!names.iter().any(|name| name.contains("feedback")));
     }
 
-    fn press(window: &mut Window, key: &str, shift: bool) {
-        let mods = |shift| {
-            PhysicalInput::Modifiers(Mods {
-                shift,
-                ..Mods::default()
-            })
-        };
+    fn press(window: &mut Window, key: &str, mods: Mods) {
         let (x, y) = window.rt.find(key).expect("it shows");
-        window.rt.physical_input(mods(shift));
+        window.rt.physical_input(PhysicalInput::Modifiers(mods));
         window.rt.pointer_move(x, y);
         window.frame();
         window.rt.pointer_down(x, y);
         window.rt.pointer_up(x, y);
-        window.rt.physical_input(mods(false));
+        window
+            .rt
+            .physical_input(PhysicalInput::Modifiers(Mods::NONE));
         window.frame();
         window.frame();
     }
@@ -966,15 +967,15 @@ mod tests {
     #[test]
     fn several_parts_and_pasted_pictures_reach_the_server() {
         let mut window = opened();
-        press(&mut window, "top-search", true);
-        press(&mut window, "report-bug", true);
-        press(&mut window, "tab-home", true);
+        press(&mut window, "top-search", Mods::SHIFT);
+        press(&mut window, "report-bug", Mods::CMD);
+        press(&mut window, "tab-home", Mods::CMD);
         // Again takes it out.
-        press(&mut window, "report-bug", true);
+        press(&mut window, "report-bug", Mods::CMD);
         let form = window.rt.state.feedback.form.as_ref();
         assert!(form.is_some_and(|form| form.step == Step::Pick && form.parts.len() == 2));
-        // A click without Shift is the last one.
-        press(&mut window, "report-bug", false);
+        // A click without a key is the last one.
+        press(&mut window, "report-bug", Mods::NONE);
         window.until("the user can write", |s| {
             let form = s.feedback.form.as_ref();
             form.is_some_and(|form| form.report.element.is_some() && form.step == Step::Write)

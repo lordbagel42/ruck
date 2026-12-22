@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
-use rune::{Waker, WindowPlacement};
+use rune::{Tx, Waker, WindowPlacement};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -132,6 +132,25 @@ pub struct Frame {
     maximized: bool,
     full_screen: bool,
     restore: Option<((i32, i32), (u32, u32))>,
+}
+
+impl Frame {
+    /// Moves a new window to where it was. Rune asks for the place, but a window manager of X11
+    /// does not take that as the user's wish and chooses its own.
+    pub fn put_back(self, now: &WindowPlacement, tx: &mut Tx) {
+        let free = |maximized: bool, full_screen: bool| !maximized && !full_screen;
+        let moved = free(self.maximized, self.full_screen)
+            && free(now.maximized, now.full_screen)
+            && self.content != now.content_position;
+        if cfg!(target_os = "linux") && moved {
+            let ((x, y), (w, h)) = (self.content, self.size);
+            let points = |pixels: f64| (pixels / now.scale) as f32;
+            let [x, y] = [x, y].map(|it| points(f64::from(it)));
+            let [w, h] = [w, h].map(|it| points(f64::from(it)));
+            tx.instant();
+            tx.set_window_frame([x, y, w, h]);
+        }
+    }
 }
 
 impl From<WindowPlacement> for Frame {

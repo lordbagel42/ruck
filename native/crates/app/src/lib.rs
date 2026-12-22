@@ -128,6 +128,7 @@ pub fn app(launch: Launch) -> App<State> {
     let mut app = App::new_with(spec, move || {
         let mut state = State::new(launch);
         state.kept.first_copy = first_copy;
+        state.kept.frame_wanted = frame;
         state.desktop.app = given;
         state
     });

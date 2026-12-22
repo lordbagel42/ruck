@@ -97,6 +97,7 @@ pub fn close_by_key(s: &mut State, tx: &mut Tx) {
 pub fn closed(s: &mut State, _: &mut Tx) {
     s.window_focused = false;
     s.desktop.closed = true;
+    s.kept.want_frame();
     s.save_now();
 }
 

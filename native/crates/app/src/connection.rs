@@ -116,12 +116,21 @@ pub struct Kept {
     badge: u32,
     /// Where the main window is, and when that is saved.
     frame: Option<Frame>,
+    /// Where a new window must be.
+    pub frame_wanted: Option<Frame>,
     frame_moved: bool,
     frame_due: Option<f64>,
     /// The copy that is read while the window is made. The first frame waits for it.
     pub first_copy: Option<mpsc::Receiver<Saved>>,
     /// The channel that the first frame shows and the first poll opens.
     first_open: Option<Id>,
+}
+
+impl Kept {
+    /// The next main window opens where the last one was.
+    pub fn want_frame(&mut self) {
+        self.frame_wanted = self.frame;
+    }
 }
 
 /// The session of the default user of a test workspace.
@@ -569,7 +578,10 @@ impl State {
         self.save_copy();
     }
 
-    pub fn on_placement(&mut self, at: WindowPlacement, _: &mut Tx) -> bool {
+    pub fn on_placement(&mut self, at: WindowPlacement, tx: &mut Tx) -> bool {
+        if let Some(frame) = self.kept.frame_wanted.take() {
+            frame.put_back(&at, tx);
+        }
         self.kept.frame = Some(at.into());
         self.kept.frame_moved = true;
         false

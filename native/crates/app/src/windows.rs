@@ -63,6 +63,8 @@ pub struct Window {
     events: Vec<Event>,
     handle: WindowHandle,
     frame: Option<Frame>,
+    /// Where it must be when it opens.
+    frame_wanted: Option<Frame>,
     title: String,
     closed: bool,
 }
@@ -324,9 +326,13 @@ impl State {
             .on_key(State::on_key)
             .on_key_capture(capture)
             .on_focus(State::on_focus)
-            .on_placement(|s: &mut State, placement, _| {
+            .on_placement(|s: &mut State, placement, tx| {
                 if let Some(at) = s.windows.turn {
-                    s.windows.all[at].frame = Some(placement.into());
+                    let window = &mut s.windows.all[at];
+                    if let Some(frame) = window.frame_wanted.take() {
+                        frame.put_back(&placement, tx);
+                    }
+                    window.frame = Some(placement.into());
                 }
                 false
             })
@@ -348,6 +354,7 @@ impl State {
             events: Vec::new(),
             handle,
             frame,
+            frame_wanted: frame,
             title: String::new(),
             closed: false,
         });

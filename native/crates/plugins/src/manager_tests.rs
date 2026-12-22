@@ -19,13 +19,9 @@ fn plugins(sources: &[(&str, &str)]) -> Plugins {
         .borrow_mut()
         .apply(Event::Boot(Box::new(boot)), std::time::Instant::now());
     let shared = Rc::new(Shared::new(store));
-    Plugins::new(
-        shared,
-        Settings::default(),
-        sources,
-        None,
-        ScriptOptions::new,
-    )
+    Plugins::new(shared, Settings::default(), sources, None, |_| {
+        ScriptOptions::new()
+    })
 }
 
 fn user(plugins: &Plugins) -> Arc<User> {
@@ -110,7 +106,10 @@ export default { name: 'Stuck', enabledByDefault: true,
 
 #[test]
 fn a_syntax_error_is_shown_and_harmless() {
-    let plugins = plugins(&[("Bad", "export default {{"), ("Nick", NICKNAMES)]);
+    let mut plugins = plugins(&[("Bad", "export default {{"), ("Nick", NICKNAMES)]);
+    // It is off, so nothing runs it before the settings open.
+    assert!(plugins.list[0].error().is_none());
+    plugins.read_all();
     assert!(plugins.list[0].error().is_some());
     assert_eq!(plugins.list[0].meta.name, "Bad");
     assert!(plugins.list[1].is_running());

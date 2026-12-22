@@ -433,7 +433,7 @@ pub async fn sign_in_with_token(
 pub async fn sign_in(workspace: &str, cookie: &str) -> Result<Session, Error> {
     let base_url = origin(workspace)?;
     let cookie = encode_cookie(cookie);
-    let page = http()?
+    let page = http()
         .build()?
         .get(&base_url)
         .header("Cookie", format!("d={cookie}"))

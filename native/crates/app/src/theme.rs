@@ -79,6 +79,10 @@ pub const ORANGE: Color = hex(0xdea700);
 pub const BORDER: Color = alpha(hex(0x797c81), 0.3);
 /// `otl-sec`: edges of inputs, menus and buttons.
 pub const EDGE: Color = alpha(hex(0x797c81), 0.5);
+/// `otl-pry`: edges of text inputs.
+pub const INPUT_EDGE: Color = hex(0x797c81);
+/// `base-inv-hgl-1`: checked boxes and the open tab in dialogs.
+pub const ACCENT: Color = hex(0x0a77a7);
 /// `base-pry-hover` and `base-pry-pressed`.
 pub const HOVER: Color = alpha(hex(0xf8f8f8), 0.08);
 pub const PRESS: Color = alpha(hex(0xf8f8f8), 0.18);

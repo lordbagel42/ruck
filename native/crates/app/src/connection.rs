@@ -72,6 +72,7 @@ impl State {
                     cookie: Mock::cookie(ME),
                 };
                 self.connect(session, false);
+                self.shared.test_origin.replace(mock.url());
                 self.mock = Some(mock);
             }
             Err(error) => self.sign_in.error = Some(error.to_string()),
@@ -118,6 +119,7 @@ impl State {
         self.save_copy();
         self.engine = None;
         self.mock = None;
+        self.shared.test_origin.take();
         self.store_mut().reset();
         self.link = Link {
             settings: std::mem::take(&mut self.link.settings),

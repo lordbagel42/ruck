@@ -3,10 +3,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use rune::TextEdit;
 use rune_psychoscript::{
     Completer, Data, DirectArgs, Host, HostCtx, JsError, JsFn, JsResult, JsVal, Record, Val,
 };
 use rustc_hash::FxHashMap;
+use taut_slack::body::{self, Block, Inline};
 use taut_slack::client::Fetch;
 use taut_slack::model::{Channel, ChannelKind, Message, User};
 use taut_slack::{Id, Store, Ts};
@@ -17,8 +19,16 @@ use crate::rules::{self, LinkRule, TextRule};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Hook {
     ChannelName,
+    /// The name of a conversation that Slack does not show the user.
+    ChannelMissing,
+    /// How much to blur a conversation's name and its messages in lists.
+    ChannelBlur,
     ChannelBadge,
     ChannelHeader,
+    /// How many members the header shows.
+    ChannelCount,
+    /// More conversations for the `#` list of the message box.
+    ChannelFind,
     MemberName,
     MemberBadge,
     MemberProfile,
@@ -27,10 +37,17 @@ pub enum Hook {
     MessageText,
     ReactionExtra,
     ComposerBanner,
+    /// Something to show instead of the message box.
+    ComposerReplace,
     ComposerSend,
     ComposerTyping,
     ComposerUpload,
     TypingText,
+    /// The line of people who type, drawn by the plugin.
+    TypingView,
+    ThreadHeader,
+    /// Whether a message may notify.
+    Notify,
     WindowOverlay,
     SettingsPanel,
 }
@@ -41,8 +58,12 @@ impl Hook {
     fn parse(name: &str) -> Option<Self> {
         Some(match name {
             "channel.name" => Self::ChannelName,
+            "channel.missing" => Self::ChannelMissing,
+            "channel.blur" => Self::ChannelBlur,
             "channel.badge" => Self::ChannelBadge,
             "channel.header" => Self::ChannelHeader,
+            "channel.count" => Self::ChannelCount,
+            "channel.find" => Self::ChannelFind,
             "member.name" => Self::MemberName,
             "member.badge" => Self::MemberBadge,
             "member.profile" => Self::MemberProfile,
@@ -51,10 +72,14 @@ impl Hook {
             "message.text" => Self::MessageText,
             "reaction.extra" => Self::ReactionExtra,
             "composer.banner" => Self::ComposerBanner,
+            "composer.replace" => Self::ComposerReplace,
             "composer.send" => Self::ComposerSend,
             "composer.typing" => Self::ComposerTyping,
             "composer.upload" => Self::ComposerUpload,
             "typing.text" => Self::TypingText,
+            "typing.view" => Self::TypingView,
+            "thread.header" => Self::ThreadHeader,
+            "notify" => Self::Notify,
             "window.overlay" => Self::WindowOverlay,
             "settings.panel" => Self::SettingsPanel,
             _ => return None,
@@ -69,6 +94,8 @@ pub enum Place {
     MemberMenu,
     ChannelMenu,
     ComposerButton,
+    /// Beside the search button at the top of the window.
+    WindowButton,
 }
 
 impl Place {
@@ -78,6 +105,7 @@ impl Place {
             "member.menu" => Self::MemberMenu,
             "channel.menu" => Self::ChannelMenu,
             "composer.button" => Self::ComposerButton,
+            "window.button" => Self::WindowButton,
             _ => return None,
         })
     }
@@ -101,8 +129,6 @@ pub struct Modal {
     pub danger: bool,
     pub render: JsFn,
     pub on_submit: Option<JsFn>,
-    /// First texts of its `ui.input`s, by key.
-    pub fields: Vec<(String, String)>,
 }
 
 /// Something a plugin asked the app to do.
@@ -111,7 +137,8 @@ pub enum Action {
     Copy(String),
     OpenUrl(String),
     OpenChannel(Id),
-    OpenThread(Id, Ts),
+    /// A conversation, a thread's root and maybe a reply to show.
+    OpenThread(Id, Ts, Option<Ts>),
     OpenMessage(Id, Ts),
     OpenProfile(Id),
     Send {
@@ -149,15 +176,74 @@ pub struct Registry {
     pub items: Vec<Rc<Item>>,
     pub text_rules: Vec<TextRule>,
     pub link_rules: Vec<LinkRule>,
+    pub shortcuts: Vec<(Shortcut, JsFn)>,
     pub settings: FxHashMap<String, Data>,
     /// Hosts that `taut.fetch` may reach.
     pub hosts: Vec<String>,
+}
+
+/// What the app's own `ui` nodes know about the plugin that draws them.
+#[derive(Clone)]
+pub struct Owner {
+    pub id: Rc<str>,
+    pub(crate) registry: Rc<RefCell<Registry>>,
+    pub(crate) shared: Rc<Shared>,
+}
+
+impl Owner {
+    /// Whether the plugin may show the picture at a URL. A picture's address can carry data out.
+    pub fn may_show(&self, url: &str) -> bool {
+        let slack = [
+            "files.slack.com",
+            "emoji.slack-edge.com",
+            "avatars.slack-edge.com",
+        ];
+        let slack = slack.map(str::to_owned);
+        let test = &*self.shared.test_origin.borrow();
+        (!test.is_empty() && url.starts_with(test))
+            || allowed(url, &slack)
+            || allowed(url, &self.registry.borrow().hosts)
+    }
 }
 
 impl Registry {
     pub fn hooks(&self, hook: Hook) -> &[JsFn] {
         &self.hooks[hook as usize]
     }
+}
+
+/// A key with the modifiers that must be down. `command` is Cmd on a Mac and Ctrl elsewhere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shortcut {
+    pub key: String,
+    pub command: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+impl Shortcut {
+    /// Reads `mod+shift+p`. A shortcut without `mod` or `alt` would fire while someone types.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.to_lowercase();
+        let mut parts: Vec<_> = text.split('+').map(str::trim).collect();
+        let key = parts.pop().filter(|key| !key.is_empty())?.to_owned();
+        let has = |names: &[&str]| parts.iter().any(|part| names.contains(part));
+        let shortcut = Self {
+            key,
+            command: has(&["mod", "cmd", "ctrl"]),
+            shift: has(&["shift"]),
+            alt: has(&["alt", "option"]),
+        };
+        (shortcut.command || shortcut.alt).then_some(shortcut)
+    }
+}
+
+/// The text of one `ui.input`.
+#[derive(Default)]
+pub struct Field {
+    pub edit: TextEdit,
+    /// The `value` the plugin gave last. A new one replaces the text.
+    given: String,
 }
 
 /// Which conversation and thread the window shows.
@@ -172,8 +258,15 @@ pub struct Open {
 pub struct Shared {
     pub store: Rc<RefCell<Store>>,
     pub open: RefCell<Open>,
-    /// Texts of the inputs that plugins drew.
-    pub fields: RefCell<FxHashMap<String, String>>,
+    /// The inputs that plugins drew, by [`field_key`].
+    pub fields: RefCell<FxHashMap<String, Field>>,
+    /// Where the pointer is in the window, and the window's size, in points.
+    pub pointer: Cell<[f32; 2]>,
+    pub window: Cell<[f32; 2]>,
+    /// The address of a local test workspace, which serves its own pictures.
+    pub test_origin: RefCell<String>,
+    /// Set when a plugin's own UI changed and nothing else did.
+    pub redraw: Cell<bool>,
     /// `(plugin ID, action)`, for the app to take.
     pub actions: RefCell<Vec<(Rc<str>, Action)>>,
     pub requests: RefCell<FxHashMap<u64, Completer>>,
@@ -194,6 +287,33 @@ impl Shared {
     pub fn refresh(&self) {
         self.epoch.set(self.epoch.get() + 1);
     }
+
+    /// The input a plugin draws. `value` is its first text, and replaces the text when it changes.
+    pub fn field(&self, key: &str, value: &str) -> TextEdit {
+        let mut fields = self.fields.borrow_mut();
+        let known = fields.contains_key(key);
+        let field = fields.entry(key.to_owned()).or_default();
+        if !known || field.given != value {
+            value.clone_into(&mut field.given);
+            if field.edit.text != value {
+                field.edit = TextEdit::new(value);
+            }
+        }
+        field.edit.clone()
+    }
+
+    /// Forgets the texts in a plugin's inputs, so that they start from their `value` again.
+    fn clear_fields(&self, plugin: &str) {
+        let prefix = field_key(plugin, "");
+        self.fields
+            .borrow_mut()
+            .retain(|key, _| !key.starts_with(&prefix));
+    }
+}
+
+/// A plugin reads only its own inputs.
+pub fn field_key(plugin: &str, key: &str) -> String {
+    format!("{plugin}/{key}")
 }
 
 /// Saved plugin data, by plugin ID.
@@ -237,6 +357,7 @@ pub fn bind(
     add(ctx, "set", set);
     add(ctx, "act", act);
     add(ctx, "modal", modal);
+    add(ctx, "shortcut", shortcut);
     add(ctx, "get", get);
     add(ctx, "load", |ctx, _, scope| {
         let storage = scope.shared.storage.borrow();
@@ -334,7 +455,7 @@ fn set(ctx: &mut HostCtx<'_>, args: &DirectArgs<'_>, scope: &Scope<'_>) -> Resul
     let mut registry = scope.registry.borrow_mut();
     match name.as_str() {
         "text.rules" => registry.text_rules = rules::text_rules(&value)?,
-        "link.rules" => registry.link_rules = rules::link_rules(&value)?,
+        "link.rules" => registry.link_rules = rules::link_rules(&value),
         _ => {
             registry.settings.insert(name, value);
         }
@@ -362,11 +483,26 @@ fn act(ctx: &mut HostCtx<'_>, args: &DirectArgs<'_>, scope: &Scope<'_>) -> Resul
             scope.shared.refresh();
             return Ok(Val::UNDEFINED);
         }
+        "redraw" => {
+            scope.shared.redraw.set(true);
+            return Ok(Val::UNDEFINED);
+        }
         "toast" => Action::Toast(arg(ctx, 0, "text")?),
         "copy" => Action::Copy(arg(ctx, 0, "text")?),
-        "openUrl" => Action::OpenUrl(arg(ctx, 0, "a URL")?),
+        "openUrl" => {
+            let url = arg(ctx, 0, "a URL")?;
+            // Other schemes can start programs.
+            if !url.starts_with("https://") && !url.starts_with("http://") {
+                return Err(format!("{url} is not a web address"));
+            }
+            Action::OpenUrl(url)
+        }
         "openChannel" => Action::OpenChannel(id(ctx, 0, "a channel ID")?),
-        "openThread" => Action::OpenThread(id(ctx, 0, "a channel ID")?, ts(ctx, 1, "a timestamp")?),
+        "openThread" => Action::OpenThread(
+            id(ctx, 0, "a channel ID")?,
+            ts(ctx, 1, "a timestamp")?,
+            ts(ctx, 2, "a timestamp").ok(),
+        ),
         "openMessage" => {
             Action::OpenMessage(id(ctx, 0, "a channel ID")?, ts(ctx, 1, "a timestamp")?)
         }
@@ -395,6 +531,19 @@ fn push(shared: &Shared, id: &Rc<str>, action: Action) {
     shared.actions.borrow_mut().push((id.clone(), action));
 }
 
+fn shortcut(
+    ctx: &mut HostCtx<'_>,
+    args: &DirectArgs<'_>,
+    scope: &Scope<'_>,
+) -> Result<Val, String> {
+    let keys = text(ctx, args.get(0), "the shortcut")?;
+    let run = JsFn::pin(ctx, args.get(1)).ok_or("a shortcut needs a function")?;
+    let keys = Shortcut::parse(&keys)
+        .ok_or_else(|| format!("the shortcut {keys} needs mod or alt, and a key"))?;
+    scope.registry.borrow_mut().shortcuts.push((keys, run));
+    Ok(Val::UNDEFINED)
+}
+
 fn modal(ctx: &mut HostCtx<'_>, args: &DirectArgs<'_>, scope: &Scope<'_>) -> Result<Val, String> {
     let spec = args.get(0);
     let function = |ctx: &mut HostCtx<'_>, name: &str| {
@@ -407,20 +556,14 @@ fn modal(ctx: &mut HostCtx<'_>, args: &DirectArgs<'_>, scope: &Scope<'_>) -> Res
         ctx.obj_get_str(spec, name)
             .and_then(|value| ctx.as_str(value))
     };
-    let mut fields = Vec::new();
-    if let Some(values) = ctx.obj_get_str(spec, "fields") {
-        ctx.obj_for_each(values, |key, value| {
-            fields.push((key.to_owned(), ctx.as_str(value).unwrap_or_default()));
-        });
-    }
     let modal = Modal {
         title: string(ctx, "title").unwrap_or_default(),
         submit: string(ctx, "submit").or_else(|| on_submit.is_some().then(|| "Save".to_owned())),
         danger: matches!(ctx.obj_get_str(spec, "danger"), Some(value) if value.as_bool() == Some(true)),
         render,
         on_submit,
-        fields,
     };
+    scope.shared.clear_fields(scope.id);
     push(scope.shared, scope.id, Action::Modal(modal));
     Ok(Val::UNDEFINED)
 }
@@ -435,10 +578,21 @@ fn get(ctx: &mut HostCtx<'_>, args: &DirectArgs<'_>, scope: &Scope<'_>) -> Resul
     let key = ctx.as_str(args.get(1)).unwrap_or_default();
     Ok(match what.as_str() {
         "me" => ctx.new_str(&store.me),
+        "team" => Record::build(ctx, 2, |out| {
+            out.str("id", &store.team.id).str("name", &store.team.name);
+        }),
         "user" => match store.user(&key) {
             Some(user) => user_val(ctx, user),
             None => Val::NULL,
         },
+        "active" => Val::from(store.is_active(&key)),
+        "channels" => {
+            let channels: Vec<Val> = store
+                .channels()
+                .map(|channel| channel_val(ctx, channel))
+                .collect();
+            ctx.new_array_from(&channels)
+        }
         "users" => {
             let users: Vec<Val> = store.users().map(|user| user_val(ctx, user)).collect();
             ctx.new_array_from(&users)
@@ -456,10 +610,15 @@ fn get(ctx: &mut HostCtx<'_>, args: &DirectArgs<'_>, scope: &Scope<'_>) -> Resul
             }
         }
         "place" => place_val(ctx, &scope.shared.open.borrow()),
-        "field" => match scope.shared.fields.borrow().get(&key) {
-            Some(value) => ctx.new_str(value),
-            None => Val::UNDEFINED,
-        },
+        "field" => {
+            let key = field_key(scope.id, &key);
+            match scope.shared.fields.borrow().get(&key) {
+                Some(field) => ctx.new_str(&field.edit.text),
+                None => Val::UNDEFINED,
+            }
+        }
+        "pointer" => point_val(ctx, scope.shared.pointer.get(), ["x", "y"]),
+        "window" => point_val(ctx, scope.shared.window.get(), ["width", "height"]),
         _ => return Err(format!("there is no {what} to get")),
     })
 }
@@ -502,6 +661,7 @@ fn request(
                     method: input.get("method").as_str().unwrap_or("GET").to_owned(),
                     headers: pairs(input.get("headers")),
                     body: input.get("body").as_str().map(str::to_owned),
+                    hosts: registry.borrow().hosts.clone(),
                 },
             }
         }
@@ -534,6 +694,12 @@ fn allowed(url: &str, hosts: &[String]) -> bool {
 
 // ---- values for JavaScript ----
 
+fn point_val(ctx: &mut HostCtx<'_>, at: [f32; 2], names: [&str; 2]) -> Val {
+    Record::build(ctx, 2, |out| {
+        out.num(names[0], at[0].into()).num(names[1], at[1].into());
+    })
+}
+
 pub fn user_val(ctx: &mut HostCtx<'_>, user: &User) -> Val {
     Record::build(ctx, 16, |out| {
         out.str("id", &user.id)
@@ -554,6 +720,19 @@ pub fn user_val(ctx: &mut HostCtx<'_>, user: &User) -> Val {
     })
 }
 
+pub(crate) fn strings<'a>(
+    out: &mut Record<'_, '_>,
+    name: &str,
+    items: impl Iterator<Item = &'a str>,
+) {
+    out.array(name, 0, |ctx, array| {
+        for item in items {
+            let item = ctx.new_str(item);
+            ctx.array_push(array, item);
+        }
+    });
+}
+
 pub fn channel_val(ctx: &mut HostCtx<'_>, channel: &Channel) -> Val {
     Record::build(ctx, 14, |out| {
         out.str("id", &channel.id)
@@ -568,6 +747,17 @@ pub fn channel_val(ctx: &mut HostCtx<'_>, channel: &Channel) -> Val {
             .bool("unread", channel.has_unreads)
             .int("mentions", channel.mentions.into())
             .str("lastRead", &channel.last_read.to_string());
+        for (name, rule) in [
+            ("posting", &channel.posting),
+            ("replying", &channel.replying),
+        ] {
+            if let Some(rule) = rule {
+                out.record(name, 2, |out| {
+                    strings(out, "roles", rule.roles.iter().map(String::as_str));
+                    strings(out, "users", rule.users.iter().map(Id::as_str));
+                });
+            }
+        }
         if let Some(members) = channel.members {
             out.int("members", members.into());
         }
@@ -584,6 +774,16 @@ fn kind_name(kind: ChannelKind) -> &'static str {
 }
 
 pub fn message_val(ctx: &mut HostCtx<'_>, channel: &str, message: &Message) -> Val {
+    message_val_as(ctx, channel, message, message.user.as_deref())
+}
+
+/// The message as sent by `user`, for plugins that run after one that changed the sender.
+pub fn message_val_as(
+    ctx: &mut HostCtx<'_>,
+    channel: &str,
+    message: &Message,
+    user: Option<&str>,
+) -> Val {
     let reactions: Vec<Val> = message
         .reactions
         .iter()
@@ -594,10 +794,11 @@ pub fn message_val(ctx: &mut HostCtx<'_>, channel: &str, message: &Message) -> V
         out.str("ts", &message.ts.to_string())
             .str("channel", channel)
             .str("text", &message.text)
-            .opt_str("user", message.user.as_deref())
+            .opt_str("user", user)
             .opt_str("bot", message.bot_id.as_deref())
             .opt_str("app", message.app_id.as_deref())
             .opt_str("appName", message.app_name.as_deref())
+            .opt_str("botIcon", message.icon_url.as_deref())
             .opt_str("username", message.username.as_deref())
             .opt_str("subtype", message.subtype.as_deref())
             .int("replies", message.reply_count.into())
@@ -607,6 +808,28 @@ pub fn message_val(ctx: &mut HostCtx<'_>, channel: &str, message: &Message) -> V
             .val("reactions", reactions);
         if let Some(thread) = message.thread_ts {
             out.str("thread", &thread.to_string());
+        }
+        if let Some(metadata) = &message.metadata
+            && let Ok(metadata) = serde_json::from_str(metadata)
+        {
+            let metadata = Data::from_json(&metadata).to_val(out.ctx());
+            out.val("metadata", metadata);
+        }
+        let players = || {
+            message
+                .attachments
+                .iter()
+                .filter_map(|item| item.player.as_deref())
+        };
+        if players().next().is_some() {
+            strings(out, "players", players());
+        }
+        if let Some(Block::Context { text, .. }) = message.body.last() {
+            let footer = body::plain_text(&[Block::Text(text.clone())], |item| match item {
+                Inline::User(user, _) => format!("<@{user}>"),
+                _ => String::new(),
+            });
+            out.str("footer", &footer);
         }
     })
 }

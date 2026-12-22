@@ -12,21 +12,19 @@ return {
     }
     const act = (name) => (...args) => native.act(name, args)
 
-    const option = (type) => (value, label, more) => ({
+    const option = (type) => (value, help, more) => ({
       ...more,
       option: type,
       value,
-      label: label ?? '',
+      help: help ?? '',
     })
     const opt = Object.assign(option('auto'), {
       number: option('number'),
       text: option('text'),
-      choice: (value, label, choices) => ({
-        option: 'choice',
-        value,
-        label: label ?? '',
-        choices,
-      }),
+      color: option('color'),
+      secret: (help, more) => option('secret')('', help, more),
+      list: option('list'),
+      choice: (value, help, choices, more) => ({ ...option('choice')(value, help, more), choices }),
     })
 
     let saved = null
@@ -37,9 +35,32 @@ return {
         if (value === undefined) delete load()[key]
         else load()[key] = value
         native.save(load())
-        native.act('refresh', [])
       },
     }
+
+    // Answers that a plugin looked up, kept between sessions. Writes are saved in batches.
+    const cache = (name, { ttl, max = 2000 }) => {
+      const place = `cache.${name}`
+      const entries = new Map(storage.get(place, []))
+      let timer = null
+      return {
+        get(key) {
+          const entry = entries.get(key)
+          return entry && Date.now() - entry[1] < ttl ? entry[0] : undefined
+        },
+        set(key, value) {
+          entries.delete(key)
+          entries.set(key, [value, Date.now()])
+          if (entries.size > max) entries.delete(entries.keys().next().value)
+          timer ??= setTimeout(() => {
+            timer = null
+            storage.set(place, [...entries])
+          }, 2000)
+        },
+      }
+    }
+
+    let modals = 0
 
     const params = (input) => {
       const out = {}
@@ -53,17 +74,29 @@ return {
     const taut = {
       config: {},
       storage,
+      cache,
       refresh: act('refresh'),
+      redraw: act('redraw'),
       set: (name, value) => native.set(name, value),
 
       me: () => native.get('me'),
-      users: { get: (id) => native.get('user', id), all: () => native.get('users') },
+      team: () => native.get('team'),
+      users: {
+        get: (id) => native.get('user', id),
+        all: () => native.get('users'),
+        isActive: (id) => native.get('active', id),
+      },
       channels: {
         get: (id) => native.get('channel', id),
+        all: () => native.get('channels'),
         current: () => native.get('place'),
         name: hook('channel.name'),
+        missing: hook('channel.missing'),
+        blur: hook('channel.blur'),
         badge: hook('channel.badge'),
         header: hook('channel.header'),
+        count: hook('channel.count'),
+        find: hook('channel.find'),
         menu: item('channel.menu'),
       },
       members: {
@@ -84,14 +117,23 @@ return {
       composer: {
         button: item('composer.button'),
         banner: hook('composer.banner'),
+        replace: hook('composer.replace'),
         onSend: hook('composer.send'),
         onTyping: hook('composer.typing'),
         onUpload: hook('composer.upload'),
         insert: act('insert'),
       },
-      typing: { text: hook('typing.text') },
+      threads: { header: hook('thread.header') },
+      typing: { text: hook('typing.text'), view: hook('typing.view') },
+      notifications: { allow: hook('notify') },
       links: { clean: (rules) => native.set('link.rules', rules) },
-      window: { overlay: hook('window.overlay') },
+      window: {
+        overlay: hook('window.overlay'),
+        button: item('window.button'),
+        shortcut: (keys, run) => native.shortcut(keys, run),
+        pointer: () => native.get('pointer'),
+        size: () => native.get('window'),
+      },
       settings: { panel: hook('settings.panel') },
       on: (event, fn) => hook(`on.${event}`)(fn),
 
@@ -100,6 +142,7 @@ return {
       openUrl: act('openUrl'),
       open: {
         channel: act('openChannel'),
+        /** `at` is a reply to show. */
         thread: act('openThread'),
         message: act('openMessage'),
         profile: act('openProfile'),
@@ -111,12 +154,21 @@ return {
       modal: {
         open(spec) {
           if (typeof spec?.render !== 'function') throw new TypeError('modal.open needs render()')
-          native.modal(spec)
+          const mine = ++modals
+          const onSubmit = spec.onSubmit
+            ? (fields) => {
+                const answer = spec.onSubmit(fields)
+                // It may have opened the next dialog.
+                if (answer !== false && mine === modals) native.act('closeModal', [])
+                return answer
+              }
+            : undefined
+          native.modal({ ...spec, onSubmit })
         },
         close: act('closeModal'),
-        /** The text of a `ui.input` with this key. */
-        value: (key) => native.get('field', key) ?? '',
       },
+      /** The text in one of the plugin's `<input>`s. */
+      field: (key) => native.get('field', key) ?? '',
 
       slack: (method, input) => native.request('slack', { method, params: params(input) }),
       async fetch(url, init) {

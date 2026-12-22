@@ -8,8 +8,8 @@ use crate::overlay::Overlay;
 use crate::state::{Page, Pane, State, Tab};
 use crate::ui::Look;
 use crate::{
-    chrome, composer, directory, header, messages, overlay, profile, search, sidebar, sign_in,
-    switcher, theme, ui,
+    chrome, composer, directory, header, messages, overlay, plugin_ui, profile, search, sidebar,
+    sign_in, switcher, theme, ui,
 };
 
 /// States for `--scene NAME --snap FILE`, reached from a loaded workspace. Use `--mock --quiet`.
@@ -53,6 +53,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
 const MIN_PAGE: f32 = 360.0;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    plugin_ui::sync(s, cx.window_size());
     let root = el()
         .key("root")
         .w_full()
@@ -125,7 +126,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     );
     root = root.children(sidebar::drawer(s));
     if s.plugins.draws(Hook::WindowOverlay) {
-        root = root.children(s.plugins.window_overlay::<State>());
+        root = root
+            .children(s.plugins.window_overlay::<State>())
+            .on_pointer_move(|s: &mut State, at| s.shared.pointer.set([at.x, at.y]));
     }
     root.children(overlay::view(s, cx))
 }

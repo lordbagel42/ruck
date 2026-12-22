@@ -1,6 +1,7 @@
 //! Slack's keyboard shortcuts for the whole window.
 
 use rune::{Key, KeyEvent, Tx};
+use taut_plugins::Shortcut;
 use taut_slack::Id;
 
 use crate::overlay::Overlay;
@@ -76,6 +77,9 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if s.engine.is_none() || matches!(s.overlay, Some(Overlay::Plugin { .. })) {
         return false;
     }
+    if plugin_shortcut(event).is_some_and(|pressed| s.plugins.press_shortcut(&pressed, tx)) {
+        return true;
+    }
     let shift = event.mods.shift;
     if !shift && event.is_command('k') {
         if matches!(s.overlay, Some(Overlay::Switcher)) {
@@ -133,6 +137,21 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         _ => return false,
     }
     true
+}
+
+/// The key press as plugins name it.
+fn plugin_shortcut(event: &KeyEvent) -> Option<Shortcut> {
+    let (key, command) = match &event.key {
+        Key::Command(key) => (key.to_string(), true),
+        Key::Text(text) if event.mods.alt => (text.to_lowercase(), false),
+        _ => return None,
+    };
+    Some(Shortcut {
+        key,
+        command,
+        shift: event.mods.shift,
+        alt: event.mods.alt,
+    })
 }
 
 /// Keys that nothing focused took.

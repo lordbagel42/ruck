@@ -14,20 +14,20 @@ const KEEP: usize = 600;
 /// Loads each address once and keeps the result while the app shows it.
 #[derive(Default)]
 pub struct Pictures {
-    cache: Option<ImageCache>,
-    network: Option<(taut_slack::client::Client, tokio::runtime::Handle)>,
+    cache: RefCell<Option<ImageCache>>,
+    network: RefCell<Option<(taut_slack::client::Client, tokio::runtime::Handle)>>,
     loaded: RefCell<FxHashMap<String, Image>>,
 }
 
 impl Pictures {
-    pub fn set_waker(&mut self, waker: Waker) {
-        self.cache = Some(ImageCache::new(waker));
+    pub fn set_waker(&self, waker: Waker) {
+        *self.cache.borrow_mut() = Some(ImageCache::new(waker));
     }
 
     /// Uses this connection from now on and forgets the pictures of the one before.
-    pub fn connect(&mut self, engine: &Engine) {
-        self.loaded.get_mut().clear();
-        self.network = engine
+    pub fn connect(&self, engine: &Engine) {
+        self.loaded.borrow_mut().clear();
+        *self.network.borrow_mut() = engine
             .spawner()
             .map(|handle| (engine.client().clone(), handle));
     }
@@ -40,14 +40,18 @@ impl Pictures {
         if let Some(image) = self.loaded.borrow().get(url) {
             return Some(image.clone());
         }
-        let (client, handle) = self.network.clone()?;
+        let (client, handle) = self.network.borrow().clone()?;
         let address = url.to_owned();
-        let image = self.cache.as_ref()?.fetch_keyed(key(url), move |limit| {
-            handle
-                .block_on(client.download(&address, limit))
-                .map(Arc::from)
-                .map_err(|error| ImageError(error.to_string().into()))
-        });
+        let image = self
+            .cache
+            .borrow()
+            .as_ref()?
+            .fetch_keyed(key(url), move |limit| {
+                handle
+                    .block_on(client.download(&address, limit))
+                    .map(Arc::from)
+                    .map_err(|error| ImageError(error.to_string()))
+            });
         let mut loaded = self.loaded.borrow_mut();
         if loaded.len() >= KEEP {
             loaded.clear();

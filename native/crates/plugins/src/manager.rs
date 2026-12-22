@@ -15,12 +15,13 @@ use rune_psychoscript::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use taut_slack::Id;
+use taut_slack::engine::Event;
 use taut_slack::model::{Channel, Message, Reaction, User};
-use taut_slack::{Id, Ts};
 
 use crate::host::{
-    self, Action, Hook, Item, Open, Place, Registry, Shared, channel_val, message_val, place_val,
-    reaction_val, user_val,
+    self, Action, Hook, Item, Open, Owner, Place, Registry, Shared, Shortcut, channel_val,
+    field_key, message_val, message_val_as, place_val, reaction_val, user_val,
 };
 use crate::rules;
 
@@ -30,6 +31,8 @@ const TIME_LIMIT: Duration = Duration::from_millis(150);
 const MEMORY_LIMIT: usize = 64 << 20;
 /// A plugin stops after this many failures in a row.
 const MAX_STRIKES: u32 = 5;
+/// The teams that plugins for Hack Club work in: the organization and its workspace.
+const HACK_CLUB: [&str; 2] = ["E09V59WQY1E", "T0266FRGM"];
 /// How long plugin files must stay unchanged before they load again. Editors save in steps.
 const SETTLE: f64 = 0.08;
 
@@ -46,6 +49,9 @@ pub enum OptKind {
     Bool,
     Number { min: Option<f64>, max: Option<f64> },
     Text,
+    Color,
+    Secret,
+    List,
     Choice(Vec<(String, String)>),
 }
 
@@ -54,6 +60,7 @@ pub enum OptKind {
 pub struct Opt {
     pub key: String,
     pub label: String,
+    pub help: String,
     pub kind: OptKind,
     pub default: Value,
 }
@@ -84,6 +91,8 @@ pub struct Plugin {
     pub meta: Meta,
     pub enabled: bool,
     sources: Sources,
+    /// Whether `meta` came from the plugin.
+    read: bool,
     script: Option<Script>,
     registry: Rc<RefCell<Registry>>,
     error: RefCell<Option<String>>,
@@ -91,6 +100,14 @@ pub struct Plugin {
 }
 
 impl Plugin {
+    fn owner(&self, shared: &Rc<Shared>) -> Owner {
+        Owner {
+            id: self.id.clone(),
+            registry: self.registry.clone(),
+            shared: shared.clone(),
+        }
+    }
+
     /// Why the plugin does not run.
     pub fn error(&self) -> Option<String> {
         self.error.borrow().clone()
@@ -190,13 +207,62 @@ pub struct Decoration {
     pub underline: Option<String>,
     /// Holds link previews until the reader asks for them. The text of the button.
     pub hold_previews: Option<String>,
+    /// Leaves out the last line where it is small print, such as `Sent using …`.
+    pub hide_footer: bool,
+    /// A small picture on the corner of the author's picture.
+    pub badge: Option<Badge>,
+}
+
+impl Decoration {
+    fn add(&mut self, answer: &Data, plugin: &Plugin, shared: &Rc<Shared>) {
+        let string = |key: &str| answer.get(key).as_str().map(str::to_owned);
+        let flag = |key: &str| answer.get(key).as_bool().unwrap_or(false);
+        self.hidden |= flag("hidden");
+        self.dim |= flag("dim");
+        self.hide_footer |= flag("hideFooter");
+        self.tags
+            .extend(rules::list(answer.get("tags")).filter_map(Tag::read));
+        self.tags.extend(Tag::read(answer.get("tag")));
+        self.note = string("note").or(self.note.take());
+        self.user = string("user").map(Id::from).or(self.user.take());
+        self.name = string("name").or(self.name.take());
+        self.underline = string("underline").or(self.underline.take());
+        self.hold_previews = string("holdPreviews").or(self.hold_previews.take());
+        let badge = answer.get("badge");
+        if matches!(badge, Data::Map(_)) {
+            let string = |key: &str| badge.get(key).as_str().map(str::to_owned);
+            self.badge = Some(Badge {
+                user: string("user").map(Id::from),
+                image: string("image").filter(|url| plugin.owner(shared).may_show(url)),
+                label: string("label").unwrap_or_default(),
+            });
+        }
+    }
+}
+
+/// Who else had a part in a message.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Badge {
+    pub user: Option<Id>,
+    pub image: Option<String>,
+    pub label: String,
+}
+
+/// How much to blur a conversation in lists, in points.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Blur {
+    pub name: f32,
+    pub text: f32,
 }
 
 /// What happens to a message the user sends.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
     Send(String),
+    /// Keep the text in the message box.
     Cancel,
+    /// The plugin sends it in its own way. Empty the message box.
+    Taken,
     /// Ask first. The user can still send it.
     Ask {
         title: String,
@@ -235,7 +301,7 @@ pub struct Entry {
     pub active: bool,
 }
 
-type Options = Rc<dyn Fn() -> ScriptOptions>;
+type Options = Rc<dyn Fn(Owner) -> ScriptOptions>;
 
 pub struct Plugins {
     pub list: Vec<Plugin>,
@@ -248,6 +314,7 @@ pub struct Plugins {
     changes: Arc<AtomicU64>,
     seen: u64,
     settle_at: Option<f64>,
+    hack_club: bool,
     watcher: Option<rune_fs_watch::Watcher>,
 }
 
@@ -258,7 +325,7 @@ impl Plugins {
         settings: Settings,
         bundled: &[(&str, &str)],
         folder: Option<PathBuf>,
-        options: impl Fn() -> ScriptOptions + 'static,
+        options: impl Fn(Owner) -> ScriptOptions + 'static,
     ) -> Self {
         let mut plugins = Self {
             list: Vec::with_capacity(bundled.len()),
@@ -270,6 +337,7 @@ impl Plugins {
             changes: Arc::default(),
             seen: 0,
             settle_at: None,
+            hack_club: false,
             watcher: None,
         };
         for (id, source) in bundled {
@@ -316,13 +384,48 @@ impl Plugins {
             meta: Meta::default(),
             enabled: false,
             sources,
+            read: false,
             script: None,
             registry: Rc::default(),
             error: RefCell::default(),
             strikes: Cell::new(0),
         };
-        self.boot(&mut plugin);
+        let bundled = plugin.origin == Origin::Bundled;
+        let choice = self.settings.enabled.get(&*plugin.id).copied();
+        // A bundled plugin that is off costs nothing until someone looks at the settings.
+        if bundled && !choice.unwrap_or_else(|| on_by_default(&plugin.sources)) {
+            plugin.meta.name = plugin.id.to_string();
+        } else {
+            self.boot(&mut plugin);
+        }
         plugin
+    }
+
+    /// Reads the names, descriptions and options of the plugins that never ran.
+    pub fn read_all(&mut self) {
+        let mut list = std::mem::take(&mut self.list);
+        for plugin in &mut list {
+            if !plugin.read {
+                self.boot(plugin);
+            }
+        }
+        self.list = list;
+    }
+
+    /// Says which workspace is open. Plugins that only work with Hack Club start or stop.
+    pub fn set_workspace(&mut self, team: &str) {
+        let hack_club = HACK_CLUB.contains(&team);
+        if self.hack_club == hack_club {
+            return;
+        }
+        self.hack_club = hack_club;
+        let mut list = std::mem::take(&mut self.list);
+        for plugin in &mut list {
+            if plugin.meta.hack_club_only && plugin.enabled {
+                self.boot(plugin);
+            }
+        }
+        self.list = list;
     }
 
     /// Starts the plugin's VM, reads what it says about itself and runs it if it is on.
@@ -331,6 +434,8 @@ impl Plugins {
         plugin.registry = Rc::default();
         *plugin.error.borrow_mut() = None;
         plugin.strikes.set(0);
+        plugin.read = true;
+        let hack_club = self.hack_club;
         let found: Rc<RefCell<Option<(Meta, bool)>>> = Rc::default();
         let choice = self.settings.enabled.get(&*plugin.id).copied();
         let chosen = self.settings.options.get(&*plugin.id).cloned();
@@ -339,7 +444,7 @@ impl Plugins {
             let (bound, started) = (plugin.registry.clone(), plugin.registry.clone());
             let found = found.clone();
             let log_id = plugin.id.clone();
-            (self.options)()
+            (self.options)(plugin.owner(&self.shared))
                 .time_limit(TIME_LIMIT)
                 .memory_limit(MEMORY_LIMIT)
                 .on_log(move |level, line| eprintln!("[{log_id}] {level:?}: {line}"))
@@ -350,19 +455,14 @@ impl Plugins {
                     let enabled = choice.unwrap_or(meta.enabled_by_default);
                     started.borrow_mut().hosts.clone_from(&meta.hosts);
                     let config = merged(&meta.options, chosen.as_ref());
+                    let runs = enabled && (hack_club || !meta.hack_club_only);
                     *found.borrow_mut() = Some((meta, enabled));
-                    if enabled {
+                    if runs {
                         start(ctx, plugin, &config)?;
                     }
                     Ok(())
                 })
         };
-        let around = self.shared.clone();
-        // A press in a plugin's own UI can change what it draws.
-        let options = options.around(move |_, tx, run| {
-            run(tx);
-            around.refresh();
-        });
         let script = Script::with_options(&plugin.id, plugin.sources.clone(), options);
         if let Some((meta, enabled)) = found.take() {
             plugin.meta = meta;
@@ -375,11 +475,14 @@ impl Plugins {
         }
         if let Some(error) = script.error() {
             *plugin.error.borrow_mut() = Some(error.message);
-        } else if plugin.enabled {
+        } else if plugin.enabled && (hack_club || !plugin.meta.hack_club_only) {
             if let Some(waker) = &self.waker {
                 script.set_waker(waker.clone());
             }
             plugin.script = Some(script);
+            if self.shared.store.borrow().booted {
+                self.emit_to(plugin, "ready", |_| Vec::new());
+            }
         }
         self.shared.refresh();
     }
@@ -464,7 +567,7 @@ impl Plugins {
                 tx.wake_at(at);
             }
         }
-        self.shared.epoch.get() != before
+        self.shared.epoch.get() != before || self.shared.redraw.take()
     }
 
     /// Settles a request that a plugin made through [`Action::Slack`] or [`Action::Fetch`].
@@ -525,6 +628,28 @@ impl Plugins {
         self.collect(Hook::ChannelName, args, string).pop()
     }
 
+    /// A name for a conversation that Slack does not show the user.
+    pub fn missing_channel(&self, id: &str) -> Option<String> {
+        let args = |ctx: &mut HostCtx<'_>| vec![ctx.new_str(id)];
+        self.collect(Hook::ChannelMissing, args, string).pop()
+    }
+
+    pub fn channel_blur(&self, channel: &Channel) -> Blur {
+        let args = |ctx: &mut HostCtx<'_>| vec![channel_val(ctx, channel)];
+        let answers = self.collect(Hook::ChannelBlur, args, |ctx, value| {
+            let answer = Data::from_val(ctx, value);
+            let part = |key: &str| answer.get(key).as_f64().unwrap_or(0.0).clamp(0.0, 20.0) as f32;
+            Some(Blur {
+                name: part("name"),
+                text: part("text"),
+            })
+        });
+        answers.into_iter().fold(Blur::default(), |a, b| Blur {
+            name: a.name.max(b.name),
+            text: a.text.max(b.text),
+        })
+    }
+
     pub fn channel_tags(&self, channel: &Channel) -> Vec<Tag> {
         let args = |ctx: &mut HostCtx<'_>| vec![channel_val(ctx, channel)];
         self.collect(Hook::ChannelBadge, args, |ctx, value| {
@@ -533,24 +658,19 @@ impl Plugins {
     }
 
     pub fn decorate(&self, channel: &Id, message: &Message) -> Decoration {
-        let args = |ctx: &mut HostCtx<'_>| vec![message_val(ctx, channel, message)];
-        let answers = self.collect(Hook::MessageDecorate, args, |ctx, value| {
-            ctx.is_object(value).then(|| Data::from_val(ctx, value))
-        });
         let mut out = Decoration::default();
-        for answer in answers {
-            let string = |key: &str| answer.get(key).as_str().map(str::to_owned);
-            let flag = |key: &str| answer.get(key).as_bool().unwrap_or(false);
-            out.hidden |= flag("hidden");
-            out.dim |= flag("dim");
-            out.tags
-                .extend(rules::list(answer.get("tags")).filter_map(Tag::read));
-            out.tags.extend(Tag::read(answer.get("tag")));
-            out.note = string("note").or(out.note);
-            out.user = string("user").map(Id::from).or(out.user);
-            out.name = string("name").or(out.name);
-            out.underline = string("underline").or(out.underline);
-            out.hold_previews = string("holdPreviews").or(out.hold_previews);
+        for plugin in &self.list {
+            for f in plugin.hooks(Hook::MessageDecorate) {
+                let user = out.user.clone().or_else(|| message.user.clone());
+                let answer = plugin.eval(
+                    &f,
+                    |ctx| vec![message_val_as(ctx, channel, message, user.as_deref())],
+                    |ctx, value| ctx.is_object(value).then(|| Data::from_val(ctx, value)),
+                );
+                if let Some(answer) = answer.flatten() {
+                    out.add(&answer, plugin, &self.shared);
+                }
+            }
         }
         out
     }
@@ -612,6 +732,7 @@ impl Plugins {
                 match answer {
                     Some(Data::String(next)) => text = next,
                     Some(Data::Bool(false)) => return Outcome::Cancel,
+                    Some(Data::Bool(true)) => return Outcome::Taken,
                     Some(ask @ Data::Map(_)) => {
                         let string = |key: &str, other: &str| {
                             ask.get(key).as_str().unwrap_or(other).to_owned()
@@ -673,6 +794,64 @@ impl Plugins {
     pub fn draws(&self, hook: Hook) -> bool {
         self.running()
             .any(|plugin| !plugin.registry.borrow().hooks(hook).is_empty())
+    }
+
+    /// Whether every plugin lets a message notify.
+    pub fn allow_notification(&self, channel: &Id, message: &Message) -> bool {
+        let args = |ctx: &mut HostCtx<'_>| vec![message_val(ctx, channel, message)];
+        let answers = self.collect(Hook::Notify, args, |_, value| {
+            (value.as_bool() == Some(false)).then_some(())
+        });
+        answers.is_empty()
+    }
+
+    /// The number of members to show for a channel.
+    pub fn channel_count(&self, channel: &Channel) -> Option<u32> {
+        let args = |ctx: &mut HostCtx<'_>| vec![channel_val(ctx, channel)];
+        self.collect(Hook::ChannelCount, args, |_, value| {
+            value.as_f64().map(|count| count.max(0.0) as u32)
+        })
+        .pop()
+    }
+
+    /// Conversations that plugins add to the `#` list for a typed query, as `(ID, name)`.
+    pub fn find_channels(&self, query: &str) -> Vec<(Id, String)> {
+        let args = |ctx: &mut HostCtx<'_>| vec![ctx.new_str(query)];
+        self.collect(Hook::ChannelFind, args, |ctx, value| {
+            let found = Data::from_val(ctx, value);
+            let found = rules::list(&found).filter_map(|item| {
+                let name = item.get("name").as_str()?.to_owned();
+                Some((Id::from(item.get("id").as_str()?.to_owned()), name))
+            });
+            Some(found.collect::<Vec<_>>())
+        })
+        .concat()
+    }
+
+    /// What a plugin shows instead of the message box.
+    pub fn composer_replace<S: 'static>(&self, open: &Open) -> Option<El> {
+        self.draw::<S>(Hook::ComposerReplace, |ctx| vec![place_val(ctx, open)])
+            .pop()
+    }
+
+    pub fn thread_header<S: 'static>(&self, open: &Open) -> Vec<El> {
+        self.draw::<S>(Hook::ThreadHeader, |ctx| vec![place_val(ctx, open)])
+    }
+
+    /// The line of people who type. `names` are as the app shows them.
+    pub fn typing_view<S: 'static>(&self, people: &[(Id, String)]) -> Option<El> {
+        self.draw::<S>(Hook::TypingView, |ctx| {
+            let people: Vec<Val> = people
+                .iter()
+                .map(|(id, name)| {
+                    Record::build(ctx, 2, |out| {
+                        out.str("id", id).str("name", name);
+                    })
+                })
+                .collect();
+            vec![ctx.new_array_from(&people)]
+        })
+        .pop()
     }
 
     pub fn message_footer<S: 'static>(&self, channel: &Id, message: &Message) -> Vec<El> {
@@ -788,16 +967,47 @@ impl Plugins {
         self.spawn(plugin, &item.run, |ctx| vec![target.val(ctx)], tx);
     }
 
-    /// Runs a modal's submit function.
-    pub fn submit(&self, plugin: &str, submit: &JsFn, fields: &[(String, String)], tx: &mut Tx) {
+    /// Runs a modal's submit function with the texts of the plugin's inputs.
+    pub fn submit(&self, plugin: &str, submit: &JsFn, tx: &mut Tx) {
+        let prefix = field_key(plugin, "");
+        let fields: Vec<_> = self
+            .shared
+            .fields
+            .borrow()
+            .iter()
+            .filter_map(|(key, field)| {
+                Some((
+                    key.strip_prefix(&prefix)?.to_owned(),
+                    field.edit.text.clone(),
+                ))
+            })
+            .collect();
         let args = |ctx: &mut HostCtx<'_>| {
             vec![Record::build(ctx, fields.len(), |out| {
-                for (key, value) in fields {
+                for (key, value) in &fields {
                     out.str(key, value);
                 }
             })]
         };
         self.spawn(plugin, submit, args, tx);
+    }
+
+    /// Runs the plugin function for a key press. Returns whether one took it.
+    pub fn press_shortcut(&self, pressed: &Shortcut, tx: &mut Tx) -> bool {
+        for plugin in self.running() {
+            let run = plugin
+                .registry
+                .borrow()
+                .shortcuts
+                .iter()
+                .find(|(shortcut, _)| shortcut == pressed)
+                .map(|(_, run)| run.clone());
+            if let Some(run) = run {
+                self.spawn(&plugin.id, &run, |_| Vec::new(), tx);
+                return true;
+            }
+        }
+        false
     }
 
     fn spawn(
@@ -811,7 +1021,6 @@ impl Plugins {
             && let Some(script) = plugin.running()
         {
             plugin.judge(script.spawn_fn_with(f, args, Some(tx)));
-            self.shared.refresh();
         }
     }
 
@@ -823,17 +1032,67 @@ impl Plugins {
 
     pub fn emit(&self, event: &str, args: impl Fn(&mut HostCtx<'_>) -> Vec<Val>) {
         for plugin in &self.list {
-            let Some(script) = plugin.running() else {
-                continue;
-            };
-            let listeners = plugin.registry.borrow().events.get(event).cloned();
-            for f in listeners.into_iter().flatten() {
-                plugin.judge(script.spawn_fn_with(&f, &args, None));
-            }
+            self.emit_to(plugin, event, &args);
         }
     }
 
-    pub fn emit_message(&self, event: &str, channel: &Id, message: &Message) {
+    fn emit_to(&self, plugin: &Plugin, event: &str, args: impl Fn(&mut HostCtx<'_>) -> Vec<Val>) {
+        let Some(script) = plugin.running() else {
+            return;
+        };
+        let listeners = plugin.registry.borrow().events.get(event).cloned();
+        for f in listeners.into_iter().flatten() {
+            plugin.judge(script.spawn_fn_with(&f, &args, None));
+        }
+    }
+
+    /// Tells the plugins what arrived. The store must have it already.
+    pub fn notice(&mut self, event: &Event) {
+        match event {
+            Event::Boot(boot) => {
+                self.set_workspace(&boot.team.id);
+                self.emit("ready", |_| Vec::new());
+            }
+            Event::Message { channel, message } => self.emit_message("message", channel, message),
+            Event::Changed { channel, message } => self.emit_message("change", channel, message),
+            Event::Deleted { channel, ts } => self.emit_fields("delete", |out| {
+                out.str("channel", channel).str("ts", &ts.to_string());
+            }),
+            Event::Reaction {
+                channel,
+                ts,
+                name,
+                user,
+                added,
+            } => self.emit_fields("reaction", |out| {
+                out.str("channel", channel)
+                    .str("ts", &ts.to_string())
+                    .str("name", name)
+                    .str("user", user)
+                    .bool("added", *added);
+            }),
+            Event::Typing { channel, user, .. } => self.emit_fields("typing", |out| {
+                out.str("channel", channel).str("user", user);
+            }),
+            Event::Presence { users, active } => self.emit_fields("presence", |out| {
+                host::strings(out, "users", users.iter().map(Id::as_str));
+                out.bool("active", *active);
+            }),
+            Event::Other { kind, value } if self.listens(kind) => {
+                let value = Data::from_json(value);
+                self.emit(kind, |ctx| vec![value.to_val(ctx)]);
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_fields(&self, event: &str, fill: impl Fn(&mut Record<'_, '_>)) {
+        if self.listens(event) {
+            self.emit(event, |ctx| vec![Record::build(ctx, 5, &fill)]);
+        }
+    }
+
+    fn emit_message(&self, event: &str, channel: &Id, message: &Message) {
         if self.listens(event) {
             self.emit(event, |ctx| vec![message_val(ctx, channel, message)]);
         }
@@ -844,14 +1103,13 @@ impl Plugins {
             self.emit("open", |ctx| vec![place_val(ctx, open)]);
         }
     }
+}
 
-    pub fn emit_deleted(&self, channel: &Id, ts: Ts) {
-        if self.listens("delete") {
-            self.emit("delete", |ctx| {
-                vec![ctx.new_str(channel), ctx.new_str(&ts.to_string())]
-            });
-        }
-    }
+/// Reads the default from the source, so that a plugin that is off needs no VM.
+fn on_by_default(sources: &Sources) -> bool {
+    sources
+        .get("init.tsx")
+        .is_some_and(|source| source.contains("enabledByDefault: true"))
 }
 
 fn string(ctx: &HostCtx<'_>, value: Val) -> Option<String> {
@@ -916,14 +1174,12 @@ fn read_meta(ctx: &HostCtx<'_>, plugin: Val) -> Meta {
 }
 
 fn read_opt(key: &str, value: &Data) -> Opt {
-    let (kind, default, label) = match value.get("option").as_str() {
-        Some(kind) => (
-            kind.to_owned(),
-            value.get("value").to_json(),
-            value.get("label").as_str().unwrap_or_default().to_owned(),
-        ),
-        None => ("auto".to_owned(), value.to_json(), String::new()),
+    let text = |name: &str| value.get(name).as_str().unwrap_or_default().to_owned();
+    let (kind, default) = match value.get("option").as_str() {
+        Some(kind) => (kind.to_owned(), value.get("value").to_json()),
+        None => ("auto".to_owned(), value.to_json()),
     };
+    let label = text("label");
     let kind = match (kind.as_str(), &default) {
         ("choice", _) => OptKind::Choice(
             rules::list(value.get("choices"))
@@ -940,19 +1196,35 @@ fn read_opt(key: &str, value: &Data) -> Opt {
             min: value.get("min").as_f64(),
             max: value.get("max").as_f64(),
         },
+        ("color", _) => OptKind::Color,
+        ("secret", _) => OptKind::Secret,
+        ("list", _) | (_, Value::Array(_)) => OptKind::List,
         (_, Value::Bool(_)) => OptKind::Bool,
         _ => OptKind::Text,
     };
     Opt {
         key: key.to_owned(),
-        label: if label.is_empty() {
-            key.to_owned()
-        } else {
-            label
-        },
+        label: if label.is_empty() { title(key) } else { label },
+        help: text("help"),
         kind,
         default,
     }
+}
+
+/// `maxAvatars` as `Max avatars`.
+fn title(key: &str) -> String {
+    let mut out = String::with_capacity(key.len() + 4);
+    for (at, c) in key.chars().enumerate() {
+        if at == 0 {
+            out.extend(c.to_uppercase());
+        } else if c.is_uppercase() {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The plugin's defaults with the user's values over them.

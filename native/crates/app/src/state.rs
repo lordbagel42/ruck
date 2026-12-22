@@ -55,7 +55,8 @@ pub struct State {
     pub shared: Rc<Shared>,
     pub engine: Option<Engine>,
     pub plugins: Plugins,
-    pub pictures: Pictures,
+    pub pictures: Rc<Pictures>,
+    pub plugin_ui: plugin_ui::Ui,
 
     pub tab: Tab,
     pub page: Page,
@@ -126,18 +127,20 @@ impl State {
         let saved = files.settings();
         let shared = Rc::new(Shared::new(Rc::default()));
         shared.storage.borrow_mut().data = files.storage();
+        let pictures = Rc::new(Pictures::default());
         let plugins = Plugins::new(
             shared.clone(),
             saved.plugins,
             plugin_ui::BUNDLED,
             plugin_folder,
-            plugin_ui::options,
+            plugin_ui::options(shared.clone(), pictures.clone()),
         );
         Self {
             shared,
             engine: None,
             plugins,
-            pictures: Pictures::default(),
+            pictures,
+            plugin_ui: plugin_ui::Ui::default(),
             tab: Tab::default(),
             page: Page::default(),
             pane: None,
@@ -280,16 +283,7 @@ impl State {
         self.connection_changed(&notice, tx);
         messages::landed(self, &notice, tx);
         notify::landed(self, &notice);
-        match &notice {
-            Event::Message { channel, message } => {
-                self.plugins.emit_message("message", channel, message);
-            }
-            Event::Changed { channel, message } => {
-                self.plugins.emit_message("change", channel, message);
-            }
-            Event::Deleted { channel, ts } => self.plugins.emit_deleted(channel, *ts),
-            _ => {}
-        }
+        self.plugins.notice(&notice);
     }
 
     /// Does what a plugin asked for.
@@ -299,7 +293,12 @@ impl State {
             Action::Copy(text) => tx.copy(text),
             Action::OpenUrl(url) => self.open_url(&url, tx),
             Action::OpenChannel(channel) => self.open_channel(&channel, tx),
-            Action::OpenThread(channel, root) => self.open_thread(&channel, root, tx),
+            Action::OpenThread(channel, root, at) => {
+                self.open_thread(&channel, root, tx);
+                if let Some(at) = at {
+                    messages::thread::show(self, &channel, root, at, tx);
+                }
+            }
             Action::OpenMessage(channel, ts) => self.open_message(&channel, ts, tx),
             Action::OpenProfile(user) => self.open_profile(&user, tx),
             Action::Send {
@@ -572,7 +571,8 @@ impl State {
             }
         }
         let Some(channel) = self.store().channel(id).cloned() else {
-            return Rc::from("unknown");
+            let name = self.plugins.missing_channel(id);
+            return name.map_or_else(|| Rc::from("unknown"), Rc::from);
         };
         let me = self.store().me.clone();
         let name = if let Some(name) = self.plugins.channel_name(&channel) {

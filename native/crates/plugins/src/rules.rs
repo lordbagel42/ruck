@@ -2,6 +2,8 @@
 //! JavaScript costs more than twenty times as much per message.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
+use std::rc::Rc;
 
 use regex::{Regex, RegexBuilder};
 use rune_psychoscript::Data;
@@ -11,18 +13,23 @@ use rune_psychoscript::Data;
 pub struct TextRule {
     pattern: Regex,
     with: String,
-    /// Writes `with` once for each character it replaces.
+    /// Writes `with` once for each character it replaces, and leaves spaces.
     each: bool,
+    /// With `each`, leaves the first or last letter of each word.
+    keep_first: bool,
+    keep_last: bool,
 }
 
 impl TextRule {
-    /// Reads `{ words | pattern, with?, each?, caseSensitive? }`.
+    /// Reads `{ words | pattern, with?, each?, keepFirst?, keepLast?, caseSensitive? }`.
     pub fn parse(rule: &Data) -> Result<Option<Self>, String> {
-        let words: Vec<&str> = list(rule.get("words"))
+        let mut words: Vec<&str> = list(rule.get("words"))
             .filter_map(Data::as_str)
             .map(str::trim)
             .filter(|word| !word.is_empty())
             .collect();
+        // A phrase wins over a word that starts it.
+        words.sort_by_key(|word| std::cmp::Reverse(word.chars().count()));
         let pattern = match rule.get("pattern").as_str() {
             Some(pattern) => pattern.to_owned(),
             None if words.is_empty() => return Ok(None),
@@ -37,7 +44,8 @@ impl TextRule {
                         };
                         let start = edge(word.chars().next());
                         let end = edge(word.chars().next_back());
-                        format!("{start}{}{end}", regex::escape(word))
+                        let parts: Vec<_> = word.split_whitespace().map(regex::escape).collect();
+                        format!(r"{start}{}{end}", parts.join(r"\s+"))
                     })
                     .collect();
                 words.join("|")
@@ -52,17 +60,36 @@ impl TextRule {
             pattern,
             with: rule.get("with").as_str().unwrap_or("•").to_owned(),
             each: rule.get("each").as_bool().unwrap_or(false),
+            keep_first: rule.get("keepFirst").as_bool().unwrap_or(false),
+            keep_last: rule.get("keepLast").as_bool().unwrap_or(false),
         }))
     }
 
     pub fn apply<'a>(&self, text: &'a str) -> Cow<'a, str> {
         self.pattern.replace_all(text, |found: &regex::Captures| {
             if self.each {
-                self.with.repeat(found[0].chars().count())
+                self.mask(&found[0])
             } else {
                 self.with.clone()
             }
         })
+    }
+
+    fn mask(&self, words: &str) -> String {
+        let mut out = String::with_capacity(words.len());
+        let mut chars = words.chars().peekable();
+        let mut before = ' ';
+        while let Some(c) = chars.next() {
+            let first = before.is_whitespace();
+            let last = chars.peek().is_none_or(|next| next.is_whitespace());
+            before = c;
+            if c.is_whitespace() || (self.keep_first && first) || (self.keep_last && last) {
+                out.push(c);
+            } else {
+                out.push_str(&self.with);
+            }
+        }
+        out
     }
 }
 
@@ -74,45 +101,100 @@ pub fn text_rules(rules: &Data) -> Result<Vec<TextRule>, String> {
 
 /// Removes query parameters from links.
 #[derive(Clone, Debug)]
-pub struct LinkRule {
+pub struct LinkRule(Rc<Link>);
+
+/// Rule lists are long and most sessions need few of them, so each pattern compiles on first use.
+/// One that Rust cannot read, such as a look-ahead, matches nothing.
+#[derive(Debug)]
+struct Link {
     /// `None` applies to every link.
-    url: Option<Regex>,
-    params: Regex,
+    url: Option<Pattern>,
+    params: Option<Pattern>,
+    except: Vec<Pattern>,
+    /// Parts of the address to cut out.
+    cut: Vec<Pattern>,
 }
 
-impl LinkRule {
-    fn parse(rule: &Data) -> Result<Self, String> {
-        let build = |pattern: &str| {
-            RegexBuilder::new(pattern)
+#[derive(Debug)]
+struct Pattern {
+    source: String,
+    built: OnceCell<Option<Regex>>,
+}
+
+impl Pattern {
+    fn new(source: String) -> Self {
+        Self {
+            source,
+            built: OnceCell::new(),
+        }
+    }
+
+    fn get(&self) -> Option<&Regex> {
+        let build = || {
+            RegexBuilder::new(&self.source)
                 .case_insensitive(true)
+                .size_limit(4 << 20)
                 .build()
-                .map_err(|error| format!("bad link rule: {error}"))
+                .ok()
         };
-        let params: Vec<_> = list(rule.get("params")).filter_map(Data::as_str).collect();
-        Ok(Self {
-            url: rule.get("url").as_str().map(build).transpose()?,
-            params: build(&format!("^(?:{})$", params.join("|")))?,
-        })
+        self.built.get_or_init(build).as_ref()
+    }
+
+    fn is_match(&self, text: &str) -> bool {
+        self.get().is_some_and(|pattern| pattern.is_match(text))
     }
 }
 
-pub fn link_rules(rules: &Data) -> Result<Vec<LinkRule>, String> {
+impl LinkRule {
+    /// Reads `{ url?, params?, except?, cut? }`.
+    fn parse(rule: &Data) -> Self {
+        let patterns = |key: &str| -> Vec<_> {
+            list(rule.get(key))
+                .filter_map(|pattern| Some(Pattern::new(pattern.as_str()?.to_owned())))
+                .collect()
+        };
+        let params: Vec<_> = list(rule.get("params")).filter_map(Data::as_str).collect();
+        Self(Rc::new(Link {
+            url: rule
+                .get("url")
+                .as_str()
+                .map(str::to_owned)
+                .map(Pattern::new),
+            params: (!params.is_empty())
+                .then(|| Pattern::new(format!("^(?:{})$", params.join("|")))),
+            except: patterns("except"),
+            cut: patterns("cut"),
+        }))
+    }
+
+    fn applies(&self, url: &str) -> bool {
+        self.0.url.as_ref().is_none_or(|only| only.is_match(url))
+            && !self.0.except.iter().any(|except| except.is_match(url))
+    }
+}
+
+pub fn link_rules(rules: &Data) -> Vec<LinkRule> {
     list(rules).map(LinkRule::parse).collect()
 }
 
 /// The link without the parameters that the rules remove.
 pub fn clean_link<'a>(url: &'a str, rules: &[LinkRule]) -> Cow<'a, str> {
-    let Some((base, rest)) = url.split_once('?') else {
-        return Cow::Borrowed(url);
+    let rules: Vec<_> = rules.iter().filter(|rule| rule.applies(url)).collect();
+    let mut out = Cow::Borrowed(url);
+    for pattern in rules.iter().flat_map(|rule| &rule.0.cut) {
+        if let Some(Cow::Owned(cut)) = pattern.get().map(|pattern| pattern.replace_all(&out, "")) {
+            out = Cow::Owned(cut);
+        }
+    }
+    let Some(kept) = drop_params(&out, &rules) else {
+        return out;
     };
-    let rules: Vec<_> = rules
-        .iter()
-        .filter(|rule| {
-            rule.url
-                .as_ref()
-                .is_none_or(|pattern| pattern.is_match(url))
-        })
-        .collect();
+    Cow::Owned(kept)
+}
+
+/// The link without the named parameters, or `None` where it had none of them.
+fn drop_params(url: &str, rules: &[&LinkRule]) -> Option<String> {
+    let (base, rest) = url.split_once('?')?;
     let (query, fragment) = match rest.split_once('#') {
         Some((query, fragment)) => (query, Some(fragment)),
         None => (rest, None),
@@ -121,12 +203,15 @@ pub fn clean_link<'a>(url: &'a str, rules: &[LinkRule]) -> Cow<'a, str> {
         .split('&')
         .filter(|pair| {
             let name = pair.split('=').next().unwrap_or(pair);
-            !rules.iter().any(|rule| rule.params.is_match(name))
+            !rules
+                .iter()
+                .filter_map(|rule| rule.0.params.as_ref())
+                .any(|params| params.is_match(name))
         })
         .collect();
     let kept = kept.join("&");
     if kept == query {
-        return Cow::Borrowed(url);
+        return None;
     }
     let mut out = base.to_owned();
     if !kept.is_empty() {
@@ -137,7 +222,7 @@ pub fn clean_link<'a>(url: &'a str, rules: &[LinkRule]) -> Cow<'a, str> {
         out.push('#');
         out.push_str(fragment);
     }
-    Cow::Owned(out)
+    Some(out)
 }
 
 /// Cleans every link in text that a person typed.
@@ -182,6 +267,14 @@ mod tests {
     }
 
     #[test]
+    fn a_mask_keeps_spaces_and_the_letters_it_is_told_to() {
+        let words = json!(["big", "big job"]);
+        let rule = rule(json!({"words": words, "with": "*", "each": true, "keepFirst": true}));
+        assert_eq!(rule.apply("a Big  job"), "a B**  j**");
+        assert_eq!(rule.apply("big jobs"), "b** jobs");
+    }
+
+    #[test]
     fn a_rule_without_words_does_nothing() {
         assert!(
             TextRule::parse(&Data::from_json(&json!({"words": [" "]})))
@@ -194,9 +287,18 @@ mod tests {
     fn links_lose_only_the_named_parameters() {
         let rules = link_rules(&Data::from_json(&json!([
             {"params": ["utm_\\w+", "fbclid"]},
-            {"url": "^https?://(\\w+\\.)?example\\.com", "params": ["ref"]},
-        ])))
-        .unwrap();
+            {"url": "^https?://(\\w+\\.)?example\\.com", "params": ["ref"], "except": ["/keep"],
+             "cut": ["/ref=[^/?]*"]},
+            {"url": "(?=look-ahead)", "params": [".*"]},
+        ])));
+        assert_eq!(
+            clean_link("https://example.com/a/ref=x_1?ref=2&b=1", &rules),
+            "https://example.com/a?b=1"
+        );
+        assert_eq!(
+            clean_link("https://example.com/keep?ref=2", &rules),
+            "https://example.com/keep?ref=2"
+        );
         assert_eq!(
             clean_links("see https://a.b/x?utm_source=q&id=1&ref=2#top ok?", &rules),
             "see https://a.b/x?id=1&ref=2#top ok?"

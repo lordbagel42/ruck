@@ -7,6 +7,7 @@ use rustc_hash::FxHashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
+    Bug,
     /// A box with a T, for a field with text.
     TextBox,
     /// The digits 0 and 1.
@@ -380,6 +381,9 @@ impl Icon {
                 "M4.1 4.5h.8M9.6 4.5h.8M15.1 4.5h.8M4.1 10h.8M9.6 10h.8M15.1 10h.8M4.1 15.5h.8M9.6 15.5h.8M15.1 15.5h.8"
             }
             Self::Clock => "M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM10 6.200v4.400h4",
+            Self::Bug => {
+                "M7 6.500a3 3 0 0 1 6 0M6.300 6.500h7.400v5.800a3.700 3.700 0 0 1-7.400 0zM10 9.500V16M6.300 9H3M6.300 12.500H3.300M13.700 9H17M13.700 12.500h3M7.700 4.200L6.300 2.700M12.300 4.200l1.400-1.500"
+            }
             Self::Help => {
                 "M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM7.700 8a2.300 2.300 0 1 1 3.300 2.100c-.7.4-1 .8-1 1.500M10 14.200v.01"
             }

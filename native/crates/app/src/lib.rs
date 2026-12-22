@@ -26,6 +26,7 @@ mod downloads;
 mod drafts;
 mod emoji_add;
 mod emoji_picker;
+mod feedback;
 mod file_sections;
 mod files;
 mod gifs;

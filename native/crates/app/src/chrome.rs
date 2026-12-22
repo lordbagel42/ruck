@@ -68,6 +68,7 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
         .child(row().w(wide).child(field))
         .child(spacer())
         .children(plugin_buttons(s))
+        .child(crate::feedback::button(s))
         .child(
             small_button(s, "help", "Help", Icon::Help)
                 .mr(7.0)
@@ -174,7 +175,7 @@ fn toggle_button(s: &State) -> Option<El> {
 pub fn small_button(s: &State, key: &'static str, label: &str, icon: Icon) -> El {
     let chrome = s.prefs.chrome();
     let (size, color) = match icon {
-        Icon::Clock | Icon::Help => (20.0, chrome.on_window),
+        Icon::Clock | Icon::Help | Icon::Bug => (20.0, chrome.on_window),
         _ => (18.0, chrome.plate(0.8)),
     };
     ui::plain_button(key, label)

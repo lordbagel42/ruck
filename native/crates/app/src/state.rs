@@ -198,6 +198,7 @@ pub struct State {
     pub overlays: overlay::Ui,
     pub profile: profile::Ui,
     pub help: crate::help::Ui,
+    pub feedback: crate::feedback::Ui,
     pub search: search::Ui,
     pub settings: settings::Ui,
     pub sidebar: sidebar::Ui,
@@ -340,6 +341,7 @@ impl State {
             overlays: overlay::Ui::default(),
             profile: profile::Ui::default(),
             help: crate::help::Ui::default(),
+            feedback: crate::feedback::Ui::default(),
             search: search::Ui::default(),
             settings: settings::Ui::default(),
             sidebar: sidebar::Ui::default(),
@@ -510,6 +512,7 @@ impl State {
         changed |= self.tick(now, tx);
         settings::sync(self, tx);
         changed |= overlay::tick(self, now, tx);
+        changed |= crate::feedback::tick(self, now, tx);
         changed |= composer::tick(self, now, tx);
         changed |= emoji_picker::tick(self, now);
         changed |= canvas::tick(self, now, tx);

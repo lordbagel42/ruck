@@ -11,9 +11,9 @@ use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
     activity, builder, canvas, channel_tabs, chrome, compose, composer, details, directory,
-    documents, drafts, file_sections, files, header, huddle, huddles_page, icons, lists, log,
-    messages, overlay, own_theme, peek, plugin_ui, profile, search, settings, shortcuts, sidebar,
-    sign_in, simple, switcher, theme, ui, unreads, windows, workflows,
+    documents, drafts, feedback, file_sections, files, header, huddle, huddles_page, icons, lists,
+    log, messages, overlay, own_theme, peek, plugin_ui, profile, search, settings, shortcuts,
+    sidebar, sign_in, simple, switcher, theme, ui, unreads, windows, workflows,
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -376,6 +376,12 @@ pub const SCENES: &[Scene] = &[
         });
     }),
     ("help", |s| s.scene = Some(crate::help::toggle)),
+    ("feedback", |s| s.scene = Some(feedback::scene)),
+    ("feedback-light", |s| {
+        s.prefs.mode = Mode::Light;
+        s.scene = Some(feedback::scene);
+    }),
+    ("feedback-pick", |s| s.scene = Some(feedback::scene_pick)),
     ("profile-edit", |s| s.scene = Some(profile::open_edit)),
     ("video-clip", |s| s.scene = Some(composer::film::open_here)),
     ("status", |s| s.scene = Some(profile::open_status)),
@@ -698,7 +704,8 @@ fn draw(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .child(settings::backdrop(s, cx.window_size()));
     if s.engine.is_none() || s.sign_in.open {
-        return root.child(sign_in::view(s, cx));
+        let root = root.child(sign_in::view(s, cx));
+        return root.children(feedback::view(s, cx));
     }
     log::look(s);
     sidebar::measure(s, cx);
@@ -944,6 +951,7 @@ fn over(s: &State, mut root: El, cx: &mut Cx<State>) -> El {
     }
     root.children(messages::hint(s))
         .children(overlay::view(s, cx))
+        .children(feedback::view(s, cx))
 }
 
 /// A conversation with its header, tabs and message box.

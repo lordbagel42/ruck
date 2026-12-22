@@ -46,6 +46,7 @@ const GROUPS: &[(&str, &[Line])] = &[
             link("Threads", "Shift Cmd T", State::open_threads),
             line("Dismiss dialogs", "Esc"),
             link("Set a status", "Shift Cmd Y", profile::open_status),
+            link("Report a bug in Taut", "Shift Cmd B", crate::feedback::open),
         ],
     ),
     ("Sidebar", &[line("Show / hide", "Shift Cmd D")]),

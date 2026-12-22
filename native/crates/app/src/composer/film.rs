@@ -178,7 +178,14 @@ fn settings(s: &mut State, tx: &mut Tx) {
         });
         Row::from(item.checked(on))
     });
+    let place = s.composer.film.session.as_ref();
+    let place = place.filter(|session| !session.screen && !matches!(session.stage, Stage::Dark));
+    let place = place.map(|session| session.place.clone());
+    let scenery = Item::plain("Video background", move |s, tx| {
+        huddle::scenery::open_with(s, place.clone(), tx);
+    });
     let rows = [Row::Heading("Camera".to_owned())].into_iter().chain(rows);
+    let rows = rows.chain([Row::Line, scenery.into()]);
     menus::show(s, rows.collect(), [0.0; 2], tx);
     menus::beside(s, "film-settings", Side::Bottom, Align::Start);
 }

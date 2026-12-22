@@ -12,6 +12,7 @@ use fast_image_resize::{
 
 use crate::{
     codec::{self, Encoder, Error, Goal},
+    effect::{Backdrop, Effect, Scenery},
     fake::Scene,
     picture::{Frame, Pool, Show, fit},
 };
@@ -38,6 +39,8 @@ pub struct Film {
     pub kbps: u32,
     /// Shows our own video.
     pub preview: Option<Arc<dyn Show>>,
+    /// What shows behind the person in front of a camera.
+    pub scenery: Scenery,
 }
 
 impl Film {
@@ -50,6 +53,7 @@ impl Film {
             fps: if screen { 15 } else { 30 },
             kbps: if screen { 2500 } else { 1500 },
             preview,
+            scenery: Scenery::default(),
         }
     }
 
@@ -262,6 +266,7 @@ struct Desk {
     small: Frame,
     pool: Pool,
     spare: [Frame; 2],
+    effect: Option<Effect>,
 }
 
 impl Desk {
@@ -276,7 +281,22 @@ impl Desk {
             small: Frame::default(),
             pool: Pool::default(),
             spare: Default::default(),
+            effect: None,
         }
+    }
+
+    /// Puts the chosen picture or a blur behind the person.
+    fn set_scene(&mut self, frame: &mut Frame) -> Result<(), Error> {
+        let backdrop = self.film.scenery.get();
+        if self.film.is_screen() || matches!(backdrop, Backdrop::Real) {
+            self.effect = None;
+            return Ok(());
+        }
+        let effect = match &mut self.effect {
+            Some(effect) => effect,
+            none => none.insert(Effect::new()?),
+        };
+        effect.apply(frame, &backdrop)
     }
 
     fn run(mut self, feed: &Feed, news: &dyn Fn(News)) -> Result<(), Error> {
@@ -306,6 +326,14 @@ impl Desk {
                 slot.spare.extend(std::mem::replace(&mut last, new));
             }
             drop(slot);
+            if fresh
+                && let Some(frame) = &mut last
+                && let Err(error) = self.set_scene(frame)
+            {
+                // Nobody may see what the user hides.
+                news(News::Ended(Err(error)));
+                return Ok(());
+            }
             let Some(frame) = &last else { continue };
             if fresh {
                 let now = self.film.size(frame);

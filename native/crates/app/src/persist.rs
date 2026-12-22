@@ -53,6 +53,10 @@ pub struct Prefs {
     pub microphone: Option<String>,
     pub camera: Option<String>,
     pub speaker: Option<String>,
+    /// What shows behind the user in their video: nothing, or a key of `huddle::scenery`.
+    pub scenery: String,
+    /// The user's own picture for that.
+    pub scenery_file: Option<PathBuf>,
 }
 
 impl Default for Prefs {
@@ -75,6 +79,8 @@ impl Default for Prefs {
             microphone: None,
             camera: None,
             speaker: None,
+            scenery: String::new(),
+            scenery_file: None,
         }
     }
 }

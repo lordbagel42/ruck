@@ -13,6 +13,8 @@ futures-util.workspace = true
 openh264 = { version = "0.9", default-features = false, features = ["source"] }
 opus = "0.4"
 prost.workspace = true
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten-tensor = "0.28"
 rtrb = "0.4"
 sonora = "0.3"
 str0m.workspace = true

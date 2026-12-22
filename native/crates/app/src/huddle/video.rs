@@ -15,7 +15,7 @@ use taut_huddle::{
 };
 use taut_slack::{Id, huddles};
 
-use super::{Panel, stage};
+use super::{Panel, scenery, stage};
 use crate::icons::Icon;
 use crate::menus::{self, Item};
 use crate::overlay::{self, Overlay};
@@ -332,12 +332,14 @@ pub fn cameras() -> Vec<Device> {
     taut_huddle::cameras()
 }
 
-fn camera(id: Option<String>, place: &Arc<Place>) -> Film {
+fn camera(s: &State, id: Option<String>, place: &Arc<Place>) -> Film {
     let input = match pretends() {
         true => Input::Fake(FACE),
         false => Input::Camera(id),
     };
-    Film::new(input, Some(place.clone()))
+    let mut film = Film::new(input, Some(place.clone()));
+    film.scenery = scenery::current(s);
+    film
 }
 
 fn share(id: Option<String>, place: &Arc<Place>) -> Film {
@@ -354,7 +356,7 @@ pub fn own_film(s: &State, screen: bool) -> (Arc<Place>, Film) {
     place.mirror(!screen);
     let film = match screen {
         true => share(None, &place),
-        false => camera(s.prefs.camera.clone(), &place),
+        false => camera(s, s.prefs.camera.clone(), &place),
     };
     (place, film)
 }
@@ -384,7 +386,7 @@ fn start_camera(s: &mut State, tx: &mut Tx) {
     let Some(live) = &s.huddle.live else { return };
     let place = Place::new(s.waker.clone(), &live.videos.hidden);
     place.mirror(true);
-    let film = camera(s.prefs.camera.clone(), &place);
+    let film = camera(s, s.prefs.camera.clone(), &place);
     if let Some(live) = &mut s.huddle.live {
         live.send(Command::Film(Some(film)));
         live.videos.camera = Some(Own { place, call: None });
@@ -409,7 +411,7 @@ pub fn look_at(s: &mut State, id: Option<String>) {
     place.mirror(true);
     let (sender, news) = mpsc::channel();
     let waker = s.waker.clone();
-    let film = camera(id.clone(), &place);
+    let film = camera(s, id.clone(), &place);
     let film = taut_huddle::preview(film, move |event| {
         let problem = match event {
             Filming::Missing => Some(NO_CAMERA.to_owned()),
@@ -527,7 +529,8 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
         changed |= preview.place.is_reshaped();
-        let shows = |overlay: &Overlay| matches!(overlay, Overlay::Huddle(Panel::Camera));
+        let shows =
+            |overlay: &Overlay| matches!(overlay, Overlay::Huddle(Panel::Camera | Panel::Scenery));
         if !overlay::is_open(s, shows) {
             s.huddle.preview = None;
         }

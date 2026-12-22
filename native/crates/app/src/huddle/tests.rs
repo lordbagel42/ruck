@@ -318,6 +318,30 @@ fn the_user_looks_at_their_camera_before_the_others_do() {
 }
 
 #[test]
+fn the_room_behind_the_user_stays_hidden() {
+    use taut_huddle::Backdrop;
+
+    let mut window = inside();
+    turn(&mut window);
+    window.click("huddle-video");
+    window.click("huddle-camera-scenery");
+    window.click("scenery-OFFICE");
+    let behind = |s: &State| super::scenery::current(s).get();
+    window.until("the picture is there", move |s| {
+        matches!(behind(s), Backdrop::Picture(_))
+    });
+    window.click("scenery-");
+    assert!(matches!(behind(&window.rt.state), Backdrop::Real));
+    // The user counts on a picture, also when it does not load.
+    window.run(|s, _| s.prefs.scenery = "CUSTOM".into());
+    let now = behind(&window.rt.state);
+    assert!(matches!(now, Backdrop::Blur));
+    window.until("the user hears of it", |s| {
+        news(s).contains("Could not load the video background")
+    });
+}
+
+#[test]
 fn a_shared_screen_shows_large_until_the_user_goes_back() {
     let mut window = inside();
     turn(&mut window);

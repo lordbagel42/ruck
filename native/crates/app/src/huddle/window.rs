@@ -7,7 +7,9 @@ use rune::{
 };
 use taut_slack::Id;
 
-use super::{Link, Live, Panel, RAISED_HAND, Reaction, health, moods, stage, themes, video};
+use super::{
+    Link, Live, Panel, RAISED_HAND, Reaction, health, moods, scenery, stage, themes, video,
+};
 use crate::icons::Icon;
 use crate::keys::MAC;
 use crate::menus::{self, Item, Row};
@@ -683,6 +685,9 @@ pub fn tile_rows(s: &State, user: &Id) -> Vec<Row> {
             "Hide self-view"
         };
         rows.push(Item::plain(label, |s, _| super::panels::toggle_self(s)).into());
+        let blur = Item::plain("Blur video background", |s, _| scenery::toggle_blur(s));
+        rows.push(blur.checked(scenery::is_blur(s)).into());
+        rows.push(Item::plain("Camera background", scenery::open).into());
         return rows;
     }
     let to = user.clone();

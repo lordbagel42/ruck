@@ -2,12 +2,14 @@
 //!
 //! `taut-huddle` holds the call on a thread of its own. Its events land in [`tick`]. The huddle
 //! has a window of its own (`window.rs`); `parts.rs` draws what the main window shows of it.
-//! `video.rs` holds the cameras and screens, and `stage.rs` draws a shared screen.
+//! `video.rs` holds the cameras and screens, `stage.rs` draws a shared screen, and `scenery.rs`
+//! chooses what shows behind the user.
 
 mod health;
 pub mod moods;
 mod panels;
 mod parts;
+pub mod scenery;
 pub mod scenes;
 mod stage;
 #[cfg(test)]
@@ -81,6 +83,7 @@ pub struct Ui {
     news: RefCell<VecDeque<(Instant, Value)>>,
     /// The camera that the user looks at before the others see it.
     preview: Option<video::Preview>,
+    scenery: scenery::Ui,
     /// What the user writes as the huddle's topic.
     topic: TextEdit,
     /// Whether the direct message that opens next starts a huddle.
@@ -727,6 +730,7 @@ fn tick_at_home(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     // A workspace that is not open keeps no threads.
     changed |= !away && load_thread(s);
     changed |= video::tick(s, now, tx);
+    changed |= scenery::tick(s, tx);
     health::tick(s, now, tx);
     if flush(s) {
         tx.wake_at(now + 0.1);

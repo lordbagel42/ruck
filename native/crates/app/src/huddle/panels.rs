@@ -3,7 +3,7 @@
 use rune::{Align, Cx, El, Side, SurfaceFit, TextEdit, Tx, col, el, row, spacer, text};
 use taut_slack::Id;
 
-use super::{health, themes, video};
+use super::{health, scenery, themes, video};
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body;
@@ -22,6 +22,8 @@ pub enum Panel {
     Topic,
     /// The user's camera before the others see it.
     Camera,
+    /// What shows behind the user in their video.
+    Scenery,
 }
 
 /// Slack's stickers, with its words for them.
@@ -47,6 +49,7 @@ pub fn view(s: &State, panel: Panel, cx: &mut Cx<State>) -> El {
         Panel::Topic => topic(s),
         Panel::Themes => themes::view(s),
         Panel::Camera => camera(s, cx.env().scale),
+        Panel::Scenery => scenery::view(s, cx),
     }
 }
 
@@ -326,6 +329,9 @@ fn camera(s: &State, scale: f32) -> El {
     )
     .child(ui::select("huddle-camera-source", name).on_press(choose_camera))
     .child(
+        row().child(ui::link("huddle-camera-scenery", "Video background").on_press(scenery::open)),
+    )
+    .child(
         row()
             .w_full()
             .pt(4.0)
@@ -457,6 +463,7 @@ pub fn open_more(s: &mut State, tx: &mut Tx) {
         Row::Line,
         Item::plain(topic, open_topic).into(),
         Item::plain("Choose a huddle theme", themes::open).into(),
+        Item::plain("Video background", scenery::open).into(),
         Item::plain("Connection and devices", |s, tx| open(s, Panel::Health, tx)).into(),
         Item::plain(
             if hidden {

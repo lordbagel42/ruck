@@ -25,6 +25,7 @@ for size in 16 32 48 128; do
 	install -Dm644 "../assets/icons/icon-$size.png" "$root/usr/share/icons/hicolor/${size}x$size/apps/$id.png"
 done
 install -Dm644 ../LICENSE "$root/usr/share/doc/taut/copyright"
+install -Dm644 -t "$root/usr/share/doc/taut/selfie_segmentation" crates/huddle/assets/{README.md,LICENSE-APACHE-2.0}
 install -Dm644 /dev/stdin "$root/usr/share/applications/$id.desktop" <<-END
 	[Desktop Entry]
 	Type=Application

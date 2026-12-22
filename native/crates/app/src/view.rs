@@ -295,6 +295,9 @@ pub const SCENES: &[Scene] = &[
     }),
     ("huddle-gifs", |s| s.scene = Some(huddle::scenes::gifs)),
     ("huddle-themes", |s| s.scene = Some(huddle::scenes::themes)),
+    ("huddle-background", |s| {
+        s.scene = Some(huddle::scenes::scenery)
+    }),
     ("huddle-effects", |s| {
         s.scene = Some(huddle::scenes::effects)
     }),

@@ -209,6 +209,14 @@ pub fn themes(s: &mut State, tx: &mut Tx) {
     pose(s, tx, super::themes::open);
 }
 
+pub fn scenery(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, tx| {
+        s.prefs.scenery = "TOKYO_SIGHT".to_owned();
+        s.huddle.films = 1;
+        super::scenery::open(s, tx);
+    });
+}
+
 /// Confetti for everyone.
 pub fn confetti(s: &mut State, tx: &mut Tx) {
     pose(s, tx, |s, tx| moods::show(s, "tada", tx));

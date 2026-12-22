@@ -11,6 +11,7 @@ pub mod clip;
 mod codec;
 #[cfg(not(target_os = "linux"))]
 mod desktop;
+mod effect;
 mod fake;
 mod film;
 #[cfg(target_os = "linux")]
@@ -25,6 +26,7 @@ mod speed;
 mod view;
 
 pub use audio::{Device, Devices, Fake, Voice};
+pub use effect::{Backdrop, Scenery};
 pub use fake::Scene;
 pub use film::{Film, Input, cameras, screens};
 pub use picture::{Picture, Pool, Show};

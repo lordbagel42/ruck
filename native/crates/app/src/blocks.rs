@@ -325,10 +325,9 @@ fn after_confirm(s: &mut State, control: &Control, tx: &mut Tx, then: Run) {
     };
     let confirm = Confirm {
         title: or("title", "Are you sure?"),
-        text: content::plain_text(
-            &vec![Block::Text(content::text_object(&ask["text"]))],
-            |item| body::name(s, item),
-        ),
+        text: content::plain_text(&[Block::Text(content::text_object(&ask["text"]))], |item| {
+            body::name(s, item)
+        }),
         ok: or("confirm", "Yes"),
         danger: ask["style"] == "danger",
         run: then,

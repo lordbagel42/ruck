@@ -55,6 +55,12 @@ impl World {
             | "search.autocomplete.triggers"
             | "functions.workflows.list" => self.workflow_call(me, method, params),
             _ if method.starts_with("workflows.") => self.workflow_call(me, method, params),
+            "connectInvites.list"
+            | "users.slackConnect.orgList"
+            | "conversations.acceptSharedInvite"
+            | "conversations.ignoreInvite"
+            | "conversations.revokeSharedInvite" => self.connect_call(me, method, params),
+            _ if method.starts_with("sharedInvites.") => self.connect_call(me, method, params),
             _ if method.starts_with("lists.") => self.list_call(me, method, params),
             "conversations.addTab" => {
                 let data: Value =

@@ -37,6 +37,10 @@ pub const SCENES: &[Scene] = &[
     ("browse", |s| s.scene = Some(directory::open)),
     ("people", |s| s.scene = Some(directory::open_people)),
     ("groups", |s| s.scene = Some(directory::open_groups)),
+    ("external", |s| s.scene = Some(directory::open_external)),
+    ("invitations", |s| {
+        s.scene = Some(directory::open_invitations);
+    }),
     ("details", |s| {
         s.scene = Some(|s, tx| details::open_here(s, details::Tab::About, tx));
     }),

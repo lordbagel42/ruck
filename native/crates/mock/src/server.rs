@@ -442,7 +442,11 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         }
         "users.list" => {
             let world = state.lock();
-            let members: Vec<_> = world.users.values().collect();
+            let members: Vec<_> = world
+                .users
+                .values()
+                .filter(|user| !world.is_stranger(user))
+                .collect();
             Ok(json!({"members": members, "response_metadata": {"next_cursor": ""}}))
         }
         "users.getPresence" => {
@@ -1295,6 +1299,9 @@ async fn edge(
             .as_str()
             .is_some_and(|text| text.to_lowercase().contains(&query))
     };
+    if let Some(answer) = world.connect_find(&what, &input) {
+        return Json(answer);
+    }
     let found: Vec<Value> = match what.as_str() {
         "users/info" => wanted()
             .filter_map(|(id, _)| world.users.get(id).cloned())

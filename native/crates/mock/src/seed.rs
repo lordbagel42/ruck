@@ -202,7 +202,7 @@ pub struct Options {
     pub now: u64,
 }
 
-fn user(id: &str, handle: &str, name: &str, title: &str, pronouns: &str, base: &str) -> Value {
+pub fn user(id: &str, handle: &str, name: &str, title: &str, pronouns: &str, base: &str) -> Value {
     let avatar = format!("{base}/public/avatar/{id}.png");
     json!({
         "id": id, "team_id": "T0MOCK0001", "name": handle, "real_name": name, "deleted": false,
@@ -465,6 +465,7 @@ pub fn world(options: &Options, base: &str) -> World {
     crate::lists::seed(&mut world, options.now);
     world.outbox.clear();
     keep(&mut world, options.now);
+    world.seed_connect(options.now);
     world.seed_workflows(|minutes| ts(options.now - minutes * MINUTE));
     world
 }

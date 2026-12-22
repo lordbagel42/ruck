@@ -128,7 +128,7 @@ fn newest(s: &State) -> (String, Delivery) {
     let store = s.store();
     let messages = &store.timeline(&channel).unwrap().messages;
     let last = messages.last().unwrap();
-    (to_mrkdwn(&last.body), last.delivery.clone())
+    (to_mrkdwn(&last.body), last.delivery)
 }
 
 fn sends(window: &mut Window, text: &str) {

@@ -160,7 +160,8 @@ pub fn address(edit: &mut TextEdit) {
     }) {
         return;
     }
-    link(edit, range.clone(), Some(&edit.text[range].to_owned()));
+    let address = edit.text[range.clone()].to_owned();
+    link(edit, range, Some(&address));
 }
 
 /// Keeps a link that shows its own address true while the user changes that address.

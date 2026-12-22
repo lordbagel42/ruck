@@ -11,6 +11,7 @@ mod channel_tabs;
 mod chrome;
 mod compose;
 mod composer;
+mod connect;
 mod connection;
 mod create;
 mod details;

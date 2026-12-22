@@ -48,6 +48,9 @@ impl Field {
     fn from_json(value: &Value) -> Option<Self> {
         let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
         let choices = value["possible_values"].as_array();
+        if value["is_hidden"] == true {
+            return None;
+        }
         Some(Self {
             id: value["id"].as_str()?.to_owned(),
             label: text("label"),
@@ -59,7 +62,6 @@ impl Field {
                 .filter_map(|choice| choice.as_str().map(str::to_owned))
                 .collect(),
         })
-        .filter(|_| value["is_hidden"] != true)
     }
 }
 

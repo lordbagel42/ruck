@@ -61,9 +61,17 @@ pub struct User {
     pub is_guest: bool,
     pub deleted: bool,
     pub updated: i64,
+    /// The company that the person works for, where Slack tells it.
+    #[serde(default)]
+    pub home: Id,
 }
 
 impl User {
+    /// Whether the person works for another company than `home`.
+    pub fn is_from_outside(&self, home: &str) -> bool {
+        !home.is_empty() && !self.home.is_empty() && *self.home != *home && !self.is_bot
+    }
+
     /// The name Slack shows: the display name, or the real name where that is empty.
     pub fn name(&self) -> &str {
         [&self.display_name, &self.real_name, &self.handle]
@@ -114,6 +122,12 @@ impl User {
             is_guest: flag("is_restricted") || flag("is_ultra_restricted"),
             deleted: flag("deleted"),
             updated: value["updated"].as_i64().unwrap_or(0),
+            home: Id::new(
+                value["enterprise_user"]["enterprise_id"]
+                    .as_str()
+                    .or_else(|| value["team_id"].as_str())
+                    .unwrap_or_default(),
+            ),
         })
     }
 }
@@ -147,6 +161,9 @@ pub struct Channel {
     /// People of other companies are in it.
     #[serde(default)]
     pub is_external: bool,
+    /// The other companies in it.
+    #[serde(default)]
+    pub teams: Vec<Id>,
     /// Whether a direct message shows in the sidebar.
     pub is_open: bool,
     /// Only some members can post.
@@ -258,6 +275,7 @@ impl Channel {
             is_member: value["is_member"].as_bool().unwrap_or(dm),
             is_archived: flag("is_archived"),
             is_external: flag("is_ext_shared"),
+            teams: decode_each(value["connected_team_ids"].clone()),
             is_shared: flag("is_ext_shared") || flag("is_org_shared") || flag("is_shared"),
             is_open: value["is_open"].as_bool().unwrap_or(true),
             is_read_only: flag("is_read_only"),

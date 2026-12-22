@@ -286,6 +286,8 @@ pub fn notice(s: &State, load: &Load, icon: Icon, title: &str, detail: &str) -> 
 
 pub type Found = FxHashMap<(Id, Ts), Arc<Message>>;
 
+type Then = Box<dyn FnOnce(&mut State, Found, &mut Tx)>;
+
 /// Loads messages by where they are.
 pub fn fetch(
     s: &mut State,
@@ -306,12 +308,7 @@ pub fn fetch(
 /// Slack's own client asks for this many conversations at a time.
 const BATCH: usize = 10;
 
-fn fetch_more(
-    s: &mut State,
-    mut ids: Vec<Value>,
-    mut out: Found,
-    then: Box<dyn FnOnce(&mut State, Found, &mut Tx)>,
-) {
+fn fetch_more(s: &mut State, mut ids: Vec<Value>, mut out: Found, then: Then) {
     let rest = ids.split_off(ids.len().min(BATCH));
     let params = vec![
         ("message_ids", Value::Array(ids).to_string()),

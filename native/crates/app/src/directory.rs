@@ -13,9 +13,9 @@ use crate::icons::Icon;
 use crate::menus::{self, Item};
 use crate::state::{Page, State};
 use crate::ui::Look;
-use crate::{cards, chrome, sidebar, theme, ui};
+use crate::{cards, chrome, connect, sidebar, theme, ui};
 
-const ROW: f32 = 74.0;
+pub const ROW: f32 = 74.0;
 /// The narrowest picture of a person, and the text under it.
 const CARD: f32 = 170.0;
 const CARD_TEXT: f32 = 62.0;
@@ -33,6 +33,7 @@ pub struct Ui {
     who: Who,
     people: RefCell<People>,
     group: Option<Group>,
+    pub connect: connect::Ui,
 }
 
 impl Ui {
@@ -48,6 +49,8 @@ enum Tab {
     #[default]
     Channels,
     Groups,
+    External,
+    Invitations,
 }
 
 /// One user group and the people in it.
@@ -190,6 +193,20 @@ pub fn open_groups(s: &mut State, tx: &mut Tx) {
     pick(s, Tab::Groups, tx);
 }
 
+pub fn open_external(s: &mut State, tx: &mut Tx) {
+    pick(s, Tab::External, tx);
+}
+
+pub fn open_invitations(s: &mut State, tx: &mut Tx) {
+    pick(s, Tab::Invitations, tx);
+}
+
+/// Searches the open tab for `words`.
+pub fn type_in(s: &mut State, words: &str) {
+    s.directory.edit = TextEdit::default();
+    s.directory.edit.insert(words);
+}
+
 /// Shows the people of one user group.
 pub fn show_group(s: &mut State, id: &Id, tx: &mut Tx) {
     pick(s, Tab::Groups, tx);
@@ -203,11 +220,16 @@ fn pick(s: &mut State, tab: Tab, tx: &mut Tx) {
     }
     s.directory.tab = tab;
     s.directory.group = None;
-    if tab == Tab::Channels {
-        if s.directory.load != Load::Ready {
-            s.directory.load = Load::Loading;
+    match tab {
+        Tab::Channels => {
+            if s.directory.load != Load::Ready {
+                s.directory.load = Load::Loading;
+            }
+            s.send(Cmd::AllChannels);
         }
-        s.send(Cmd::AllChannels);
+        Tab::External => connect::load_orgs(s),
+        Tab::Invitations => connect::load_invites(s),
+        Tab::People | Tab::Groups => {}
     }
     if s.page != Page::Browse {
         s.go(Page::Browse, tx);
@@ -351,7 +373,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
         .child(tab("find-people", "People", Icon::Person, Tab::People))
         .child(tab("find-channels", "Channels", Icon::Hash, Tab::Channels))
-        .child(tab("find-groups", "User groups", Icon::People, Tab::Groups));
+        .child(tab("find-groups", "User groups", Icon::People, Tab::Groups))
+        .child(tab(
+            "find-external",
+            "External",
+            Icon::Building,
+            Tab::External,
+        ))
+        .child(tab(
+            "find-invitations",
+            "Invitations",
+            Icon::Mail,
+            Tab::Invitations,
+        ));
     let page = col()
         .key("directory")
         .w_full()
@@ -362,23 +396,25 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(group) = &ui.group {
         return page.child(group_page(s, group));
     }
+    let body = col().w_full().grow(1.0).min_h(0.0).px(16.0).pt(15.0);
+    if ui.tab == Tab::Invitations {
+        return page.child(connect::invitations(s, body));
+    }
     let hint = match ui.tab {
         Tab::People => "Search for people",
         Tab::Channels => "Search for channels",
         Tab::Groups => "Search for user groups",
+        Tab::External | Tab::Invitations => {
+            "Search for people by their name, company, or email address"
+        }
     };
     let field = ui::search_field(&ui.edit, "directory-field", hint, |s| &mut s.directory.edit);
-    let body = col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(16.0)
-        .pt(15.0)
-        .child(field);
+    let body = body.child(field);
     page.child(match ui.tab {
         Tab::People => people_page(s, body, cx),
         Tab::Channels => channel_page(s, body),
         Tab::Groups => group_list(s, body),
+        Tab::External | Tab::Invitations => connect::external(s, body),
     })
 }
 

@@ -1256,7 +1256,9 @@ pub fn apps_view(s: &State) -> El {
             .press_on_return()
             .cursor(Cursor::Pointer)
             .hover_fill(theme::raised())
-            .on_press(move |s: &mut State, tx: &mut Tx| s.message_people(&[id.clone()], tx))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.message_people(std::slice::from_ref(&id), tx)
+            })
             .child(ui::avatar(&s.pictures, Some(&user), 36.0))
             .child(
                 col()

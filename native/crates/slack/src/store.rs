@@ -298,6 +298,13 @@ impl Store {
         }
     }
 
+    /// The user's own company.
+    pub fn home(&self) -> Id {
+        self.user(&self.me)
+            .map(|user| user.home.clone())
+            .unwrap_or_default()
+    }
+
     pub fn users(&self) -> impl Iterator<Item = &Arc<User>> {
         self.users.values()
     }

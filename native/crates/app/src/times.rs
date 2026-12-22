@@ -112,6 +112,12 @@ pub fn name(s: &State, secs: i64) -> String {
     format!("{name}{}{clock}", lang::open().at)
 }
 
+/// `December 28th`, or `Dec 28th`.
+pub fn month_day(day: i64, short: bool) -> String {
+    let (_, month, day) = date(day);
+    lang::open().date(month, day, None, short, true)
+}
+
 /// `tomorrow at 9:00 AM`, or `on December 28th at 9:00 AM`.
 pub fn on(s: &State, secs: i64) -> String {
     let day = day_of(secs);
@@ -120,9 +126,7 @@ pub fn on(s: &State, secs: i64) -> String {
         0 => format!("today at {time}"),
         1 => format!("tomorrow at {time}"),
         _ => {
-            let (_, month, day) = date(day);
-            let date = lang::open().date(month, day, None, false, true);
-            format!("on {date} at {time}")
+            format!("on {} at {time}", month_day(day, false))
         }
     }
 }

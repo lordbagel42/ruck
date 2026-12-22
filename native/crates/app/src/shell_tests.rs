@@ -343,3 +343,57 @@ fn a_workflow_that_reads_more_asks_first() {
         newest(s, &help).starts_with("This week:")
     });
 }
+
+#[test]
+fn an_invitation_from_another_company_opens_its_channel() {
+    let mut window = Window::new();
+    window.run(crate::directory::open_invitations);
+    window.until("the invitations", |s| {
+        s.directory.connect.waiting() == ["robot-arm", ""]
+    });
+    window.frame();
+    // One is for a channel and one is to write to each other.
+    window.click("invite-I0ROBOTARM/accept");
+    window.until("the channel", |s| {
+        s.directory.connect.waiting() == [""]
+            && s.store()
+                .channel("C9ROBOTARM")
+                .is_some_and(|it| it.is_member)
+    });
+    window.frame();
+    window.click("invite-I0ROBOTARM/go");
+    assert_eq!(here(&window.rt.state), "robot-arm");
+    window.run(crate::directory::open_invitations);
+    window.rt.wheel(800.0, 500.0, -2000.0);
+    for _ in 0..60 {
+        window.frame();
+    }
+    window.click("invite-I0IRIS/ignore");
+    window.click("confirm-ok");
+    window.until("no invitation", |s| {
+        s.directory.connect.waiting().is_empty()
+    });
+}
+
+#[test]
+fn a_search_finds_the_people_of_another_company() {
+    let mut window = Window::new();
+    window.run(crate::directory::open_external);
+    window.until("the companies", |s| s.directory.connect.companies() == 2);
+    window.frame();
+    let outside = |window: &Window| {
+        let elements = window.rt.elements().into_iter();
+        let keys = elements.filter_map(|it| it.key);
+        keys.filter(|key| key.starts_with("outside-")).count()
+    };
+    assert_eq!(outside(&window), 0);
+    window.write("robin");
+    for _ in 0..200 {
+        window.frame();
+        if outside(&window) == 1 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("Robin is not found");
+}

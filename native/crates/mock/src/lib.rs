@@ -7,6 +7,7 @@ mod apps;
 pub mod art;
 mod canvas;
 mod chime;
+mod connect;
 mod huddles;
 mod lists;
 mod pages;

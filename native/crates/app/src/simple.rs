@@ -46,9 +46,18 @@ pub enum Level {
 #[derive(Default)]
 pub struct Ui {
     level: Level,
-    /// How many pages the user opened from other pages, without the list.
-    deep: usize,
     step: usize,
+}
+
+impl Ui {
+    pub fn go(&mut self, level: Level) {
+        self.level = level;
+    }
+
+    /// The part that shows. The usual layout always has a page.
+    pub fn level(&self, simple: bool) -> Level {
+        if simple { self.level } else { Level::Page }
+    }
 }
 
 pub fn start(s: &mut State, tx: &mut Tx) {
@@ -74,46 +83,13 @@ fn show(s: &mut State, level: Level, tx: &mut Tx) {
     tx.instant();
     s.pane = None;
     s.simple.level = level;
-    s.simple.deep = 0;
     s.moved();
-}
-
-/// A page opens.
-pub fn page_opened(s: &mut State, other: bool) {
-    if s.simple.level == Level::Page {
-        s.simple.deep += usize::from(other);
-    } else {
-        s.simple.deep = 0;
-    }
-    s.simple.level = Level::Page;
 }
 
 /// A tab opens.
 pub fn tab_opened(s: &mut State) {
     s.pane = None;
     s.simple.level = Level::List;
-    s.simple.deep = 0;
-}
-
-/// Goes back by one step: out of a side pane, to the page before, to the list, to the tabs.
-pub fn back(s: &mut State, tx: &mut Tx) {
-    if s.pane.is_some() {
-        return s.open_pane(None, tx);
-    }
-    match s.simple.level {
-        Level::Page if s.simple.deep > 0 && s.can_travel(false) => {
-            let deep = s.simple.deep - 1;
-            s.travel(false, tx);
-            s.simple.deep = deep;
-        }
-        Level::Page => show(s, Level::List, tx),
-        Level::List => show(s, Level::Tabs, tx),
-        Level::Tabs => {}
-    }
-}
-
-pub fn can_go_back(s: &State) -> bool {
-    s.pane.is_some() || s.simple.level != Level::Tabs
 }
 
 /// Whether the messages of the open page are on the screen.
@@ -163,17 +139,13 @@ fn top(s: &State) -> El {
             .hover_fill(chrome.plate(0.38))
             .child(icon.el(18.0, chrome.on_window))
     };
-    let back = button("back", "Back in history", Icon::ArrowLeft);
-    let back = if can_go_back(s) {
-        back.on_press(back_pressed)
-    } else {
-        back.disabled(true).opacity(0.5)
-    };
-    let forward = button("forward", "Forward in history", Icon::ArrowRight);
-    let forward = if s.can_travel(true) {
-        forward.on_press(|s: &mut State, tx: &mut Tx| s.travel(true, tx))
-    } else {
-        forward.disabled(true).opacity(0.5)
+    let arrow = |key: &'static str, label: &'static str, icon: Icon, forward: bool| {
+        let button = button(key, label, icon);
+        if s.can_travel(forward) {
+            button.on_press(move |s: &mut State, tx: &mut Tx| s.travel(forward, tx))
+        } else {
+            button.disabled(true).opacity(0.5)
+        }
     };
     let me = s.store().me.clone();
     row()
@@ -183,8 +155,13 @@ fn top(s: &State) -> El {
         .gap(6.0)
         .center_y()
         .window_drag()
-        .child(back)
-        .child(forward)
+        .child(arrow("back", "Back in history", Icon::ArrowLeft, false))
+        .child(arrow(
+            "forward",
+            "Forward in history",
+            Icon::ArrowRight,
+            true,
+        ))
         .child(
             button("history", "History", Icon::Clock)
                 .expanded(matches!(s.overlay, Some(Overlay::History)))
@@ -213,10 +190,6 @@ fn top(s: &State) -> El {
         .child(button("create", "Create new", Icon::Plus).on_press(chrome::open_create_menu))
         .child(button("help", "Help", Icon::Help).on_press(crate::help::toggle))
         .child(button("exit-simple", "Exit Simplified layout mode", Icon::Exit).on_press(stop))
-}
-
-fn back_pressed(s: &mut State, tx: &mut Tx) {
-    back(s, tx);
 }
 
 /// Where the user is, as links that lead back.

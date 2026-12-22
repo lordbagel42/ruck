@@ -21,6 +21,7 @@ use crate::notify::Notifier;
 use crate::overlay::Overlay;
 use crate::persist::{self, Files, Prefs, Workspaces};
 use crate::sides::Side;
+use crate::trail::Trail;
 use crate::{
     activity, blocks, builder, canvas, channel_tabs, compose, composer, create, details, directory,
     dms, documents, drafts, emoji_add, emoji_picker, file_sections, files, gifs, huddle, invite,
@@ -240,15 +241,6 @@ pub struct Asks {
 
 /// The plugins number their own calls from 1, so the app starts far above them.
 const FIRST_ASK: u64 = 1 << 60;
-
-/// Where the back and forward keys go.
-#[derive(Default)]
-pub struct Trail {
-    back: Vec<Page>,
-    forward: Vec<Page>,
-}
-
-const MAX_TRAIL: usize = 100;
 
 /// Display names after plugins had their say.
 #[derive(Default)]
@@ -563,6 +555,7 @@ impl State {
             self.settle(tx);
             changed = true;
         }
+        self.note_place(tx);
         changed
     }
 
@@ -794,14 +787,7 @@ impl State {
             self.in_split = true;
             self.split = vec![pane.clone()];
         }
-        match pane {
-            Pane::Channel(channel) => self.open_channel(&channel, tx),
-            Pane::Thread { channel, root } => self.open_thread(&channel, root, tx),
-            Pane::Profile(user) => self.open_profile(&user, tx),
-            Pane::Canvas(id) => crate::canvas::open(self, &id, tx),
-            Pane::List(id) => lists::open_beside(self, &id, tx),
-            pane => self.open_pane(Some(pane), tx),
-        }
+        self.show_pane(pane, tx);
     }
 
     /// Whether what opens now goes to the split card.
@@ -857,7 +843,7 @@ impl State {
         match self.page.clone() {
             Page::Channel(channel) => self.tabs[0].leave(&channel),
             Page::Canvas(id) | Page::List(id) if id == shown => {
-                self.page = self.trail.back.pop().unwrap_or(Page::Threads);
+                self.page = self.page_before().unwrap_or(Page::Threads);
             }
             _ => {}
         }
@@ -907,7 +893,7 @@ impl State {
         let leaves = page != Page::Blank && crate::view::is_wide(self) && !self.activity.opens;
         if !beside {
             self.sidebar.drawer = false;
-            crate::simple::page_opened(self, page != self.page);
+            self.simple.go(crate::simple::Level::Page);
         }
         // Only the sidebar of Home has a line for these.
         let of_home = matches!(
@@ -930,14 +916,9 @@ impl State {
             self.tab = Tab::Home;
         }
         if page != self.page {
-            let left = std::mem::replace(&mut self.page, page);
-            if !matches!(left, Page::Empty | Page::Blank) {
-                self.trail.back.push(left);
-                self.trail.forward.clear();
-                if self.trail.back.len() > MAX_TRAIL {
-                    self.trail.back.remove(0);
-                }
-            }
+            self.page = page;
+            // As in Slack, the pane belongs to the page that it was opened on.
+            self.pane = None;
         }
         self.part(tx);
         messages::opened(self, tx);
@@ -945,34 +926,6 @@ impl State {
         if !beside {
             sidebar::reveal(self, tx);
         }
-    }
-
-    /// Goes to the page before this one, or to the one after it.
-    pub fn travel(&mut self, forward: bool, tx: &mut Tx) {
-        let mut trail = std::mem::take(&mut self.trail);
-        let (from, to) = if forward {
-            (&mut trail.forward, &mut trail.back)
-        } else {
-            (&mut trail.back, &mut trail.forward)
-        };
-        if let Some(page) = from.pop() {
-            to.push(self.page.clone());
-            match page {
-                Page::Channel(channel) => self.jump_to(&channel, tx),
-                Page::Thread { channel, root } => self.open_thread_page(&channel, root, tx),
-                page => self.go(page, tx),
-            }
-        }
-        self.trail = trail;
-    }
-
-    pub fn can_travel(&self, forward: bool) -> bool {
-        let pages = if forward {
-            &self.trail.forward
-        } else {
-            &self.trail.back
-        };
-        !pages.is_empty()
     }
 
     /// Changes the tab. Answers whether it shows the page that it showed last.
@@ -987,13 +940,10 @@ impl State {
         if self.page != Page::Search {
             self.tab_pages.insert(left, (self.page.clone(), pane));
         }
-        let page = match self.tab_pages.remove(&tab) {
-            Some((page, pane)) => {
-                self.pane = pane;
-                page
-            }
+        let (page, pane) = match self.tab_pages.remove(&tab) {
+            Some(left) => left,
             // Nothing is picked yet in the list.
-            None if matches!(tab, Tab::Dms | Tab::Activity | Tab::Later) => Page::Blank,
+            None if matches!(tab, Tab::Dms | Tab::Activity | Tab::Later) => (Page::Blank, None),
             None => return false,
         };
         self.activity.opens = true;
@@ -1002,6 +952,9 @@ impl State {
             page => self.go(page, tx),
         }
         self.activity.opens = false;
+        if let Some(pane) = pane {
+            self.show_pane(pane, tx);
+        }
         true
     }
 
@@ -1214,7 +1167,9 @@ impl State {
         if !self.in_split && !alone && !self.shows_channel(channel) {
             self.open_channel(channel, tx);
         }
+        self.messages.reply = Some((root, ts));
         self.open_thread(channel, root, tx);
+        self.messages.reply = None;
         messages::show_reply(self, channel, root, ts, tx);
     }
 

@@ -88,6 +88,7 @@ mod switcher;
 mod testing;
 mod theme;
 mod times;
+mod trail;
 mod ui;
 mod unreads;
 mod update;

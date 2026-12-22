@@ -15,7 +15,8 @@ use taut_slack::{Id, Ts};
 use crate::icons::Icon;
 use crate::persist::Frame;
 use crate::sides::Side;
-use crate::state::{Page, Pane, State, Trail};
+use crate::state::{Page, Pane, State};
+use crate::trail::Trail;
 use crate::{
     canvas, channel_tabs, chrome, emoji_picker, keys, lists, menus, messages, overlay, profile,
     settings, switcher, theme, view,
@@ -465,6 +466,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     let wanted = s.store_mut().take_wanted();
     s.send(wanted);
+    s.note_place(tx);
     changed
 }
 

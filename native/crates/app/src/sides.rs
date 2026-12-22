@@ -11,7 +11,7 @@ use taut_slack::{Engine, Id, Store};
 
 use crate::connection::Link;
 use crate::persist::{Workspace, team_of};
-use crate::state::{Asks, Names, Page, Pane, State, Tab, Trail};
+use crate::state::{Asks, Names, Page, Pane, State, Tab};
 use crate::{activity, canvas, composer, huddle, lists, messages, notify, settings};
 
 /// What a [`State`] knows about one workspace.
@@ -27,7 +27,6 @@ pub struct Side {
     split: Vec<Pane>,
     in_split: bool,
     recent: Vec<Id>,
-    trail: Trail,
     canvas: canvas::Ui,
     lists: lists::Ui,
     activity: activity::Ui,
@@ -88,7 +87,6 @@ impl State {
         swap(&mut self.split, &mut side.split);
         swap(&mut self.in_split, &mut side.in_split);
         swap(&mut self.recent, &mut side.recent);
-        swap(&mut self.trail, &mut side.trail);
         swap(&mut self.canvas, &mut side.canvas);
         swap(&mut self.lists, &mut side.lists);
         swap(&mut self.activity, &mut side.activity);

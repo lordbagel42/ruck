@@ -45,7 +45,7 @@ pub struct Ui {
     find: Option<TextEdit>,
     picked: Option<Picked>,
     /// The row whose conversation is open beside the list.
-    open: Option<String>,
+    pub open: Option<String>,
     /// The row that has the keyboard, and the one under the pointer.
     active: Option<String>,
     hovered: Option<String>,

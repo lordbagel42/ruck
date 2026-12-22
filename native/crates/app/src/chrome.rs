@@ -131,7 +131,7 @@ pub fn search_field(s: &State) -> El {
         .children((!query.is_empty()).then(|| {
             small_button(s, "clear-search", "Clear the search", Icon::Close)
                 .size(20.0, 20.0)
-                .on_press(|s: &mut State, tx: &mut Tx| s.travel(false, tx))
+                .on_press(|s: &mut State, tx: &mut Tx| s.leave_page(tx))
         }))
 }
 

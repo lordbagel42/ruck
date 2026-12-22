@@ -155,7 +155,7 @@ fn delete(s: &mut State, id: &Id) {
             run: Rc::new(move |s: &mut State, tx: &mut Tx| {
                 s.send(Cmd::DeleteFile(gone.clone()));
                 if s.page == Page::List(gone.clone()) {
-                    s.travel(false, tx);
+                    s.leave_page(tx);
                 }
             }),
         },

@@ -97,7 +97,6 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             let query = channel.map_or_else(String::new, |id| search::scope(s, &id));
             switcher::open_search(s, &query, tx);
         }
-        ('[', false) if s.prefs.simple => simple::back(s, tx),
         ('[', false) => s.travel(false, tx),
         (']', false) => s.travel(true, tx),
         ('n', false) => crate::compose::open(s, tx),
@@ -291,7 +290,6 @@ fn step(s: &mut State, down: bool, unread: bool, tx: &mut Tx) -> bool {
 /// The side buttons of a mouse go through the history.
 pub fn on_button(s: &mut State, button: PointerButton, tx: &mut Tx) -> bool {
     match button {
-        PointerButton::Back if s.prefs.simple => simple::back(s, tx),
         PointerButton::Back => s.travel(false, tx),
         PointerButton::Forward => s.travel(true, tx),
         _ => return false,

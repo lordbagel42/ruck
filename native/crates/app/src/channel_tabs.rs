@@ -94,6 +94,11 @@ impl Ui {
         self.open.remove(channel);
     }
 
+    /// A conversation opens at this tab.
+    pub fn show_next(&mut self, channel: &Id, tab: Tab) {
+        self.open.insert(channel.clone(), tab);
+    }
+
     #[cfg(test)]
     pub fn has_shortcuts(&self) -> bool {
         self.links.iter().any(|link| link.kind == SHORTCUT)

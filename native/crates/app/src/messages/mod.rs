@@ -62,6 +62,9 @@ type Place = Option<(String, f32)>;
 
 #[derive(Default)]
 pub struct Ui {
+    /// The thread that opens now and the reply that it opens at. A loaded thread that begins at its
+    /// end does not scroll again in the same frame.
+    pub reply: Option<(Ts, Ts)>,
     /// The lists that are open: of the page, of the side pane and of the split card.
     open: Vec<Reading>,
     /// The reader's place in each conversation and thread they left.
@@ -445,7 +448,11 @@ pub fn opened(s: &mut State, tx: &mut Tx) {
         if s.messages.reading(&spot).is_some() {
             continue;
         }
-        let mut reading = Reading::new(spot.clone(), Goal::Open);
+        let goal = match s.messages.reply {
+            Some((root, ts)) if spot.thread == Some(root) => Goal::Message { ts, mark: true },
+            _ => Goal::Open,
+        };
+        let mut reading = Reading::new(spot.clone(), goal);
         reading.new_line = last_read(s, &spot);
         s.messages.open.push(reading);
         aim(s, &spot, tx);

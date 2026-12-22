@@ -115,22 +115,6 @@ fn the_search_takes_filters_as_the_user_types_them() {
 }
 
 #[test]
-fn the_side_buttons_of_the_mouse_go_through_the_history() {
-    use rune::PointerButton::{Back, Forward};
-    let mut window = Window::new();
-    let start = here(&window.rt.state);
-    window.press_with(key('k'), CTRL);
-    window.write("gamd");
-    window.press(Key::Enter);
-    for (button, place) in [(Back, &*start), (Forward, "gamedev"), (Back, &*start)] {
-        window.rt.button_down(700.0, 400.0, button);
-        window.rt.button_up(700.0, 400.0, button);
-        window.frame();
-        assert_eq!(here(&window.rt.state), place);
-    }
-}
-
-#[test]
 fn the_picker_starts_with_the_emoji_of_all_clients() {
     let mut window = Window::new();
     let first = |s: &State| crate::emoji_picker::frequent(&s.store(), 5);

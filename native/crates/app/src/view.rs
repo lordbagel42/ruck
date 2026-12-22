@@ -197,6 +197,10 @@ pub const SCENES: &[Scene] = &[
     ("list-todo", |s| s.scene = Some(lists::scenes::todo)),
     ("huddle", |s| s.scene = Some(huddle::scenes::plain)),
     ("huddle-window", |s| s.scene = Some(huddle::scenes::window)),
+    ("huddle-light", |s| {
+        s.prefs.mode = Mode::Light;
+        s.scene = Some(huddle::scenes::window);
+    }),
     ("huddle-marks", |s| s.scene = Some(huddle::scenes::marks)),
     ("huddle-stickers", |s| {
         s.scene = Some(huddle::scenes::stickers);

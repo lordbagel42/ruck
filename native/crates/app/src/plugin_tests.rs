@@ -448,7 +448,20 @@ fn copy_reacted_copies_one_reaction_and_asks_about_more() {
     test.actions();
     assert!(test.words().contains("Everyone"), "{}", test.words());
     test.click("tada");
-    // Slack left people out, so the plugin asks for all of them.
+    // Slack left people out, so the plugin asks for all of them. An organization can refuse that.
+    let asked = test.actions();
+    let [Action::Slack { request, .. }] = &asked[..] else {
+        panic!("one request")
+    };
+    let refused = Err("enterprise_is_restricted".to_owned());
+    test.plugins().finish(*request, refused);
+    test.run();
+    let short = |action: &Action| matches!(action, Action::Toast(text) if text.starts_with("Copied 1 person. Slack did not"));
+    assert!(test.actions().iter().any(short));
+    let target = Target::Message(&channel, &two);
+    test.press(&entry, target);
+    test.actions();
+    test.click("tada");
     let asked = test.answer(|_| {
         Ok(json!({"message": {"reactions": [{"name": "tada", "count": 5, "users": ["UCAT", "UADA"]}]}}))
     });
@@ -731,9 +744,18 @@ fn human_count_leaves_out_apps() {
     let mut test = Test::one("HumanCount", json!({"excludeGuests": true}));
     let general = test.channel("CGEN");
     assert_eq!(test.plugins().channel_count(&general), None);
-    let asked = test.answer(|_| Ok(json!({"members": ["UME", "UADA", "UBOB", "UAPP", "UGUEST"]})));
+    let asked = test.answer(|_| Ok(json!({"counts": {"people": 4, "apps": 1, "guests": 1}})));
     assert_eq!(asked.len(), 1);
     assert_eq!(test.plugins().channel_count(&general), Some(3));
+    let grown = Channel {
+        members: Some(7),
+        ..general
+    };
+    assert_eq!(
+        test.plugins().channel_count(&grown),
+        Some(5),
+        "2 people came"
+    );
     assert_eq!(test.plugins().channel_count(&test.channel("DADA")), None);
 }
 
@@ -747,7 +769,7 @@ fn last_seen_uses_search_and_what_happens() {
     assert_eq!(test.draw(profile), "");
     let day = taut_slack::Ts::now().secs() - 3 * 86_400;
     let asked = test
-        .answer(move |_| Ok(json!({"messages": {"matches": [{"ts": format!("{day}.000100")}]}})));
+        .answer(move |_| Ok(json!({"items": [{"messages": [{"ts": format!("{day}.000100")}]}]})));
     assert!(asked[0].contains("from:<@UADA>"), "{asked:?}");
     assert_eq!(test.draw(profile), "Last seen 3 days ago");
     let typing = Event::Typing {
@@ -1033,6 +1055,29 @@ fn office_hours_undo_only_what_they_set() {
     assert_eq!(status.borrow()["status_text"], "Reading");
     assert_eq!(status.borrow()["status_emoji"], ":book:");
     assert_eq!(status.borrow()["status_text_canonical"], "");
+}
+
+/// Slack's client has the token of the organization there, so a method that it never calls can be
+/// refused.
+#[test]
+fn plugins_call_what_works_in_an_organization() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins");
+    let mut checked = 0;
+    for file in std::fs::read_dir(folder).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_none_or(|kind| kind != "tsx") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        for method in taut_mock::refused_in_an_organization() {
+            // Without this answer, the plugin copies the names that Slack gave with the message.
+            let handled = path.ends_with("CopyReacted.tsx") && method == "reactions.get";
+            let calls = source.contains(&format!("'{method}'"));
+            assert!(!calls || handled, "{}: {method}", path.display());
+        }
+        checked += 1;
+    }
+    assert!(checked > 30);
 }
 
 #[test]

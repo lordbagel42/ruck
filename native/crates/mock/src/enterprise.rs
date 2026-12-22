@@ -26,8 +26,11 @@ const REPORTED: [&str; 3] = [
 
 /// A guess: Slack's own client never names these methods, so nothing shows that they work with its
 /// token in an organization.
-const GUESSED: [&str; 14] = [
+const GUESSED: [&str; 17] = [
     "emoji.list",
+    "reactions.get",
+    "search.messages",
+    "users.setPresence",
     "usergroups.list",
     "usergroups.users.list",
     "users.list",
@@ -42,6 +45,11 @@ const GUESSED: [&str; 14] = [
     "workflows.activity.list",
     "team.info",
 ];
+
+/// Every method that can refuse the token of an organization.
+pub fn refused() -> impl Iterator<Item = &'static str> {
+    REPORTED.into_iter().chain(GUESSED)
+}
 
 /// People report that these refuse the token of a workspace in an organization (gammons/slk#563).
 const NOT_FOR_WORKSPACES: [(&str, &str); 2] = [

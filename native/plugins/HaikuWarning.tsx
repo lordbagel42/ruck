@@ -80,12 +80,13 @@ export default definePlugin({
       if (!joined.has(id)) {
         joined.set(id, false)
         taut
-          .slack<{ members: string[] }>('conversations.members', {
+          .slack<{ members?: string[] }>('channels/membership', {
             channel: id,
-            limit: 1000,
+            users: [ORPHEUS],
+            as_admin: false,
           })
           .then(({ members }) => {
-            joined.set(id, members.includes(ORPHEUS))
+            joined.set(id, !!members?.includes(ORPHEUS))
             checked = null
             taut.redraw()
           })

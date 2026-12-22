@@ -44,17 +44,27 @@ export default definePlugin({
         // Slack leaves people out of popular reactions.
         if (reactions.some(isPartial)) {
           const names = new Set(reactions.map((reaction) => reaction.name))
-          const full = await taut.slack<{ message: { reactions: Reaction[] } }>(
-            'reactions.get',
-            { channel: message.channel, timestamp: message.ts, full: true }
-          )
-          reactions = full.message.reactions.filter((it) => names.has(it.name))
+          // An organization can refuse this. The list is then short, and the toast says so.
+          const full = await taut
+            .slack<{ message: { reactions: Reaction[] } }>('reactions.get', {
+              channel: message.channel,
+              timestamp: message.ts,
+              full: true,
+            })
+            .catch(() => null)
+          if (full)
+            reactions = full.message.reactions.filter((it) =>
+              names.has(it.name)
+            )
         }
         const people = [...new Set(reactions.flatMap((it) => it.users))]
         const lines = await Promise.all(people.map(write))
         taut.copy(lines.join(SEPARATORS[taut.config.separator]))
+        const copied = `Copied ${lines.length} ${lines.length === 1 ? 'person' : 'people'}`
         taut.toast(
-          `Copied ${lines.length} ${lines.length === 1 ? 'person' : 'people'}`
+          reactions.some(isPartial)
+            ? `${copied}. Slack did not name everyone who reacted.`
+            : copied
         )
       } catch {
         taut.toast('Could not load everyone who reacted')

@@ -140,10 +140,13 @@ impl World {
             }
             "users/counts" => {
                 let members = &self.channels.get(input["channel"].as_str()?)?.members;
-                let people = members
-                    .iter()
-                    .filter(|id| self.users[*id]["is_bot"] != true);
-                let counts = json!({"everyone": members.len(), "people": people.count()});
+                let is = |id: &String, what: &str| self.users[id][what] == true;
+                let count = |what: &str| members.iter().filter(|id| is(id, what)).count();
+                let (apps, guests) = (count("is_bot"), count("is_restricted"));
+                let counts = json!({
+                    "members": members.len(), "people": members.len() - apps, "guests": guests,
+                    "apps": apps, "agents": 0, "invited": 0,
+                });
                 Some(json!({"ok": true, "counts": counts}))
             }
             "emojis/info" | "emojis/list" | "emojis/search" => {

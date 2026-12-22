@@ -29,6 +29,7 @@ mod world;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
+pub use enterprise::refused as refused_in_an_organization;
 pub use seed::ME;
 
 #[derive(Clone, Debug)]

@@ -276,7 +276,7 @@ enum Pages {
 pub struct Store {
     pub me: Id,
     pub team: Team,
-    /// The user set themselves to away, at the time of the start.
+    /// The user set themselves to away.
     pub is_away: bool,
     pub booted: bool,
     pub connected: bool,
@@ -1948,8 +1948,12 @@ impl Store {
             | Event::FileGone(_)
             | Event::Failed { .. }
             | Event::Called { .. }
-            | Event::Fetched { .. }
-            | Event::Other { .. } => {}
+            | Event::Fetched { .. } => {}
+            Event::Other { kind, value } => {
+                if kind == "manual_presence_change" {
+                    self.is_away = value["presence"] == "away";
+                }
+            }
         }
     }
 

@@ -59,14 +59,20 @@ export default definePlugin({
       asked.add(user)
       searches.push(Date.now())
       const found = await taut.slack<{
-        messages?: { matches?: { ts?: string }[] }
-      }>('search.messages', {
+        items?: { messages?: { ts?: string }[] }[]
+      }>('search.modules.messages', {
+        module: 'messages',
         query: `from:<@${user}>`,
         sort: 'timestamp',
         sort_dir: 'desc',
         count: 1,
+        page: 1,
+        extra_message_data: 1,
+        no_user_profile: 1,
+        search_context: 'desktop_messages_tab',
       })
-      wrote.set(user, Number(found.messages?.matches?.[0]?.ts ?? 0) * 1000)
+      const ts = found.items?.[0]?.messages?.[0]?.ts
+      wrote.set(user, Number(ts ?? 0) * 1000)
       asked.delete(user)
       taut.redraw()
     }

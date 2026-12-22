@@ -2486,11 +2486,13 @@ async fn channel_info(client: Client, channel: Id, out: Out) {
 async fn count_members(client: &Client, channel: Id, out: &Out) {
     let args = json!({"channel": channel, "as_admin": false});
     if let Ok(found) = client.edge("users/counts", args).await
-        && let Some(count) = found["counts"]["everyone"].as_u64()
+        && let Some(people) = found["counts"]["people"].as_u64()
     {
+        // `members` leaves out the people of other workspaces.
+        let apps = found["counts"]["apps"].as_u64().unwrap_or(0);
         out.send(Event::MemberCount {
             channel,
-            count: count as u32,
+            count: (people + apps) as u32,
         });
     }
 }

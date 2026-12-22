@@ -94,6 +94,7 @@ return {
         get: (id) => native.get('user', id),
         all: () => native.get('users'),
         isActive: (id) => native.get('active', id),
+        isAway: () => native.get('away'),
       },
       channels: {
         get: (id) => native.get('channel', id),

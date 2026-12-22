@@ -112,6 +112,7 @@ export default definePlugin({
 
     // ---- what Slack has ----
 
+    /** What this plugin or another client set since the start. */
     let away: boolean | undefined
     taut.on('manual_presence_change', (event) => {
       away = event.presence === 'away'
@@ -129,11 +130,7 @@ export default definePlugin({
     }
     const isSet = async (kind: Kind) => {
       if (kind === 'outOfOffice') return (await profile()).out
-      if (away === undefined) {
-        const now = await taut.slack('users.getPresence', { user: taut.me() })
-        away = now.manual_away ?? now.presence === 'away'
-      }
-      return away
+      return away ?? taut.users.isAway()
     }
     /** Whether the status is still the one that the plugin set, without a request. */
     const looksSet = (kind: Kind, held: Held) => {
@@ -154,8 +151,8 @@ export default definePlugin({
           ooo_message: out && reply ? [taut.richText(reply)] : [],
         },
       })
-    const setPresence = async (to: 'away' | 'auto') => {
-      await taut.slack('users.setPresence', { presence: to })
+    const setPresence = async (to: 'away' | 'active') => {
+      await taut.slack('presence.set', { presence: to })
       away = to === 'away'
     }
     const pausedUntil = async () => {
@@ -196,7 +193,7 @@ export default definePlugin({
     /** Undoes what is still the plugin's own. */
     const release = async (kind: Kind, held: Held) => {
       if (kind === 'away') {
-        if (await isSet(kind)) await setPresence('auto')
+        if (await isSet(kind)) await setPresence('active')
         return
       }
       const now = await profile()

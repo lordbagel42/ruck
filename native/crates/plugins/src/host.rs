@@ -620,6 +620,7 @@ fn get(ctx: &mut HostCtx<'_>, args: &DirectArgs<'_>, scope: &Scope<'_>) -> Resul
             None => Val::NULL,
         },
         "active" => Val::from(store.is_active(&key)),
+        "away" => Val::from(store.is_away),
         "channels" => {
             let channels: Vec<Val> = store
                 .channels()

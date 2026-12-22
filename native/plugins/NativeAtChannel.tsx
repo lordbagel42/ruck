@@ -47,8 +47,8 @@ export default definePlugin({
         // at-channel hears commands in a private channel only where it is a member.
         if (relay && channel.kind === 'private') {
           const { members = [] } = await taut.slack<{ members?: string[] }>(
-            'conversations.members',
-            { channel: id, limit: 1000 }
+            'channels/membership',
+            { channel: id, users: [MEMBER], as_admin: false }
           )
           relay = members.includes(MEMBER)
         }

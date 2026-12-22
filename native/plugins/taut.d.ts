@@ -295,6 +295,8 @@ declare module 'taut' {
       /** The loaded users. */
       all(): User[]
       isActive(id: string): boolean
+      /** Whether you set yourself to away. */
+      isAway(): boolean
     }
 
     channels: {

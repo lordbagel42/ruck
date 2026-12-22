@@ -692,9 +692,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let deeper = levels.enumerate().map(|(above, list)| {
         let from = open.levels[above].active.unwrap_or_default();
         let rows = &open.levels[above + 1].rows;
-        let explains = |row: &Row| matches!(row, Row::Item(item) if item.detail.is_some());
-        let explains = rows.iter().any(explains);
-        let menu = if explains {
+        let wide = |row: &Row| match row {
+            Row::Item(item) => {
+                let label = rune::text::measure(&item.label, &[], theme::BODY, None).0;
+                item.detail.is_some() || (item.icon.is_none() && label > 150.0)
+            }
+            _ => false,
+        };
+        let menu = if rows.iter().any(wide) {
             face().w(300.0)
         } else {
             face().min_w(198.0).max_w(360.0)
@@ -1673,22 +1678,36 @@ fn header_rows(s: &State, id: &Id) -> Vec<Row> {
         rows.push(Row::Line);
     }
     if channel.is_dm() {
-        rows.push(details_row("Conversation details", id));
+        let inner = id.clone();
+        let more = move |_: &State| {
+            vec![
+                details_row("Open conversation details", &inner),
+                search_row("Search in conversation", &inner),
+            ]
+        };
+        rows.push(Item::more("Conversation details", more).into());
         if let Some(user) = &user {
             let user = user.id.clone();
             rows.push(
                 Item::plain("View full profile", move |s, tx| s.open_profile(&user, tx)).into(),
             );
         }
-        rows.extend([Row::Line, copies(s, &channel)]);
+        rows.push(copies(s, &channel));
         if channel.is_member {
             rows.push(move_row(&channel));
         }
-        rows.extend(user.iter().filter_map(|user| vip_row(s, user)));
-        let person = user.filter(|user| !user.is_bot && user.id != s.store().me);
-        rows.extend(person.map(|user| hide_row(s, &user)));
+        if let Some(vip) = user.as_ref().and_then(|user| vip_row(s, user)) {
+            rows.extend([Row::Line, vip]);
+        }
         conversation_end(s, &mut rows, &channel);
         rows.extend(open_rows(s, Pane::Channel(id.clone()), false));
+        let person = user.filter(|user| !user.is_bot && user.id != s.store().me);
+        rows.extend(
+            person
+                .map(|user| [Row::Line, hide_row(s, &user)])
+                .into_iter()
+                .flatten(),
+        );
         return rows;
     }
     let inner = id.clone();

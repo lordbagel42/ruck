@@ -203,13 +203,21 @@ pub struct Options {
     pub now: u64,
 }
 
+/// Zones that keep one offset all year, so that a name and its offset agree.
+const ZONES: [(&str, &str, i64); 4] = [
+    ("Africa/Lagos", "West Africa Time", 3600),
+    ("America/Phoenix", "Mountain Standard Time", -25_200),
+    ("Asia/Kolkata", "India Standard Time", 19_800),
+    ("Asia/Tokyo", "Japan Standard Time", 32_400),
+];
+
 pub fn user(id: &str, handle: &str, name: &str, title: &str, pronouns: &str, base: &str) -> Value {
     let avatar = format!("{base}/public/avatar/{id}.png");
+    let (zone, label, offset) = ZONES[art::hash(id) as usize % ZONES.len()];
     json!({
         "id": id, "team_id": "T0MOCK0001", "name": handle, "real_name": name, "deleted": false,
         "color": format!("{:06x}", art::hash(id) & 0xff_ffff),
-        "tz": "Europe/Amsterdam", "tz_label": "Central European Time",
-        "tz_offset": (art::hash(id) % 24) as i64 * 3600 - 43_200, "is_bot": false,
+        "tz": zone, "tz_label": label, "tz_offset": offset, "is_bot": false,
         "is_admin": handle == "esme", "updated": 1_700_000_000,
         "profile": {
             "real_name": name, "display_name": handle, "title": title, "pronouns": pronouns,

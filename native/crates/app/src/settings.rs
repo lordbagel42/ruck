@@ -23,6 +23,7 @@ use crate::state::State;
 use crate::{profile, theme, ui};
 
 pub use appearance::{backdrop, sync_font};
+pub use pages::shows_tab;
 pub use plugins::open as open_plugin;
 
 /// Slack's size, where the window has room for it.
@@ -621,3 +622,6 @@ fn field(
         input.on_submit(finish)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -114,7 +114,8 @@ fn list(s: &State, channel: &Id, ts: Ts, files: &[File]) -> Vec<El> {
     let Some(first) = files.first() else {
         return Vec::new();
     };
-    let folded = s.messages.folded.contains(&first.id);
+    // Without pictures in line, the reader opens each one.
+    let folded = s.messages.folded.contains(&first.id) == s.store().prefs.show_files;
     let mut out = vec![files_title(files, folded)];
     if folded {
         return out;

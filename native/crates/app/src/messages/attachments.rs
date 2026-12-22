@@ -30,8 +30,17 @@ pub fn view(s: &State, channel: &Id, message: &Message, held: Option<&str>) -> V
     message
         .attachments
         .iter()
+        .filter(|attachment| shows(s, attachment))
         .map(|attachment| one(s, channel, message, attachment))
         .collect()
+}
+
+/// Whether the user wants to see this preview of a link.
+fn shows(s: &State, attachment: &Attachment) -> bool {
+    let prefs = s.store().prefs;
+    let linked = attachment.from_url.is_some() && attachment.quoted_ts.is_none();
+    let media = attachment.image.is_some() || attachment.player.is_some();
+    !linked || prefs.show_previews || media && prefs.show_linked_media
 }
 
 fn one(s: &State, channel: &Id, message: &Message, attachment: &Attachment) -> El {
@@ -66,7 +75,8 @@ fn one(s: &State, channel: &Id, message: &Message, attachment: &Attachment) -> E
     if !attachment.fields.is_empty() {
         content = content.child(fields(s, attachment));
     }
-    if let Some(image) = &attachment.image {
+    let shown = attachment.from_url.is_none() || s.store().prefs.show_linked_media;
+    if let Some(image) = attachment.image.as_ref().filter(|_| shown) {
         content = content.child(files::picture(s, image).mt(5.0));
     }
     content = content.children(files::of_attachment(s, channel, message.ts, attachment));

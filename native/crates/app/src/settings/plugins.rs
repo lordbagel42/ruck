@@ -534,7 +534,7 @@ fn create(s: &mut State, tx: &mut Tx) {
     }
 }
 
-fn write_new(folder: &Path) -> std::io::Result<PathBuf> {
+pub fn write_new(folder: &Path) -> std::io::Result<PathBuf> {
     prepare(folder)?;
     let names = std::iter::once("MyPlugin".to_owned()).chain((2..).map(|n| format!("MyPlugin{n}")));
     for name in names {

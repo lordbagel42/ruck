@@ -352,7 +352,13 @@ pub fn tick(s: &mut State, now: f64) -> bool {
 fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
     // Many Linux desktops send every character through an input method.
     let typed = [Some(InputCause::Typed), Some(InputCause::ImeCommit)];
-    if typed.contains(&tx.input_cause()) {
+    let emoticons = converts_emoticons(s);
+    let (plain, signs) = {
+        let store = s.store();
+        let plain = store.pref_on("plain_text_mode", false);
+        (plain, !store.pref_on("disable_smart_symbols", false))
+    };
+    if typed.contains(&tx.input_cause()) && !plain {
         let known = |s: &State, name: &str| {
             taut_slack::emoji::unicode(name).is_some() || s.store().emoji.contains_key(name)
         };
@@ -366,13 +372,49 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
                 edit.break_history_group();
                 edit.replace_with_pill(range, id, &label);
             }
-            None => rules::format(edit),
+            None => {
+                rules::format(edit);
+                if signs {
+                    rules::symbols(edit);
+                }
+                if emoticons && edit.text[..edit.focus].ends_with([' ', '\n']) {
+                    emoticon(s, spot);
+                }
+            }
         }
     }
     changed(s, spot, tx);
     if spot.edit.is_none() && !s.composer.text_mut(spot).text.trim().is_empty() {
         notify(s, spot, tx.clock());
     }
+}
+
+fn converts_emoticons(s: &State) -> bool {
+    let store = s.store();
+    store.pref_on("convert_emoticons", true)
+        && !store.prefs.plain_emoji
+        && !store.pref_on("plain_text_mode", false)
+}
+
+/// Makes an emoji of the emoticon before the caret.
+fn emoticon(s: &mut State, spot: &Spot) {
+    let found = s.composer.text(spot).and_then(rules::emoticon);
+    let Some((range, name)) = found else {
+        return;
+    };
+    let Some((id, label)) = draft::pill(s, &Inline::Emoji(name.to_owned())) else {
+        return;
+    };
+    let edit = s.composer.text_mut(spot);
+    let after = edit.text[range.end..edit.focus].to_owned();
+    edit.break_history_group();
+    edit.undo_group(|edit| {
+        edit.set_caret(range.end);
+        edit.replace_with_pill(range, id, &label);
+        if !after.is_empty() {
+            edit.set_caret(edit.focus + after.len());
+        }
+    });
 }
 
 /// Call after each change to the text or the caret.
@@ -462,9 +504,20 @@ fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
         toggle(s, spot, format, tx);
         return true;
     }
+    let (new_line, code_lines, up_edits) = {
+        let store = s.store();
+        (
+            store.pref_on("msg_input_send_btn", false),
+            store.pref_on("enter_is_special_in_tbt", false),
+            store.pref_text("composer_up_arrow_shortcut") != "1",
+        )
+    };
     let edit = s.composer.text_mut(spot);
+    // Whether Return writes a line here. Shift with it then does the other thing.
+    let in_code = in_code_block(edit) && (code_lines || spot.edit.is_some());
+    let writes = !command && (new_line || in_code != mods.shift);
     match &event.key {
-        Key::Enter if mods.shift && !command => {
+        Key::Enter if writes => {
             // The editor's own Return continues a list or a quote.
             let plain = KeyEvent {
                 key: Key::Enter,
@@ -474,11 +527,16 @@ fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
             changed(s, spot, tx);
             true
         }
-        Key::Enter if !mods.alt && (command || !in_code_block(edit)) => {
+        Key::Enter if !mods.alt => {
             submit(s, spot, tx);
             true
         }
-        Key::Up if !mods.shift && !command && spot.edit.is_none() && edit.text.is_empty() => {
+        Key::Up
+            if !mods.shift
+                && spot.edit.is_none()
+                && edit.text.is_empty()
+                && (command || up_edits) =>
+        {
             edit_last(s, spot, tx)
         }
         Key::Escape if spot.edit.is_some() => {
@@ -557,15 +615,28 @@ fn clean(s: &State, mut content: Body) -> Body {
     content
 }
 
+/// What the user wrote, ready to send.
+fn written(s: &State, edit: &TextEdit) -> Body {
+    let mut content = draft::read(edit);
+    // `*bold*` stays as it is in the box.
+    if s.store().pref_on("plain_text_mode", false) {
+        content = body::parse(&serde_json::Value::Null, &body::to_mrkdwn(&content));
+    }
+    clean(s, content)
+}
+
 fn submit(s: &mut State, spot: &Spot, tx: &mut Tx) {
     s.composer.complete.close();
     if spot.edit.is_some() {
         return save_edit(s, spot, tx);
     }
+    if converts_emoticons(s) {
+        emoticon(s, spot);
+    }
     let Some(draft) = s.composer.drafts.get(spot) else {
         return;
     };
-    let content = clean(s, draft::read(&draft.text));
+    let content = written(s, &draft.text);
     if content.is_empty() && draft.files.is_empty() {
         return;
     }
@@ -639,7 +710,7 @@ fn schedule(s: &mut State, spot: &Spot, at: i64, tx: &mut Tx) {
     let Some(draft) = s.composer.drafts.get(spot) else {
         return;
     };
-    let content = clean(s, draft::read(&draft.text));
+    let content = written(s, &draft.text);
     let text = body::to_mrkdwn(&content);
     match s.plugins.before_send(&spot.open(), &text) {
         Outcome::Send(sent) => {
@@ -852,7 +923,8 @@ fn message_box(s: &State, spot: &Spot, channel: &Channel, tallest: f32) -> El {
 const FORMAT_PREF: &str = "msg_input_sticky_composer";
 
 fn shows_format(s: &State) -> bool {
-    s.store().pref_on(FORMAT_PREF, false)
+    let store = s.store();
+    store.pref_on(FORMAT_PREF, false) && !store.pref_on("plain_text_mode", false)
 }
 
 /// Shows or hides the formatting buttons. Slack keeps the choice.
@@ -888,7 +960,7 @@ pub fn rich_input(s: &State, edit: &TextEdit) -> El {
         .pill_style(move |id| pill_style(id, &me))
         .pill_inline_image(move |id| pictures.get(id).cloned())
         .return_inserts_newline(true)
-        .spellcheck(true)
+        .spellcheck(s.prefs.spellcheck)
 }
 
 fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, tallest: f32) -> El {
@@ -1229,14 +1301,15 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>) -> El {
     let emoji = at("emoji");
     let (anchor, faced, named) = (emoji.clone(), spot.clone(), spot.clone());
     let emoji_open = emoji_picker::is_open(s, &emoji);
-    line = line
-        .child(format)
-        .child(tool(emoji, "Emoji", Icon::Smile, emoji_open).on_press(
+    let plain = s.store().pref_on("plain_text_mode", false);
+    line = line.children((!plain).then_some(format)).child(
+        tool(emoji, "Emoji", Icon::Smile, emoji_open).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 s.composer.last = Some(faced.clone());
                 emoji_picker::open(s, emoji_picker::Target::Composer, anchor.clone(), tx);
             },
-        ));
+        ),
+    );
     if spot.edit.is_none() {
         line = line.child(
             tool(at("mention"), "Mention someone", Icon::Mention, false).on_press(
@@ -1394,11 +1467,11 @@ fn send_buttons(spot: &Spot, ready: bool) -> El {
 fn status_line(s: &State, spot: &Spot) -> El {
     let line = row().w_full().h(24.0).pl(12.0).pr(8.0).gap(8.0).center_y();
     let people: Vec<(Id, String)> = {
-        let ids: Vec<Id> = s
-            .store()
-            .typing(&spot.channel, spot.thread, Instant::now())
-            .cloned()
-            .collect();
+        let store = s.store();
+        let shown = store.pref_on("show_typing", true);
+        let ids = store.typing(&spot.channel, spot.thread, Instant::now());
+        let ids: Vec<Id> = ids.filter(|_| shown).cloned().collect();
+        drop(store);
         let named = ids.into_iter().map(|id| {
             let name = s.user_name(&id).to_string();
             (id, name)
@@ -1419,8 +1492,10 @@ fn status_line(s: &State, spot: &Spot) -> El {
         .composer
         .text(spot)
         .is_some_and(|edit| !edit.text.is_empty());
+    let new_line = s.store().pref_on("msg_input_send_btn", false);
+    let key = if new_line { "Return" } else { "Shift + Return" };
     let hint = row()
-        .child(small("Shift + Return".to_owned()).font(theme::HINT_BOLD))
+        .child(small(key.to_owned()).font(theme::HINT_BOLD))
         .child(small(" to add a new line".to_owned()).font(theme::HINT));
     line.children(who)
         .child(spacer())

@@ -768,7 +768,8 @@ fn example(s: &State, message: &str) -> El {
         .border(1.0, theme::border());
     let card = if holds(&s.store(), "messages_theme", "dense") == Some(true) {
         let body = el().grow(1.0).shrink().child(body);
-        card.py(10.0)
+        card.key("compact")
+            .py(10.0)
             .gap(8.0)
             .child(time.pt(4.0))
             .child(name)

@@ -276,10 +276,16 @@ fn new_line() -> El {
 }
 
 fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above: &Above) -> El {
-    let joined = above.joined;
+    // Slack's compact messages begin with the time and have no photo.
+    let compact = s.store().prefs.compact;
+    let joined = above.joined && !compact;
     let hovered = s.messages.is_hovered(spot, message.ts);
-    let gutter = el().w(GUTTER).mr(8.0);
-    let gutter = if joined { gutter } else { gutter.py(8.0) };
+    let gutter = el().w(if compact { 58.0 } else { GUTTER }).mr(8.0);
+    let gutter = if joined || compact {
+        gutter
+    } else {
+        gutter.py(8.0)
+    };
     let gutter = if message.is_deleted() {
         gutter.child(
             el().size(GUTTER, GUTTER)
@@ -288,7 +294,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
                 .fill(theme::white(0.13))
                 .child(Icon::Trash.el(18.0, theme::time())),
         )
-    } else if !joined {
+    } else if !joined && !compact {
         let avatar = look.avatar(s, GUTTER);
         gutter.child(match look.user.clone() {
             Some(user) => avatar
@@ -299,15 +305,19 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
                 .on_press(move |s: &mut State, tx: &mut Tx| s.open_profile(&user, tx)),
             None => avatar,
         })
-    } else if hovered {
+    } else if hovered || compact {
         let time = when::clock(message.ts.secs(), s.store().prefs.hours_24);
-        let time = time.split(' ').next().unwrap_or("").to_owned();
+        let time = if compact {
+            time
+        } else {
+            time.split(' ').next().unwrap_or("").to_owned()
+        };
         gutter.child(
             text(time)
                 .font(theme::SMALL)
                 .color(theme::time())
                 .w_full()
-                .pt(7.5)
+                .pt(if compact { 5.0 } else { 7.5 })
                 .align(rune::Align::End)
                 .help(when::full(message.ts.secs(), s.store().prefs.hours_24)),
         )
@@ -316,14 +326,33 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
     };
 
     let edits = composer::is_editing(s, &spot.channel, spot.thread.is_some(), message.ts);
-    let mut content = col().grow(1.0).shrink().min_w(0.0).py(4.0);
+    let space = if compact { 1.5 } else { 4.0 };
+    let mut content = col().grow(1.0).shrink().min_w(0.0).py(space);
     if edits {
         content = content.pt(8.0);
     }
-    if !joined && !message.is_deleted() && !edits {
-        content = content.child(head(s, message, look, spot.thread.is_some()));
+    let named = !joined && !message.is_deleted() && !edits;
+    if compact {
+        content = content.child(
+            row()
+                .key("compact")
+                .w_full()
+                .gap(8.0)
+                .items_start()
+                .children(named.then(|| head(s, look)))
+                .child(col().grow(1.0).shrink().min_w(0.0).children(contents(
+                    s,
+                    spot,
+                    message,
+                    look,
+                    &above.crowd,
+                ))),
+        );
+    } else {
+        content = content
+            .children(named.then(|| timed_head(s, message, look, spot.thread.is_some())))
+            .children(contents(s, spot, message, look, &above.crowd));
     }
-    content = content.children(contents(s, spot, message, look, &above.crowd));
 
     let mut line = row().w_full().items_start().child(gutter).child(content);
     if look.decoration.dim {
@@ -421,8 +450,8 @@ fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::C
     (out, tint)
 }
 
-/// The author's name, marks and the time.
-fn head(s: &State, message: &Message, look: &Look, in_thread: bool) -> El {
+/// The author's name and marks.
+fn head(s: &State, look: &Look) -> El {
     let name = look.name.to_string();
     let end = name.len();
     let mut span = Span::new(0, end);
@@ -435,7 +464,8 @@ fn head(s: &State, message: &Message, look: &Look, in_thread: bool) -> El {
         .shrink()
         .truncate()
         .selectable(true)
-        .copy_breaks(2, 0);
+        .copy_breaks(2, 0)
+        .key("name");
     if let Some(user) = &look.user {
         let hover = LinkPaint::new().underline(theme::text());
         label = label
@@ -443,9 +473,7 @@ fn head(s: &State, message: &Message, look: &Look, in_thread: bool) -> El {
             .on_link(|s: &mut State, id, tx| body::follow(s, id, tx))
             .on_link_secondary(|s: &mut State, id, at, tx| body::link_menu(s, id, at, tx));
     }
-    let hours_24 = s.store().prefs.hours_24;
-    let secs = message.ts.secs();
-    let mut line = row().w_full().h(22.5).gap(4.0).items_center().child(label);
+    let mut line = row().h(22.5).gap(4.0).items_center().child(label);
     if look.is_app {
         line = line.child(
             el().h(14.0)
@@ -465,8 +493,14 @@ fn head(s: &State, message: &Message, look: &Look, in_thread: bool) -> El {
         line = line.child(body::emoji(s, emoji, 16.0).help(help));
     }
     line = line.children(look.tags.iter().map(look::tag));
-    line = line.children(look.decoration.tags.iter().map(look::tag));
-    line.child(
+    line.children(look.decoration.tags.iter().map(look::tag))
+}
+
+/// The line over a message: the author and the time.
+fn timed_head(s: &State, message: &Message, look: &Look, in_thread: bool) -> El {
+    let hours_24 = s.store().prefs.hours_24;
+    let secs = message.ts.secs();
+    head(s, look).w_full().child(
         text(if in_thread {
             when::long(secs, hours_24)
         } else {
@@ -474,6 +508,7 @@ fn head(s: &State, message: &Message, look: &Look, in_thread: bool) -> El {
         })
         .font(theme::SMALL)
         .color(theme::time())
+        .key("time")
         .ml(3.7)
         .mt(1.0)
         .help(when::full(secs, hours_24)),
@@ -680,7 +715,9 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
         .border(1.0, theme::border())
         .shadow(1.0, 2.0, theme::shadow())
         .cursor(Cursor::Default);
-    for name in QUICK {
+    let quick = "user_customized_quick_reactions_display_feature";
+    let quick = s.store().pref_on(quick, true);
+    for name in QUICK.into_iter().filter(|_| quick) {
         let channel = spot.channel.clone();
         bar = bar.child(
             tool(format!("quick-{name}"), &format!("React with :{name}:"))

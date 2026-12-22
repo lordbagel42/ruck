@@ -133,7 +133,9 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                 | Block::Context { .. }
         )
     });
-    let jumbo = paint.jumbo && s.store().prefs.jumbo_emoji && is_only_emoji(&content);
+    let prefs = s.store().prefs;
+    let large = prefs.jumbo_emoji && !prefs.compact && !prefs.plain_emoji;
+    let jumbo = paint.jumbo && large && is_only_emoji(&content);
     let mut out = Vec::with_capacity(content.len() + 1);
     let mut marked = !paint.edited;
     for (at, block) in content.iter().enumerate() {
@@ -443,6 +445,19 @@ fn action(at: usize, button: &body::Button) -> El {
     }
 }
 
+/// The first colour in the text, such as `#e01e5a`, and where it ends.
+fn color_code(text: &str) -> Option<(usize, Color)> {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '#' | '_' | '&' | '/');
+    text.match_indices('#').find_map(|(at, _)| {
+        let digits = text.get(at + 1..at + 7)?;
+        let starts = !text[..at].chars().next_back().is_some_and(part);
+        let ends = !text[at + 7..].chars().next().is_some_and(part);
+        let fits = starts && ends && digits.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let color = theme::color(digits).filter(|_| fits)?;
+        Some((at + 7, color))
+    })
+}
+
 fn is_only_emoji(content: &Body) -> bool {
     let [Block::Text(items)] = content.as_slice() else {
         return false;
@@ -476,6 +491,24 @@ impl Run<'_> {
         let start = self.text.len();
         self.text.push_str(text);
         start..self.text.len()
+    }
+
+    fn words(&mut self, text: &str, style: Style) {
+        let range = self.push(text);
+        let span = self.styled(&range, style);
+        self.spans.extend(span);
+    }
+
+    /// A small square of a colour that the text names.
+    fn sample(&mut self, color: Color) {
+        self.push("\u{2009}");
+        let range = self.push("\u{2003}");
+        let square = SpanBox::new()
+            .bg(color)
+            .border(theme::border(), 1.0)
+            .vpad(-2.0)
+            .radius(3.0);
+        self.boxes.push((range, square));
     }
 
     /// The span of a style, or `None` for plain text.
@@ -544,6 +577,10 @@ impl Run<'_> {
             EMOJI * self.paint.style.size / theme::BODY.size
         };
         let help = format!(":{name}:");
+        if self.s.store().prefs.plain_emoji {
+            self.push(&help);
+            return;
+        }
         if let Some(glyph) = standard_emoji(self.s, name) {
             let range = self.push(&glyph);
             // The glyphs of an emoji font are wider than the font's size.
@@ -566,16 +603,27 @@ impl Run<'_> {
     fn item(&mut self, item: &Inline) {
         match item {
             Inline::Text(text, style) => {
-                let range = self.push(text);
-                let span = self.styled(&range, *style);
-                self.spans.extend(span);
+                let mut rest = text.as_str();
+                if self.s.store().prefs.color_samples {
+                    while let Some((end, color)) = color_code(rest) {
+                        self.words(&rest[..end], *style);
+                        self.sample(color);
+                        rest = &rest[end..];
+                    }
+                }
+                self.words(rest, *style);
             }
             Inline::Link { url, label, style } => {
                 let range = self.push(label.as_deref().unwrap_or(url));
                 let span = self
                     .styled(&range, *style)
                     .unwrap_or_else(|| Span::new(range.start, range.end));
-                self.spans.push(span.color(theme::link()));
+                let span = span.color(theme::link());
+                self.spans.push(if self.s.store().prefs.underline_links {
+                    span.underline(theme::link())
+                } else {
+                    span
+                });
                 let mut link = Link::new(range, url.clone())
                     .href(url.clone())
                     .hover(LinkPaint::new().underline(theme::link()));
@@ -772,6 +820,16 @@ pub fn emoji(s: &State, name: &str, size: f32) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_in_text() {
+        let end = |text| color_code(text).map(|(end, _)| end);
+        assert_eq!(end("use #e01e5a here"), Some(11));
+        assert_eq!(end("#1234567 (#36C5F0)"), Some(17));
+        for none in ["#general", "a#e01e5a", "#e01e5", "#e01e5az", "é#ééé"] {
+            assert_eq!(end(none), None, "{none}");
+        }
+    }
 
     #[test]
     fn list_markers() {

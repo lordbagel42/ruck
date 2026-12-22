@@ -1,10 +1,12 @@
 //! Slack's keyboard shortcuts for the whole window.
 
+use std::rc::Rc;
+
 use rune::{Key, KeyEvent, Tx};
 use taut_plugins::Shortcut;
 use taut_slack::Id;
 
-use crate::overlay::Overlay;
+use crate::overlay::{self, Overlay};
 use crate::state::{Page, State, Tab};
 use crate::{directory, menus, messages, search, settings, sidebar, switcher};
 
@@ -175,9 +177,24 @@ pub fn unhandled(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Escape if s.sidebar.drawer => s.sidebar.drawer = false,
         Key::Escape if event.mods.shift => {
             let unread = sidebar::unread(s);
-            for channel in &unread {
-                read(s, channel);
+            if unread.is_empty() {
+                return true;
             }
+            let run = move |s: &mut State| unread.iter().for_each(|channel| read(s, channel));
+            if !s.store().pref_on("confirm_clear_all_unreads", true) {
+                run(s);
+                return true;
+            }
+            overlay::confirm(
+                s,
+                overlay::Confirm {
+                    title: "Mark everything as read?".into(),
+                    text: "This marks every message in every conversation as read.".into(),
+                    ok: "Mark as read".into(),
+                    danger: false,
+                    run: Rc::new(move |s, _| run(s)),
+                },
+            );
         }
         Key::Escape if s.pane.is_some() => s.open_pane(None, tx),
         Key::Escape => {

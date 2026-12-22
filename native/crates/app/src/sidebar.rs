@@ -14,7 +14,6 @@ use taut_slack::store::SidebarSection;
 
 use crate::icons::Icon;
 use crate::messages::body;
-use crate::persist::Show;
 use crate::state::{Page, State, Tab};
 use crate::{chrome, directory, menus, theme, ui};
 
@@ -45,7 +44,7 @@ pub struct Ui {
 struct Cache {
     order: u64,
     sections: Rc<[SidebarSection]>,
-    seen: Option<(u64, Page, (usize, Show, bool, usize))>,
+    seen: Option<(u64, Page, (usize, usize))>,
     list: Rc<List>,
     waiting: Waiting,
 }
@@ -103,45 +102,51 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
         cache.sections = store.sidebar().into();
         cache.seen = None;
     }
-    let shown = (
-        s.prefs.collapsed.len(),
-        s.prefs.sidebar_show,
-        s.prefs.unreads_page,
-        crate::drafts::count(s),
-    );
+    let shown = (s.prefs.collapsed.len(), crate::drafts::count(s));
     let seen = (store.sidebar_version, s.page.clone(), shown);
     if cache.seen.as_ref() != Some(&seen) {
         cache.seen = Some(seen);
+        let on = |name: &str, default| store.pref_on(name, default);
         let mut rows = Vec::new();
-        if s.prefs.unreads_page || s.page == Page::Unreads {
+        if on("enable_unread_view", false) || s.page == Page::Unreads {
             rows.push(Row::Unreads);
         }
-        if !store.threads_loaded || !store.threads.is_empty() || s.page == Page::Threads {
+        let threads = !store.threads_loaded || !store.threads.is_empty();
+        if threads && on("enable_threads_view", true) || s.page == Page::Threads {
             rows.push(Row::Threads);
         }
-        if crate::drafts::count(s) > 0 || s.page == Page::Drafts {
+        let drafts = crate::drafts::count(s) > 0 || on("enable_sent_view", false);
+        if drafts || s.page == Page::Drafts {
             rows.push(Row::Drafts);
         }
-        if s.page == Page::Browse {
+        if on("enable_unified_directory_view", false) || s.page == Page::Browse {
             rows.push(Row::Directory);
         }
         if !rows.is_empty() {
             rows.push(Row::Divider);
         }
+        let show = store.pref_text("sidebar_behavior").to_owned();
+        let boost = on("boost_mentions", false);
         let mut unread = Vec::new();
         for (at, section) in cache.sections.iter().enumerate() {
             rows.push(Row::Section(at));
             let closed = s.prefs.collapsed.contains(&section.id);
-            for id in &section.channels {
+            let mentions = |id: &&Id| boost && store.channel(id).is_some_and(|c| c.mentions > 0);
+            let first = section.channels.iter().filter(mentions);
+            let rest = section.channels.iter().filter(|id| !mentions(id));
+            for id in first.chain(rest) {
                 let channel = store.channel(id);
                 let waits = channel.is_some_and(|c| store.is_unread(c));
                 let mention = channel.is_some_and(|c| c.mentions > 0);
                 let open = matches!(&s.page, Page::Channel(open) if open == id);
                 // A closed section still shows what needs the user.
-                let shown = match s.prefs.sidebar_show {
-                    Show::All => waits || !closed,
-                    Show::Unreads => waits,
-                    Show::Mentions => mention,
+                let shown = match show.as_str() {
+                    "hide_read_channels" => waits,
+                    "show_mentions_only" => mention,
+                    "hide_read_channels_unless_starred" => {
+                        waits || !closed && section.kind == "stars"
+                    }
+                    _ => waits || !closed,
                 };
                 if !shown && !open {
                     continue;
@@ -560,8 +565,18 @@ fn draw(s: &State, line: &Row, sections: &[SidebarSection]) -> El {
                 }))
                 .on_press(|s: &mut State, tx: &mut Tx| crate::drafts::open(s, tx))
         }
-        Row::Directory => entry(s, "directory", "Directories", Icon::Directory, true, false)
-            .on_press(|s: &mut State, tx: &mut Tx| directory::open(s, tx)),
+        Row::Directory => {
+            let selected = s.page == Page::Browse;
+            entry(
+                s,
+                "directory",
+                "Directories",
+                Icon::Directory,
+                selected,
+                false,
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| directory::open(s, tx))
+        }
         Row::Divider => el()
             .h(13.0)
             .px(8.0)
@@ -792,7 +807,7 @@ pub struct Moved(pub Id);
 pub fn channel_mark(s: &State, channel: &Channel, color: rune::Color) -> El {
     let slot = el().size(20.0, 20.0).center();
     match (channel.kind, &channel.user) {
-        (ChannelKind::Im, Some(user)) if s.prefs.dm_photos => {
+        (ChannelKind::Im, Some(user)) if s.store().pref_on("show_sidebar_avatars", false) => {
             slot.child(ui::avatar_on(s, user, 20.0, color))
         }
         (ChannelKind::Im, Some(user)) => {
@@ -833,7 +848,7 @@ fn channel(s: &State, id: &Id) -> El {
     let draft = !selected && s.composer.has_draft(id);
     let facts = (
         (s.look(), s.store().order_version, draft),
-        (selected, unread, active, s.prefs.dm_photos),
+        (selected, unread, active),
         s.prefs.sidebar_theme.clone(),
         channel.mentions,
     );

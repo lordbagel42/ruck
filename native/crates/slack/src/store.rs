@@ -456,11 +456,7 @@ impl Store {
                     channel.is_dm() == direct && visible(channel) && !placed.contains(&channel.id)
                 })
                 .collect();
-            if direct {
-                channels.sort_unstable_by(|a, b| b.latest.cmp(&a.latest).then(a.id.cmp(&b.id)));
-            } else {
-                channels.sort_unstable_by(|a, b| natural(&a.name, &b.name));
-            }
+            self.sort(&mut channels, direct);
             channels
                 .into_iter()
                 .map(|channel| channel.id.clone())
@@ -488,7 +484,7 @@ impl Store {
                         .filter_map(|id| self.channels.get(id))
                         .filter(|channel| visible(channel))
                         .collect();
-                    channels.sort_by(|a, b| natural(&a.name, &b.name));
+                    self.sort(&mut channels, false);
                     // An empty section of the user's own stays, to drop channels on.
                     if channels.is_empty() && section.kind == "stars" {
                         continue;
@@ -531,6 +527,24 @@ impl Store {
             );
         }
         out
+    }
+
+    /// The order that the user picked for the sections of the sidebar.
+    fn sort(&self, channels: &mut [&Channel], direct: bool) {
+        if direct || self.sorts_by_time() {
+            channels.sort_unstable_by(|a, b| b.latest.cmp(&a.latest).then(a.id.cmp(&b.id)));
+        } else {
+            channels.sort_by(|a, b| natural(&a.name, &b.name));
+        }
+        if self.pref_on("separate_private_channels", false) {
+            channels.sort_by_key(|channel| channel.kind == ChannelKind::Private);
+        }
+    }
+
+    /// Slack sorts "by priority" with numbers that only its own client has. The newest first is
+    /// the closest.
+    fn sorts_by_time(&self) -> bool {
+        matches!(self.pref_text("channel_sort"), "recent" | "priority")
     }
 
     // ---- what the user does ----
@@ -917,7 +931,7 @@ impl Store {
     }
 
     fn put_pref(&mut self, name: String, value: Value) {
-        self.prefs.set(&name, value == true || value == "true");
+        self.prefs.set(&name, &value);
         self.settings.insert(name, value);
         // Settings change names, times and the order of the sidebar. They change so rarely that
         // everything can draw again.
@@ -1467,11 +1481,16 @@ impl Store {
         if let Some(id) = &message.client_msg_id {
             self.forget_pending(channel, message.thread_ts, id);
         }
+        let by_time = self.sorts_by_time();
         let mine = message.user.as_ref() == Some(&self.me);
         let mentions = !message.ephemeral && self.mentions_me(channel, &message);
         let shows = !message.is_reply() || message.is_broadcast();
         if shows && let Some(state) = self.channels.get_mut(channel) {
-            state.latest = state.latest.max(message.ts);
+            if message.ts > state.latest {
+                state.latest = message.ts;
+                // The newest conversation goes first.
+                self.order_version += u64::from(state.is_dm() || by_time);
+            }
             state.is_open = true;
             // Direct messages sort by their newest message.
             self.order_version += u64::from(state.is_dm());

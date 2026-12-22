@@ -22,6 +22,89 @@ pub fn shortcode(edit: &TextEdit) -> Option<(Range<usize>, String)> {
     fits.then(|| (open..end, name.to_lowercase()))
 }
 
+const EMOTICONS: [(&str, &str); 34] = [
+    (":)", "slightly_smiling_face"),
+    (":-)", "slightly_smiling_face"),
+    ("(:", "slightly_smiling_face"),
+    ("=)", "smiley"),
+    ("=-)", "smiley"),
+    (":D", "smile"),
+    (":-D", "smile"),
+    (";)", "wink"),
+    (";-)", "wink"),
+    (":(", "disappointed"),
+    (":-(", "disappointed"),
+    ("):", "disappointed"),
+    (">:(", "angry"),
+    (">:-(", "angry"),
+    (":'(", "cry"),
+    ("D:", "anguished"),
+    (":\\", "confused"),
+    (":-\\", "confused"),
+    (":/", "confused"),
+    (":-/", "confused"),
+    (":|", "neutral_face"),
+    (":-|", "neutral_face"),
+    (":o", "open_mouth"),
+    (":-o", "open_mouth"),
+    (":O", "open_mouth"),
+    (":p", "stuck_out_tongue"),
+    (":-p", "stuck_out_tongue"),
+    (":P", "stuck_out_tongue"),
+    (":-P", "stuck_out_tongue"),
+    (";p", "stuck_out_tongue_winking_eye"),
+    (":*", "kissing_heart"),
+    ("8)", "sunglasses"),
+    ("<3", "heart"),
+    ("</3", "broken_heart"),
+];
+
+/// The emoji of the emoticon that ends at the caret, or before the space at the caret.
+pub fn emoticon(edit: &TextEdit) -> Option<(Range<usize>, &'static str)> {
+    if edit.anchor != edit.focus || super::in_code(edit) {
+        return None;
+    }
+    let before = &edit.text[..edit.focus];
+    let end = before.strip_suffix([' ', '\n']).unwrap_or(before).len();
+    let start = before[..end].rfind(char::is_whitespace);
+    let start = start.map_or(0, |at| {
+        at + before[at..].chars().next().map_or(1, char::len_utf8)
+    });
+    let word = &before[start..end];
+    let (_, name) = EMOTICONS.iter().find(|(face, _)| *face == word)?;
+    Some((start..end, *name))
+}
+
+/// Turns what the user just typed into a typographic sign: curly quotes, dashes and arrows.
+pub fn symbols(edit: &mut TextEdit) {
+    if edit.anchor != edit.focus || super::in_code(edit) {
+        return;
+    }
+    let caret = edit.focus;
+    let text = &edit.text[..caret];
+    let opens = |quote: char| {
+        let before = text
+            .strip_suffix(quote)
+            .and_then(|text| text.chars().next_back());
+        before.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '“' | '‘'))
+    };
+    let (length, sign) = match text.as_bytes() {
+        [.., b'-', b'-', b'-'] => return,
+        [.., b'-', b'>'] => (2, "→"),
+        [.., b'<', b'-'] => (2, "←"),
+        [.., b'-', b'-'] => (2, "—"),
+        [.., b'.', b'.', b'.'] => (3, "…"),
+        [.., b'"'] => (1, if opens('"') { "“" } else { "”" }),
+        [.., b'\''] => (1, if opens('\'') { "‘" } else { "’" }),
+        _ => return,
+    };
+    edit.break_history_group();
+    edit.undo_group(|edit| {
+        edit.set_selection(caret - length, caret);
+        edit.insert(sign);
+    });
+}
+
 /// Applies the format that the character before the caret completes. Undo brings the characters
 /// back.
 pub fn format(edit: &mut TextEdit) {
@@ -163,6 +246,27 @@ mod tests {
             (edit.text.as_str(), edit.active_block()),
             ("- ", Line::Paragraph)
         );
+    }
+
+    #[test]
+    fn signs_and_faces() {
+        let signs = |text: &str| {
+            let mut edit = draft::blank();
+            for c in text.chars() {
+                edit.insert(c.encode_utf8(&mut [0; 4]));
+                symbols(&mut edit);
+            }
+            edit.text.clone()
+        };
+        assert_eq!(signs("\"it's\" -> a--b..."), "“it’s” → a—b…");
+        let face = |text: &str| {
+            let mut edit = draft::blank();
+            edit.insert(text);
+            emoticon(&edit).map(|(range, name)| (range.start, range.end, name))
+        };
+        assert_eq!(face("é :D "), Some((3, 5, "smile")));
+        assert_eq!(face(":)"), Some((0, 2, "slightly_smiling_face")));
+        assert_eq!((face("https:/ "), face("a:)")), (None, None));
     }
 
     #[test]

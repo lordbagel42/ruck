@@ -344,3 +344,65 @@ pub fn clear(s: &mut State, channel: &Id) {
         std::thread::spawn(move || rune_notify::remove_group(&group));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(prefs: &[(&'static str, &str)]) -> Store {
+        let mut store = Store::default();
+        for (name, value) in prefs {
+            store.set_pref(name, *value);
+        }
+        store
+    }
+
+    #[test]
+    fn keywords_are_whole_words() {
+        let store = store(&[("global_keywords", "rust, 3D printer,")]);
+        for found in ["I like Rust.", "the 3d printer is on fire", "(rust)"] {
+            assert!(has_keyword(&store, found), "{found}");
+        }
+        for other in ["trusty", "3d print", "", "rusté"] {
+            assert!(!has_keyword(&store, other), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_schedule_can_cross_midnight() {
+        // 1970 began on a Thursday, at midnight in UTC. The day here depends on the time zone.
+        let at = |hour: i64| {
+            let offset = i64::from(LocalTime::at(1_700_000_000_000).offset);
+            let midnight = (1_700_000_000 + offset).div_euclid(86_400) * 86_400 - offset;
+            midnight + hour * 3600
+        };
+        let night = [
+            ("dnd_enabled", "true"),
+            ("dnd_start_hour", "22:00"),
+            ("dnd_end_hour", "08:00"),
+        ];
+        let store = self::store(&night);
+        let quiet = [0, 7, 8, 12, 21, 22, 23].map(|hour| is_quiet(&store, at(hour)));
+        assert_eq!(quiet, [true, true, false, false, false, true, true]);
+        let day = [
+            ("dnd_enabled", "true"),
+            ("dnd_start_hour", "09:00"),
+            ("dnd_end_hour", "17:00"),
+        ];
+        let store = self::store(&day);
+        assert_eq!(
+            [8, 9, 16, 17].map(|hour| is_quiet(&store, at(hour))),
+            [false, true, true, false]
+        );
+        // 14 November 2023 was a Tuesday, so the Saturday is 4 days later.
+        let weekdays = [
+            ("dnd_enabled", "true"),
+            ("dnd_days", "weekdays"),
+            ("dnd_start_hour", "22:00"),
+            ("dnd_end_hour", "08:00"),
+        ];
+        let store = self::store(&weekdays);
+        assert!(!is_quiet(&store, at(12)));
+        assert!(is_quiet(&store, at(12) + 4 * 86_400));
+    }
+}

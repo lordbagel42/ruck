@@ -71,6 +71,15 @@ impl User {
             .map_or("Unknown", String::as_str)
     }
 
+    /// The real name, for a reader who prefers those.
+    pub fn full_name(&self) -> &str {
+        if self.real_name.is_empty() {
+            self.name()
+        } else {
+            &self.real_name
+        }
+    }
+
     pub fn from_json(value: &Value) -> Option<Self> {
         let text = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_owned();
         let some = |value: &Value, key: &str| {
@@ -800,8 +809,10 @@ pub struct Boot {
     pub settings: serde_json::Map<String, Value>,
 }
 
-/// The settings of the user's account that decide how messages show.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// The settings of the user's account that decide how messages show. [`Store::pref`] has the rest.
+///
+/// [`Store::pref`]: crate::store::Store::pref
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Prefs {
     /// Times read `21:41`.
     pub hours_24: bool,
@@ -811,20 +822,62 @@ pub struct Prefs {
     pub read_at_once: bool,
     /// A message of only emoji shows them large.
     pub jumbo_emoji: bool,
+    /// Emoji show as `:name:`.
+    pub plain_emoji: bool,
+    /// Messages show on one line without photos.
+    pub compact: bool,
+    /// People go by their full names.
+    pub full_names: bool,
+    /// A colour such as `#e01e5a` has a sample beside it.
+    pub color_samples: bool,
+    pub underline_links: bool,
+    /// Pictures and files that people sent are open.
+    pub show_files: bool,
+    /// Pictures and videos from linked websites show.
+    pub show_linked_media: bool,
+    /// Linked websites have a preview in text.
+    pub show_previews: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            hours_24: false,
+            start_at_oldest: false,
+            read_at_once: false,
+            jumbo_emoji: true,
+            plain_emoji: false,
+            compact: false,
+            full_names: false,
+            color_samples: true,
+            underline_links: false,
+            show_files: true,
+            show_linked_media: true,
+            show_previews: true,
+        }
+    }
 }
 
 impl Prefs {
-    /// Takes a setting under Slack's name for it. Returns whether this client uses it.
-    pub fn set(&mut self, name: &str, on: bool) -> bool {
-        let field = match name {
-            "time24" => &mut self.hours_24,
-            "start_scroll_at_oldest" => &mut self.start_at_oldest,
-            "jumbomoji" => &mut self.jumbo_emoji,
-            "mark_msgs_read_immediately" => &mut self.read_at_once,
-            _ => return false,
-        };
-        *field = on;
-        true
+    /// Takes a setting under Slack's name for it.
+    pub fn set(&mut self, name: &str, value: &Value) {
+        let text = value.as_str().unwrap_or_default();
+        let on = *value == true || *value == 1 || text == "true" || text == "1";
+        match name {
+            "time24" => self.hours_24 = on,
+            "start_scroll_at_oldest" => self.start_at_oldest = on,
+            "jumbomoji" => self.jumbo_emoji = on,
+            "mark_msgs_read_immediately" => self.read_at_once = on,
+            "emoji_mode" => self.plain_emoji = text == "as_text",
+            "messages_theme" => self.compact = text == "dense",
+            "display_real_names_override" => self.full_names = on,
+            "hide_hex_swatch" => self.color_samples = !on,
+            "underline_links" => self.underline_links = on,
+            "expand_internal_inline_imgs" => self.show_files = on,
+            "expand_inline_imgs" => self.show_linked_media = on,
+            "expand_non_media_attachments" => self.show_previews = on,
+            _ => {}
+        }
     }
 }
 

@@ -667,7 +667,12 @@ impl State {
             return Rc::from("…");
         };
         let name = self.plugins.member_name(&user);
-        let name: Rc<str> = Rc::from(name.as_deref().unwrap_or_else(|| user.name()));
+        let own = if self.store().prefs.full_names {
+            user.full_name()
+        } else {
+            user.name()
+        };
+        let name: Rc<str> = Rc::from(name.as_deref().unwrap_or(own));
         self.names
             .borrow_mut()
             .users

@@ -147,6 +147,14 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("picture", |s| s.scene = Some(messages::scenes::picture)),
     ("edit", |s| s.scene = Some(messages::scenes::edit)),
     ("dates", |s| s.scene = Some(messages::scenes::dates)),
+    ("compact", |s| {
+        s.scene = Some(|s, _| {
+            settings::set(s, "messages_theme", "dense");
+            settings::set(s, "ia4_compact_mode", "true");
+            settings::set(s, "show_sidebar_avatars", "true");
+            settings::set(s, "display_real_names_override", "1");
+        });
+    }),
     ("preferences", |s| {
         s.scene = Some(|s, _| settings::open(s, "Notifications"));
     }),

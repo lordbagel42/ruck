@@ -33,11 +33,6 @@ pub struct Prefs {
     /// The width of the lists on the tabs beside Home, which hold more.
     pub list_width: f32,
     pub pane_width: f32,
-    pub sidebar_show: Show,
-    /// Whether the sidebar has a page with every unread message.
-    pub unreads_page: bool,
-    /// Shows people's photos in the sidebar.
-    pub dm_photos: bool,
     pub mode: Mode,
     /// The name of one of `looks::LOOKS`.
     pub sidebar_theme: String,
@@ -50,15 +45,6 @@ pub struct Prefs {
     pub searches: Vec<String>,
 }
 
-/// Which conversations the sidebar lists.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Show {
-    #[default]
-    All,
-    Unreads,
-    Mentions,
-}
-
 impl Default for Prefs {
     fn default() -> Self {
         Self {
@@ -68,9 +54,6 @@ impl Default for Prefs {
             sidebar_width: 289.0,
             list_width: 457.0,
             pane_width: 400.0,
-            sidebar_show: Show::All,
-            unreads_page: false,
-            dm_photos: true,
             mode: Mode::default(),
             sidebar_theme: String::new(),
             font: String::new(),

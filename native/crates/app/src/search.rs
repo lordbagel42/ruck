@@ -90,7 +90,10 @@ pub fn landed(s: &mut State, event: &Event) {
             if *page == 1 {
                 s.search.hits.clear();
             }
-            s.search.hits.extend(found.hits.iter().cloned());
+            let hidden = s.store().pref_text("search_exclude_channels").to_owned();
+            let hits = found.hits.iter().cloned();
+            let shown = hits.filter(|hit| !hidden.split(',').any(|id| id == &*hit.channel));
+            s.search.hits.extend(shown);
             s.search.total = found.total;
             s.search.pages = *page;
             s.search.load = Load::Ready;

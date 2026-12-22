@@ -81,7 +81,12 @@ fn one(
     let mut out = pill(format!("reaction-{name}"))
         .label(help.clone())
         .help(help)
-        .child(body::emoji(s, &reaction.name, 16.0))
+        .child(if s.store().prefs.plain_emoji {
+            let name = format!(":{}:", reaction.name);
+            text(name).font(theme::SMALL).color(theme::muted())
+        } else {
+            body::emoji(s, &reaction.name, 16.0)
+        })
         .child(count);
     if mine {
         out = out.fill(theme::accent());

@@ -149,6 +149,12 @@ pub fn rail(s: &State) -> El {
     };
     let chrome = s.prefs.chrome();
     let counts = sidebar::waiting(s);
+    let (compact, home_dot) = {
+        let store = s.store();
+        let compact = store.pref_on("ia4_compact_mode", false);
+        (compact, store.pref_on("home_unread_dot", true))
+    };
+    let hides = |name| !settings::shows_tab(s, name);
     let tab = |key: &'static str,
                label: &'static str,
                tab: Tab,
@@ -158,7 +164,7 @@ pub fn rail(s: &State) -> El {
         let here = s.tab == tab;
         let icon = icons[usize::from(here)];
         let button = tab_button(s, key, label, icon, here);
-        let mark = if count > 0 {
+        let mark = if count > 0 && !compact {
             Some(
                 el().size(16.0, 16.0)
                     .radius(8.0)
@@ -176,7 +182,7 @@ pub fn rail(s: &State) -> El {
                     .pin(Some(35.0), Some(-4.0), None, None),
             )
         } else {
-            dot.then(|| {
+            (dot || count > 0).then(|| {
                 el().size(6.0, 6.0).radius(3.0).fill(chrome.badge).pin(
                     Some(35.0),
                     Some(4.0),
@@ -220,16 +226,12 @@ pub fn rail(s: &State) -> El {
             Tab::Home,
             [Icon::Home, Icon::HomeFilled],
             0,
-            counts.channels,
+            counts.channels && home_dot,
         ))
-        .child(tab(
-            "tab-dms",
-            "DMs",
-            Tab::Dms,
-            [Icon::Dms, Icon::DmsFilled],
-            counts.direct,
-            false,
-        ))
+        .children((!hides("dms")).then(|| {
+            let icons = [Icon::Dms, Icon::DmsFilled];
+            tab("tab-dms", "DMs", Tab::Dms, icons, counts.direct, false)
+        }))
         .child(tab(
             "tab-activity",
             "Activity",
@@ -238,14 +240,10 @@ pub fn rail(s: &State) -> El {
             0,
             s.activity.is_unread(),
         ))
-        .child(tab(
-            "tab-files",
-            "Files",
-            Tab::Files,
-            [Icon::Files, Icon::FilesFilled],
-            0,
-            false,
-        ))
+        .children((!hides("unified-files")).then(|| {
+            let icons = [Icon::Files, Icon::FilesFilled];
+            tab("tab-files", "Files", Tab::Files, icons, 0, false)
+        }))
         .child(tab(
             "tab-later",
             "Later",
@@ -302,6 +300,7 @@ pub fn rail(s: &State) -> El {
 
 fn tab_button(s: &State, key: &'static str, label: &'static str, icon: Icon, here: bool) -> El {
     let chrome = s.prefs.chrome();
+    let compact = s.store().pref_on("ia4_compact_mode", false);
     let plate = el()
         .size(36.0, 36.0)
         .center()
@@ -318,7 +317,7 @@ fn tab_button(s: &State, key: &'static str, label: &'static str, icon: Icon, her
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w(52.0)
-        .h(68.0)
+        .h(if compact { 44.0 } else { 68.0 })
         .gap(3.0)
         .items_center()
         .child(if here {
@@ -326,7 +325,7 @@ fn tab_button(s: &State, key: &'static str, label: &'static str, icon: Icon, her
         } else {
             plate
         })
-        .child(text(label).font(theme::TINY_BOLD).color(chrome.on_window))
+        .children((!compact).then(|| text(label).font(theme::TINY_BOLD).color(chrome.on_window)))
 }
 
 pub fn workspace_icon(s: &State, name: &str, url: Option<&str>, size: f32) -> El {
@@ -621,7 +620,7 @@ pub fn open_more_menu(s: &mut State, tx: &mut Tx) {
     let big = |icon, title: &str, detail: &str, run: fn(&mut State, &mut Tx)| {
         Row::from(Item::new(title, icon, run).detail(detail).plate())
     };
-    let rows = vec![
+    let mut rows = vec![
         Row::View(|_| menu_title("More")),
         big(
             Icon::Directory,
@@ -642,6 +641,24 @@ pub fn open_more_menu(s: &mut State, tx: &mut Tx) {
             crate::unreads::open,
         ),
     ];
+    // The tabs that the user took off the rail.
+    let hidden: [(_, Icon, _, _, fn(&mut State, &mut Tx)); 2] = [
+        ("dms", Icon::Dms, "DMs", "Your direct messages", |s, tx| {
+            s.open_tab(Tab::Dms, tx);
+        }),
+        (
+            "unified-files",
+            Icon::Files,
+            "Files",
+            "Canvases, documents and pictures",
+            |s, tx| s.open_tab(Tab::Files, tx),
+        ),
+    ];
+    for (name, icon, label, note, run) in hidden {
+        if !settings::shows_tab(s, name) {
+            rows.push(Item::new(label, icon, run).detail(note).plate().into());
+        }
+    }
     menus::show(s, rows, [0.0; 2], tx);
     menus::beside(s, "tab-more", Side::Right, Align::Center);
     menus::width(s, 360.0);

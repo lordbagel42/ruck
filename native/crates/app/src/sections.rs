@@ -7,10 +7,9 @@ use taut_slack::engine::Cmd;
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::overlay::{self, Overlay};
-use crate::persist::Show;
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{create, directory, emoji_picker, header};
+use crate::{create, directory, emoji_picker, header, settings};
 
 #[derive(Default)]
 pub struct Ui {
@@ -27,31 +26,31 @@ pub fn open_settings(s: &mut State, tx: &mut Tx) {
     let rows = vec![
         Item::more("Filter sidebar", |s| {
             let shows = [
-                ("All conversations", Show::All),
-                ("Unreads only", Show::Unreads),
-                ("Mentions only", Show::Mentions),
+                ("All conversations", ""),
+                ("Unreads only", "hide_read_channels"),
+                ("Mentions only", "show_mentions_only"),
             ];
+            let now = s.store().pref_text("sidebar_behavior").to_owned();
             let mut rows = vec![Row::Heading("Show".into())];
             rows.extend(shows.map(|(label, show)| {
-                Item::plain(label, move |s, _| s.prefs.sidebar_show = show)
-                    .checked(s.prefs.sidebar_show == show)
-                    .into()
+                Item::plain(label, move |s, _| {
+                    settings::set(s, "sidebar_behavior", show)
+                })
+                .checked(now == show)
+                .into()
             }));
             rows.push(Row::Line);
-            rows.push(
-                Item::plain("Photos beside direct messages", |s, _| {
-                    s.prefs.dm_photos = !s.prefs.dm_photos;
-                })
-                .checked(s.prefs.dm_photos)
-                .into(),
-            );
-            rows.push(
-                Item::plain("All unreads", |s, _| {
-                    s.prefs.unreads_page = !s.prefs.unreads_page;
-                })
-                .checked(s.prefs.unreads_page)
-                .into(),
-            );
+            let switches = [
+                ("Photos beside direct messages", "show_sidebar_avatars"),
+                ("All unreads", "enable_unread_view"),
+            ];
+            rows.extend(switches.map(|(label, name)| {
+                let on = s.store().pref_on(name, false);
+                let flip = if on { "false" } else { "true" };
+                Item::plain(label, move |s, _| settings::set(s, name, flip))
+                    .checked(on)
+                    .into()
+            }));
             rows
         })
         .into(),
@@ -64,7 +63,7 @@ pub fn open_settings(s: &mut State, tx: &mut Tx) {
         Item::plain("Expand all sections", |s, _| s.prefs.collapsed.clear()).into(),
         Row::Line,
         Item::plain("Create sidebar section", |s, tx| edit(s, None, None, tx)).into(),
-        Item::plain("Preferences", |s, _| crate::settings::open(s, "Navigation")).into(),
+        Item::plain("Preferences", |s, _| settings::open(s, "Home")).into(),
     ];
     menus::show(s, rows, [0.0, 0.0], tx);
     menus::beside(s, "sidebar-settings", Side::Bottom, Align::Start);

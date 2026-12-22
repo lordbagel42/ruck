@@ -89,12 +89,17 @@ pub enum Pane {
     Help,
     /// The comments on a canvas.
     Comments(Id),
-    /// The old versions of a canvas.
+    /// The old versions of a canvas or list.
     Versions(Id),
     /// A list beside a conversation.
     List(Id),
     /// An item of a list.
     Item {
+        list: Id,
+        record: String,
+    },
+    /// What people changed in an item of a list.
+    Edits {
         list: Id,
         record: String,
     },

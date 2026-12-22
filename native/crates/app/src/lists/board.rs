@@ -276,6 +276,8 @@ fn card(s: &State, open: &Open, at: usize, colors: cells::Colors) -> El {
             },
         ));
     let is_open = matches!(s.side_pane(), Some(crate::state::Pane::Item { record: shown, .. }) if *shown == record.id);
+    let past = open.past.as_ref();
+    let is_other = past.is_some_and(|past| past.has_row(&record.id));
     let mut title = theme::BODY_BOLD;
     title.size = 18.0;
     title.line_height = 27.0;
@@ -293,7 +295,11 @@ fn card(s: &State, open: &Open, at: usize, colors: cells::Colors) -> El {
         .pb(17.0)
         .gap(8.0)
         .radius(8.0)
-        .fill(theme::bg())
+        .fill(if is_other {
+            theme::changed()
+        } else {
+            theme::bg()
+        })
         .border(1.0, if is_open { theme::link() } else { colors.edge })
         .hover_border(theme::input_edge())
         .child(

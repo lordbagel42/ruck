@@ -112,6 +112,8 @@ pub enum Overlay {
     ListView,
     /// What a list is, and who made it.
     ListDetails,
+    /// Asks before an old version of a list comes back.
+    ListRestore,
     /// Where a new list starts.
     ListTemplates,
     /// A new list from a CSV file.
@@ -359,6 +361,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::ListField => lists::field_view(s, cx),
         Overlay::ListView => lists::form_view(s, cx),
         Overlay::ListDetails => lists::details_view(s),
+        Overlay::ListRestore => lists::history::restore_view(s),
         Overlay::ListTemplates => lists::templates::view(s),
         Overlay::ListImport => lists::import::view(s),
         Overlay::ListKeep => lists::keep::view(s),

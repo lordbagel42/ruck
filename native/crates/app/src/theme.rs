@@ -179,6 +179,8 @@ palette! {
     edited: hex(0x81_83_85), hex(0x86_86_86);
     /// Behind a mention of the user, whose text is `orange`.
     mention_wash: alpha(hex(0xa0_73_00), 0.18), alpha(hex(0xf2_c7_44), 0.2);
+    /// The same over `bg`, for cells that others move under.
+    changed: hex(0x32_2d_1b), hex(0xfc_f4_da);
     /// Behind a mention of somebody else, whose text is `link`.
     link_wash: alpha(hex(0x03_66_96), 0.25), alpha(hex(0x1d_9b_d1), 0.1);
     link_wash_hover: alpha(hex(0x1d_9b_d1), 0.2), alpha(hex(0x1d_9b_d1), 0.2);

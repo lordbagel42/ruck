@@ -13,7 +13,8 @@ use taut_slack::{Id, Ts};
 
 use super::cells::{self, Place, Spot};
 use super::{
-    Open, What, about, add, delete, fields, files, finish, put, set_cell, start_edit, table, views,
+    Open, What, about, add, delete, edits, fields, files, finish, put, set_cell, start_edit, table,
+    views,
 };
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
@@ -271,21 +272,28 @@ pub fn actions(s: &State, id: &Id, record: &str, column: Option<&str>) -> Vec<Ro
                 })
                 .into(),
             );
-            if !is_part {
-                let (list, row) = here();
-                rows.push(
-                    Item::new("Add subtask", Icon::Plus, move |s, tx| {
-                        if let Some(open) = s.lists.lists.get_mut(&list) {
-                            open.wide.insert(row.clone());
-                        }
-                        self::open(s, &list, &row, tx);
-                        add(s, &list, None, Some(&row), tx);
-                    })
-                    .into(),
-                );
-            }
-            rows.push(Row::Line);
         }
+        let (list, row) = here();
+        rows.push(
+            Item::new("View history", Icon::Clock, move |s, tx| {
+                edits::open(s, &list, &row, tx);
+            })
+            .into(),
+        );
+        if open.can_edit() && !is_part {
+            let (list, row) = here();
+            rows.push(
+                Item::new("Add subtask", Icon::Plus, move |s, tx| {
+                    if let Some(open) = s.lists.lists.get_mut(&list) {
+                        open.wide.insert(row.clone());
+                    }
+                    self::open(s, &list, &row, tx);
+                    add(s, &list, None, Some(&row), tx);
+                })
+                .into(),
+            );
+        }
+        rows.push(Row::Line);
         rows.push(news(open, known));
     }
     let column = column.and_then(|column| open.list.column(column));

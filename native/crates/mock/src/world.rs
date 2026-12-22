@@ -84,6 +84,7 @@ pub struct World {
     pub file_info: HashMap<String, Value>,
     pub canvases: BTreeMap<String, Canvas>,
     pub lists: BTreeMap<String, crate::lists::Records>,
+    pub list_history: BTreeMap<String, crate::list_history::History>,
     pub uploads: HashMap<String, (String, String)>,
     pub huddles: crate::huddles::Huddles,
     pub documents: crate::documents::Documents,

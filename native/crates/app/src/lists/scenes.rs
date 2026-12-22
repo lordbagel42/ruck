@@ -130,6 +130,31 @@ pub fn details(s: &mut State, tx: &mut Tx) {
     then(s, tx, about::details);
 }
 
+/// The versions of the list. The newest one shows.
+pub fn history(s: &mut State, tx: &mut Tx) {
+    then(s, tx, super::history::open);
+}
+
+/// The first version of the list.
+pub fn old(s: &mut State, tx: &mut Tx) {
+    then(s, tx, |s, list, tx| {
+        super::history::scene(s, list, false, tx)
+    });
+}
+
+pub fn restore(s: &mut State, tx: &mut Tx) {
+    then(s, tx, |s, list, tx| {
+        super::history::scene(s, list, true, tx)
+    });
+}
+
+pub fn item_history(s: &mut State, tx: &mut Tx) {
+    then(s, tx, |s, list, tx| {
+        let record = fourth(s, list);
+        super::edits::open(s, list, &record, tx);
+    });
+}
+
 /// The window for a new list, with a template.
 pub fn templates(s: &mut State, tx: &mut Tx) {
     super::templates::open(s, None, tx);

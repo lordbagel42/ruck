@@ -3,8 +3,10 @@
 mod about;
 mod board;
 mod cells;
+mod edits;
 mod fields;
 mod files;
+pub mod history;
 pub mod import;
 mod item;
 pub mod keep;
@@ -33,6 +35,7 @@ use crate::state::{Page, Pane, State};
 use crate::{documents, theme, times, ui};
 
 pub use about::{details_view, pane as list_pane};
+pub use edits::pane as item_history;
 pub use fields::{set_emoji as set_field_emoji, view as field_view};
 pub use pick::view as pick_view;
 pub use views::{form_view, menu_view};
@@ -69,6 +72,9 @@ pub struct Ui {
     templates: templates::Ui,
     import: import::Import,
     keep: keep::Ui,
+    history: history::Ui,
+    /// The history of the item in the side pane.
+    item_edits: edits::Ui,
     /// Where people shared the item that is open.
     related: item::Related,
     /// The value that was copied last, with its kind of field.
@@ -103,6 +109,8 @@ struct Open {
     talks: FxHashMap<Ts, item::Talk>,
     /// Shows the archive in place of the items. It says whether the archive is here.
     archive: Option<bool>,
+    /// The versions of the list are open, and one of them shows.
+    past: Option<history::Past>,
     undo: Vec<Step>,
     redo: Vec<Step>,
     /// Grows when `lines` changes.
@@ -147,9 +155,9 @@ enum What {
 }
 
 impl Open {
-    /// Nobody writes in the archive.
+    /// Nobody writes in the archive or in an old version.
     fn can_edit(&self) -> bool {
-        self.list.editable && self.archive.is_none()
+        self.list.editable && self.archive.is_none() && self.past.is_none()
     }
 
     fn view(&self) -> Option<&View> {
@@ -194,6 +202,11 @@ impl Ui {
         let edit = self.edit.as_ref()?;
         (edit.list == *list && edit.what == *what && edit.in_pane == in_pane).then_some(edit)
     }
+}
+
+/// Whether this is a list that is loaded.
+pub fn is_here(s: &State, id: &Id) -> bool {
+    s.lists.lists.contains_key(id)
 }
 
 /// The title of a list that may not be here yet.
@@ -346,10 +359,11 @@ fn land(s: &mut State, list: List) {
     s.lists.failed.remove(&id);
     match s.lists.lists.get_mut(&id) {
         Some(open) => {
-            let old = std::mem::replace(&mut open.list, list);
+            let live = open.live();
+            let old = std::mem::replace(live, list);
             // The archive loads on its own.
             let old = old.records.into_iter().filter(|record| record.archived);
-            open.list.records.extend(old);
+            live.records.extend(old);
         }
         None => {
             let open = Open {
@@ -364,6 +378,7 @@ fn land(s: &mut State, list: List) {
                 columns: Vec::new(),
                 talks: FxHashMap::default(),
                 archive: None,
+                past: None,
                 undo: Vec::new(),
                 redo: Vec::new(),
                 version: 0,
@@ -384,10 +399,11 @@ pub fn landed(s: &mut State, event: &Event) {
             let Some(open) = s.lists.lists.get_mut(&id) else {
                 return;
             };
-            match open.list.apply(kind, value) {
+            match open.live().apply(kind, value) {
                 Some(()) => refresh(s, &id),
                 None => load(s, &id),
             }
+            history::changed(s, &id);
         }
         Event::Message {
             channel, message, ..
@@ -408,7 +424,10 @@ pub fn landed(s: &mut State, event: &Event) {
                 load(s, id);
             }
         }
-        Event::FileChanged(id) if s.lists.lists.contains_key(id) => load(s, &id.clone()),
+        Event::FileChanged(id) if s.lists.lists.contains_key(id) => {
+            load(s, id);
+            history::changed(s, id);
+        }
         Event::FileGone(id) if s.lists.lists.remove(id).is_some() => {
             let news = "Somebody deleted this list".to_owned();
             s.lists.failed.insert(id.clone(), news);
@@ -425,13 +444,15 @@ pub fn tick(s: &mut State) -> bool {
         }
     }
     files::load(s);
+    edits::tick(s);
+    let moved = history::tick(s);
     let look = (s.look(), times::day_of(times::now()));
     let old = s.lists.lists.values().filter(|open| open.look != look);
     let old: Vec<Id> = old.map(|open| open.list.id.clone()).collect();
     for id in &old {
         refresh(s, id);
     }
-    !old.is_empty()
+    moved || !old.is_empty()
 }
 
 /// Works out what the open view shows. Call after each change.
@@ -700,7 +721,7 @@ fn add(s: &mut State, id: &Id, section: Option<Cell>, parent: Option<&str>, tx: 
                 let Some(open) = s.lists.lists.get_mut(&list) else {
                     return;
                 };
-                open.list.apply("list_record_created", &event);
+                open.live().apply("list_record_created", &event);
                 let column = open.list.primary().map(|column| column.id.clone());
                 let is_board = open.view().is_some_and(|view| view.layout == Layout::Board);
                 refresh(s, &list);
@@ -994,6 +1015,7 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
                 .child(el().size(1.0, 80.0)),
         )
         .children(is_archive.then(|| about::archive_bar(id)))
+        .children(history::bar_over(s, open))
         .children(open.can_edit().then(|| {
             ui::plain_button("list-add", "New item")
                 .size(36.0, 36.0)
@@ -1015,7 +1037,17 @@ fn top(s: &State, open: &Open) -> El {
         move |s: &mut State, tx: &mut Tx| start_edit(s, &id, what.clone(), false, tx)
     };
     let line = |what: What, label: &str, value: &str, hint: &str, font, color| {
+        let past = open.past.as_ref();
+        let is_other = past.is_some_and(|past| match what {
+            What::Title => past.title,
+            _ => past.about,
+        });
         let line = el().w_full().max_w(760.0);
+        let line = if is_other {
+            line.fill(theme::changed())
+        } else {
+            line
+        };
         match s.lists.is_editing(&id, &what, false) {
             Some(edit) => line.child(
                 field(s, edit, false)

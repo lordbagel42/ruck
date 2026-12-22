@@ -84,7 +84,15 @@ impl World {
             "entities.refs.list" => {
                 Ok(self.links_to(params.get("entity_url").map_or("", String::as_str)))
             }
-            _ if method.starts_with("lists.") => self.list_call(me, method, params),
+            _ if crate::list_history::takes(method) => self.list_history_call(me, method, params),
+            _ if method.starts_with("lists.") => {
+                let answer = self.list_call(me, method, params)?;
+                let list = params.get("list_id").or(params.get("id"));
+                if let Some(list) = list {
+                    self.keep_list(me, list, crate::world::now());
+                }
+                Ok(answer)
+            }
             "conversations.addTab" => {
                 let data: Value = serde_json::from_str(text("data")).unwrap_or_default();
                 let file = data["file_id"].as_str().unwrap_or_default();

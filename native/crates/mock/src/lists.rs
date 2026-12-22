@@ -503,6 +503,8 @@ pub fn seed(world: &mut World, now: u64) {
         .insert("C0013EVENTS", message)
         .expect("a seeded channel");
 
+    world.seed_history(&plan, now);
+
     // One old assignment is enough news for each person.
     for known in world.lists.values_mut() {
         let mut told = Vec::new();
@@ -587,7 +589,15 @@ impl World {
             self.add_record(user, &id, &place(at), "", cells)
                 .expect("a seeded record");
         }
+        self.keep_list(user, &id, now());
         id
+    }
+
+    /// Puts other records into a list, as a restored version does.
+    pub fn put_records(&mut self, list: &str, records: Vec<Value>) {
+        if let Some(known) = self.lists.get_mut(list) {
+            known.records = records;
+        }
     }
 
     /// Puts a list in the tabs of a channel.

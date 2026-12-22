@@ -274,7 +274,7 @@ fn array(value: &Value) -> impl Iterator<Item = &Value> {
 }
 
 impl Column {
-    fn from_json(value: &Value) -> Option<Self> {
+    pub fn from_json(value: &Value) -> Option<Self> {
         let options = &value["options"];
         let kind_name = value["type"].as_str()?;
         let format = options["format"].as_str().unwrap_or_default();
@@ -358,6 +358,42 @@ impl Cell {
             Kind::Reference | Kind::Unknown => Self::Words(string(&value["text"])),
         };
         (!cell.is_empty()).then_some(cell)
+    }
+
+    /// Reads a value as the history of an item writes it: one text, with `|` between its parts.
+    pub fn from_edit(kind: Kind, value: &Value) -> Option<Self> {
+        let words = match value {
+            Value::Null => return None,
+            Value::String(words) => words.clone(),
+            Value::Array(items) => strings(&json!(items)).join("|"),
+            other => other.to_string(),
+        };
+        let parts = || words.split('|').filter(|part| !part.is_empty());
+        let field = match kind {
+            Kind::Text => match serde_json::from_str::<Value>(&words) {
+                Ok(blocks @ (Value::Array(_) | Value::Object(_))) => json!({"rich_text": blocks}),
+                _ => json!({"text": words}),
+            },
+            Kind::Number | Kind::Currency => json!({"number": [words.parse::<f64>().ok()?]}),
+            Kind::Rating => json!({"rating": [words.parse::<f64>().ok()?]}),
+            Kind::Select => json!({"select": parts().collect::<Vec<_>>()}),
+            Kind::Date => match words.parse::<i64>() {
+                Ok(time) => json!({"timestamp": [time]}),
+                Err(_) => json!({"date": parts().collect::<Vec<_>>()}),
+            },
+            Kind::User | Kind::Vote | Kind::CreatedBy | Kind::EditedBy => {
+                json!({"user": parts().collect::<Vec<_>>()})
+            }
+            Kind::Checkbox => json!({"checkbox": words == "true"}),
+            Kind::Email => json!({"email": [words]}),
+            Kind::Phone => json!({"phone": [words]}),
+            Kind::Channel => json!({"channel": parts().collect::<Vec<_>>()}),
+            Kind::File => json!({"attachment": parts().collect::<Vec<_>>()}),
+            Kind::Link => json!({"link": [{"original_url": words}]}),
+            Kind::Message => json!({"message": parts().collect::<Vec<_>>()}),
+            _ => json!({"text": words}),
+        };
+        Self::from_json(kind, &field)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -597,6 +633,28 @@ impl List {
         self.records = array(records)
             .filter_map(|record| Record::from_json(&self.columns, record))
             .collect();
+    }
+
+    /// Adds the rows and columns that exist only in a newer version, at their places there.
+    pub fn add_newer(&mut self, newer: &Self, rows: &[String], columns: &[String]) {
+        for id in columns {
+            let Some(column) = newer.column(id).filter(|_| self.column(id).is_none()) else {
+                continue;
+            };
+            self.columns.push(column.clone());
+            for view in &mut self.views {
+                let shown = newer
+                    .view(&view.id)
+                    .into_iter()
+                    .flat_map(|view| &view.columns);
+                view.columns
+                    .extend(shown.filter(|shown| shown.column == *id).cloned());
+            }
+        }
+        for id in rows {
+            let record = newer.record(id).filter(|_| self.record(id).is_none());
+            self.records.extend(record.cloned());
+        }
     }
 
     pub fn column(&self, id: &str) -> Option<&Column> {

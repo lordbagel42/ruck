@@ -39,7 +39,7 @@ pub fn thread(s: &mut State, tx: &mut Tx) {
 }
 
 pub fn versions(s: &mut State, tx: &mut Tx) {
-    then(s, tx, documents::history::open);
+    then(s, tx, documents::history::scene);
 }
 
 pub fn share(s: &mut State, tx: &mut Tx) {

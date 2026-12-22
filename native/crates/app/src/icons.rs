@@ -227,6 +227,8 @@ pub enum Icon {
     AddBranch,
     Form,
     History,
+    /// An arrow back.
+    Undo,
     Radio,
     Webhook,
     Badge,
@@ -666,6 +668,7 @@ impl Icon {
             Self::Form => {
                 "M7.500 4H5.500A1.500 1.500 0 0 0 4 5.500v10A1.500 1.500 0 0 0 5.500 17h2.500M12.500 4h2A1.500 1.500 0 0 1 16 5.500V7M7.500 2.700h5v2.800h-5zM10.500 17.300l.500-2.600 5-5 2.100 2.100-5 5z"
             }
+            Self::Undo => "M7.500 4L3.500 8l4 4M4 8h7.500a4.500 4.500 0 0 1 0 9H8",
             Self::History => {
                 "M4 6.500A7 7 0 1 1 3 10M3.500 3v3.800h3.800M10 6.500v3.800l2.700 1.500"
             }

@@ -349,6 +349,12 @@ pub const SCENES: &[Scene] = &[
         s.scene = Some(lists::scenes::item_menu);
     }),
     ("list-archive", |s| s.scene = Some(lists::scenes::archive)),
+    ("list-history", |s| s.scene = Some(lists::scenes::history)),
+    ("list-old", |s| s.scene = Some(lists::scenes::old)),
+    ("list-restore", |s| s.scene = Some(lists::scenes::restore)),
+    ("list-item-history", |s| {
+        s.scene = Some(lists::scenes::item_history);
+    }),
     ("list-details", |s| s.scene = Some(lists::scenes::details)),
     ("list-files", |s| s.scene = Some(lists::scenes::files)),
     ("list-templates", |s| {
@@ -595,9 +601,11 @@ pub fn pane(s: &State, pane: &Pane, cx: &mut Cx<State>) -> El {
         Pane::Shortcuts => shortcuts::view(),
         Pane::Help => crate::help::view(s),
         Pane::Comments(id) => canvas::comments::pane(s, id),
+        Pane::Versions(id) if lists::is_here(s, id) => lists::history::pane(s, id),
         Pane::Versions(id) => documents::history::pane(s, id),
         Pane::List(id) => lists::list_pane(s, id, cx),
         Pane::Item { list, record } => lists::pane(s, list, record, cx),
+        Pane::Edits { list, record } => lists::item_history(s, list, record),
     }
 }
 

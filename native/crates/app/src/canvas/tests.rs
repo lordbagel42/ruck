@@ -348,10 +348,10 @@ fn comments_versions_and_templates() {
     page.window
         .run(move |s, tx| crate::documents::history::open(s, &open, tx));
     page.window.until("versions load", |s| {
-        crate::documents::history::count(s, &id) > 1
+        crate::documents::history::keys(s, &id).len() > 1
     });
-    page.window
-        .run(|s, _| crate::documents::history::choose(s, 1));
+    let old = crate::documents::history::keys(&page.window.rt.state, &id).remove(1);
+    page.window.click(&old);
     page.window.click("version-restore");
     page.window.click("confirm-ok");
     page.window.until("the old text is back", |s| {

@@ -296,7 +296,7 @@ fn crumbs(s: &State) -> El {
             Pane::Shortcuts => "Keyboard shortcuts",
             Pane::Help => "Help",
             Pane::Comments(_) => "Comments",
-            Pane::Versions(_) => "Version history",
+            Pane::Versions(_) | Pane::Edits { .. } => "History",
             Pane::Item { .. } => "Item",
             Pane::List(_) => "List",
         };

@@ -8,7 +8,7 @@ use taut_slack::Id;
 use taut_slack::engine::Cmd;
 use taut_slack::lists::List;
 
-use super::{Open, What, cells, finish, item, open_page, refresh, send, start_edit};
+use super::{Open, What, cells, finish, history, item, open_page, refresh, send, start_edit};
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body;
@@ -22,6 +22,7 @@ pub fn menu(s: &mut State, id: &Id, tx: &mut Tx) {
     let Some(open) = s.lists.lists.get(id) else {
         return;
     };
+    // The menu of an old version works on the list as it is now.
     let editable = open.can_edit();
     let archive = open.archive.is_some();
     let done = open
@@ -51,6 +52,13 @@ pub fn menu(s: &mut State, id: &Id, tx: &mut Tx) {
     );
     let list = here();
     rows.push(Item::plain("Make a copy", move |s, _| copy(s, &list)).into());
+    let list = here();
+    rows.push(
+        Item::plain("View version history", move |s, tx| {
+            history::open(s, &list, tx);
+        })
+        .into(),
+    );
     let list = here();
     rows.push(
         Item::more("Download CSV", move |_| {
@@ -310,8 +318,9 @@ pub fn load_archive(s: &mut State, id: &Id) {
                     for record in &mut old.records {
                         record.archived = true;
                     }
-                    open.list.records.retain(|record| !record.archived);
-                    open.list.records.append(&mut old.records);
+                    let live = open.live();
+                    live.records.retain(|record| !record.archived);
+                    live.records.append(&mut old.records);
                     if let Some(loaded) = &mut open.archive {
                         *loaded = true;
                     }
@@ -346,7 +355,7 @@ pub fn archive(s: &mut State, id: &Id, records: Vec<String>, restore: bool, tx: 
 fn set_archived(s: &mut State, id: &Id, records: &[String], restore: bool) {
     if let Some(open) = s.lists.lists.get_mut(id) {
         let event = json!({"ids": records, "restore": restore});
-        open.list.apply("list_records_archived", &event);
+        open.live().apply("list_records_archived", &event);
         refresh(s, id);
     }
     for records in records.chunks(100) {

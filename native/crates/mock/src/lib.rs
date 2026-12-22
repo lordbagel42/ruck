@@ -12,6 +12,7 @@ mod chime;
 mod connect;
 mod documents;
 mod huddles;
+mod list_history;
 mod lists;
 mod pages;
 mod requests;

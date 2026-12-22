@@ -562,3 +562,88 @@ fn people_without_access_are_offered_the_list() {
         matches!(s.overlay, Some(crate::overlay::Overlay::Confirm(_)))
     });
 }
+
+#[test]
+fn an_old_version_shows_and_comes_back() {
+    use super::history;
+    let mut page = Page::new();
+    let id = page.id.clone();
+    let names = page.names();
+    let title = page.window.rt.state.lists.title(&id).unwrap().to_owned();
+
+    let open = id.clone();
+    page.window.run(move |s, tx| history::open(s, &open, tx));
+    page.window
+        .until("the versions load", |s| history::keys(s).len() == 4);
+    let list = id.clone();
+    let shows = move |s: &crate::state::State, title: &str| s.lists.title(&list) == Some(title);
+    let oldest = history::keys(&page.window.rt.state).remove(3);
+    page.window.click(&oldest);
+    page.window
+        .until("the oldest version shows", |s| shows(s, "Launch"));
+    // Rows that exist only now stay, so nobody loses sight of them.
+    let mut old = page.names();
+    old.sort();
+    let mut now = names.clone();
+    now.sort();
+    assert_eq!(old, now);
+    let open = &page.window.rt.state.lists.lists[&id];
+    assert!(!open.can_edit());
+    assert!(open.past.as_ref().unwrap().title);
+
+    // Escape asks, and the list is as it was after it.
+    page.window.press(Key::Escape);
+    page.window.click("confirm-ok");
+    page.window
+        .until("the list is back", |s| shows(s, &title) && s.pane.is_none());
+    assert_eq!(page.names(), names);
+    assert!(page.window.rt.state.lists.lists[&id].can_edit());
+
+    let open = id.clone();
+    page.window.run(move |s, tx| history::open(s, &open, tx));
+    page.window
+        .until("the versions load again", |s| history::keys(s).len() == 4);
+    page.window.click(&oldest);
+    page.window.until("it shows again", |s| shows(s, "Launch"));
+    page.window.click("version-restore");
+    page.window.until("Slack counts the changes", |s| {
+        matches!(s.overlay, Some(crate::overlay::Overlay::ListRestore))
+    });
+    page.window.click("list-restore-ok");
+    page.window
+        .until("the versions close", |s| s.pane.is_none());
+    page.again();
+    assert_eq!(page.window.rt.state.lists.title(&id), Some("Launch"));
+    assert_eq!(page.names().len(), names.len() - 2);
+}
+
+#[test]
+fn an_item_goes_back_to_an_older_value() {
+    use super::edits;
+    let mut page = Page::new();
+    let id = page.id.clone();
+    let row = page.record("Order stickers");
+    let before = page.cell(&row, "Col0NAME");
+    for words in [" today", " soon"] {
+        page.window.click(&cells::key(&row, "Col0NAME", false));
+        page.window.write(words);
+        page.window.press(Key::Enter);
+    }
+    let after = page.cell(&row, "Col0NAME");
+    assert_eq!(after, format!("{before} today soon"));
+    page.again();
+    let (list, record) = (id.clone(), row.clone());
+    page.window
+        .run(move |s, tx| edits::open(s, &list, &record, tx));
+    page.window
+        .until("the changes load", |s| edits::keys(s).len() >= 2);
+    let first = edits::keys(&page.window.rt.state).remove(1);
+    page.window.click(&first);
+    page.window.click("item-restore");
+    page.window.click("confirm-ok");
+    page.window.until("the change is new too", |s| {
+        edits::keys(s).first().is_some_and(|key| *key != first) && edits::keys(s).len() >= 3
+    });
+    page.again();
+    assert_eq!(page.cell(&row, "Col0NAME"), format!("{before} today"));
+}

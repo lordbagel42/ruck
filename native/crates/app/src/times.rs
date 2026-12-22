@@ -149,17 +149,6 @@ pub fn on(s: &State, secs: i64) -> String {
     }
 }
 
-/// `Yesterday at 9:00 AM`, or `December 28th at 9:00 AM`.
-pub fn past(s: &State, secs: i64) -> String {
-    let day = day_of(secs);
-    let time = clock(s, (secs - at(day, 0)) / 60);
-    match day - day_of(now()) {
-        0 => format!("Today at {time}"),
-        -1 => format!("Yesterday at {time}"),
-        _ => format!("{} at {time}", month_day(day, false)),
-    }
-}
-
 /// The mornings that Slack offers: this one or the next one, and Monday's.
 fn mornings(s: &State, early: bool) -> Vec<(String, i64)> {
     let now = now();

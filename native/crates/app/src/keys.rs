@@ -11,8 +11,8 @@ use crate::emoji_picker::{self, Target};
 use crate::overlay::{self, Overlay};
 use crate::state::{Page, Pane, State, Tab};
 use crate::{
-    chrome, details, directory, menus, messages, profile, search, settings, shortcuts, sidebar,
-    simple, switcher, unreads,
+    chrome, details, directory, lists, menus, messages, profile, search, settings, shortcuts,
+    sidebar, simple, switcher, unreads,
 };
 
 pub const MAC: bool = cfg!(target_os = "macos");
@@ -220,6 +220,7 @@ pub fn unhandled(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 },
             );
         }
+        Key::Escape if lists::history::on_escape(s, tx) => {}
         Key::Escape if s.pane.is_some() && !s.in_split => s.open_pane(None, tx),
         Key::Escape if !simple::shows_page(s) => return false,
         Key::Escape => {

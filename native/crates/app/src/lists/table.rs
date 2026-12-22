@@ -237,6 +237,13 @@ fn line(s: &State, open: &Open, line: &Line) -> El {
             let frozen = open.view().is_some_and(|view| view.frozen);
             let cells = open.columns.iter().enumerate().map(|(at, field)| {
                 let cell = header(s, id, field, *section, colors.text);
+                let past = open.past.as_ref();
+                let is_other = past.is_some_and(|past| past.has_column(&field.column.id));
+                let cell = if is_other {
+                    cell.fill(theme::changed())
+                } else {
+                    cell
+                };
                 if frozen && at == 0 {
                     cell.fill(colors.lane).sticky_left(0.0)
                 } else {
@@ -571,9 +578,17 @@ fn record(
             })
             .border(2.0, theme::link())
         } else {
-            let fill = if is_open { cells::frame() } else { theme::bg() };
+            let past = open.past.as_ref();
+            let is_other = past.is_some_and(|past| past.has_cell(&record.id, &column.id));
+            let fill = if is_other {
+                theme::changed()
+            } else if is_open {
+                cells::frame()
+            } else {
+                theme::bg()
+            };
             cell.fill(fill)
-                .group_fill(cells::frame())
+                .group_fill(if is_other { fill } else { cells::frame() })
                 .border_sides([1.0, 0.0, 0.0, 0.0], line_color)
         };
         if edit.is_some() {

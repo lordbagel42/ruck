@@ -248,11 +248,13 @@ impl Ui {
         self.upload.next()
     }
 
-    /// Whether the user wrote something here that is not sent, for a mark in the sidebar.
+    /// Whether the user wrote a message here that is not sent, for a mark in the sidebar. As in
+    /// Slack, a reply in a thread does not count.
     pub fn has_draft(&self, channel: &str) -> bool {
         self.drafts.iter().any(|(spot, draft)| {
             *spot.channel == *channel
                 && spot.is_new()
+                && spot.thread.is_none()
                 && (!draft.text.text.trim().is_empty() || draft.carries())
         })
     }

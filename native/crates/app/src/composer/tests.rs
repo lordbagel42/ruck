@@ -276,6 +276,28 @@ fn slash_commands_and_shortcuts_act_on_the_conversation() {
     assert!(matches!(open, Some(crate::overlay::Overlay::Details)));
 }
 
+/// The mark in the sidebar is for the box of the conversation. A reply shows in its thread.
+#[test]
+fn a_reply_marks_no_conversation() {
+    let mut window = window();
+    let here = window.rt.state.here().unwrap();
+    let first = |s: &State| Some(s.store().timeline(&here)?.messages.first()?.ts);
+    window.until("the messages come", |s| first(s).is_some());
+    let root = first(&window.rt.state).unwrap();
+    window.run(|s, tx| s.open_thread(&here, root, tx));
+    for (thread, words, marks) in [(Some(root), "a reply", false), (None, "a message", true)] {
+        for _ in 0..30 {
+            window.frame();
+        }
+        let spot = super::Spot::new(&window.rt.state, &here, thread);
+        window.run(|_, tx| tx.focus(super::key(&spot), false));
+        window.write(words);
+        let composer = &window.rt.state.composer;
+        assert_eq!(composer.text(&spot).unwrap().text, words);
+        assert_eq!(composer.has_draft(&here), marks, "{words}");
+    }
+}
+
 #[test]
 fn a_poll_counts_the_votes() {
     let mut window = window();

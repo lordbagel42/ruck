@@ -48,6 +48,8 @@ use crate::state::{Page, Pane, State};
 const MARK_SECS: f64 = 2.5;
 /// How far below the top the first new message opens.
 const NEW_FROM_TOP: f32 = 80.0;
+/// About how many messages fit in a list.
+const SHOWN: usize = 8;
 
 #[derive(Default)]
 pub struct Ui {
@@ -422,7 +424,7 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
     };
     let viewport = list::viewport_key(spot);
     let mut mark = None;
-    {
+    let day = {
         let store = s.store();
         let Some(timeline) = timeline(&store, spot) else {
             return;
@@ -436,16 +438,21 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
         {
             return;
         }
-        match goal {
-            Goal::End => tx.scroll_to_bottom_instant(viewport),
+        let last = messages.len() - 1;
+        let top = match goal {
+            Goal::End => {
+                tx.scroll_to_bottom_instant(viewport);
+                last.saturating_sub(SHOWN)
+            }
             Goal::Message { ts, mark: marks } => {
                 let at = timeline
                     .index_of(ts)
                     .unwrap_or_else(|| messages.partition_point(|m| m.ts < ts))
-                    .min(messages.len() - 1);
+                    .min(last);
                 tx.instant();
                 tx.scroll_center_in_instant(viewport, spot.key(messages[at].ts));
                 mark = marks.then_some(messages[at].ts);
+                at.saturating_sub(SHOWN / 2)
             }
             Goal::Open => {
                 let place = s.messages.places.get(&spot.channel);
@@ -453,20 +460,25 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
                     let me = &store.me;
                     messages
                         .iter()
-                        .find(|m| m.ts > line && m.user.as_ref() != Some(me))
+                        .position(|m| m.ts > line && m.user.as_ref() != Some(me))
                 });
                 if let Some((key, at)) = place.filter(|_| spot.thread.is_none()) {
                     tx.scroll_key_to(format!("{}{key}", spot.prefix()), *at);
+                    let top = Ts::parse(key).and_then(|ts| timeline.index_of(ts));
+                    top.unwrap_or_default()
                 } else if let Some(first) = first_new
                     && (store.prefs.start_at_oldest || spot.thread.is_some())
                 {
-                    tx.scroll_key_to(spot.key(first.ts), NEW_FROM_TOP);
+                    tx.scroll_key_to(spot.key(messages[first].ts), NEW_FROM_TOP);
+                    first.saturating_sub(1)
                 } else {
                     tx.scroll_to_bottom_instant(viewport);
+                    last.saturating_sub(SHOWN)
                 }
             }
-        }
-    }
+        };
+        messages[top].ts
+    };
     let above = line.map(|_| Side::Above);
     let until = tx.clock() + MARK_SECS;
     if let Some(ts) = mark {
@@ -475,6 +487,8 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
     }
     if let Some(reading) = s.messages.reading_mut(spot) {
         reading.goal = None;
+        // A guess. The list knows it after the layout, and another day builds the window again.
+        reading.day = Some(day);
         // The list says when it shows the line. It starts at the end, so the line is above.
         reading.new_side = above;
     }

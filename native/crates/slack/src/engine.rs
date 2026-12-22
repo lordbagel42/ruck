@@ -215,6 +215,8 @@ pub enum Cmd {
         thread: Option<Ts>,
     },
     WatchPresence(Vec<Id>),
+    /// Asks for the changes that people make in a list. Slack tells nobody else.
+    WatchList(Id),
     Join(Id),
     /// Leaves a channel, or takes a direct message out of the sidebar.
     Leave(Id),
@@ -230,7 +232,8 @@ pub enum Cmd {
         channel: Id,
         thread: Option<Ts>,
         name: String,
-        text: String,
+        /// What follows the command.
+        content: Body,
         /// Comes back with the window that the app opens.
         token: String,
     },
@@ -247,7 +250,7 @@ pub enum Cmd {
         id: u64,
         channel: Id,
         thread: Option<Ts>,
-        comment: String,
+        comment: Body,
         /// Also show the reply in the channel.
         broadcast: bool,
         /// The name, description and content of each one.
@@ -632,7 +635,12 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
     // The socket opens beside the first requests, so nothing is missed between the two.
     tokio::spawn(socket(client.clone(), socket_rx, out.clone()));
     tokio::spawn(sender(client.clone(), send_rx, out.clone()));
-    tokio::spawn(finder(client.clone(), find_rx, out.clone()));
+    tokio::spawn(finder(
+        client.clone(),
+        find_rx,
+        socket_tx.clone(),
+        out.clone(),
+    ));
     tokio::spawn(canvas_writer(client.clone(), canvas_rx, out.clone()));
     // The newest command for each thing that commands change.
     let mut running: FxHashMap<String, tokio::task::JoinHandle<()>> = FxHashMap::default();
@@ -647,7 +655,7 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
                 find_tx.send(ids).ok();
             }
             Cmd::Typing { channel, thread } => {
-                let mut frame = json!({"type": "typing", "channel": channel});
+                let mut frame = json!({"type": "user_typing", "channel": channel});
                 if let Some(thread) = thread {
                     frame["thread_ts"] = json!(thread);
                 }
@@ -655,6 +663,9 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
             }
             Cmd::WatchPresence(ids) => {
                 socket_tx.send(Signal::Presence(ids)).ok();
+            }
+            Cmd::WatchList(id) => {
+                socket_tx.send(Signal::List(id)).ok();
             }
             Cmd::EditCanvas { canvas, changes } => {
                 canvas_tx.send((canvas, changes)).ok();
@@ -990,6 +1001,8 @@ fn sections(value: &Value) -> Vec<Section> {
 
 /// Metadata names the person behind a message that an app posted for them.
 const WITH_METADATA: (&str, &str) = ("include_all_metadata", "true");
+/// The store knows people already.
+const NO_PROFILES: (&str, &str) = ("no_user_profile", "true");
 
 /// Whether Slack refused because nothing had to change.
 fn already(error: &Error) -> bool {
@@ -1063,6 +1076,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 ("channel", channel.as_str()),
                 ("limit", limit.as_str()),
                 WITH_METADATA,
+                NO_PROFILES,
             ];
             if let Some(latest) = &latest {
                 params.push(("latest", latest));
@@ -1089,6 +1103,8 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 ("channel", channel.as_str()),
                 ("limit", &limit),
                 ("oldest", &oldest),
+                WITH_METADATA,
+                NO_PROFILES,
             ];
             out.send(match client.call("conversations.history", &params).await {
                 Ok(page) => {
@@ -1115,12 +1131,14 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 ("latest", &at),
                 ("inclusive", "true"),
                 WITH_METADATA,
+                NO_PROFILES,
             ];
             let newer = [
                 ("channel", channel.as_str()),
                 ("limit", &limit),
                 ("oldest", &at),
                 WITH_METADATA,
+                NO_PROFILES,
             ];
             let (older, newer) = tokio::join!(
                 client.call("conversations.history", &older),
@@ -1153,6 +1171,9 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                     ("channel", channel.as_str()),
                     ("ts", ts.as_str()),
                     ("limit", "200"),
+                    ("inclusive", "true"),
+                    // The first message can be gone while its answers stay.
+                    ("include_tombstones", "true"),
                     WITH_METADATA,
                 ];
                 if !cursor.is_empty() {
@@ -1251,7 +1272,14 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
         }
         Cmd::Previews => {
             // The list is useful without the texts, so a failure needs no message.
-            if let Ok(found) = client.call("client.dms", &[("count", "250")]).await {
+            let params = [
+                ("count", "250"),
+                ("include_closed", "true"),
+                ("include_channel", "true"),
+                ("exclude_bots", "true"),
+                ("priority_mode", "priority"),
+            ];
+            if let Ok(found) = client.call("client.dms", &params).await {
                 let all = ["ims", "mpims"]
                     .iter()
                     .filter_map(|kind| found[*kind].as_array());
@@ -1350,10 +1378,12 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
         } => {
             let ts = before.ts.to_string();
             let blocks = body.map(|body| body::to_blocks(&body).to_string());
-            let mut params = vec![("channel", channel.as_str()), ("ts", &ts), ("text", &text)];
-            if let Some(blocks) = &blocks {
-                params.push(("blocks", blocks));
-            }
+            let mut params = vec![("channel", channel.as_str()), ("ts", &ts)];
+            // Slack makes the text of the blocks.
+            params.push(match &blocks {
+                Some(blocks) => ("blocks", blocks),
+                None => ("text", &text),
+            });
             if let Err(error) = client.call("chat.update", &params).await {
                 out.send(Event::Changed {
                     channel,
@@ -1395,7 +1425,11 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
         }
         Cmd::Mark { channel, ts } => {
             let ts = ts.to_string();
-            let params = [("channel", channel.as_str()), ("ts", &ts)];
+            let params = [
+                ("channel", channel.as_str()),
+                ("ts", &ts),
+                ("reason", "viewed"),
+            ];
             // The next mark repairs a lost one, so a failure needs no message.
             client.call("conversations.mark", &params).await.ok();
         }
@@ -1416,9 +1450,12 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
         }
         Cmd::Follow { channel, root, on } => {
             let (root, now) = (root.to_string(), Ts::now().to_string());
-            let mut params = vec![("channel", channel.as_str()), ("thread_ts", &root)];
+            let params = [
+                ("channel", channel.as_str()),
+                ("thread_ts", &root),
+                ("last_read", &now),
+            ];
             let method = if on {
-                params.push(("last_read", &now));
                 "subscriptions.thread.add"
             } else {
                 "subscriptions.thread.remove"
@@ -1609,25 +1646,24 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             channel,
             thread,
             name,
-            text,
+            content,
             token,
         } => {
             let thread = thread.map(|ts| ts.to_string());
-            let mut params = vec![("channel", channel.as_str()), ("text", &text)];
-            let method = if name == "/me" {
-                "chat.meMessage"
-            } else {
-                params.extend([
-                    ("command", name.as_str()),
-                    ("disp", &name),
-                    ("client_token", &token),
-                ]);
-                if let Some(thread) = &thread {
-                    params.push(("thread_ts", thread));
-                }
-                "chat.command"
-            };
-            match client.call(method, &params).await {
+            let blocks = body::to_blocks(&content).to_string();
+            let mut params = vec![
+                ("channel", channel.as_str()),
+                ("command", &name),
+                ("disp", &name),
+                ("client_token", &token),
+            ];
+            if !content.is_empty() {
+                params.push(("blocks", &blocks));
+            }
+            if let Some(thread) = &thread {
+                params.push(("thread_ts", thread));
+            }
+            match client.call("chat.command", &params).await {
                 Ok(answer) => {
                     if let Some(text) = answer["response"].as_str().filter(|text| !text.is_empty())
                     {
@@ -1682,11 +1718,8 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             }
         }
         Cmd::SetAway(away) => {
-            let presence = if away { "away" } else { "auto" };
-            if let Err(error) = client
-                .call("users.setPresence", &[("presence", presence)])
-                .await
-            {
+            let presence = if away { "away" } else { "active" };
+            if let Err(error) = client.call("presence.set", &[("presence", presence)]).await {
                 out.send(failed("change your presence", error));
             }
         }
@@ -1728,18 +1761,34 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                     out.send(Event::Upload { id, progress });
                 }
             };
-            let result = client
-                .upload(
-                    &channel,
-                    thread.as_deref(),
-                    &comment,
-                    broadcast,
-                    read,
-                    report,
-                )
-                .await;
-            let progress = match result {
-                Ok(files) => Progress::Done(files),
+            let share = async |files: &[Id]| {
+                // Without a conversation, only the user sees the files.
+                if channel.is_empty() {
+                    return Ok(());
+                }
+                let files: Vec<&str> = files.iter().map(Id::as_str).collect();
+                let (files, request) = (files.join(","), crate::store::client_msg_id());
+                let blocks = body::to_blocks(&comment).to_string();
+                let mut params = vec![
+                    ("files", files.as_str()),
+                    ("channel", channel.as_str()),
+                    ("client_msg_id", &request),
+                    ("resharing_aware", "true"),
+                ];
+                if !comment.is_empty() {
+                    params.push(("blocks", &blocks));
+                }
+                if let Some(thread) = &thread {
+                    params.push(("thread_ts", thread));
+                    params.push(("broadcast", if broadcast { "true" } else { "false" }));
+                }
+                client.call("files.share", &params).await.map(drop)
+            };
+            let progress = match client.upload(read, report).await {
+                Ok(files) => match share(&files).await {
+                    Ok(()) => Progress::Done(files),
+                    Err(error) => Progress::Failed(error),
+                },
                 Err(error) => Progress::Failed(error),
             };
             out.send(Event::Upload { id, progress });
@@ -1822,6 +1871,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
         | Cmd::Find(_)
         | Cmd::Typing { .. }
         | Cmd::WatchPresence(_)
+        | Cmd::WatchList(_)
         | Cmd::EditCanvas { .. }
         | Cmd::Reconnect => {}
     }
@@ -1891,9 +1941,13 @@ async fn sender(client: Client, mut queue: UnboundedReceiver<Outgoing>, out: Out
             .map(|body| body::to_blocks(body).to_string());
         let mut params = vec![
             ("channel", message.channel.as_str()),
-            ("text", message.text.as_str()),
             ("client_msg_id", message.client_msg_id.as_str()),
         ];
+        // Slack makes the text of the blocks.
+        params.push(match &blocks {
+            Some(blocks) => ("blocks", blocks),
+            None => ("text", &message.text),
+        });
         let parsed;
         let content = match &message.body {
             Some(body) => body,
@@ -1907,12 +1961,7 @@ async fn sender(client: Client, mut queue: UnboundedReceiver<Outgoing>, out: Out
         let links = links.filter(|url| !message.without_preview.iter().any(|not| not == url));
         let links: Vec<Value> = links.map(|url| json!({"url": url})).collect();
         let links = Value::Array(links).to_string();
-        if links != "[]" {
-            params.push(("unfurl", &links));
-        }
-        if let Some(blocks) = &blocks {
-            params.push(("blocks", blocks));
-        }
+        params.push(("unfurl", &links));
         if let Some(thread) = &thread {
             params.push(("thread_ts", thread));
             if message.broadcast {
@@ -1939,7 +1988,12 @@ async fn sender(client: Client, mut queue: UnboundedReceiver<Outgoing>, out: Out
 }
 
 /// Gathers the users, channels and companies that one frame asks for and loads them in as few calls as possible.
-async fn finder(client: Client, mut queue: UnboundedReceiver<Vec<Id>>, out: Out) {
+async fn finder(
+    client: Client,
+    mut queue: UnboundedReceiver<Vec<Id>>,
+    socket: UnboundedSender<Signal>,
+    out: Out,
+) {
     let mut seen: FxHashSet<Id> = FxHashSet::default();
     while let Some(first) = queue.recv().await {
         let mut wanted: Vec<Id> = first;
@@ -1960,6 +2014,12 @@ async fn finder(client: Client, mut queue: UnboundedReceiver<Vec<Id>>, out: Out)
         let is_channel = |id: &Id| id.starts_with(['C', 'G']);
         wanted.sort_by_key(is_channel);
         let (people, channels) = wanted.split_at(wanted.partition_point(|id| !is_channel(id)));
+        // Records of lists have IDs too, and nobody can look them up here.
+        let is_person = |id: &&Id| id.starts_with(['U', 'W']);
+        let people: Vec<Id> = people.iter().filter(is_person).cloned().collect();
+        if !people.is_empty() {
+            socket.send(Signal::People(people.clone())).ok();
+        }
         let chunks = people.chunks(USERS_PER_CALL);
         for chunk in chunks.chain(channels.chunks(USERS_PER_CALL)) {
             let client = client.clone();
@@ -2077,7 +2137,61 @@ async fn canvas_writer(client: Client, mut queue: UnboundedReceiver<(Id, Vec<Cha
 enum Signal {
     Frame(Value),
     Presence(Vec<Id>),
+    /// People whose names and statuses the user can see.
+    People(Vec<Id>),
+    List(Id),
     Reconnect,
+}
+
+/// What Slack tells about only while a client asks for it. Each new socket asks again.
+#[derive(Default)]
+struct Watched {
+    presence: Vec<Id>,
+    people: Vec<Id>,
+    lists: Vec<Id>,
+}
+
+impl Watched {
+    /// Keeps what the next socket must ask for. Gives the frames that ask on this one.
+    fn add(&mut self, signal: Signal) -> Vec<Value> {
+        match signal {
+            Signal::Presence(ids) if ids != self.presence => {
+                self.presence = ids;
+                vec![presence_frame(&self.presence)]
+            }
+            Signal::People(mut ids) => {
+                ids.retain(|id| !self.people.contains(id));
+                self.people.extend_from_slice(&ids);
+                people_frames(&ids).collect()
+            }
+            Signal::List(id) if !self.lists.contains(&id) => {
+                self.lists.push(id.clone());
+                vec![list_frame(&id)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn all(&self) -> Vec<Value> {
+        let presence = (!self.presence.is_empty()).then(|| presence_frame(&self.presence));
+        let lists = self.lists.iter().map(list_frame);
+        let others = people_frames(&self.people).chain(lists);
+        presence.into_iter().chain(others).collect()
+    }
+}
+
+fn presence_frame(ids: &[Id]) -> Value {
+    json!({"type": "presence_sub", "ids": ids})
+}
+
+fn people_frames(ids: &[Id]) -> impl Iterator<Item = Value> {
+    let kind = "user_change_subscribe_request";
+    ids.chunks(USERS_PER_CALL)
+        .map(move |ids| json!({"type": "subscription_update", "subtype": kind, "ids": ids}))
+}
+
+fn list_frame(id: &Id) -> Value {
+    json!({"type": "temp_channel_sub", "channel_id": id})
 }
 
 const PING_EVERY: Duration = Duration::from_secs(15);
@@ -2087,10 +2201,10 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(40);
 async fn socket(client: Client, mut frames: UnboundedReceiver<Signal>, out: Out) {
     let mut first = true;
     let mut wait = Duration::from_millis(500);
-    let mut presence: Vec<Id> = Vec::new();
+    let mut watched = Watched::default();
     loop {
         let opened = Instant::now();
-        match listen(&client, &mut frames, &mut presence, &out, &mut first).await {
+        match listen(&client, &mut frames, &mut watched, &out, &mut first).await {
             Ok(()) => wait = Duration::from_millis(200),
             Err(error) if error.is_signed_out() => {
                 out.send(Event::SignedOut(error.to_string()));
@@ -2106,9 +2220,8 @@ async fn socket(client: Client, mut frames: UnboundedReceiver<Signal>, out: Out)
         // A reconnect request ends the wait.
         while let Ok(frame) = tokio::time::timeout_at(deadline, frames.recv()).await {
             match frame {
-                Some(Signal::Presence(ids)) => presence = ids,
                 Some(Signal::Reconnect) => break,
-                Some(Signal::Frame(_)) => {}
+                Some(signal) => drop(watched.add(signal)),
                 None => return,
             }
         }
@@ -2151,7 +2264,7 @@ async fn refresh_huddles(client: Client, out: Out) {
 async fn listen(
     client: &Client,
     frames: &mut UnboundedReceiver<Signal>,
-    presence: &mut Vec<Id>,
+    watched: &mut Watched,
     out: &Out,
     first: &mut bool,
 ) -> Result<(), Error> {
@@ -2200,7 +2313,6 @@ async fn listen(
     .map_err(|_| Error::Network("the socket timed out".into()))?
     .map_err(network)?;
     let text = |frame: Value| tungstenite::Message::text(frame.to_string());
-    let subscribe = |ids: &[Id]| text(json!({"type": "presence_sub", "ids": ids}));
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut heard = Instant::now();
     let mut ping_id = 0u64;
@@ -2218,8 +2330,8 @@ async fn listen(
                 match value["type"].as_str().unwrap_or_default() {
                     "hello" => {
                         out.send(Event::Connected { first: std::mem::take(first) });
-                        if !presence.is_empty() {
-                            stream.send(subscribe(presence)).await.map_err(network)?;
+                        for frame in watched.all() {
+                            stream.send(text(frame)).await.map_err(network)?;
                         }
                         refresh_counts(client.clone(), out.clone());
                         tokio::spawn(refresh_huddles(client.clone(), out.clone()));
@@ -2253,13 +2365,12 @@ async fn listen(
             }
             frame = frames.recv() => match frame {
                 Some(Signal::Frame(frame)) => stream.send(text(frame)).await.map_err(network)?,
-                Some(Signal::Presence(ids)) => {
-                    if ids != *presence {
-                        *presence = ids;
-                        stream.send(subscribe(presence)).await.map_err(network)?;
+                Some(Signal::Reconnect) | None => return Ok(()),
+                Some(signal) => {
+                    for frame in watched.add(signal) {
+                        stream.send(text(frame)).await.map_err(network)?;
                     }
                 }
-                Some(Signal::Reconnect) | None => return Ok(()),
             },
             _ = ping.tick() => {
                 if heard.elapsed() > SILENCE_LIMIT {

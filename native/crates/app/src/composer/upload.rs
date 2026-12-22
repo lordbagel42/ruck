@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use rune::{Cursor, El, FileDialogOptions, SurfaceFit, TextEdit, Tx, col, el, row, text};
 use rustc_hash::FxHashMap;
+use taut_slack::body::{self, Body};
 use taut_slack::engine::{Cmd, Outgoing, Progress, Source};
-use taut_slack::{Id, Ts, body, store};
+use taut_slack::{Id, Ts, store};
 
 use super::{Draft, Spot};
 use crate::icons::Icon;
@@ -50,7 +51,7 @@ pub struct Upload {
     id: u64,
     spot: Spot,
     files: Vec<Attached>,
-    comment: String,
+    comment: Body,
     /// Also show the reply in the channel.
     broadcast: bool,
     /// The part that is sent, from 0 to 1.
@@ -141,7 +142,7 @@ pub fn alone(
         channel: Id::default(),
         thread: None,
         broadcast: false,
-        comment: String::new(),
+        comment: Body::new(),
         files: files.collect(),
     };
     s.send(cmd);
@@ -180,7 +181,7 @@ pub fn pick(spot: Spot, tx: &mut Tx) {
 }
 
 /// Sends files, with the text as their comment.
-pub fn send(s: &mut State, spot: &Spot, files: Vec<Attached>, comment: String, broadcast: bool) {
+pub fn send(s: &mut State, spot: &Spot, files: Vec<Attached>, comment: Body, broadcast: bool) {
     let id = s.composer.upload.next();
     s.composer.upload.uploads.push(Upload {
         id,
@@ -247,15 +248,10 @@ pub fn progressed(s: &mut State, id: u64, progress: &Progress, tx: &mut Tx) {
 }
 
 /// Sends text as a message, with the files that wait in the box where there are any.
-pub fn send_message(
-    s: &mut State,
-    spot: &Spot,
-    text: String,
-    content: Option<body::Body>,
-    draft: Draft,
-) {
+pub fn send_message(s: &mut State, spot: &Spot, text: String, content: Option<Body>, draft: Draft) {
     if !draft.files.is_empty() {
-        return send(s, spot, draft.files, text, draft.broadcast);
+        let comment = content.unwrap_or_else(|| body::mrkdwn(&text));
+        return send(s, spot, draft.files, comment, draft.broadcast);
     }
     let cmd = s.store_mut().send(Outgoing {
         channel: spot.channel.clone(),

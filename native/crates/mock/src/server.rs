@@ -19,11 +19,15 @@ use tokio::time::sleep;
 
 use crate::art::{self, Rng};
 use crate::canvas::Canvas;
+use crate::requests::Record;
 use crate::seed::CHATTER;
 use crate::world::{Audience, Broadcast, Content, World, micros, now, ts};
 
 type Answer = Result<Value, &'static str>;
 type Params = HashMap<String, String>;
+
+/// A header of requests that no client made, which the record leaves out.
+const UNSEEN: &str = "x-mock-unseen";
 
 /// A failure that a test asked for.
 #[derive(Clone)]
@@ -44,6 +48,7 @@ pub struct State {
     faults: Arc<Mutex<HashMap<String, Fault>>>,
     latency: Arc<AtomicU64>,
     calls: Arc<Mutex<HashMap<String, u64>>>,
+    record: Arc<Mutex<Record>>,
     pub(crate) meetings: crate::chime::Meetings,
     pub(crate) guests: Arc<Mutex<Vec<crate::chime::Guest>>>,
 }
@@ -58,6 +63,7 @@ impl State {
             faults: Arc::default(),
             latency: Arc::default(),
             calls: Arc::default(),
+            record: Arc::default(),
             meetings: Default::default(),
             guests: Arc::default(),
         }
@@ -67,6 +73,10 @@ impl State {
         self.world
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn record(&self) -> MutexGuard<'_, Record> {
+        self.record.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Runs a change and sends the events it caused.
@@ -138,6 +148,13 @@ async fn api(
         Some(boundary) => params.extend(parts(&state, &body, boundary)),
         None => params.extend(form(&body)),
     }
+    if !headers.contains_key(UNSEEN) {
+        let params: serde_json::Map<_, _> = params
+            .iter()
+            .map(|(name, value)| (name.clone(), value.as_str().into()))
+            .collect();
+        state.record().add(&method, &params);
+    }
     *state
         .calls
         .lock()
@@ -192,11 +209,11 @@ fn boundary(headers: &HeaderMap) -> Option<&str> {
         .map(|(_, boundary)| boundary.trim_matches('"'))
 }
 
-/// Reads a form with files. It keeps a file, and gives its address as the value.
-fn parts(state: &State, body: &[u8], boundary: &str) -> Params {
+/// The name, the file name and the content of each part of a form.
+fn fields<'a>(body: &'a [u8], boundary: &str) -> Vec<(String, Option<String>, &'a [u8])> {
     let find = |body: &[u8], what: &[u8]| body.windows(what.len()).position(|part| part == what);
     let (start, end) = (format!("--{boundary}\r\n"), format!("\r\n--{boundary}"));
-    let mut out = Params::new();
+    let mut out = Vec::new();
     let mut rest = body;
     while let Some(at) = find(rest, start.as_bytes()) {
         rest = &rest[at + start.len()..];
@@ -208,27 +225,32 @@ fn parts(state: &State, body: &[u8], boundary: &str) -> Params {
         let Some(size) = find(rest, end.as_bytes()) else {
             break;
         };
-        let content = &rest[..size];
         let named = |key: &str| {
             let (_, name) = head.split_once(&format!("; {key}=\""))?;
             Some(name.split_once('"')?.0.to_owned())
         };
-        let Some(field) = named("name") else { continue };
-        let value = match named("filename") {
-            Some(name) => {
-                let mut world = state.lock();
-                let id = format!("FORM{}", world.files.len());
-                world
-                    .files
-                    .insert(id.clone(), Content::Bytes(content.to_vec()));
-                format!("{}/files/{id}/{name}", state.base)
-            }
-            None => String::from_utf8_lossy(content).into_owned(),
-        };
-        out.insert(field, value);
+        if let Some(field) = named("name") {
+            out.push((field, named("filename"), &rest[..size]));
+        }
         rest = &rest[size + 2..];
     }
     out
+}
+
+/// Reads a form with files. It keeps a file, and gives its address as the value.
+fn parts(state: &State, body: &[u8], boundary: &str) -> Params {
+    let keep = |(field, name, content): (String, Option<String>, &[u8])| {
+        let Some(name) = name else {
+            return (field, String::from_utf8_lossy(content).into_owned());
+        };
+        let mut world = state.lock();
+        let id = format!("FORM{}", world.files.len());
+        world
+            .files
+            .insert(id.clone(), Content::Bytes(content.to_vec()));
+        (field, format!("{}/files/{id}/{name}", state.base))
+    };
+    fields(body, boundary).into_iter().map(keep).collect()
 }
 
 fn form(body: &[u8]) -> Params {
@@ -261,6 +283,14 @@ fn form(body: &[u8]) -> Params {
 }
 
 fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
+    // Slack's client writes messages and commands as blocks, and Slack makes the text of them.
+    let writes = matches!(method, "chat.postMessage" | "chat.update" | "chat.command");
+    if writes && !params.contains_key("text") && params.contains_key("blocks") {
+        let blocks = serde_json::from_str(&params["blocks"]).map_err(|_| "invalid_blocks")?;
+        let mut params = params.clone();
+        params.insert("text".into(), said(&blocks).trim_end().to_owned());
+        return call(state, method, me, &params);
+    }
     let text = |key: &str| params.get(key).map_or("", String::as_str);
     let need = |key: &'static str| {
         params
@@ -459,7 +489,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             let active = state.lock().active.contains(need("user")?);
             Ok(json!({"presence": if active { "active" } else { "away" }}))
         }
-        "users.setPresence" => {
+        "presence.set" => {
             state.change(|world| world.set_presence(me, text("presence") != "away"));
             Ok(json!({}))
         }
@@ -897,16 +927,47 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 .ok_or("no_such_subteam")?;
             Ok(json!({"users": group["users"]}))
         }
-        "chat.meMessage" => {
-            let channel = need("channel")?;
-            let message = json!({"user": me, "text": need("text")?, "subtype": "me_message"});
-            let message = state.change(|world| {
+        "chat.shareMessage" => {
+            let (channel, to) = (need("channel")?, need("share_channel")?);
+            let at = at("timestamp")?;
+            let mut message =
+                json!({"user": me, "text": text("text"), "client_msg_id": need("client_msg_id")?});
+            if let Some(blocks) = params.get("blocks") {
+                message["blocks"] = serde_json::from_str(blocks).map_err(|_| "invalid_blocks")?;
+            }
+            let sent = state.change(|world| {
                 visible(world, channel)?;
-                world.post(channel, message)
+                visible(world, to)?;
+                let url = format!("{}/archives/{channel}/p{at}", state.base);
+                message["attachments"] = json!([quoted(world, &url).ok_or("message_not_found")?]);
+                world.post(to, message)
             })?;
-            Ok(json!({"channel": channel, "ts": message["ts"]}))
+            Ok(json!({"ts": sent["ts"]}))
         }
         "chat.command" => match need("command")? {
+            "/shrug" => {
+                let words = format!("{} ¯\\_(ツ)_/¯", text("text"));
+                let message = json!({"user": me, "text": words.trim_start()});
+                state.change(|world| {
+                    visible(world, need("channel")?)?;
+                    world.post(need("channel")?, message)
+                })?;
+                Ok(json!({}))
+            }
+            "/me" => {
+                let channel = need("channel")?;
+                let mut message =
+                    json!({"user": me, "text": text("text"), "subtype": "me_message"});
+                if let Some(blocks) = params.get("blocks") {
+                    message["blocks"] =
+                        serde_json::from_str(blocks).map_err(|_| "invalid_blocks")?;
+                }
+                state.change(|world| {
+                    visible(world, channel)?;
+                    world.post(channel, message)
+                })?;
+                Ok(json!({}))
+            }
             "/away" => {
                 state.change(|world| world.set_presence(me, false));
                 Ok(json!({"response": "You are now marked as *away*."}))
@@ -1205,20 +1266,19 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 Ok(json!({}))
             })
         }
-        "files.getUploadURLExternal" => {
+        "files.getUploadURL" => {
             let name = need("filename")?;
             let kind = [text("snippet_type"), text("subtype")].concat();
             let id = state.change(|world| {
-                let id = format!("P{:06}", world.uploads.len() + 1);
+                let id = world.next_file();
                 world.uploads.insert(id.clone(), (name.to_owned(), kind));
                 id
             });
-            Ok(json!({"upload_url": format!("{}/upload/{id}", state.base), "file_id": id}))
+            Ok(json!({"upload_url": format!("{}/upload/{id}", state.base), "file": id}))
         }
-        "files.completeUploadExternal" => {
+        "files.completeUpload" => {
             let done: Value =
                 serde_json::from_str(need("files")?).map_err(|_| "invalid_arguments")?;
-            let channel = text("channel_id").to_owned();
             state.change(|world| {
                 let mut files = Vec::new();
                 for file in done.as_array().into_iter().flatten() {
@@ -1231,7 +1291,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                         }
                         Content::Scene { .. } => String::new(),
                     };
-                    let mut added = world.add_file(&name, mimetype(&name), content, &state.base);
+                    let mut added = world.add_file_as(id, &name, mimetype(&name), content, &state.base);
                     if matches!(&*kind, "slack_audio" | "slack_name_pronunciation") {
                         added["subtype"] = kind.into();
                         added["mimetype"] = "audio/mp4".into();
@@ -1244,19 +1304,14 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                         added["filetype"] = kind.into();
                         added["preview"] = preview.into();
                     }
+                    world.file_info.insert(id.to_owned(), added.clone());
+                    // Slack's client shares the file when it hears this.
+                    world.emit(
+                        Audience::User(me.into()),
+                        json!({"type": "file_created", "file_id": id, "file": {"id": id}, "user_id": me}),
+                    );
                     files.push(added);
                 }
-                if channel.is_empty() {
-                    return Ok(json!({"files": files}));
-                }
-                let mut message = json!({"user": me, "text": text("initial_comment"), "files": files, "upload": true});
-                if let Some(thread) = params.get("thread_ts") {
-                    message["thread_ts"] = json!(thread);
-                }
-                if text("broadcast") == "true" {
-                    message["subtype"] = "thread_broadcast".into();
-                }
-                world.post(&channel, message)?;
                 Ok(json!({"files": files}))
             })
         }
@@ -1294,6 +1349,44 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         }
         _ => state.change(|world| world.page(me, method, params)),
     }
+}
+
+/// The text of rich text.
+fn said(blocks: &Value) -> String {
+    let part = |key: &str| blocks[key].as_str().unwrap_or_default();
+    let words = match blocks {
+        Value::Array(items) => items.iter().map(said).collect(),
+        Value::Object(_) => match part("type") {
+            "text" => part("text")
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;"),
+            "user" => format!("<@{}>", part("user_id")),
+            "channel" => format!("<#{}>", part("channel_id")),
+            "broadcast" => format!("<!{}>", part("range")),
+            "emoji" => format!(":{}:", part("name")),
+            "link" if part("text").is_empty() => format!("<{}>", part("url")),
+            "link" => format!("<{}|{}>", part("url"), part("text")),
+            "rich_text_preformatted" => format!("```{}```\n", said(&blocks["elements"])),
+            "rich_text_quote" => {
+                let lines = said(&blocks["elements"]);
+                lines.lines().map(|line| format!("&gt; {line}\n")).collect()
+            }
+            "rich_text_section" => said(&blocks["elements"]) + "\n",
+            _ => said(&blocks["elements"]),
+        },
+        _ => String::new(),
+    };
+    let signs = [
+        ("bold", '*'),
+        ("italic", '_'),
+        ("strike", '~'),
+        ("code", '`'),
+    ];
+    let signs = signs
+        .iter()
+        .filter(|(name, _)| blocks["style"][name] == true);
+    signs.fold(words, |words, (_, sign)| format!("{sign}{words}{sign}"))
 }
 
 /// The addresses in a text of Slack.
@@ -1392,6 +1485,9 @@ async fn edge(
     let Ok(input) = serde_json::from_slice::<Value>(&body) else {
         return refuse("invalid_json");
     };
+    if let Some(input) = input.as_object() {
+        state.record().add(&what, input);
+    }
     let user = input["token"]
         .as_str()
         .and_then(|token| token.strip_prefix("xoxc-mock-"))
@@ -1490,13 +1586,12 @@ async fn edge(
             .collect(),
         // Nobody may call everyone in #random.
         "permissions/info" => {
-            const AT_CHANNEL: u64 = 24;
             let channel = input["channel_id"].as_str();
             let channel = channel.and_then(|id| world.channels.get(id));
             let limited = channel.is_none_or(|channel| channel.info["name"] == "random");
             let wanted = input["permissions"].as_array().into_iter().flatten();
             let allowed: Vec<_> = wanted
-                .filter(|id| !limited || id.as_u64() != Some(AT_CHANNEL))
+                .filter(|id| !limited || *id != "CAN_AT_CHANNEL")
                 .collect();
             return Json(json!({"ok": true, "allowed": allowed}));
         }
@@ -2172,6 +2267,12 @@ async fn socket(
     if cookie(&headers) != Some(&format!("xoxd-mock-{user}")) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let kept = params
+        .iter()
+        .map(|(name, value)| (name.clone(), json!(value)));
+    state
+        .record()
+        .add("socket", &kept.collect::<serde_json::Map<_, _>>());
     upgrade.on_upgrade(move |socket| connected(state, user, socket))
 }
 
@@ -2181,6 +2282,8 @@ async fn connected(state: State, user: String, socket: WebSocket) {
     let mut kick = state.kick.subscribe();
     kick.mark_unchanged();
     let mut presence: BTreeSet<String> = BTreeSet::new();
+    // The people and lists whose changes this client asked for.
+    let mut watched: BTreeSet<String> = BTreeSet::from([user.clone()]);
     let text = |value: Value| Frame::text(value.to_string());
     if sink.send(text(json!({"type": "hello"}))).await.is_err() {
         return;
@@ -2194,6 +2297,14 @@ async fn connected(state: State, user: String, socket: WebSocket) {
             event = events.recv() => {
                 let Ok(Broadcast { audience, event }) = event else { break };
                 if event["type"] == "presence_change" && !event["user"].as_str().is_some_and(|user| presence.contains(user)) {
+                    continue;
+                }
+                let about = match event["type"].as_str().unwrap_or_default() {
+                    "user_change" => event["user"]["id"].as_str(),
+                    kind if kind.starts_with("list_") => event["list_id"].as_str(),
+                    _ => None,
+                };
+                if about.is_some_and(|id| !watched.contains(id)) {
                     continue;
                 }
                 let mine = match &audience {
@@ -2211,13 +2322,24 @@ async fn connected(state: State, user: String, socket: WebSocket) {
                 let Some(Ok(frame)) = frame else { break };
                 let Frame::Text(frame) = frame else { continue };
                 let Ok(frame) = serde_json::from_str::<Value>(&frame) else { continue };
+                let kind = frame["type"].as_str().unwrap_or_default();
+                if let (Some(fields), true) = (frame.as_object(), kind != "ping") {
+                    state.record().add(&format!("socket {kind}"), fields);
+                }
                 match frame["type"].as_str().unwrap_or_default() {
                     "ping" => {
                         if sink.send(text(json!({"type": "pong", "reply_to": frame["id"]}))).await.is_err() {
                             break;
                         }
                     }
-                    "typing" => {
+                    "subscription_update" if frame["subtype"] == "user_change_subscribe_request" => {
+                        let ids = frame["ids"].as_array().into_iter().flatten();
+                        watched.extend(ids.filter_map(|id| id.as_str().map(str::to_owned)));
+                    }
+                    "temp_channel_sub" => {
+                        watched.extend(frame["channel_id"].as_str().map(str::to_owned));
+                    }
+                    "user_typing" => {
                         let channel = frame["channel"].as_str().unwrap_or_default().to_owned();
                         let thread = frame["thread_ts"].as_str().map(str::to_owned);
                         state.change(|world| world.typing(&channel, &user, thread.as_deref()));
@@ -2245,12 +2367,25 @@ async fn connected(state: State, user: String, socket: WebSocket) {
     });
 }
 
-async fn upload(Shared(state): Shared<State>, Path(id): Path<String>, body: Bytes) -> StatusCode {
+async fn upload(
+    Shared(state): Shared<State>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
+    let Some(boundary) = boundary(&headers) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    let Some((field, _, content)) = fields(&body, boundary).into_iter().next() else {
+        return StatusCode::BAD_REQUEST;
+    };
+    let seen = serde_json::Map::from_iter([(field, json!(content.len()))]);
+    state.record().add("upload", &seen);
     let mut world = state.lock();
     if !world.uploads.contains_key(&id) {
         return StatusCode::NOT_FOUND;
     }
-    world.files.insert(id, Content::Bytes(body.to_vec()));
+    world.files.insert(id, Content::Bytes(content.to_vec()));
     StatusCode::OK
 }
 
@@ -2495,6 +2630,8 @@ async fn control(
             state.kick.send_modify(|count| *count += 1);
             Ok(json!({}))
         }
+        // What clients asked since the last call of this action.
+        "requests" => Ok(json!({"requests": state.record().take()})),
         // How often each method was called, and the channels with their sizes.
         "state" => {
             let calls = state

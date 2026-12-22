@@ -143,10 +143,11 @@ fn a_plugin_never_sees_a_credential() {
     assert!(history.contains("[hidden by Taut]") && !history.contains(&token));
 
     let rights = vec![
-        ("permissions", "[24]".to_owned()),
+        ("permissions", r#"["CAN_AT_CHANNEL"]"#.to_owned()),
         ("channel_id", "C0001GENERAL".to_owned()),
     ];
-    assert_eq!(call("permissions/info", rights).unwrap()["allowed"][0], 24);
+    let allowed = call("permissions/info", rights).unwrap()["allowed"].take();
+    assert_eq!(allowed, serde_json::json!(["CAN_AT_CHANNEL"]));
     for method in [
         "auth.test",
         "rtm.connect",

@@ -14,6 +14,7 @@ mod documents;
 mod huddles;
 mod lists;
 mod pages;
+mod requests;
 mod seed;
 mod server;
 mod workflows;
@@ -202,6 +203,12 @@ impl Mock {
         self.state
             .change(|world| world.edit_canvas(id, &change))
             .expect("the canvas has this section");
+    }
+
+    /// What clients asked since the last call, without what differs between two runs. The first
+    /// call starts the record.
+    pub fn requests(&self) -> Vec<serde_json::Value> {
+        self.state.record().take()
     }
 
     /// The user that a client signs in as by default.

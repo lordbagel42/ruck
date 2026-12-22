@@ -23,7 +23,7 @@ use std::collections::VecDeque;
 use rune::{Cursor, Cx, El, TextEdit, Tx, col, el, row, text, text_input};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
-use taut_slack::engine::{Event, Source};
+use taut_slack::engine::{Cmd, Event, Source};
 use taut_slack::lists::{self as model, Cell, Column, Kind, Layout, List, Section, View};
 use taut_slack::model::File;
 use taut_slack::{Id, Ts};
@@ -285,6 +285,7 @@ fn make(
 /// Asks Slack for the newest version.
 pub fn load(s: &mut State, id: &Id) {
     s.lists.asked.insert(id.clone());
+    s.send(Cmd::WatchList(id.clone()));
     let list = id.clone();
     let since = s.lists.changes.get(id).copied().unwrap_or(0);
     let params = vec![("file", id.to_string())];
@@ -398,6 +399,13 @@ pub fn landed(s: &mut State, event: &Event) {
             let mut open = open.map(|open| &open.list);
             if let Some(list) = open.find(|list| list.comments() == *channel) {
                 item::load_talks(s, &list.id.clone(), Some(root));
+            }
+        }
+        // Nobody told about the changes while the connection was gone.
+        Event::Connected { first: false } => {
+            let open: Vec<Id> = s.lists.lists.keys().cloned().collect();
+            for id in &open {
+                load(s, id);
             }
         }
         Event::FileChanged(id) if s.lists.lists.contains_key(id) => load(s, &id.clone()),

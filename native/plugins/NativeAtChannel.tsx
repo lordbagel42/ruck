@@ -5,8 +5,8 @@ import { definePlugin, type Message } from 'taut'
 const APP = 'A08FPGU02A2'
 const MEMBER = 'U08G06U8PS8'
 const BOT = 'B08G06U6SJG'
-/** Slack's number for the right to use @channel and @here. */
-const AT_CHANNEL = 24
+/** Slack's name for the right to use @channel and @here. */
+const AT_CHANNEL = 'CAN_AT_CHANNEL'
 /** at-channel usually answers in half a second. */
 const PATIENCE = 10_000
 const REMEMBER = 30 * 24 * 60 * 60 * 1000
@@ -35,7 +35,7 @@ export default definePlugin({
       if (channel.kind !== 'public' && channel.kind !== 'private') return
       checking.add(id)
       try {
-        const { allowed = [] } = await taut.slack<{ allowed?: number[] }>(
+        const { allowed = [] } = await taut.slack<{ allowed?: string[] }>(
           'permissions/info',
           {
             user_id: taut.me(),

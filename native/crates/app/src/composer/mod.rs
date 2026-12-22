@@ -289,7 +289,7 @@ pub fn thread_opened(s: &mut State, channel: &Id, root: Ts, tx: &mut Tx) {
 }
 
 /// The box to write in when nothing says which.
-fn current(s: &State) -> Option<Spot> {
+pub(crate) fn current(s: &State) -> Option<Spot> {
     if let Some(note) = &s.composer.note {
         return Some(note.clone());
     }
@@ -923,19 +923,35 @@ fn submit(s: &mut State, spot: &Spot, tx: &mut Tx) {
 }
 
 /// The slash command that the text is, and what follows it.
-fn command(typed: &str, content: &Body) -> Option<(String, String)> {
+fn command(typed: &str, content: &Body) -> Option<(String, Body)> {
     let word = typed.strip_prefix('/')?.split_whitespace().next()?;
     // `/usr/bin` is a path, and `//` a comment.
     let valid = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
-    if !word.chars().all(valid) || matches!(content.first(), Some(Block::Code(_))) {
+    if !word.chars().all(valid) {
         return None;
     }
-    let text = body::to_mrkdwn(content);
-    let rest = text.strip_prefix('/')?.strip_prefix(word)?;
-    Some((format!("/{word}"), rest.trim_start().to_owned()))
+    let mut rest = content.clone();
+    let Some(Block::Text(line)) = rest.first_mut() else {
+        return None;
+    };
+    let Some(Inline::Text(text, _)) = line.first_mut() else {
+        return None;
+    };
+    *text = text
+        .strip_prefix('/')?
+        .strip_prefix(word)?
+        .trim_start()
+        .to_owned();
+    if text.is_empty() {
+        line.remove(0);
+    }
+    if line.is_empty() {
+        rest.remove(0);
+    }
+    Some((format!("/{word}"), rest))
 }
 
-fn run(s: &mut State, spot: &Spot, name: String, rest: String, tx: &mut Tx) {
+fn run(s: &mut State, spot: &Spot, name: String, rest: Body, tx: &mut Tx) {
     let known = {
         let store = s.store();
         // Slack answers for itself until the list is here.
@@ -943,15 +959,6 @@ fn run(s: &mut State, spot: &Spot, name: String, rest: String, tx: &mut Tx) {
     };
     match name.as_str() {
         "/me" if spot.thread.is_none() && !rest.is_empty() => {}
-        "/shrug" => {
-            let shrug = "¯\\_(ツ)_/¯";
-            let text = format!("{rest} {shrug}");
-            let content = vec![Block::Text(vec![Inline::Text(
-                text.trim().to_owned(),
-                body::Style::default(),
-            )])];
-            return send(s, spot, content, tx);
-        }
         _ if known => {}
         _ => {
             let (spot, unknown) = (spot.clone(), name.clone());
@@ -975,7 +982,7 @@ fn run(s: &mut State, spot: &Spot, name: String, rest: String, tx: &mut Tx) {
         command: true,
         ..Outgoing::default()
     };
-    let typed = format!("{name} {rest}");
+    let typed = format!("{name} {}", body::to_mrkdwn(&rest));
     if s.plugins.before_send(&spot.open(), more, &typed) == Outcome::Cancel {
         return;
     }
@@ -985,13 +992,13 @@ fn run(s: &mut State, spot: &Spot, name: String, rest: String, tx: &mut Tx) {
         channel: spot.channel.clone(),
         thread: spot.thread,
         name,
-        text: rest,
+        content: rest,
         token,
     });
 }
 
 /// Keeps the message in Slack, which sends it at a time in Unix seconds.
-fn schedule(s: &mut State, spot: &Spot, at: i64, tx: &mut Tx) {
+pub(crate) fn schedule(s: &mut State, spot: &Spot, at: i64, tx: &mut Tx) {
     let Some(draft) = s.composer.drafts.get(spot) else {
         return;
     };

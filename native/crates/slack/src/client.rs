@@ -199,9 +199,18 @@ impl Client {
     /// Searches the workspace's people or channels, as Slack's own client does. `what` is `users`
     /// or `channels`.
     pub async fn find(&self, what: &str, query: &str) -> Result<Value, Error> {
-        let args = serde_json::json!({
-            "query": query, "count": 30, "fuzz": 1, "include_profile_only_users": true, "check_membership": true,
-        });
+        let mut args = serde_json::json!({"query": query, "count": 30, "fuzz": 1});
+        let more: &[&str] = match what {
+            "users" => &[
+                "include_profile_only_users",
+                "enable_workspace_ranking",
+                "search_email",
+            ],
+            _ => &["check_membership", "include_record_channels"],
+        };
+        for name in more {
+            args[name] = true.into();
+        }
         let mut value = self.edge(&format!("{what}/search"), args).await?;
         Ok(value["results"].take())
     }
@@ -359,14 +368,10 @@ impl Client {
         file.flush().await.map_err(disk)
     }
 
-    /// Uploads files, each with its name and description, and shares them as one message. `report` hears the part that is sent, from 0
-    /// to 1, on a network thread.
+    /// Uploads files, which only the user sees until something shares them. `report` hears the part
+    /// that is sent, from 0 to 1, on a network thread.
     pub async fn upload(
         &self,
-        channel: &str,
-        thread_ts: Option<&str>,
-        comment: &str,
-        broadcast: bool,
         files: Vec<NewFile>,
         report: impl Fn(f32) + Send + Sync + 'static,
     ) -> Result<Vec<Id>, Error> {
@@ -383,16 +388,21 @@ impl Client {
         {
             let length = bytes.len().to_string();
             let mut params = vec![("filename", name.as_str()), ("length", &length)];
-            params.extend(kind.as_ref().map(|kind| match kind {
+            let mut file = serde_json::json!({"title": name});
+            let kind = kind.as_ref().map(|kind| match kind {
                 FileKind::Snippet(language) => ("snippet_type", language.as_str()),
                 FileKind::Audio => ("subtype", "slack_audio"),
                 FileKind::Name => ("subtype", "slack_name_pronunciation"),
                 FileKind::Video => ("subtype", "slack_video"),
-            }));
+            });
+            if let Some(("subtype", subtype)) = kind {
+                file["subtype"] = subtype.into();
+            }
+            params.extend(kind);
             if !description.is_empty() {
                 params.push(("alt_txt", &description));
             }
-            let slot = self.call("files.getUploadURLExternal", &params).await?;
+            let slot = self.call("files.getUploadURL", &params).await?;
             let url = slot["upload_url"].as_str().unwrap_or_default();
             let size = bytes.len();
             let report = report.clone();
@@ -401,35 +411,22 @@ impl Client {
                 report((before + at) as f32 / total.max(1) as f32);
                 Ok::<_, std::io::Error>(bytes[at..size.min(at + PART)].to_vec())
             });
+            let body = reqwest::Body::wrap_stream(futures_util::stream::iter(parts));
+            let part = Part::stream_with_length(body, size as u64).file_name(name.clone());
             self.http
                 .post(url)
                 .timeout(UPLOAD_LIMIT)
-                .header("Content-Length", size)
-                .body(reqwest::Body::wrap_stream(futures_util::stream::iter(
-                    parts,
-                )))
+                .multipart(Form::new().part("file", part))
                 .send()
                 .await?
                 .error_for_status()?;
             before += size;
-            done.push(serde_json::json!({"id": slot["file_id"], "title": name}));
+            file["id"] = slot["file"].clone();
+            done.push(file);
         }
         let files = Value::Array(done).to_string();
-        let mut params = vec![("files", files.as_str())];
-        // Without one, only the user sees the files.
-        if !channel.is_empty() {
-            params.push(("channel_id", channel));
-        }
-        if !comment.is_empty() {
-            params.push(("initial_comment", comment));
-        }
-        if let Some(thread_ts) = thread_ts {
-            params.push(("thread_ts", thread_ts));
-        }
-        if broadcast {
-            params.push(("broadcast", "true"));
-        }
-        let answer = self.call("files.completeUploadExternal", &params).await?;
+        let params = [("files", files.as_str())];
+        let answer = self.call("files.completeUpload", &params).await?;
         let files = answer["files"].as_array().into_iter().flatten();
         let ids = files.filter_map(|file| file["id"].as_str());
         Ok(ids.map(Id::new).collect())

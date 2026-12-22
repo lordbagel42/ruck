@@ -4,7 +4,7 @@ use rune::{Cx, El, Tx, col, row, spacer, text};
 use serde_json::json;
 use taut_slack::body::{self, Block, Inline, Style};
 use taut_slack::engine::Cmd;
-use taut_slack::{Id, Ts};
+use taut_slack::{Id, Ts, store};
 
 use crate::overlay::{self, Overlay};
 use crate::place::{self, Place};
@@ -74,35 +74,20 @@ fn send(s: &mut State, tx: &mut Tx) {
     let Some(to) = ui.to.chosen.clone() else {
         return;
     };
-    let contact = ui.contact.clone();
-    let link = match (&ui.message, &ui.link) {
-        _ if contact.is_some() => None,
-        (Some((channel, ts)), _) => {
-            let message = s.store().message(channel, *ts).cloned();
-            // Slack shows the message under a link to it. The link itself has a space for its text.
-            Some((menus::link(s, channel, message.as_deref()), " ".to_owned()))
-        }
-        (None, Some((title, url))) => Some((url.clone(), title.clone())),
-        (None, None) => return,
-    };
-    let is_message = ui.message.is_some();
+    let (message, contact, link) = (ui.message.clone(), ui.contact.clone(), ui.link.clone());
+    if message.is_none() && contact.is_none() && link.is_none() {
+        return;
+    }
     let mut content = super::take_note(s);
-    content.extend(link.map(|(url, label)| {
-        Block::Text(vec![Inline::Link {
+    if let (Some((title, url)), None) = (link, &contact) {
+        content.push(Block::Text(vec![Inline::Link {
             url,
-            label: Some(label),
+            label: Some(title),
             style: Style::default(),
-        }])
-    }));
-    let (to, name) = match to {
-        Target::Channel(id) => (id.clone(), s.channel_name(&id)),
-        Target::User(id) => (id.clone(), s.user_name(&id)),
-    };
-    let mut params = vec![
-        ("channel", to.to_string()),
-        ("text", body::to_mrkdwn(&content)),
-        ("unfurl_links", "true".to_owned()),
-    ];
+        }]));
+    }
+    let is_message = message.is_some();
+    let mut params = vec![("text", body::to_mrkdwn(&content))];
     if !content.is_empty() {
         params.push(("blocks", body::to_blocks(&content).to_string()));
     }
@@ -111,16 +96,49 @@ fn send(s: &mut State, tx: &mut Tx) {
         let card = json!([{"hide_color": true, "blocks": [card]}]);
         params.push(("attachments", card.to_string()));
     }
-    s.send(Cmd::Act {
-        what: if is_message {
-            "forward the message"
+    let share = move |s: &mut State, to: &str| {
+        let method = if let Some((channel, ts)) = message {
+            params.extend([
+                ("channel", channel.to_string()),
+                ("timestamp", ts.to_string()),
+                ("share_channel", to.to_owned()),
+                ("client_msg_id", store::client_msg_id()),
+            ]);
+            "chat.shareMessage"
         } else {
-            "share it"
-        },
-        method: "chat.postMessage",
-        params,
-        refresh: None,
-    });
+            params.push(("channel", to.to_owned()));
+            params.push(("unfurl_links", "true".to_owned()));
+            "chat.postMessage"
+        };
+        s.send(Cmd::Act {
+            what: if is_message {
+                "forward the message"
+            } else {
+                "share it"
+            },
+            method,
+            params,
+            refresh: None,
+        });
+    };
+    let (known, name) = match &to {
+        Target::Channel(id) => (Some(id.clone()), s.channel_name(id)),
+        Target::User(id) => (s.direct_with(std::slice::from_ref(id)), s.user_name(id)),
+    };
+    match (known, to) {
+        (Some(channel), _) | (None, Target::Channel(channel)) => share(s, &channel),
+        // Slack shares into a conversation, and the user has none with this person yet.
+        (None, Target::User(user)) => {
+            let who = vec![
+                ("users", user.to_string()),
+                ("return_im", "true".to_owned()),
+            ];
+            s.ask("conversations.open", who, |s, opened, tx| match opened {
+                Ok(opened) => share(s, opened["channel"]["id"].as_str().unwrap_or_default()),
+                Err(error) => s.toast(format!("Could not open the conversation. {error}"), tx),
+            });
+        }
+    }
     overlay::close(s, tx);
     let done = if is_message {
         "Message forwarded to"

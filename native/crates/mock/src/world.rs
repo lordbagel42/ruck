@@ -693,10 +693,26 @@ impl World {
         );
     }
 
+    /// The ID of a new file.
+    pub fn next_file(&mut self) -> String {
+        self.next_file += 1;
+        format!("F{:08}", self.next_file)
+    }
+
     /// Registers a file and returns Slack's file object.
     pub fn add_file(&mut self, name: &str, mimetype: &str, content: Content, base: &str) -> Value {
-        self.next_file += 1;
-        let id = format!("F{:08}", self.next_file);
+        let id = self.next_file();
+        self.add_file_as(&id, name, mimetype, content, base)
+    }
+
+    pub fn add_file_as(
+        &mut self,
+        id: &str,
+        name: &str,
+        mimetype: &str,
+        content: Content,
+        base: &str,
+    ) -> Value {
         let url = format!("{base}/files/{id}/{name}");
         let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
         let mut info = json!({
@@ -723,8 +739,8 @@ impl World {
                 }
             }
         }
-        self.files.insert(id.clone(), content);
-        self.file_info.insert(id, info.clone());
+        self.files.insert(id.to_owned(), content);
+        self.file_info.insert(id.to_owned(), info.clone());
         info
     }
 }

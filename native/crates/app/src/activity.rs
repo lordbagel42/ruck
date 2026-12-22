@@ -154,7 +154,7 @@ pub fn scene(s: &mut State, tx: &mut Tx) {
 const PAUSE: f64 = 2.0;
 
 const TYPES: &str = "thread_v2,message_reaction,at_user,at_user_group,at_channel,at_everyone,keyword,\
-     internal_channel_invite,quietly_added_to_channel,bot_dm_bundle,\
+     unjoined_channel_mention,internal_channel_invite,quietly_added_to_channel,bot_dm_bundle,\
      list_record_assigned,list_user_mentioned,list_record_edited,list_todo_notification";
 
 impl Item {
@@ -164,7 +164,7 @@ impl Item {
         let ts = |value: &Value| Ts::parse(value.as_str()?);
         let kind = item["type"].as_str()?;
         let what = match kind {
-            "at_user" | "at_user_group" | "keyword" => What::Mention,
+            "at_user" | "at_user_group" | "keyword" | "unjoined_channel_mention" => What::Mention,
             "at_channel" | "at_everyone" => What::Everyone,
             "thread_v2" | "thread_reply" => What::Thread {
                 unread: entry["unread_msg_count"].as_u64().unwrap_or(0),

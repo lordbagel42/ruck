@@ -4,7 +4,6 @@ use std::cell::RefCell;
 
 use rune::{Align, Cx, El, Key, Side, TextEdit, Tx, col, el, row, text, text_input};
 use rune_highlights::Highlighter;
-use taut_slack::body;
 use taut_slack::engine::Source;
 use taut_slack::{Id, Ts};
 
@@ -152,7 +151,7 @@ fn create(s: &mut State, tx: &mut Tx) {
     let to = ui.to.chosen.clone().filter(|_| ui.share);
     let here = s.shared.open.borrow().channel.clone();
     let thread = ui.thread;
-    let comment = body::to_mrkdwn(&super::take_note(s));
+    let comment = super::take_note(s);
     overlay::close(s, tx);
     let send = move |s: &mut State, channel: &Id| {
         let spot = Spot::new(

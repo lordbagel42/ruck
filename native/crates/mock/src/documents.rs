@@ -316,9 +316,18 @@ impl World {
                 }
                 let blocks: Value = serde_json::from_str(text("blocks")).unwrap_or_default();
                 for channel in list(text("channel")) {
-                    let mut message = json!({"user": me, "text": "", "files": files});
+                    let mut message =
+                        json!({"user": me, "text": "", "files": files, "upload": true});
                     if blocks.is_array() {
                         message["blocks"] = blocks.clone();
+                    }
+                    for name in ["thread_ts", "client_msg_id"] {
+                        if let Some(value) = params.get(name) {
+                            message[name] = json!(value);
+                        }
+                    }
+                    if text("broadcast") == "true" {
+                        message["subtype"] = "thread_broadcast".into();
                     }
                     self.post(&channel, message)?;
                 }

@@ -57,7 +57,7 @@ pub fn load(s: &mut State) {
         return;
     }
     s.huddle.themes.list = Some(Vec::new());
-    super::at_home(s, |s| {
+    let ask = |s: &mut State| {
         s.ask("huddles.listBackgrounds", Vec::new(), |s, result, _| {
             let Ok(answer) = result else {
                 s.huddle.themes.list = None;
@@ -68,7 +68,12 @@ pub fn load(s: &mut State) {
             list.sort_by_key(|theme| theme.order);
             s.huddle.themes.list = Some(list);
         });
-    });
+    };
+    if s.huddle.live.is_some() {
+        super::at_home(s, ask);
+    } else {
+        ask(s);
+    }
 }
 
 fn current(s: &State, live: &Live) -> String {
@@ -79,7 +84,11 @@ fn current(s: &State, live: &Live) -> String {
 
 /// The picture behind the people, once it is loaded.
 pub fn backdrop(s: &State, live: &Live) -> Option<El> {
-    let id = current(s, live);
+    behind(s, &current(s, live))
+}
+
+/// The picture of a theme, to put behind something.
+pub fn behind(s: &State, id: &str) -> Option<El> {
     let mut list = s.huddle.themes.list.iter().flatten();
     let theme = list.find(|theme| theme.id == id)?;
     // Some move. Their preview is a still picture.

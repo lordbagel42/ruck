@@ -17,7 +17,7 @@ use crate::messages::body::{self, Paint};
 use crate::messages::{row as row_parts, when};
 use crate::state::{Page, State};
 use crate::switcher::{self, Target};
-use crate::{details, directory, emoji_picker, files, settings, theme, times, ui};
+use crate::{details, directory, emoji_picker, files, huddles_page, settings, theme, times, ui};
 
 /// How many searches the search window offers again.
 const REMEMBERED: usize = 10;
@@ -377,6 +377,7 @@ fn with(query: &str, names: &[&str], filter: &str) -> String {
 pub enum Of {
     Results,
     Files,
+    Huddles,
 }
 
 impl Of {
@@ -384,6 +385,7 @@ impl Of {
         match self {
             Self::Results => &s.search.query,
             Self::Files => s.files_page.filters(),
+            Self::Huddles => s.huddles.filters(),
         }
     }
 
@@ -391,6 +393,7 @@ impl Of {
         match self {
             Self::Results => open(s, query, tx),
             Self::Files => files::filter(s, query),
+            Self::Huddles => huddles_page::filter(s, query),
         }
     }
 }
@@ -481,6 +484,7 @@ pub fn people_rows(s: &State, of: Of, name: &'static str) -> Vec<Row> {
         match of {
             Of::Results => s.search.people.iter().for_each(&mut add),
             Of::Files => s.files_page.owners().for_each(&mut add),
+            Of::Huddles => s.huddles.people().for_each(&mut add),
         }
         for channel in s.recent.iter().filter_map(|id| store.channel(id)) {
             channel.user.iter().for_each(&mut add);
@@ -530,10 +534,10 @@ pub fn in_rows(s: &State, of: Of) -> Vec<Row> {
             .map(|channel| channel.id.clone())
             .collect()
     };
-    let found: &[Id] = if of == Of::Results {
-        &s.search.places
-    } else {
-        &[]
+    let found: Vec<&Id> = match of {
+        Of::Results => s.search.places.iter().collect(),
+        Of::Files => Vec::new(),
+        Of::Huddles => s.huddles.places().collect(),
     };
     let mut seen: Vec<Id> = Vec::new();
     for channel in picked.iter().chain(found).chain(&s.recent) {
@@ -746,23 +750,26 @@ fn menu_chip(
 }
 
 /// The chip of a filter that can have more than one value.
-fn many_chip(
+pub fn many_chip(
     s: &State,
+    of: Of,
     key: &'static str,
     icon: Option<Icon>,
-    label: &str,
-    name: &'static str,
+    (label, name): (&str, &'static str),
     hint: Option<&'static str>,
     rows: fn(&State) -> Vec<Row>,
 ) -> El {
-    let words = s.search.query.split_whitespace();
+    let words = of.query(s).split_whitespace();
     let mut now = words.filter_map(|word| word.strip_prefix(name));
     let label = match (now.next(), now.count()) {
         (None, _) => label.to_owned(),
         (Some(one), 0) => format!("{label}: {one}"),
         (Some(_), more) => format!("{label}: {}", more + 1),
     };
-    let on = !many(s, &[name]).is_empty();
+    let on = of
+        .query(s)
+        .split_whitespace()
+        .any(|word| is_part(word, &[name]));
     ui::chip(key, icon, &label, on, true).on_press(move |s: &mut State, tx: &mut Tx| match hint {
         Some(hint) => menus::show_find(s, rows, key, Align::Start, hint, tx),
         None => menus::show_ticks(s, rows, key, Align::Start, tx),
@@ -925,19 +932,19 @@ fn filters(s: &State) -> El {
     let line = line
         .child(many_chip(
             s,
+            Of::Results,
             "filter-from",
             people,
-            "From",
-            "from:",
+            ("From", "from:"),
             Some("Ex. Zoe Maxwell"),
             from,
         ))
         .child(many_chip(
             s,
+            Of::Results,
             "filter-in",
             Some(Icon::Hash),
-            "In",
-            "in:",
+            ("In", "in:"),
             Some("Ex. #project-unicorn"),
             inside,
         ));
@@ -987,10 +994,10 @@ fn filters(s: &State) -> El {
         let dates = |s: &State| date_rows(s, Of::Results);
         line.child(many_chip(
             s,
+            Of::Results,
             "filter-type",
             None,
-            "File type",
-            "type:",
+            ("File type", "type:"),
             None,
             type_rows,
         ))

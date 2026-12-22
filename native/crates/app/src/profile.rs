@@ -552,7 +552,7 @@ fn buttons(s: &State, user: &User, active: bool) -> El {
                 ui::icon_text_button("profile-huddle", Icon::Headphones, "Huddle")
                     .grow(1.0)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
-                        crate::huddle::enter_with(s, &id, tx);
+                        crate::huddle::enter_with(s, std::slice::from_ref(&id), tx);
                     }),
             );
         } else if !user.is_bot {

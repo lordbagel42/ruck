@@ -120,6 +120,8 @@ palette! {
     red: hex(0xd3_30_5d), hex(0xe0_1e_5a);
     /// `content-imp`: the text of what destroys something.
     danger: hex(0xde_67_8a), hex(0xc0_13_43);
+    /// What lies behind an icon in that colour.
+    danger_wash: hex(0x30_00_05), alpha(hex(0xc0_13_43), 0.1);
     /// `content-hgl-3`: mentions of the user.
     orange: hex(0xde_a7_00), hex(0x6b_50_00);
     /// `base-hgl-1` and `base-hgl-3`: the backgrounds of coloured text.

@@ -29,6 +29,7 @@ mod gifs;
 mod header;
 mod help;
 mod huddle;
+mod huddles_page;
 mod icons;
 mod images;
 mod invite;

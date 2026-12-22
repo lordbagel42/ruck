@@ -120,6 +120,8 @@ pub enum Overlay {
     ListKeep,
     /// A panel over a button of the huddle's window.
     Huddle(huddle::Panel),
+    /// A window of the page with all huddles.
+    Huddles(crate::huddles_page::Window),
     /// A picture over the whole window.
     Viewer,
     /// The words of a recording.
@@ -361,6 +363,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::ListImport => lists::import::view(s),
         Overlay::ListKeep => lists::keep::view(s),
         Overlay::Huddle(panel) => huddle::panel_view(s, *panel, cx),
+        Overlay::Huddles(window) => crate::huddles_page::window(s, window),
         Overlay::Viewer => messages::viewer::view(s),
         Overlay::Words => messages::media::words(s),
         Overlay::Source => messages::source::view(s),

@@ -46,6 +46,8 @@ pub enum Page {
     List(Id),
     /// Every unread message, by conversation.
     Unreads,
+    /// The huddles that run and those that are over.
+    Huddles,
     Workflows,
     /// The builder with a workflow.
     Workflow(String),
@@ -151,6 +153,7 @@ pub struct State {
     pub composer: composer::Ui,
     pub drafts: drafts::Ui,
     pub files_page: files::Ui,
+    pub huddles: crate::huddles_page::Ui,
     pub gifs: gifs::Ui,
     pub huddle: huddle::Ui,
     pub later: later::Ui,
@@ -283,6 +286,7 @@ impl State {
             composer: composer::Ui::default(),
             drafts: drafts::Ui::default(),
             files_page: files::Ui::default(),
+            huddles: Default::default(),
             gifs: gifs::Ui::default(),
             huddle: huddle::Ui::default(),
             later: later::Ui::default(),
@@ -459,6 +463,7 @@ impl State {
         changed |= lists::tick(self);
         changed |= settings::tick(self);
         changed |= huddle::tick(self, now, tx);
+        changed |= crate::huddles_page::tick(self, now, tx);
         gifs::tick(self, now);
         let expiry = {
             let mut store = self.store_mut();

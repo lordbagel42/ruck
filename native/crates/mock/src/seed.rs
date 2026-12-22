@@ -473,7 +473,60 @@ pub fn world(options: &Options, base: &str) -> World {
     world.seed_connect(options.now);
     world.seed_admin();
     world.seed_workflows(|minutes| ts(options.now - minutes * MINUTE));
+    past_huddles(&mut world, options.now);
     world
+}
+
+fn past_huddles(world: &mut World, now: u64) {
+    let mut add = |channel: &str, ago: u64, took: u64, people: &[&str], thread: &[&str], topic| {
+        world.add_past_huddle(channel, (now - ago * MINUTE, took), people, thread, topic);
+    };
+    let day = 24 * 60;
+    add("D0001DIRECT", 3 * 60, 14, &["UADA", ME], &[], "");
+    add(
+        "C0005RUST",
+        day + 200,
+        42,
+        &["ULEO", ME, "USAM", "UKAVYA"],
+        &[
+            "Notes: the parser moves to its own crate on Friday.",
+            "I will write the tests for it.",
+        ],
+        "Parser plan",
+    );
+    add("D0004DIRECT", 2 * day, 1, &["UESME"], &[], "");
+    add(
+        "C0005RUST",
+        4 * day,
+        25,
+        &["USAM", ME, "ULEO"],
+        &["Thanks everyone"],
+        "",
+    );
+    add(
+        "C0006HARDWARE",
+        6 * day + 90,
+        63,
+        &[ME, "UGRACE", "UOSKAR", "UTOMO", "UVIKTOR", "UDMITRI"],
+        &[],
+        "",
+    );
+    add(
+        "G0001GROUP",
+        11 * day,
+        31,
+        &["UGRACE", ME, "UTOMO"],
+        &[],
+        "Board order",
+    );
+    add(
+        "C0007DESIGN",
+        40 * day,
+        8,
+        &["UCHIYO", ME],
+        &["The new icons are in the file"],
+        "",
+    );
 }
 
 /// A small workspace with other people, for a client that has two of them.

@@ -220,7 +220,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
                 ))
                 .grow(1.0)
                 .child(Icon::Down.el(12.0, theme::text()))
-                .on_press(move |s: &mut State, tx: &mut Tx| crate::huddle::enter_with(s, &id, tx)),
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    crate::huddle::enter_with(s, std::slice::from_ref(&id), tx)
+                }),
             );
         } else if !user.is_bot {
             buttons = buttons.child(

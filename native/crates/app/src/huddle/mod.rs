@@ -15,7 +15,7 @@ pub mod scenes;
 mod stage;
 #[cfg(test)]
 mod tests;
-mod themes;
+pub mod themes;
 pub mod video;
 mod window;
 
@@ -38,7 +38,7 @@ use taut_slack::huddles::{self, Entry, Huddle, Peer, ReactionKind, Transcript};
 use taut_slack::{Id, Ts};
 
 pub use panels::{Panel, view as panel_view};
-pub use parts::{bar, card, header_button, invites, sidebar_mark};
+pub use parts::{bar, card, faces, header_button, invites, sidebar_mark};
 pub use window::view as window_view;
 
 use crate::menus::{self, Item, Row};
@@ -310,14 +310,13 @@ pub fn enter_from(s: &mut State, channel: &Id, thread: Option<Ts>, tx: &mut Tx) 
     overlay::confirm(s, confirm);
 }
 
-/// Goes into a huddle with one person, in the direct message with them.
-pub fn enter_with(s: &mut State, user: &Id, tx: &mut Tx) {
-    let dm = s.store().dm_with(user);
-    match dm {
+/// Goes into a huddle with people, in the direct message with them.
+pub fn enter_with(s: &mut State, people: &[Id], tx: &mut Tx) {
+    match s.direct_with(people) {
         Some(dm) => enter(s, &dm, tx),
         None => {
             s.huddle.waits_for_dm = true;
-            s.send(Cmd::OpenDm(vec![user.clone()]));
+            s.send(Cmd::OpenDm(people.to_vec()));
         }
     }
 }

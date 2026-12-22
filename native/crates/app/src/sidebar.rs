@@ -95,6 +95,7 @@ struct List {
 enum Row {
     Unreads,
     Threads,
+    Huddles,
     Drafts,
     Directory,
     Divider,
@@ -140,6 +141,7 @@ impl Row {
         match self {
             Self::Unreads => "unreads".into(),
             Self::Threads => "threads".into(),
+            Self::Huddles => "huddles".into(),
             Self::Drafts => "drafts".into(),
             Self::Directory => "directory".into(),
             Self::Divider => "divider".into(),
@@ -177,6 +179,9 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
         let threads = !store.threads_loaded || !store.threads.is_empty();
         if threads && on("enable_threads_view", true) || s.page == Page::Threads {
             rows.push(Row::Threads);
+        }
+        if on("enable_huddles_home_view", false) || s.page == Page::Huddles {
+            rows.push(Row::Huddles);
         }
         let drafts = shown.1 != (0, 0) || on("enable_sent_view", false);
         if drafts || s.page == Page::Drafts {
@@ -744,6 +749,17 @@ fn draw(s: &State, line: &Row, sections: &[SidebarSection]) -> El {
             entry(s, "threads", "Threads", Icon::Thread, selected, unread)
                 .children((mentions > 0).then(|| ui::badge(s, mentions)))
                 .on_press(|s: &mut State, tx: &mut Tx| s.open_threads(tx))
+        }
+        Row::Huddles => {
+            let selected = s.page == Page::Huddles;
+            let live = crate::huddles_page::live(s);
+            let faces = live.first().map(|one| {
+                let faces = crate::huddle::faces(s, one.people.iter().take(2));
+                row().center_y().children(faces)
+            });
+            entry(s, "huddles", "Huddles", Icon::Headphones, selected, false)
+                .children(faces)
+                .on_press(|s: &mut State, tx: &mut Tx| crate::huddles_page::open(s, tx))
         }
         Row::Drafts => {
             let selected = s.page == Page::Drafts;

@@ -545,6 +545,7 @@ impl State {
             Page::Workflows => "Workflows".to_owned(),
             Page::Workflow(_) | Page::Runs(_) => "Workflow Builder".to_owned(),
             Page::Apps => "Apps".to_owned(),
+            Page::Huddles => "Huddles".to_owned(),
             Page::Blank => String::new(),
             Page::Empty => String::new(),
         }

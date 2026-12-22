@@ -117,6 +117,112 @@ impl World {
             .collect()
     }
 
+    /// The huddles that a user was in or was asked to, the newest first.
+    fn past_huddles(&self, me: &str, params: &HashMap<String, String>) -> Value {
+        let text = |key: &str| params.get(key).map_or("", String::as_str);
+        let ids = |key: &str| -> Vec<&str> {
+            let list = text(key).trim_matches(['[', ']']).split(',');
+            let ids = list.map(|id| id.trim_matches(['"', ' ']));
+            ids.filter(|id| !id.is_empty()).collect()
+        };
+        let (users, channels) = (ids("users"), ids("channels"));
+        let on = |key: &str| matches!(text(key), "true" | "1");
+        let time = |key: &str| text(key).parse::<i64>().ok();
+        let (after, before) = (time("start_date_ts"), time("end_date_ts"));
+        let mut rooms: Vec<&Value> = (self.huddles.rooms.values())
+            .filter(|room| {
+                let info = &room.info;
+                let was = |user: &str| {
+                    let mut people = info["participant_history"].as_array().into_iter().flatten();
+                    people.any(|one| one == user)
+                };
+                let missed = info["missed_participants"][me].is_object();
+                let start = info["date_start"].as_i64().unwrap_or(0);
+                let others = info["participant_history"].as_array().map_or(0, Vec::len);
+                let replies = || {
+                    let messages = &self.channels[&room.channel].messages;
+                    messages[&room.message]["reply_count"].as_u64() > Some(0)
+                };
+                (was(me) || missed)
+                    && (missed || !on("missed_huddles_only"))
+                    && users.iter().all(|user| was(user))
+                    && (!on("users_only") || others == users.len() + 1)
+                    && (channels.is_empty() || channels.contains(&room.channel.as_str()))
+                    && after.is_none_or(|after| start >= after)
+                    && before.is_none_or(|before| start <= before)
+                    && (!on("has_thread_replies") || replies())
+                    && (!on("has_artifacts") || info["attached_file_ids"][0].is_string())
+                    && !on("has_huddle_notes")
+            })
+            .map(|room| &room.info)
+            .collect();
+        rooms.sort_by_key(|info| -info["date_start"].as_i64().unwrap_or(0));
+        let from: usize = text("cursor").parse().unwrap_or(0);
+        let limit = text("limit").parse().unwrap_or(30).clamp(1, 30);
+        let next = Some(from + limit).filter(|next| *next < rooms.len());
+        let next = next.map_or_else(String::new, |next| next.to_string());
+        let page: Vec<_> = rooms.into_iter().skip(from).take(limit).collect();
+        json!({"huddles": page, "response_metadata": {"next_cursor": next}})
+    }
+
+    /// Adds a huddle that is over: when it began, its minutes, who came, what they wrote in its
+    /// thread, and its topic. A user who is not among them missed it.
+    pub fn add_past_huddle(
+        &mut self,
+        channel: &str,
+        (at, took): (u64, u64),
+        people: &[&str],
+        thread: &[&str],
+        topic: &str,
+    ) {
+        let kind = &self.channels[channel].info;
+        let kind = [
+            ("is_im", "im"),
+            ("is_mpim", "mpim"),
+            ("is_private", "private"),
+        ]
+        .into_iter()
+        .find(|(key, _)| kind[*key] == true)
+        .map_or("public", |(_, name)| name);
+        let me = crate::seed::ME;
+        let missed = (!people.contains(&me)).then(|| (me.to_owned(), json!({"reason": "invited"})));
+        let id = format!("RPAST{:05}", self.huddles.rooms.len() + 1);
+        let info = json!({
+            "id": id, "name": topic, "app_id": "A00", "call_family": "huddle",
+            "media_backend_type": "free_willy", "external_unique_id": id,
+            "channels": [channel], "channel_type": kind, "created_by": people[0],
+            "date_start": at / 1_000_000, "date_end": (at + took * 60_000_000) / 1_000_000,
+            "has_ended": true, "background_id": "GRADIENT_03", "attached_file_ids": [],
+            "participants": [], "participant_history": people,
+            "missed_participants": missed.into_iter().collect::<Map<_, _>>(),
+            "pending_invitees": {}, "last_invite_status_by_user": {}, "knocks": {},
+            "is_dm_call": self.is_dm(channel), "is_scheduled": false, "locale": "en-US",
+            "recording": {"can_record_summary": "unavailable"},
+            "thread_root_ts": ts(at), "canvas_thread_ts": ts(at),
+        });
+        let root = json!({
+            "type": "message", "ts": ts(at), "subtype": "huddle_thread", "user": "USLACKBOT",
+            "text": "", "no_notifications": true, "room": info,
+        });
+        self.insert(channel, root).expect("a seeded channel");
+        for (index, words) in thread.iter().enumerate() {
+            let reply = json!({
+                "type": "message", "ts": ts(at + (index as u64 + 1) * 90_000_000),
+                "thread_ts": ts(at), "user": people[index % people.len()], "text": words,
+            });
+            self.insert(channel, reply).expect("a seeded thread");
+        }
+        self.huddles.rooms.insert(
+            id,
+            Room {
+                channel: channel.into(),
+                message: at,
+                info,
+                tokens: HashMap::new(),
+            },
+        );
+    }
+
     /// The open huddle of a channel.
     pub fn huddle_in(&self, channel: &str) -> Option<&str> {
         let mut rooms = self.huddles.rooms.iter();
@@ -481,20 +587,18 @@ impl World {
                 return Ok(json!({"huddle": self.huddles.rooms[&id].info}));
             }
             "huddles.history" => {
-                let rooms: Vec<_> = self
-                    .huddles
-                    .rooms
-                    .values()
-                    .rev()
-                    .map(|room| &room.info)
-                    .collect();
-                return Ok(json!({"huddles": rooms}));
+                return Ok(self.past_huddles(me, params));
             }
             "huddles.update" => {
                 let id = room(self)?;
-                let theme = text("background_id").to_owned();
+                let sent = [("background_id", "background_id"), ("name", "topic")];
+                let sent = sent.map(|(field, param)| (field, params.get(param).cloned()));
                 self.change_room(&id, "sh_room_update", me, |info| {
-                    info["background_id"] = theme.into()
+                    for (field, value) in sent {
+                        if let Some(value) = value {
+                            info[field] = value.into();
+                        }
+                    }
                 });
             }
             "huddles.listBackgrounds" => {

@@ -11,9 +11,9 @@ use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
     activity, builder, canvas, channel_tabs, chrome, compose, composer, details, directory,
-    documents, drafts, files, header, huddle, lists, messages, overlay, own_theme, peek, plugin_ui,
-    profile, search, settings, shortcuts, sidebar, sign_in, simple, switcher, theme, ui, unreads,
-    workflows,
+    documents, drafts, files, header, huddle, huddles_page, lists, messages, overlay, own_theme,
+    peek, plugin_ui, profile, search, settings, shortcuts, sidebar, sign_in, simple, switcher,
+    theme, ui, unreads, workflows,
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -377,6 +377,32 @@ pub const SCENES: &[Scene] = &[
     }),
     ("huddle-activity", |s| {
         s.scene = Some(huddle::scenes::activity);
+    }),
+    ("huddles", |s| s.scene = Some(huddles_page::open)),
+    ("huddles-start", |s| {
+        s.scene = Some(|s, tx| {
+            huddles_page::open(s, tx);
+            huddles_page::open_start(s, tx);
+        });
+    }),
+    ("huddles-menu", |s| {
+        s.scene = Some(huddles_page::scenes::menu)
+    }),
+    ("huddles-people", |s| {
+        s.scene = Some(huddles_page::scenes::people)
+    }),
+    ("huddles-topic", |s| {
+        s.scene = Some(huddles_page::scenes::topic)
+    }),
+    ("huddles-live", |s| {
+        s.scene = Some(huddles_page::scenes::live)
+    }),
+    ("huddles-none", |s| {
+        s.scene = Some(huddles_page::scenes::none)
+    }),
+    ("huddles-light", |s| {
+        s.prefs.mode = Mode::Light;
+        s.scene = Some(huddles_page::open);
     }),
     ("huddle-marks", |s| s.scene = Some(huddle::scenes::marks)),
     ("huddle-stickers", |s| {
@@ -884,6 +910,7 @@ pub fn page(s: &State, cx: &mut Cx<State>) -> El {
         Page::Runs(_) => page.child(builder::runs_view(s)),
         Page::Apps => page.child(workflows::apps_view(s)),
         Page::Unreads => page.child(unreads::view(s, cx)),
+        Page::Huddles => page.child(huddles_page::view(s, cx)),
         Page::Blank => page.child(blank(s)),
     }
 }

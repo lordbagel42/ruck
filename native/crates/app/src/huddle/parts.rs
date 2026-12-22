@@ -179,7 +179,7 @@ pub fn sidebar_mark(s: &State, huddle: &Huddle, selected: bool) -> El {
         )
 }
 
-fn faces<'a>(s: &State, people: impl Iterator<Item = &'a Id>) -> Vec<El> {
+pub fn faces<'a>(s: &State, people: impl Iterator<Item = &'a Id>) -> Vec<El> {
     let store = s.store();
     let faces = people.enumerate().map(|(at, user)| {
         let user = store.user(user).map(|user| &**user);

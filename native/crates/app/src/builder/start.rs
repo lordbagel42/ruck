@@ -44,6 +44,31 @@ struct Group {
     none: Option<Tags>,
 }
 
+/// Messages that Slack's advanced filters know: their name, the test, and whether the test fails
+/// for them.
+const MARKS: [(&str, &str, bool); 3] = [
+    ("Messages in threads", "{{data.thread_ts}} == null", true),
+    (
+        "Messages from apps & workflows",
+        "{{data.app_id}} == null",
+        true,
+    ),
+    (
+        "Messages from Agentforce agents",
+        "{{data.from_agent}} == true",
+        false,
+    ),
+];
+
+/// Which messages start the workflow, besides the ones with the keywords.
+#[derive(Clone, Default, Debug, PartialEq)]
+struct Sieve {
+    only: [bool; 3],
+    never: [bool; 3],
+    /// Whose messages do not start it.
+    people: Option<Vec<String>>,
+}
+
 #[derive(Default)]
 pub struct Ui {
     /// The way that it starts, as Slack describes it.
@@ -54,6 +79,9 @@ pub struct Ui {
     emoji: Vec<String>,
     list: String,
     groups: Vec<Group>,
+    sieve: Sieve,
+    /// Whether the advanced filters show.
+    more: bool,
     schedule: Schedule,
     every: TextEdit,
     count: TextEdit,
@@ -97,7 +125,7 @@ fn statement(part: &str, word: &str) -> Value {
 
 /// The rule for messages with keywords, as Slack's client writes it. Each group is its words and
 /// the words that must not be there.
-fn write_words(groups: &[(Vec<String>, Vec<String>)]) -> Value {
+fn write_words(groups: &[(Vec<String>, Vec<String>)], sieve: &Sieve) -> Value {
     let mut any = Vec::new();
     for (all, none) in groups {
         for part in PARTS {
@@ -109,17 +137,61 @@ fn write_words(groups: &[(Vec<String>, Vec<String>)]) -> Value {
             any.push(json!({"operator": "AND", "inputs": inputs}));
         }
     }
-    json!({"version": 1, "root": {"operator": "AND", "inputs": [{"operator": "OR", "inputs": any}]}})
+    let mut all = Vec::new();
+    if !any.is_empty() {
+        all.push(json!({"operator": "OR", "inputs": any}));
+    }
+    let node = |operator: &str, words: String| json!({"operator": operator, "inputs": [{"statement": words}]});
+    for (at, (_, test, fails)) in MARKS.iter().enumerate() {
+        if sieve.only[at] {
+            let operator = if *fails { "NOT" } else { "AND" };
+            all.push(node(operator, (*test).to_owned()));
+        }
+        if sieve.never[at] {
+            all.push(node("AND", test.replace("== true", "== false")));
+        }
+    }
+    let people = sieve.people.iter().flatten();
+    all.extend(people.map(|id| node("AND", format!("{{{{data.user_id}}}} != '{id}'"))));
+    json!({"version": 1, "root": {"operator": "AND", "inputs": all}})
+}
+
+fn read_sieve(filter: &Value) -> Sieve {
+    let mut out = Sieve::default();
+    for node in filter["root"]["inputs"].as_array().into_iter().flatten() {
+        let test = node["inputs"][0]["statement"].as_str().unwrap_or_default();
+        for (at, (_, known, fails)) in MARKS.iter().enumerate() {
+            if test == *known {
+                let only = *fails == (node["operator"] == "NOT");
+                let marks = if only { &mut out.only } else { &mut out.never };
+                marks[at] = true;
+            } else if test == known.replace("== true", "== false") {
+                out.never[at] = true;
+            }
+        }
+        if let Some(id) = test.strip_prefix("{{data.user_id}} != ") {
+            let id = id.trim_matches(['\'', '"']).to_owned();
+            out.people.get_or_insert_default().push(id);
+        }
+    }
+    out
 }
 
 fn read_words(filter: &Value) -> Vec<(Vec<String>, Vec<String>)> {
     let word = |value: &Value| {
         let words = value["statement"].as_str()?;
-        let words = words.strip_prefix("{{data.text}} CONTAINS ")?;
+        let words = words.strip_prefix("{{data.text}} CONTAINS")?;
+        // An older workflow can have the longer operator.
+        let words = words
+            .strip_prefix("_WORD_OR_PHRASE_OR_NUMBER")
+            .unwrap_or(words);
+        let words = words.trim_start();
         let words = words.get(1..words.len().checked_sub(1)?)?;
         Some(words.to_owned())
     };
-    let any = filter["root"]["inputs"][0]["inputs"].as_array();
+    let mut nodes = filter["root"]["inputs"].as_array().into_iter().flatten();
+    let any = nodes.find(|node| node["operator"] == "OR");
+    let any = any.and_then(|node| node["inputs"].as_array());
     let groups = any.into_iter().flatten().filter_map(|group| {
         let inputs = group["inputs"].as_array()?;
         let all: Vec<String> = inputs.iter().filter_map(word).collect();
@@ -222,7 +294,10 @@ fn enter(s: &mut State, kind: Value, id: Option<String>, detail: &Value, tx: &mu
     if is_list {
         super::load_files(s, "lists");
     }
+    let sieve = read_sieve(&detail["filter"]);
     s.builder.start = Ui {
+        more: sieve != Sieve::default(),
+        sieve,
         id,
         list: match channels.first() {
             Some(channel) if is_list => list_of(channel),
@@ -296,7 +371,7 @@ pub fn now(s: &State) -> Value {
                         (all_words(&group.all), none)
                     });
                     let groups: Vec<_> = groups.filter(|(all, _)| !all.is_empty()).collect();
-                    out["filter"] = write_words(&groups);
+                    out["filter"] = write_words(&groups, &ui.sieve);
                 }
                 "reaction_added" if !ui.emoji.is_empty() => {
                     out["filter"] = write_emoji(&ui.emoji);
@@ -319,6 +394,16 @@ fn wrong(ui: &Ui, part: &str) -> Option<&'static str> {
         "channels" if ui.channels.len() > CHANNELS => Some("Select up to 20 channels."),
         "emoji" if ui.emoji.is_empty() => Some(REQUIRED),
         "list" if ui.list.is_empty() => Some(REQUIRED),
+        // Other filters can stand alone.
+        "words"
+            if ui.sieve != Sieve::default()
+                && ui
+                    .groups
+                    .iter()
+                    .all(|group| all_words(&group.all).is_empty()) =>
+        {
+            None
+        }
         "words"
             if ui
                 .groups
@@ -327,6 +412,7 @@ fn wrong(ui: &Ui, part: &str) -> Option<&'static str> {
         {
             Some(REQUIRED)
         }
+        "people" if ui.sieve.people.as_ref().is_some_and(Vec::is_empty) => Some(REQUIRED),
         "schedule" => plan(ui).wrong(times::now()),
         "vars" => {
             let names = ui.vars.iter().map(|(edit, _)| edit.text.trim());
@@ -350,7 +436,7 @@ fn parts(kind: &Value) -> &'static [&'static str] {
     match (kind["type"].as_str().unwrap_or_default(), event(kind)) {
         ("scheduled", _) => &["schedule"],
         ("webhook", _) => &["vars"],
-        (_, "message_posted") => &["channels", "words"],
+        (_, "message_posted") => &["channels", "words", "people"],
         (_, "reaction_added") => &["emoji", "channels"],
         (_, "user_joined_channel") => &["channels"],
         (_, "list_record_created" | "list_record_updated") => &["list"],
@@ -676,6 +762,18 @@ fn tags(tags: &Tags, group: usize, excluded: bool, wrong: bool) -> El {
         .child(field)
 }
 
+/// The word between two groups.
+fn or() -> El {
+    let line = || spacer_line().w(0.0).grow(1.0);
+    row()
+        .w_full()
+        .gap(20.0)
+        .center_y()
+        .child(line())
+        .child(text("or").font(theme::BODY_BOLD).color(theme::body()))
+        .child(line())
+}
+
 fn keywords(s: &State) -> Vec<El> {
     let ui = &s.builder.start;
     let count = ui.groups.len();
@@ -693,15 +791,7 @@ fn keywords(s: &State) -> Vec<El> {
     ];
     for (at, group) in ui.groups.iter().enumerate() {
         if at > 0 {
-            out.push(
-                row()
-                    .w_full()
-                    .gap(12.0)
-                    .center_y()
-                    .child(spacer_line().w(0.0).grow(1.0))
-                    .child(text("or").font(theme::BODY).color(theme::muted()))
-                    .child(spacer_line().w(0.0).grow(1.0)),
-            );
+            out.push(or());
         }
         let wrong = ui.tried && all_words(&group.all).is_empty();
         let title = format!("Keyword group {}", at + 1);
@@ -790,14 +880,109 @@ fn keywords(s: &State) -> Vec<El> {
                 .child(exclude),
         );
     }
-    out.push(
-        row().child(
-            ui::small_button("start-group", "Add Keyword Group", Look::Plain)
-                .radius(4.0)
-                .on_press(|s: &mut State| s.builder.start.groups.push(Group::default())),
-        ),
-    );
+    let more = ui::small_button("start-group", "", Look::Plain)
+        .label("Add Keyword Group")
+        .radius(4.0)
+        .gap(4.0)
+        .child(Icon::Plus.el(14.0, theme::text()))
+        .child(
+            text("Add Keyword Group")
+                .font(theme::LABEL_BOLD)
+                .color(theme::text()),
+        );
+    let empty = |group: &Group| all_words(&group.all).is_empty();
+    out.push(or());
+    out.push(row().child(if ui.groups.iter().any(empty) {
+        ui::off(more).border(0.0, theme::CLEAR)
+    } else {
+        more.on_press(|s: &mut State| s.builder.start.groups.push(Group::default()))
+    }));
+    out.push(sieves(s));
     out
+}
+
+/// The advanced filters, below a link that shows them.
+fn sieves(s: &State) -> El {
+    let ui = &s.builder.start;
+    let sieve = &ui.sieve;
+    let (label, icon) = if ui.more {
+        ("Hide Advanced Filters", Icon::Down)
+    } else {
+        ("Show Advanced Filters", Icon::Right)
+    };
+    let link = row()
+        .key("start-more")
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .gap(4.0)
+        .center_y()
+        .on_press(|s: &mut State| s.builder.start.more = !s.builder.start.more)
+        .child(text(label).font(theme::BODY).color(theme::link()))
+        .child(icon.el(14.0, theme::link()));
+    let out = col().w_full().items_start().gap(16.0).child(link);
+    if !ui.more {
+        return out;
+    }
+    let boxes = |never: bool| {
+        let marks = if never { sieve.never } else { sieve.only };
+        MARKS.iter().enumerate().map(move |(at, (name, ..))| {
+            super::check(
+                &format!("start-mark-{never}-{at}"),
+                name,
+                marks[at],
+                move |s, _| {
+                    let sieve = &mut s.builder.start.sieve;
+                    let (this, other) = if never {
+                        (&mut sieve.never, &mut sieve.only)
+                    } else {
+                        (&mut sieve.only, &mut sieve.never)
+                    };
+                    this[at] = !this[at];
+                    // A message cannot be both.
+                    other[at] &= !this[at];
+                },
+            )
+        })
+    };
+    let group = |label: &str| col().w_full().gap(6.0).child(super::heading(label, true));
+    let some = sieve.people.is_some();
+    let person = super::check(
+        "start-mark-people",
+        "Messages from specific users",
+        some,
+        move |s, _| s.builder.start.sieve.people = (!some).then(Vec::new),
+    );
+    let people = sieve.people.clone().map(|people| {
+        let set = |s: &mut State, people: Vec<String>, _: &mut Tx| {
+            s.builder.start.sieve.people = Some(people);
+        };
+        let wrong = wrong(ui, "people").filter(|_| ui.tried);
+        let key = ("start-people", "Select users");
+        let field = pick::many(s, key, "user_id", &people, wrong.is_some(), set);
+        let field = field.on_press(move |s: &mut State, tx: &mut Tx| {
+            let want = pick::Want {
+                kind: "user_id".into(),
+                chosen: people.clone(),
+                ..pick::Want::default()
+            };
+            pick::open_many(s, "start-people", want, set, tx);
+        });
+        col()
+            .w_full()
+            .gap(4.0)
+            .child(field)
+            .children(wrong.map(missing))
+    });
+    out.child(group("Run workflow only for").children(boxes(false)))
+        .child(
+            group("Do not run workflow for")
+                .children(boxes(true))
+                .child(person)
+                .children(people),
+        )
 }
 
 fn unit_field(ui: &Ui) -> El {
@@ -1277,7 +1462,25 @@ mod tests {
             ),
             (vec!["fire".to_owned()], vec![]),
         ];
-        let filter = write_words(&groups);
+        let sieve = Sieve {
+            only: [true, false, false],
+            never: [false, true, true],
+            people: Some(vec!["U1".into(), "U2".into()]),
+        };
+        let filter = write_words(&groups, &sieve);
+        assert_eq!(read_sieve(&filter), sieve);
+        // As Slack's client writes them.
+        let node = |operator: &str, words: &str| json!({"operator": operator, "inputs": [{"statement": words}]});
+        assert_eq!(
+            filter["root"]["inputs"].as_array().unwrap()[1..],
+            [
+                node("NOT", "{{data.thread_ts}} == null"),
+                node("AND", "{{data.app_id}} == null"),
+                node("AND", "{{data.from_agent}} == false"),
+                node("AND", "{{data.user_id}} != 'U1'"),
+                node("AND", "{{data.user_id}} != 'U2'"),
+            ]
+        );
         assert_eq!(read_words(&filter), groups);
         let any = filter["root"]["inputs"][0]["inputs"].as_array().unwrap();
         assert_eq!(any.len(), 8, "each group looks in four parts of a message");

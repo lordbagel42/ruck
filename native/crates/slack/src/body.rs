@@ -169,6 +169,7 @@ impl Control {
             "email_text_input",
             "number_input",
             "url_text_input",
+            "file_input",
         ];
         known.contains(&str_of(element, "type")).then(|| Self {
             block: str_of(block, "block_id").to_owned(),

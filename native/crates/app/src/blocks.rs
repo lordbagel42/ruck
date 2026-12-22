@@ -23,6 +23,13 @@ use crate::switcher::{self, Target};
 use crate::ui::{self, Look};
 use crate::{settings, theme, times, workflows};
 
+mod files;
+
+pub use files::view as files_view;
+
+/// The ID of a window that only shows how a form looks starts with this.
+pub const PREVIEW: &str = "preview-";
+
 /// How many seconds an app has to answer with a window. Later ones are for nobody.
 const PATIENCE: f64 = 30.0;
 const SHOWN: usize = 50;
@@ -156,6 +163,10 @@ pub struct Ui {
     edits: FxHashMap<String, TextEdit>,
     /// What is wrong with a field, by its window and block.
     errors: FxHashMap<(String, String), String>,
+    /// The files of the fields that take some, by the key of the control.
+    files: FxHashMap<String, Vec<files::Held>>,
+    file_errors: FxHashMap<String, String>,
+    ask: Option<files::Ask>,
     busy: FxHashSet<String>,
     /// The tokens of the user's last actions and when they end.
     tokens: Vec<(String, f64)>,
@@ -196,7 +207,7 @@ fn initial(control: &Control) -> Value {
 }
 
 fn is_text(kind: &str) -> bool {
-    kind.ends_with("_input")
+    kind.ends_with("_input") && kind != "file_input"
 }
 
 fn value(s: &State, owner: &Owner, control: &Control) -> Value {
@@ -215,6 +226,9 @@ fn value(s: &State, owner: &Owner, control: &Control) -> Value {
             out["rich_text_value"] = content::to_blocks(&words)[0].clone();
         }
         return out;
+    }
+    if control.kind() == "file_input" {
+        return files::value(s, &key);
     }
     let known = s.blocks.values.get(&key).cloned();
     known.unwrap_or_else(|| initial(control))
@@ -478,6 +492,8 @@ fn forget(s: &mut State, id: &str) {
     ui.known.remove(id);
     ui.values.retain(|key, _| !key.starts_with(&start));
     ui.edits.retain(|key, _| !key.starts_with(&start));
+    ui.files.retain(|key, _| !key.starts_with(&start));
+    ui.file_errors.retain(|key, _| !key.starts_with(&start));
     ui.errors.retain(|(view, _), _| view != id);
 }
 
@@ -535,7 +551,7 @@ fn submit(s: &mut State, tx: &mut Tx) {
     let Some(view) = top.and_then(|id| s.blocks.known.get(id)).cloned() else {
         return;
     };
-    if s.blocks.busy.contains(&view.id) {
+    if s.blocks.busy.contains(&view.id) || files::is_busy(s, &view.id) {
         return;
     }
     let owner = Owner::new(Host::View(&view));
@@ -615,6 +631,7 @@ pub fn window(s: &State, cx: &mut Cx<State>) -> El {
     };
     let _ = cx;
     let busy = s.blocks.busy.contains(&view.id);
+    let waits = files::is_busy(s, &view.id);
     let mut buttons = vec![
         ui::button(
             "app-close",
@@ -626,7 +643,7 @@ pub fn window(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(label) = &view.submit {
         let label = if busy { "Sending…" } else { label };
         let button = ui::button("app-submit", label, Look::Primary).default_button();
-        buttons.push(if busy {
+        buttons.push(if busy || waits {
             button.disabled(true).opacity(0.5)
         } else {
             button.on_press(submit)
@@ -730,6 +747,7 @@ pub fn control(s: &State, host: Option<Host>, control: &Control, large: bool) ->
         "datepicker" => date(s, &owner, control, large),
         "timepicker" | "datetimepicker" => clock(s, &owner, control, large),
         "checkboxes" | "radio_buttons" => marks(s, &owner, control),
+        "file_input" => files::field(s, &owner, control),
         kind if is_text(kind) => field(s, &owner, control),
         _ => select(s, &owner, control, large),
     }

@@ -33,7 +33,7 @@ pub struct Attached {
 }
 
 impl Attached {
-    fn extension(&self) -> String {
+    pub fn extension(&self) -> String {
         let name = self.name.rsplit_once('.');
         name.map_or_else(String::new, |(_, extension)| extension.to_lowercase())
     }
@@ -435,7 +435,7 @@ pub fn files_view(s: &State, spot: &Spot, files: &[Attached]) -> El {
         }))
 }
 
-fn kind(extension: &str) -> String {
+pub fn kind(extension: &str) -> String {
     match extension {
         "" => "File".into(),
         "zip" | "gz" | "tar" | "7z" => "Archive".into(),
@@ -447,7 +447,7 @@ fn kind(extension: &str) -> String {
     }
 }
 
-fn tile(s: &State, file: &Attached, size: f32) -> El {
+pub fn tile(s: &State, file: &Attached, size: f32) -> El {
     let square = el()
         .size(size, size)
         .radius(if size > 40.0 { 12.0 } else { 4.0 })

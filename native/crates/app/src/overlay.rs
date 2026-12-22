@@ -67,6 +67,8 @@ pub enum Overlay {
     App,
     /// The list of a control in an app's block.
     AppList,
+    /// Takes files for a field of an app's window.
+    AppFiles,
     /// Adds a link to the message, or changes one.
     Link,
     /// Picks a colour of the user's theme, beside its field.
@@ -356,6 +358,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Status => profile::status_view(s, cx),
         Overlay::Profile => profile::edit_view(s, cx),
         Overlay::Hide(user) => profile::hide_view(s, user),
+        Overlay::AppFiles => blocks::files_view(s),
         Overlay::FileName => composer::rename_view(s),
         Overlay::AddEmoji => emoji_add::view(s),
         Overlay::Forward => composer::forward::view(s, cx),

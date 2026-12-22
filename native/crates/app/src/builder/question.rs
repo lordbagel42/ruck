@@ -48,7 +48,13 @@ const fn list(name: &'static str, icon: Icon, hint: &'static str, choices: &'sta
     }
 }
 
-const KINDS: [Kind; 14] = [
+const FILES: usize = 14;
+/// How many files a question takes that takes more than one.
+const MOST_FILES: u64 = 10;
+const PICTURES: &str = "Images (JPG, PNG, SVG, etc) only";
+
+/// The kinds. The last one stands after the others, so that the numbers of those do not change.
+const KINDS: [Kind; 15] = [
     kind("Short answer", Icon::Text, "Answer in one or two sentences"),
     kind(
         "Paragraph",
@@ -105,6 +111,10 @@ const KINDS: [Kind; 14] = [
     kind("Date", Icon::Calendar, "Choose a date"),
     kind("Date / time", Icon::Clock, "Choose a date and a time"),
     kind("Number", Icon::Digits, "Type a number"),
+    Kind {
+        line: true,
+        ..kind("File upload", Icon::Upload, "")
+    },
 ];
 
 #[derive(Default)]
@@ -118,6 +128,9 @@ pub struct Ui {
     kind: usize,
     required: bool,
     choices: Vec<(String, TextEdit)>,
+    /// Whether people give one file, and whether it must be a picture.
+    single: bool,
+    pictures: bool,
     tried: bool,
     pub first: Value,
 }
@@ -136,6 +149,7 @@ fn kind_of(question: &Value) -> usize {
         ("array", _) => match short(&item) {
             "user_id" => 8,
             "channel_id" => 10,
+            "file_id" => FILES,
             _ => 4,
         },
         ("rich_text" | "expanded_rich_text", _) => 2,
@@ -169,6 +183,7 @@ fn write(
     (name, title, hint): (&str, &str, &str),
     required: bool,
     choices: &[(String, String)],
+    [single, pictures]: [bool; 2],
 ) -> Value {
     let mut out =
         json!({"name": name, "title": title, "description": hint, "is_required": required});
@@ -189,7 +204,7 @@ fn write(
         0 | 1 | 6 => "string".to_owned(),
         2 => of("rich_text"),
         3 => of("limited_rich_text"),
-        4 | 5 | 8 | 10 => "array".to_owned(),
+        4 | 5 | 8 | 10 | FILES => "array".to_owned(),
         7 => of("user_id"),
         9 => of("channel_id"),
         11 => of("date"),
@@ -219,6 +234,11 @@ fn write(
         }
         8 => out["items"] = json!({"type": of("user_id")}),
         10 => out["items"] = json!({"type": of("channel_id")}),
+        FILES => {
+            let group = if pictures { "IMAGES_ONLY" } else { "ALL" };
+            out["items"] = json!({"type": of("file_id"), "allowed_filetypes_group": group});
+            out["maxItems"] = (if single { 1 } else { MOST_FILES }).into();
+        }
         _ => {}
     }
     out
@@ -260,6 +280,9 @@ pub fn open(s: &mut State, at: Option<usize>, tx: &mut Tx) {
         hint: word("description"),
         kind: known.map_or(0, kind_of),
         required: known.is_none_or(|known| known["is_required"] == true),
+        single: known.is_some_and(|known| known["maxItems"] == 1),
+        pictures: known
+            .is_some_and(|known| known["items"]["allowed_filetypes_group"] == "IMAGES_ONLY"),
         choices: choices
             .into_iter()
             .map(|(id, words)| (id, TextEdit::new(&words)))
@@ -278,7 +301,13 @@ pub fn now(s: &State) -> Value {
     let choices = choices.map(|(id, edit)| (id.clone(), edit.text.trim().to_owned()));
     let choices: Vec<_> = choices.filter(|(_, words)| !words.is_empty()).collect();
     let words = (&*ui.name, ui.title.text.trim(), ui.hint.text.trim());
-    write(ui.kind, words, ui.required, &choices)
+    write(
+        ui.kind,
+        words,
+        ui.required,
+        &choices,
+        [ui.single, ui.pictures],
+    )
 }
 
 fn title_wrong(ui: &Ui) -> Option<String> {
@@ -345,7 +374,9 @@ fn another(s: &mut State, tx: &mut Tx) {
 fn choose_kind(s: &mut State, tx: &mut Tx) {
     let now = s.builder.question.kind;
     let mut rows: Vec<Row> = Vec::new();
-    for (at, kind) in KINDS.iter().enumerate() {
+    // Slack shows the one for files before the ones for people.
+    let order = (0..7).chain([FILES]).chain(7..FILES);
+    for (at, kind) in order.map(|at| (at, &KINDS[at])) {
         if kind.line {
             rows.push(Row::Line);
         }
@@ -549,6 +580,38 @@ pub fn view(s: &State) -> El {
             .child(add);
         body.push(titled(kind.choices, false, choices_wrong.as_deref(), all));
     }
+    if ui.kind == FILES {
+        let pair =
+            |options: [&str; 2]| options.map(|one| (one.to_owned(), one.to_owned())).to_vec();
+        let (counts, kinds) = (["Single", "Multiple"], ["Any file type", PICTURES]);
+        let count = super::form::choices(
+            "question-files".into(),
+            counts[usize::from(!ui.single)],
+            pair(counts),
+            false,
+            move |s, one, _| s.builder.question.single = one == counts[0],
+        );
+        let kind = super::form::choices(
+            "question-pictures".into(),
+            kinds[usize::from(ui.pictures)],
+            pair(kinds),
+            false,
+            move |s, one, _| s.builder.question.pictures = one == PICTURES,
+        );
+        body.push(spacer_line());
+        body.push(titled(
+            "How many files should they upload?",
+            false,
+            None,
+            count,
+        ));
+        body.push(titled(
+            "What file types should they upload?",
+            false,
+            None,
+            kind,
+        ));
+    }
     let ready = title_wrong.is_none() && choices_wrong.is_none();
     let empty = ui.title.text.trim().is_empty();
     let more = ui::button("another-question", "Add Another Question", Look::Plain);
@@ -605,6 +668,7 @@ fn block(question: &Value) -> Value {
         10 => json!({"type": "multi_channels_select"}),
         11 => json!({"type": "datepicker"}),
         12 => json!({"type": "datetimepicker"}),
+        FILES => json!({"type": "file_input"}),
         _ => json!({"type": "number_input", "is_decimal_allowed": true}),
     };
     element["action_id"] = "preview".into();
@@ -630,7 +694,7 @@ pub fn preview(s: &State) -> El {
     let title = super::form::as_words(&super::form::now(s)["title"]["value"]);
     // No app has this window, and its fields tell nobody what the user chooses.
     let view = View {
-        id: format!("preview-{}", s.builder.step.step.id),
+        id: format!("{}{}", blocks::PREVIEW, s.builder.step.step.id),
         ..View::default()
     };
     let host = || Some(blocks::Host::View(&view));
@@ -679,16 +743,32 @@ mod tests {
             } else {
                 &choices
             };
-            let out = write(at, ("n", "Title", "Hint"), true, choices);
+            let out = write(at, ("n", "Title", "Hint"), true, choices, [at % 2 == 0; 2]);
             assert_eq!(kind_of(&out), at, "{}", kind.name);
             assert_eq!(read_choices(&out), choices, "{}", kind.name);
         }
     }
 
     #[test]
+    fn a_question_for_files_is_what_slack_sends() {
+        let sent = json!({"type": "array", "name": "n", "title": "Your papers", "description": "", "is_required": true,
+            "items": {"type": "slack#/types/file_id", "allowed_filetypes_group": "ALL"}, "maxItems": 1});
+        assert_eq!(
+            write(FILES, ("n", "Your papers", ""), true, &[], [true, false]),
+            sent
+        );
+    }
+
+    #[test]
     fn a_dropdown_is_what_slack_sends() {
         let paper = json!([{"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [{"type": "text", "text": "Paper"}]}]}]);
-        let out = write(3, ("n", "What?", ""), true, &[("1".into(), "Paper".into())]);
+        let out = write(
+            3,
+            ("n", "What?", ""),
+            true,
+            &[("1".into(), "Paper".into())],
+            [false; 2],
+        );
         let sent = json!({"type": "slack#/types/limited_rich_text", "name": "n", "title": "What?", "description": "", "is_required": true,
             "enum": [paper], "choices": [{"value": paper, "title": "Paper", "description": "Paper", "id": "1"}]});
         assert_eq!(out, sent);

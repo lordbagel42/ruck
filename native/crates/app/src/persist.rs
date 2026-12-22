@@ -33,6 +33,7 @@ pub struct Prefs {
     /// Zero where the user did not choose one: the sidebar then follows the window.
     pub sidebar_width: f32,
     /// The width of the lists on the tabs beside Home, which hold more.
+    /// The list of direct messages. 0 until the user drags its edge.
     pub list_width: f32,
     /// The width of the side pane, or none for one that follows the window.
     pub pane_width: Option<f32>,
@@ -104,7 +105,7 @@ impl Default for Prefs {
             notifications: true,
             sidebar_hidden: false,
             sidebar_width: 0.0,
-            list_width: 457.0,
+            list_width: 0.0,
             pane_width: None,
             split_width: None,
             beside_list: 0.5,

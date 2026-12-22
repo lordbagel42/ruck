@@ -11,7 +11,7 @@ use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body;
 use crate::overlay::{self, Overlay};
-use crate::state::State;
+use crate::state::{State, Tab};
 use crate::{activity, keys, search, settings, sidebar, switcher, theme, ui};
 
 /// The buttons that have room in the header. The menu has the others.
@@ -102,10 +102,12 @@ pub fn view(s: &State, id: &Id) -> El {
                 menus::header(s, &id, "details", tx);
             }
         }))
-        .children(beside.then(|| {
-            tool("close-beside", "Close", Icon::Close)
-                .on_press(|s: &mut State, tx: &mut Tx| activity::home(s, tx))
-        }))
+        .children(
+            (beside || s.tab == Tab::Dms && !s.is_split() && !s.prefs.simple).then(|| {
+                tool("close-beside", "Close", Icon::Close)
+                    .on_press(|s: &mut State, tx: &mut Tx| activity::home(s, tx))
+            }),
+        )
         .children(s.is_split().then(|| {
             tool("close-split", "Close split view", Icon::Close)
                 .on_press(|s: &mut State, tx: &mut Tx| s.close_split(tx))

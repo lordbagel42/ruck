@@ -173,7 +173,13 @@ pub fn peek_title(s: &State) -> El {
     let count = super::count(s);
     let count = (count > 0).then(|| ui::badge(s, count));
     let on = s.activity.view().now.unread;
-    let switch = ui::unreads_switch("activity-peek-unreads", "Unreads", on, theme::muted());
+    let switch = ui::unreads_switch(
+        "activity-peek-unreads",
+        "Unreads",
+        on,
+        theme::muted(),
+        [theme::active(), theme::on_color()],
+    );
     crate::peek::head("Activity", count)
         .child(switch.on_press(|s: &mut State| change_filter(s, |filter| filter.unread ^= true)))
 }

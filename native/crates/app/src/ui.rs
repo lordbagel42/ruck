@@ -1100,11 +1100,18 @@ pub fn ago(ts: Ts) -> String {
     }
 }
 
-/// The switch over a list that leaves only what is unread. `ink` is for both of its parts.
-pub fn unreads_switch(key: impl IntoMemoKey, label: &str, on: bool, ink: Color) -> El {
+/// The switch over a list that leaves only what is unread. `ink` is for both of its parts, and
+/// `lit` for the track and the handle while it is on.
+pub fn unreads_switch(
+    key: impl IntoMemoKey,
+    label: &str,
+    on: bool,
+    ink: Color,
+    lit: [Color; 2],
+) -> El {
     let track = row().w(28.0).h(18.0).px(3.0).center_y().radius(9.0);
     let track = if on {
-        track.fill(theme::active())
+        track.fill(lit[0])
     } else {
         track.border(1.0, ink)
     };
@@ -1122,7 +1129,7 @@ pub fn unreads_switch(key: impl IntoMemoKey, label: &str, on: bool, ink: Color) 
         .center_y()
         .child(text(label).font(theme::SMALL_BOLD).color(ink))
         .child(track.child(if on {
-            handle.ml(10.0).fill(theme::on_color())
+            handle.ml(10.0).fill(lit[1])
         } else {
             handle.fill(ink)
         }))
@@ -1207,6 +1214,31 @@ pub fn wide_track(on: bool) -> El {
             .border(1.0, theme::input_edge())
             .child(knob.fill(theme::muted()))
     }
+}
+
+/// The buttons over a row of a list.
+pub fn row_tools(key: &'static str) -> El {
+    row()
+        .key(key)
+        .role("toolbar")
+        .label("Actions")
+        .padding(3.0)
+        .radius(12.0)
+        .fill(theme::bg())
+        .border(1.0, theme::border())
+        .shadow(1.0, 2.0, theme::shadow())
+        .cursor(Cursor::Default)
+        // A press between the buttons is not one on the row.
+        .on_press(|_: &mut State| {})
+}
+
+/// One of the [`row_tools`].
+pub fn row_tool(key: impl IntoMemoKey, label: &str, icon: Icon) -> El {
+    plain_button(key, label)
+        .size(32.0, 32.0)
+        .radius(8.0)
+        .hover_fill(theme::hover())
+        .child(icon.el(18.0, theme::text()))
 }
 
 /// The pictures of two people of a group, one over the other.

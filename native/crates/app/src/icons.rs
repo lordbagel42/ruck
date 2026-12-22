@@ -1047,7 +1047,9 @@ impl Solid {
                 shape = shape.fill_area(&area(&dot), FRONT);
             }
         }
-        canvas(shape).size(Self::WIDE, Self::HIGH).a11y_hidden()
+        canvas(shape)
+            .size(Self::WIDE * 1.14, Self::HIGH * 1.14)
+            .a11y_hidden()
     }
 }
 

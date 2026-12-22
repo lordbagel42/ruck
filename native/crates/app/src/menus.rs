@@ -1479,7 +1479,7 @@ fn hide_row(s: &State, user: &User) -> Row {
     .into()
 }
 
-fn vip_row(s: &State, user: &User) -> Option<Row> {
+pub fn vip_row(s: &State, user: &User) -> Option<Row> {
     let id = user.id.clone();
     if !profile::can_be_vip(s, user) || s.store().is_hidden(&id) {
         return None;
@@ -1500,7 +1500,7 @@ fn person_link(s: &State, id: &Id) -> String {
 }
 
 /// The name and the addresses of a conversation.
-fn copies(s: &State, channel: &Channel) -> Row {
+pub fn copies(s: &State, channel: &Channel) -> Row {
     let name = s.channel_name(&channel.id).to_string();
     let mark = if channel.is_dm() { "" } else { "#" };
     let (name, id) = (format!("{mark}{name}"), channel.id.clone());

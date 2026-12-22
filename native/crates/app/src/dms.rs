@@ -3,16 +3,17 @@
 use std::rc::Rc;
 
 use rune::{
-    Align, Color, Cursor, El, PointerPress, ScrollSpec, Side, TextEdit, Tx, col, memo, row, text,
+    Align, Color, Cursor, El, Key, KeyEvent, PointerPress, ScrollSpec, Side, TextEdit, Tx, col,
+    memo, row, text,
 };
-use taut_slack::Id;
+use taut_slack::{Id, Store};
 
 use crate::icons::Icon;
-use crate::menus::{self, Item};
-use crate::messages::body;
+use crate::menus::{self, Item, Row, Target};
+use crate::messages::{self, body};
 use crate::plugin_ui::{blur_of, blurred};
-use crate::state::{Page, State};
-use crate::{peek, profile, settings, sidebar, theme, ui};
+use crate::state::{Page, Pane, State, Tab};
+use crate::{peek, profile, settings, sidebar, theme, times, ui};
 
 /// The height of a row whose words fit on one line. Two lines make it higher.
 const ROW: f32 = 74.0;
@@ -31,6 +32,8 @@ pub struct Ui {
     find: TextEdit,
     unread_only: bool,
     who: Who,
+    hovered: Option<Id>,
+    active: Option<Id>,
 }
 
 /// Opens the menu of the list's title.
@@ -57,6 +60,10 @@ pub fn menu(s: &mut State, tx: &mut Tx) {
     menus::width(s, 320.0);
 }
 
+fn is_here(s: &State, id: &Id) -> bool {
+    matches!(&s.page, Page::Channel(open) if open == id)
+}
+
 fn list(s: &State) -> Rc<[Id]> {
     let query = s.dms.find.text.trim().to_lowercase();
     let store = s.store();
@@ -70,7 +77,8 @@ fn list(s: &State) -> Rc<[Id]> {
             let user = channel.user.as_ref().and_then(|id| store.user(id));
             user.is_none_or(|user| !user.is_bot || user.is_agent)
         })
-        .filter(|channel| !s.dms.unread_only || store.is_unread(channel))
+        // What the user reads now stays until another one is open.
+        .filter(|channel| !s.dms.unread_only || store.is_unread(channel) || is_here(s, &channel.id))
         .filter(|channel| {
             let user = channel.user.as_ref().and_then(|id| store.user(id));
             let outside =
@@ -93,6 +101,7 @@ fn list(s: &State) -> Rc<[Id]> {
 pub fn view(s: &State) -> El {
     let list = list(s);
     let unread = s.dms.unread_only;
+    let chrome = s.prefs.chrome();
     let header = row()
         .w_full()
         .h(50.0)
@@ -105,13 +114,14 @@ pub fn view(s: &State) -> El {
         .child(
             ui::unreads_switch(
                 "unread-dms",
-                if s.prefs.list_width < 340.0 {
+                if sidebar::width(s) < 340.0 {
                     ""
                 } else {
                     "Unreads"
                 },
                 unread,
-                s.prefs.chrome().text,
+                if unread { chrome.strong } else { chrome.text },
+                [chrome.badge, chrome.on_badge],
             )
             .help("Show only unread messages")
             .on_press(|s: &mut State| s.dms.unread_only = !s.dms.unread_only),
@@ -119,21 +129,29 @@ pub fn view(s: &State) -> El {
         .child(
             sidebar::tool(s, "new-dm", "New message", Icon::Compose).on_press(crate::compose::open),
         );
-    let field = sidebar::search(s, &s.dms.find, "find-dm", "Find a DM", |s| &mut s.dms.find);
+    let field = sidebar::search(s, &s.dms.find, "find-dm", "Find a DM…", |s| {
+        &mut s.dms.find
+    });
     let page = col()
         .w_full()
         .h_full()
         .min_h(0.0)
         .child(header)
-        .child(row().w_full().px(16.0).pt(10.0).pb(12.0).child(field));
+        .child(row().w_full().px(8.0).pb(4.0).child(field));
     page.child(s.prefs.chrome().draw(|| rows(s, list, false)))
 }
 
 /// The list that shows while the pointer rests on the tab.
 pub fn peek(s: &State) -> El {
     let on = s.dms.unread_only;
-    let switch = ui::unreads_switch("peek-unread-dms", "Unreads", on, theme::muted())
-        .on_press(|s: &mut State| s.dms.unread_only = !s.dms.unread_only);
+    let switch = ui::unreads_switch(
+        "peek-unread-dms",
+        "Unreads",
+        on,
+        theme::muted(),
+        [theme::active(), theme::on_color()],
+    )
+    .on_press(|s: &mut State| s.dms.unread_only = !s.dms.unread_only);
     col()
         .w_full()
         .h_full()
@@ -158,6 +176,7 @@ fn rows(s: &State, list: Rc<[Id]>, peek: bool) -> El {
     let (keys, rows) = (list.clone(), list.clone());
     col()
         .key("dm-viewport")
+        .on_key(on_key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -222,7 +241,11 @@ fn draw(s: &State, id: &Id, peek: bool) -> El {
     let Some(channel) = store.channel(id).cloned() else {
         return row().h(ROW);
     };
-    let selected = matches!(&s.page, Page::Channel(open) if open == id);
+    let selected = is_here(s, id);
+    let is = |one: &Option<Id>| one.as_ref() == Some(id);
+    let menu = menus::is_open(s, &more_key(id));
+    let tools = !peek && (menu || is(&s.dms.active) || is(&s.dms.hovered) && s.overlay.is_none());
+    let todo = last_todo(&store, id);
     let unread = store.is_unread(&channel);
     let last = store.newest(id).cloned();
     let active = channel
@@ -237,7 +260,7 @@ fn draw(s: &State, id: &Id, peek: bool) -> El {
     let facts = (
         s.look(),
         (selected, unread, active, s.prefs.sidebar_theme.clone()),
-        (channel.mentions, when.clone(), peek),
+        (channel.mentions, when.clone(), peek, tools, todo),
         last.as_ref().map(|message| message.revision),
     );
     memo(format!("dm-{id}-{peek}"), facts, || {
@@ -248,7 +271,7 @@ fn draw(s: &State, id: &Id, peek: bool) -> El {
                 Some(file) if words.trim().is_empty() => format!("Sent a file: {}", file.label()),
                 _ => words,
             };
-            if message.user.as_ref() == Some(&me) {
+            if peek && message.user.as_ref() == Some(&me) {
                 format!("You: {words}")
             } else if message.bot_id.is_some() {
                 format!("{}: {words}", ui::author(s, message))
@@ -271,13 +294,14 @@ fn draw(s: &State, id: &Id, peek: bool) -> El {
             words: quiet,
             time,
             edge,
-            hover,
+            hover: wash,
         } = Inks::new(s, peek);
         let status = channel.user.as_ref().and_then(|user| {
             let emoji = s.store().user(user)?.status_emoji.clone();
             (!emoji.is_empty()).then(|| body::emoji(s, &emoji, 16.0))
         });
         let (open, menu) = (id.clone(), id.clone());
+        let (hover, focus) = (id.clone(), id.clone());
         let strong = if unread {
             theme::NAME
         } else {
@@ -304,12 +328,18 @@ fn draw(s: &State, id: &Id, peek: bool) -> El {
             .border_sides([0.0, 0.0, 1.0, 0.0], edge)
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_channel(&open, tx))
             .on_secondary_press(move |s: &mut State, at: PointerPress, tx: &mut Tx| {
-                menus::open(s, menus::Target::Channel(menu.clone()), [at.x, at.y], tx);
+                open_menu(s, &menu, Some([at.x, at.y]), tx);
+            })
+            .on_hover_change(move |s: &mut State, on, _: &mut Tx| {
+                note(&mut s.dms.hovered, &hover, on);
+            })
+            .on_focus_within_change(move |s: &mut State, on, _: &mut Tx| {
+                note(&mut s.dms.active, &focus, on);
             });
         let line = if selected {
-            line.fill(edge)
+            line.fill(wash)
         } else {
-            line.hover_fill(hover)
+            line.hover_fill(wash)
         };
         let picture = match &channel.user {
             Some(user) => ui::avatar_with_presence(s, user, 36.0),
@@ -321,7 +351,7 @@ fn draw(s: &State, id: &Id, peek: bool) -> El {
                 ui::faces(s, &people, 36.0)
             }
         };
-        line.child(picture.mt(4.0)).child(
+        let line = line.child(picture.mt(4.0)).child(
             col()
                 .grow(1.0)
                 .shrink()
@@ -371,6 +401,190 @@ fn draw(s: &State, id: &Id, peek: bool) -> El {
                     let words = body::line(s, &words, theme::BODY, quiet);
                     blurred(words.w_full().wrap().max_lines(2), blur.text)
                 })),
-        )
+        );
+        // It lies over the time.
+        line.children(tools.then(|| toolbar(id, unread, todo)))
     })
+}
+
+/// Keeps which row the pointer or the keyboard is on.
+fn note(now: &mut Option<Id>, id: &Id, on: bool) {
+    if on {
+        *now = Some(id.clone());
+    } else if now.as_ref() == Some(id) {
+        *now = None;
+    }
+}
+
+/// Whether the last message is a to-do. `None` where there is no message to act on.
+fn last_todo(store: &Store, id: &Id) -> Option<bool> {
+    let last = store.newest(id).filter(|last| !last.ephemeral)?;
+    Some(last.due.is_some())
+}
+
+fn more_key(id: &Id) -> String {
+    format!("dm-more-{id}")
+}
+
+fn read(s: &mut State, id: &Id) {
+    let cmd = s.store_mut().mark_read(id);
+    s.send(cmd);
+}
+
+/// Makes a to-do of the last message, or completes it.
+fn turn_todo(s: &mut State, id: &Id, tx: &mut Tx) {
+    let last = s.store().newest(id).map(|last| last.ts);
+    if let Some(last) = last {
+        messages::turn_todo(s, id, last, tx);
+    }
+}
+
+/// A key while a row has the keyboard.
+fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(id) = s.dms.active.clone() else {
+        return false;
+    };
+    if s.overlay.is_some() || event.mods.cmd || event.mods.ctrl || event.mods.alt {
+        return false;
+    }
+    match &event.key {
+        Key::Text(text) if text == "u" => read(s, &id),
+        Key::Text(text) if text == "a" => turn_todo(s, &id, tx),
+        _ => return false,
+    }
+    true
+}
+
+fn todo_label(open: bool) -> (&'static str, Icon) {
+    if open {
+        ("Complete to-do", Icon::CheckCircle)
+    } else {
+        ("Add to-do", Icon::AddTodo)
+    }
+}
+
+fn toolbar(id: &Id, unread: bool, todo: Option<bool>) -> El {
+    let (marked, more) = (id.clone(), id.clone());
+    let mark = unread.then(|| {
+        ui::row_tool("dm-read", "Mark as read", Icon::MarkRead)
+            .on_press(move |s: &mut State| read(s, &marked))
+    });
+    let todo = todo.map(|open| {
+        let id = id.clone();
+        let (label, icon) = todo_label(open);
+        ui::row_tool("dm-todo", label, icon)
+            .on_press(move |s: &mut State, tx: &mut Tx| turn_todo(s, &id, tx))
+    });
+    ui::row_tools("dm-tools")
+        .pin(None, Some(8.0), Some(12.0), None)
+        .children(mark)
+        .children(todo)
+        .child(
+            ui::row_tool(more_key(id), "More actions", Icon::More)
+                .on_press(move |s: &mut State, tx: &mut Tx| open_menu(s, &more, None, tx)),
+        )
+}
+
+/// Opens the menu of a row at a point, or under its button.
+fn open_menu(s: &mut State, id: &Id, at: Option<[f32; 2]>, tx: &mut Tx) {
+    let rows = actions(s, id);
+    let last = s.store().newest(id).map(|last| last.ts);
+    menus::show(s, rows, at.unwrap_or_default(), tx);
+    s.menus.target = last.map(|ts| Target::Message {
+        channel: id.clone(),
+        ts,
+    });
+    if at.is_none() {
+        menus::beside(s, more_key(id), Side::Bottom, Align::End);
+    }
+}
+
+fn actions(s: &State, id: &Id) -> Vec<Row> {
+    let Some(channel) = s.store().channel(id).cloned() else {
+        return Vec::new();
+    };
+    let mut out: Vec<Row> = Vec::new();
+    if s.store().is_unread(&channel) {
+        let id = id.clone();
+        let mark = Item::new("Mark as read", Icon::MarkRead, move |s, _| read(s, &id));
+        out.push(mark.keys("U").into());
+    }
+    let todo = last_todo(&s.store(), id);
+    if let Some(open) = todo {
+        let id = id.clone();
+        let (label, icon) = todo_label(open);
+        let todo = Item::new(label, icon, move |s, tx| turn_todo(s, &id, tx));
+        out.push(todo.keys("A").into());
+    }
+    if !out.is_empty() {
+        out.push(Row::Line);
+    }
+    if todo.is_some() {
+        out.push(Item::more("Remind me about this", times::reminders).into());
+    }
+    let user = channel.user.as_ref();
+    let user = user.and_then(|user| s.store().user(user).cloned());
+    out.extend(user.and_then(|user| menus::vip_row(s, &user)));
+    out.push(menus::copies(s, &channel));
+    let home = id.clone();
+    let open = Item::new("Open in home", Icon::Home, move |s, tx| {
+        s.open_tab(Tab::Home, tx);
+        s.open_channel(&home, tx);
+    });
+    let pane = Pane::Channel(id.clone());
+    out.push(Row::Line);
+    out.push(open.into());
+    out.push(menus::split_row(pane.clone(), true));
+    out.push(menus::window_row(pane, None));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Window;
+
+    #[test]
+    fn a_row_acts_on_its_last_message() {
+        let mut window = Window::new();
+        window.run(|s, tx| s.open_tab(Tab::Dms, tx));
+        window.until("the last messages load", |s| {
+            let list = list(s);
+            list.len() > 3 && list.iter().all(|id| s.store().newest(id).is_some())
+        });
+        let unread = |s: &State, id: &Id| {
+            let store = s.store();
+            store.is_unread(store.channel(id).unwrap())
+        };
+        let s = &window.rt.state;
+        let id = list(s).iter().find(|id| unread(s, id)).unwrap().clone();
+        let act = |window: &mut Window, label: &str| {
+            let rows = actions(&window.rt.state, &id).into_iter();
+            let mut items = rows.filter_map(|row| match row {
+                Row::Item(item) if item.label == label => Some(item),
+                _ => None,
+            });
+            let item = items.next().expect(label);
+            window.run(move |s, tx| (item.run)(s, tx));
+        };
+        let last = |s: &State| s.store().newest(&id).unwrap().clone();
+        act(&mut window, "Add to-do");
+        assert!(last(&window.rt.state).due.is_some());
+        window.until("it is on the page", |s| {
+            crate::later::has(s, &id, last(s).ts)
+        });
+        act(&mut window, "Complete to-do");
+        assert!(last(&window.rt.state).due.is_none());
+
+        // The list of unread ones keeps the one that is open.
+        window.run(|s, _| s.dms.unread_only = true);
+        let count = list(&window.rt.state).len();
+        let open = id.clone();
+        window.run(move |s, tx| s.open_channel(&open, tx));
+        act(&mut window, "Mark as read");
+        assert!(!unread(&window.rt.state, &id));
+        assert_eq!(list(&window.rt.state).len(), count);
+        window.run(|s, tx| s.go(Page::Blank, tx));
+        assert_eq!(list(&window.rt.state).len(), count - 1);
+    }
 }

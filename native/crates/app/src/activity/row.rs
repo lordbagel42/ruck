@@ -574,13 +574,6 @@ fn toolbar(_: &State, item: &Item, look: &Look) -> El {
         (false, true) => 16.0,
         (false, false) => -26.0,
     };
-    let tool = |key: String, label: &str, icon: Icon| {
-        ui::plain_button(key, label)
-            .size(32.0, 32.0)
-            .radius(8.0)
-            .hover_fill(theme::hover())
-            .child(icon.el(18.0, theme::text()))
-    };
     let (marked, cleared, more) = (item.key.clone(), item.key.clone(), item.key.clone());
     let read = item.unread;
     let (label, icon) = if read {
@@ -589,29 +582,18 @@ fn toolbar(_: &State, item: &Item, look: &Look) -> El {
         ("Mark as unread", Icon::Unread)
     };
     let gone = if item.cleared { "Unclear" } else { "Clear" };
-    row()
-        .key("activity-tools")
-        .role("toolbar")
-        .label("Actions")
+    ui::row_tools("activity-tools")
         .pin(None, Some(top), Some(16.0), None)
-        .padding(3.0)
-        .radius(12.0)
-        .fill(theme::bg())
-        .border(1.0, theme::border())
-        .shadow(1.0, 2.0, theme::shadow())
-        .cursor(Cursor::Default)
-        // A press between the buttons is not one on the row.
-        .on_press(|_: &mut State| {})
         .child(
-            tool("activity-mark".into(), label, icon)
+            ui::row_tool("activity-mark", label, icon)
                 .on_press(move |s: &mut State| mark(s, std::slice::from_ref(&marked), read)),
         )
         .child(
-            tool("activity-clear".into(), gone, Icon::Eraser)
+            ui::row_tool("activity-clear", gone, Icon::Eraser)
                 .on_press(move |s: &mut State, tx: &mut Tx| clear_one(s, &cleared, tx)),
         )
         .child(
-            tool(more_key(item), "More", Icon::More)
+            ui::row_tool(more_key(item), "More", Icon::More)
                 .on_press(move |s: &mut State, tx: &mut Tx| menu(s, &more, None, tx)),
         )
 }

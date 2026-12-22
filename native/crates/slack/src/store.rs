@@ -645,6 +645,7 @@ impl Store {
             })
             .or_else(|| self.found.get(&(channel.clone(), ts)))
             .or_else(|| self.unread_threads.get(channel, ts)?.message.as_ref())
+            .or_else(|| self.previews.get(channel).filter(|last| last.ts == ts))
     }
 
     /// A message that another one links to, or `None` until Slack said what it is.
@@ -2610,6 +2611,7 @@ impl Store {
             .filter(|thread| thread.channel == *channel)
             .flat_map(|thread| std::iter::once(&mut thread.root).chain(&mut thread.replies))
             .chain(self.found.get_mut(&(channel.clone(), ts)))
+            .chain(self.previews.get_mut(channel))
             .chain(
                 self.unread_threads
                     .thread_mut(channel, ts)

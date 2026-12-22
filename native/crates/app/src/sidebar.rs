@@ -455,7 +455,12 @@ pub fn width(s: &State) -> f32 {
     let most = (s.sidebar.window.get() * 0.4).max(MIN_WIDTH);
     let wide = !matches!(s.tab, Tab::Home | Tab::Files | Tab::Tools);
     let width = if wide {
-        s.prefs.list_width
+        // Slack takes this part of the window until the user drags the edge. Earlier versions kept
+        // 457 for everybody.
+        match s.prefs.list_width {
+            0.0 | 457.0 => ((s.sidebar.window.get() - 74.0) * 0.38).floor(),
+            width => width,
+        }
     } else if s.prefs.sidebar_width > 0.0 {
         s.prefs.sidebar_width
     } else {
@@ -603,11 +608,11 @@ pub fn search(
         .pl(9.0)
         .gap(2.0)
         .center_y()
-        .radius(6.0)
-        .fill(theme::alpha(theme::hex(0), 0.25))
-        .border(1.0, theme::alpha(chrome.strong, 0.3))
+        .radius(8.0)
+        .fill(theme::alpha(theme::hex(0x10_12_14), 0.6))
+        .border(1.0, theme::alpha(chrome.strong, 0.22))
         .focus_within_ring(2.0, 0.0, theme::link())
-        .child(Icon::Search.el(16.0, chrome.text))
+        .child(Icon::FindInPage.el(16.0, chrome.text))
         .child(
             text_input(edit, theme::LABEL)
                 .key(key)

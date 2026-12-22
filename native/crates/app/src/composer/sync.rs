@@ -8,7 +8,7 @@ use taut_slack::body::Body;
 use taut_slack::engine::{Cmd, Event};
 use taut_slack::model;
 
-use super::{Draft, Spot, draft, key};
+use super::{Draft, Spot, key};
 use crate::menus::{self, Item, Row};
 use crate::messages::body;
 use crate::state::State;
@@ -83,16 +83,19 @@ pub fn flush(s: &mut State, tx: &mut Tx) {
 }
 
 fn save(s: &mut State, spot: &Spot, now: f64, tx: &mut Tx) {
+    let Some(draft) = s.composer.drafts.get(spot) else {
+        return;
+    };
+    // A plugin can keep the text of a box on this computer.
+    let body = if s.plugins.allow_draft(&spot.open()) {
+        super::read(s, &draft.text)
+    } else {
+        Vec::new()
+    };
     let Some(draft) = s.composer.drafts.get_mut(spot) else {
         return;
     };
     draft.due = None;
-    // A plugin can keep the text of a box on this computer.
-    let body = if s.plugins.allow_draft(&spot.open()) {
-        draft::read(&draft.text)
-    } else {
-        Vec::new()
-    };
     if body.is_empty() {
         if let Some(saved) = draft.saved.take() {
             remove(s, saved);
@@ -210,7 +213,7 @@ fn take(s: &mut State, draft: &model::Draft) {
         return;
     }
     let busy = here.is_some_and(|here| here.due.is_some());
-    let differs = here.is_none_or(|here| draft::read(&here.text) != draft.body);
+    let differs = here.is_none_or(|here| super::read(s, &here.text) != draft.body);
     if !busy && differs {
         put(s, &spot, draft);
     }
@@ -219,7 +222,7 @@ fn take(s: &mut State, draft: &model::Draft) {
 
 /// Puts a draft in its box.
 fn put(s: &mut State, spot: &Spot, draft: &model::Draft) {
-    let text = draft::fill(s, &draft.body);
+    let text = super::filled(s, &draft.body);
     let here = s.composer.draft_mut(spot);
     here.text = text;
     here.broadcast = draft.broadcast;
@@ -269,7 +272,7 @@ pub fn menu(s: &mut State, spot: &Spot, anchor: String, tx: &mut Tx) {
     let (here, body): (Option<String>, Body) = match s.composer.drafts.get(spot) {
         Some(draft) => (
             draft.saved.as_ref().map(|saved| saved.id.clone()),
-            draft::read(&draft.text),
+            super::read(s, &draft.text),
         ),
         None => Default::default(),
     };

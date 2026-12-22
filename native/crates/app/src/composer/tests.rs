@@ -157,6 +157,26 @@ fn typed_formatting_and_mentions_reach_slack() {
 }
 
 #[test]
+fn signs_stay_signs_where_the_user_wants_markup() {
+    let mut window = window();
+    window.run(|s, _| {
+        s.store_mut().set_pref("plain_text_mode", true);
+    });
+    window.write("*bold* `a<b` :smile: ");
+    window.press_with(Key::Enter, rune::Mods::SHIFT);
+    window.write("- one");
+    assert_eq!(typed(&window), "*bold* `a<b` 😄 \n- one");
+    sends(&mut window, "*bold* `a&lt;b` :smile: \n• one");
+    window.press(Key::Up);
+    for _ in 0..5 {
+        window.frame();
+    }
+    let spot = window.rt.state.composer.editing.clone().unwrap();
+    let edit = window.rt.state.composer.text(&spot).unwrap();
+    assert_eq!(edit.text, "*bold* `a<b` 😄 \n* one");
+}
+
+#[test]
 fn a_draft_stays_with_its_conversation() {
     let mut window = window();
     let first = window.rt.state.shared.open.borrow().channel.clone();

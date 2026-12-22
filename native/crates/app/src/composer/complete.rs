@@ -582,7 +582,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
         None => list.anchored_fit(menu.field.box_key(), Side::Top, Align::Start, 0.0),
     };
     Some(
-        list.min_w(420.0)
+        // It moves to the left in a narrow place, and ends with the box.
+        list.anchored_flip_align(false)
+            .anchored_margin(20.0)
+            .min_w(420.0)
             .max_w(556.0)
             .max_h(tall)
             .min_h(0.0)

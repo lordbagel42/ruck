@@ -6,6 +6,7 @@ pub mod draft;
 pub mod film;
 pub mod forward;
 pub mod link;
+pub mod markup;
 pub mod preview;
 pub mod rules;
 pub mod snippet;
@@ -336,7 +337,7 @@ pub fn fill(s: &mut State, open: Open, text: &str) {
         .text(&spot)
         .is_some_and(|edit| !edit.text.is_empty());
     if !used {
-        let edit = draft::fill(s, &body::mrkdwn(text));
+        let edit = filled(s, &body::mrkdwn(text));
         *s.composer.text_mut(&spot) = edit;
     }
 }
@@ -376,7 +377,7 @@ pub fn edit(s: &mut State, channel: &Id, ts: Ts, tx: &mut Tx) {
         edit: Some(ts),
         note: false,
     };
-    let text = draft::fill(s, &message.body);
+    let text = filled(s, &message.body);
     let draft = Draft {
         text,
         ..Draft::default()
@@ -408,7 +409,7 @@ fn save_edit(s: &mut State, spot: &Spot, tx: &mut Tx) {
     let (Some(ts), Some(edit)) = (spot.edit, s.composer.text(spot)) else {
         return;
     };
-    let content = clean(s, draft::read(edit));
+    let content = written(s, edit);
     let before = s.store().message(&spot.channel, ts).cloned();
     let files = before
         .as_ref()
@@ -447,7 +448,7 @@ fn unsend(s: &mut State, spot: &Spot, tx: &mut Tx) -> bool {
     let place = spot.clone();
     let run: overlay::Run = Rc::new(move |s, tx| {
         s.composer.unsend = None;
-        let text = draft::fill(s, &message.body);
+        let text = filled(s, &message.body);
         s.composer.drafts.entry(place.clone()).or_default().text = text;
         s.send(Cmd::Delete {
             channel: place.channel.clone(),
@@ -519,10 +520,10 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
     let markdown = s.plugins.flag("composer.markdown");
     let (plain, signs) = {
         let store = s.store();
-        let plain = store.pref_on("plain_text_mode", false);
+        let plain = markup::is_on(s);
         (plain, !store.pref_on("disable_smart_symbols", false))
     };
-    if typed.contains(&tx.input_cause()) && !plain {
+    if typed.contains(&tx.input_cause()) {
         let known = |s: &State, name: &str| {
             taut_slack::emoji::unicode(name).is_some() || s.store().emoji.contains_key(name)
         };
@@ -536,6 +537,8 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
                 edit.break_history_group();
                 edit.replace_with_pill(range, id, &label);
             }
+            // The signs stay as the user writes them.
+            None if plain => {}
             None => {
                 rules::format(edit, markdown);
                 rules::address(edit);
@@ -557,9 +560,7 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
 
 fn converts_emoticons(s: &State) -> bool {
     let store = s.store();
-    store.pref_on("convert_emoticons", true)
-        && !store.prefs.plain_emoji
-        && !store.pref_on("plain_text_mode", false)
+    store.pref_on("convert_emoticons", true) && !store.prefs.plain_emoji && !markup::is_on(s)
 }
 
 /// Makes an emoji of the emoticon before the caret.
@@ -801,12 +802,24 @@ fn clean(s: &State, mut content: Body) -> Body {
 
 /// What the user wrote, ready to send.
 fn written(s: &State, edit: &TextEdit) -> Body {
-    let mut content = draft::read(edit);
-    // `*bold*` stays as it is in the box.
-    if s.store().pref_on("plain_text_mode", false) {
-        content = body::parse(&serde_json::Value::Null, &body::to_mrkdwn(&content));
+    clean(s, read(s, edit))
+}
+
+/// What is in a box.
+fn read(s: &State, edit: &TextEdit) -> Body {
+    let content = draft::read(edit);
+    if markup::is_on(s) {
+        return markup::read(&content);
     }
-    clean(s, content)
+    content
+}
+
+/// A box with this content.
+fn filled(s: &State, content: &[Block]) -> TextEdit {
+    if markup::is_on(s) {
+        return draft::fill(s, &markup::show(content));
+    }
+    draft::fill(s, content)
 }
 
 fn submit(s: &mut State, spot: &Spot, tx: &mut Tx) {
@@ -866,7 +879,7 @@ fn run(s: &mut State, spot: &Spot, name: String, rest: String, tx: &mut Tx) {
         _ => {
             let (spot, unknown) = (spot.clone(), name.clone());
             let run = Rc::new(move |s: &mut State, tx: &mut Tx| {
-                let content = s.composer.text(&spot).map(draft::read);
+                let content = s.composer.text(&spot).map(|edit| read(s, edit));
                 send(s, &spot, content.unwrap_or_default(), tx);
             });
             return overlay::confirm(
@@ -1095,7 +1108,7 @@ pub fn view(s: &State, channel: &Id, thread: Option<Ts>, cx: &mut Cx<State>) -> 
         area = area.children(sections::offer(s, channel));
     }
     if s.plugins.draws(Hook::ComposerBanner) {
-        let content = s.composer.text(&spot).map(draft::read);
+        let content = s.composer.text(&spot).map(|edit| read(s, edit));
         let text = body::to_mrkdwn(&content.unwrap_or_default());
         let banners = s.plugins.composer_banner::<State>(&spot.open(), &text);
         area = area.children(
@@ -1295,7 +1308,7 @@ const FORMAT_PREF: &str = "msg_input_sticky_composer";
 
 fn shows_format(s: &State) -> bool {
     let store = s.store();
-    store.pref_on(FORMAT_PREF, false) && !store.pref_on("plain_text_mode", false)
+    store.pref_on(FORMAT_PREF, false) && !markup::is_on(s)
 }
 
 /// Shows or hides the formatting buttons. Slack keeps the choice.
@@ -1734,7 +1747,7 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
     let emoji = at("emoji");
     let (anchor, faced, named) = (emoji.clone(), spot.clone(), spot.clone());
     let emoji_open = emoji_picker::is_open(s, &emoji);
-    let plain = s.store().pref_on("plain_text_mode", false);
+    let plain = markup::is_on(s);
     let emoji = tool(emoji, "Emoji", Icon::Smile, emoji_open).on_press(
         move |s: &mut State, tx: &mut Tx| {
             s.composer.last = Some(faced.clone());

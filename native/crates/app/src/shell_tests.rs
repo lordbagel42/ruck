@@ -106,6 +106,8 @@ fn a_channel_begins_and_ends() {
     window.until("the settings", |s| s.admin.knows().1);
     window.frame();
     window.run(|_, tx| tx.scroll_into_view("archive"));
+    // The list scrolls when it draws next.
+    window.frame();
     window.click("archive");
     window.click("confirm-ok");
     window.until("the archive", |s| {

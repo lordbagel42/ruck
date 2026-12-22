@@ -28,7 +28,15 @@ fn rich(edit: TextEdit) -> TextEdit {
             Mark::Pill(String::new()),
         ])
         .allow_color(false)
-        .allow_blocks(lines.chain([Line::Paragraph, Line::Quote, Line::Code]))
+        .allow_blocks(lines.chain([
+            Line::Paragraph,
+            Line::Quote,
+            Line::Code,
+            Line::Rule,
+            Line::Heading(1),
+            Line::Heading(2),
+            Line::Heading(3),
+        ]))
         .with_return_inserts_newline(true)
 }
 
@@ -148,6 +156,11 @@ pub fn read(edit: &TextEdit) -> Body {
                     }
                 }
             }
+            Line::Rule => out.push(Block::Divider),
+            Line::Heading(level) => {
+                let title = edit.text[line.range].trim();
+                out.push(Block::Header(title.to_owned(), level.clamp(1, 3)));
+            }
             Line::Quote => match out.last_mut() {
                 Some(Block::Quote(known)) => {
                     push_text(known, "\n", Style::default());
@@ -220,7 +233,7 @@ fn trim(content: &mut Body) {
     }
     content.retain(|block| match block {
         Block::Text(items) | Block::Quote(items) => !blank(items),
-        Block::Code(code) => !code.trim().is_empty(),
+        Block::Code(text) | Block::Header(text, _) => !text.trim().is_empty(),
         Block::List { items, .. } => !items.iter().all(blank),
         _ => true,
     });
@@ -411,9 +424,9 @@ pub fn fill(s: &State, content: &[Block]) -> TextEdit {
                     parts.items(s, item, line);
                 }
             }
-            Block::Header(text) => {
-                parts.line(Line::Paragraph);
-                parts.styles(text, Style::BOLD);
+            Block::Divider => parts.line(Line::Rule),
+            Block::Header(text, level) => {
+                parts.line(Line::Heading(*level));
                 parts.text.push_str(text);
             }
             _ => {}

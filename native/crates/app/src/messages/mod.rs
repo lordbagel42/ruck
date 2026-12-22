@@ -145,6 +145,18 @@ impl Ui {
     }
 }
 
+/// The message under the pointer.
+pub fn hovered(s: &State) -> Option<(Id, Ts)> {
+    let (spot, ts) = s.messages.hovered.as_ref()?;
+    Some((spot.channel.clone(), *ts))
+}
+
+/// The element of the message under the pointer, to put a menu beside.
+pub fn hovered_key(s: &State) -> Option<String> {
+    let (spot, ts) = s.messages.hovered.as_ref()?;
+    Some(spot.more_key(*ts))
+}
+
 fn timeline<'a>(store: &'a Store, spot: &Spot) -> Option<&'a Timeline> {
     match spot.thread {
         Some(root) => store.thread(&spot.channel, root),

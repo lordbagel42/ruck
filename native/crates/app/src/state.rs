@@ -23,7 +23,7 @@ use crate::persist::{self, Files, Prefs, Workspaces};
 use crate::{
     activity, channel_tabs, compose, composer, create, details, directory, dms, drafts,
     emoji_picker, files, later, menus, messages, notify, overlay, plugin_ui, profile, search,
-    sections, settings, sidebar, sign_in, switcher, unreads,
+    sections, settings, sidebar, sign_in, switcher, times, unreads,
 };
 
 /// What the middle of the window shows.
@@ -112,6 +112,7 @@ pub struct State {
     pub sidebar: sidebar::Ui,
     pub sign_in: sign_in::Ui,
     pub switcher: switcher::Ui,
+    pub times: times::Ui,
 
     pub launch: Launch,
     pub mock: Option<Mock>,
@@ -214,6 +215,7 @@ impl State {
             sidebar: sidebar::Ui::default(),
             sign_in: sign_in::Ui::default(),
             switcher: switcher::Ui::default(),
+            times: times::Ui::default(),
             launch,
             mock: None,
             waker: None,

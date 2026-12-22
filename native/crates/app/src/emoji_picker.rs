@@ -87,6 +87,11 @@ pub fn open(s: &mut State, target: Target, anchor: impl Into<String>, tx: &mut T
     overlay::push(s, Overlay::EmojiPicker);
 }
 
+/// Whether the button with this key has the picker open.
+pub fn is_open(s: &State, key: &str) -> bool {
+    matches!(s.overlay, Some(Overlay::EmojiPicker)) && s.emoji_picker.anchor == key
+}
+
 /// The user's most used emoji, the most used first.
 pub fn frequent(store: &Store, limit: usize) -> Vec<String> {
     let mut used: Vec<(u32, &str)> = store
@@ -367,7 +372,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .role("dialog")
         .label("Emoji picker");
     let picker = if ui.anchor.is_empty() || cx.layout(&ui.anchor).is_none() {
-        let [x, y] = s.menus.at;
+        let [x, y] = s.menus.place();
         picker.anchored_rect([x, y, 1.0, 1.0], Side::Bottom, Align::Start, 4.0)
     } else {
         picker.anchored(ui.anchor.clone(), Side::Top, Align::Start, 4.0)

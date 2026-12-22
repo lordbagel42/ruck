@@ -557,14 +557,71 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 Ok(json!({}))
             })
         }
+        "drafts.list" => {
+            let world = state.lock();
+            let drafts = world.drafts.iter().filter(|((user, _), _)| user == me);
+            let drafts: Vec<&Value> = drafts.map(|(_, draft)| draft).collect();
+            Ok(json!({"drafts": drafts, "has_more": false}))
+        }
+        "drafts.create" | "drafts.update" => {
+            let parse = |name| serde_json::from_str::<Value>(text(name));
+            let blocks = parse("blocks").map_err(|_| "invalid_blocks")?;
+            let to = parse("destinations").map_err(|_| "invalid_destinations")?;
+            let due: i64 = text("date_scheduled").parse().unwrap_or(0);
+            let new = method == "drafts.create";
+            if due > 0 && due <= (crate::world::now() / 1_000_000) as i64 {
+                return Err("time_in_past");
+            }
+            state.change(|world| {
+                let id = if new {
+                    format!("Dr{:06}", world.drafts.len() + world.uploads.len() + 1)
+                } else {
+                    need("draft_id")?.to_owned()
+                };
+                let key = (me.to_owned(), id.clone());
+                if !new && !world.drafts.contains_key(&key) {
+                    return Err("draft_not_found");
+                }
+                let draft = json!({
+                    "id": id, "user_id": me, "team_id": world.team["id"], "blocks": blocks,
+                    "client_msg_id": text("client_msg_id"), "destinations": to, "file_ids": [],
+                    "date_created": (crate::world::now() / 1_000_000) as i64, "date_scheduled": due, "attachments": [],
+                    "last_updated_ts": ts(crate::world::now()), "is_from_composer": true,
+                    "is_deleted": false, "is_sent": false,
+                });
+                world.drafts.insert(key, draft.clone());
+                let kind = if new { "draft_create" } else { "draft_update" };
+                world.outbox.push(Broadcast {
+                    audience: Audience::User(me.into()),
+                    event: json!({"type": kind, "draft": draft}),
+                });
+                Ok(json!({"draft": draft}))
+            })
+        }
+        "drafts.delete" => {
+            let id = need("draft_id")?.to_owned();
+            state.change(|world| {
+                let gone = world.drafts.remove(&(me.to_owned(), id.clone()));
+                world.outbox.push(Broadcast {
+                    audience: Audience::User(me.into()),
+                    event: json!({"type": "draft_delete", "draft_id": id}),
+                });
+                gone.map(|_| json!({})).ok_or("draft_not_found")
+            })
+        }
         "users.prefs.set" => {
-            let (name, value) = (need("name")?.to_owned(), need("value")?.to_owned());
+            let (name, value) = (need("name")?.to_owned(), need("value")?);
+            let value = match value {
+                "true" => json!(true),
+                "false" => json!(false),
+                value => json!(value),
+            };
             state.change(|world| {
                 world.outbox.push(Broadcast {
                     audience: Audience::User(me.into()),
                     event: json!({"type": "pref_change", "name": name, "value": value}),
                 });
-                world.prefs.insert(name, value.into());
+                world.prefs.insert(name, value);
             });
             Ok(json!({}))
         }
@@ -673,14 +730,14 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             state.change(|world| world.pin(channel, at, me, method == "pins.add"))?;
             Ok(json!({}))
         }
-        "saved.add" | "saved.delete" => {
+        "saved.add" | "saved.update" | "saved.delete" => {
             let (channel, at) = (need("item_id")?.to_owned(), at("ts")?);
             state.change(|world| {
                 let key = (me.to_owned(), channel, at);
-                let changed = if method == "saved.add" {
-                    world.saved.insert(key)
-                } else {
-                    world.saved.remove(&key)
+                let changed = match method {
+                    "saved.add" => world.saved.insert(key),
+                    "saved.delete" => world.saved.remove(&key),
+                    _ => world.saved.contains(&key),
                 };
                 if changed { Ok(()) } else { Err("already_done") }
             })?;

@@ -16,7 +16,7 @@ use super::look::{self, Look};
 use super::{attachments, files, reactions, when};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{emoji_picker, menus, theme, ui};
+use crate::{composer, emoji_picker, menus, theme, ui};
 
 /// Messages by one author within this many seconds share their name and picture.
 const GROUP: i64 = 5 * 60;
@@ -34,6 +34,11 @@ impl Spot {
     /// Starts every key, because keys are unique in the window.
     fn prefix(&self) -> &'static str {
         if self.thread.is_some() { "t" } else { "" }
+    }
+
+    /// The button that opens the menu of a message.
+    pub fn more_key(&self, ts: Ts) -> String {
+        format!("{}more-{ts}", self.prefix())
     }
 
     pub fn key(&self, ts: Ts) -> String {
@@ -78,6 +83,9 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
     s.pictures.changes().hash(&mut hash);
     if let Some(latest) = message.latest_reply {
         when::ago(latest.secs()).hash(&mut hash);
+    }
+    if composer::is_editing(s, &spot.channel, spot.thread.is_some(), message.ts) {
+        return build(s, spot, message, &look, &above);
     }
     memo(spot.key(message.ts), hash.finish(), || {
         build(s, spot, message, &look, &above)
@@ -307,8 +315,12 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         gutter
     };
 
+    let edits = composer::is_editing(s, &spot.channel, spot.thread.is_some(), message.ts);
     let mut content = col().grow(1.0).shrink().min_w(0.0).py(4.0);
-    if !joined && !message.is_deleted() {
+    if edits {
+        content = content.pt(8.0);
+    }
+    if !joined && !message.is_deleted() && !edits {
         content = content.child(head(s, message, look, spot.thread.is_some()));
     }
     content = content.children(contents(s, spot, message, look, &above.crowd));
@@ -335,12 +347,14 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         .on_secondary_press(move |s: &mut State, at, tx| {
             menus::open(s, target.clone(), [at.x, at.y], tx);
         });
-    if s.messages.is_marked(spot, message.ts) {
+    if edits {
+        out = out.fill(theme::edit_wash());
+    } else if s.messages.is_marked(spot, message.ts) {
         out = out.fill(theme::mention_wash());
     } else if let Some(tint) = tint {
         out = out.fill(tint);
     }
-    if hovered && message.delivery == Delivery::Sent && !message.is_deleted() {
+    if hovered && !edits && message.delivery == Delivery::Sent && !message.is_deleted() {
         out = out.child(toolbar(s, spot, message));
     }
     out
@@ -467,6 +481,9 @@ fn head(s: &State, message: &Message, look: &Look, in_thread: bool) -> El {
 }
 
 fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]) -> Vec<El> {
+    if composer::is_editing(s, &spot.channel, spot.thread.is_some(), message.ts) {
+        return vec![composer::edit_view(s)];
+    }
     let mut out = Vec::new();
     if message.is_deleted() {
         out.push(
@@ -721,16 +738,13 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
                 }),
         );
     }
-    let target = menus::Target::Message {
-        channel: spot.channel.clone(),
-        ts,
-    };
+    let anchor = spot.more_key(ts);
+    let (channel, key) = (spot.channel.clone(), anchor.clone());
     bar.child(
-        tool("more".into(), "More actions")
+        tool(anchor, "More actions")
             .child(Icon::More.el(18.0, theme::time()))
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                let at = tx.press_point().map_or([0.0; 2], |at| [at.x, at.y]);
-                menus::open(s, target.clone(), at, tx);
+                menus::more_actions(s, &channel, ts, key.clone(), tx);
             }),
     )
 }

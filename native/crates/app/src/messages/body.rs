@@ -110,7 +110,7 @@ fn with_rules<'a>(s: &State, content: &'a Body) -> Cow<'a, Body> {
             | Block::Quote(items)
             | Block::Context { text: items, .. }
             | Block::Thumb { text: items, .. } => run(items),
-            Block::Header(text) | Block::Code(text) => replace(text),
+            Block::Header(text, _) | Block::Code(text) => replace(text),
             Block::List { items, .. } | Block::Fields(items) => items.iter_mut().for_each(run),
             Block::Table(rows) => rows.iter_mut().flatten().for_each(run),
             _ => {}
@@ -126,7 +126,7 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
     let app = content.iter().any(|block| {
         matches!(
             block,
-            Block::Header(_)
+            Block::Header(_, 0)
                 | Block::Fields(_)
                 | Block::Buttons(_)
                 | Block::Thumb { .. }
@@ -149,9 +149,13 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                 let text = run(s, items, paint);
                 out.push(if app { text.mt(4.0).mb(8.0) } else { text });
             }
-            Block::Header(title) => out.push(
+            Block::Header(title, level) => out.push(
                 text(title.clone())
-                    .font(theme::NAME)
+                    .font(match level {
+                        1 => theme::HEADER,
+                        2 => theme::HEADER_MEDIUM,
+                        _ => theme::NAME,
+                    })
                     .color(paint.color)
                     .w_full()
                     .wrap()

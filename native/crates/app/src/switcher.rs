@@ -57,7 +57,7 @@ struct Entry {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Target {
+pub enum Target {
     Channel(Id),
     User(Id),
 }
@@ -245,7 +245,7 @@ fn fit(query: &str, name: &str) -> Option<i32> {
     (gaps < 24).then_some(200 - gaps * 6 - length)
 }
 
-fn matching(s: &State, query: &str, allow: impl Fn(&Target) -> bool) -> Vec<Target> {
+pub fn matching(s: &State, query: &str, allow: impl Fn(&Target) -> bool) -> Vec<Target> {
     let entries = entries(s);
     let place = |target: &Target| match target {
         Target::Channel(id) => s.recent.iter().position(|known| known == id),
@@ -441,7 +441,7 @@ fn take(s: &mut State, row: &Row, tx: &mut Tx) {
 }
 
 /// The name to show for a target and what to say after it.
-fn label(s: &State, target: &Target) -> (String, String) {
+pub fn label(s: &State, target: &Target) -> (String, String) {
     match target {
         Target::Channel(id) => {
             let name = s.channel_name(id).to_string();
@@ -649,7 +649,7 @@ fn draw(s: &State, item: &Row, at: usize, selected: bool) -> El {
     }
 }
 
-fn mark(s: &State, target: &Target, color: rune::Color) -> El {
+pub fn mark(s: &State, target: &Target, color: rune::Color) -> El {
     match target {
         Target::Channel(id) => match s.store().channel(id) {
             Some(channel) => sidebar::channel_mark(s, channel, color),

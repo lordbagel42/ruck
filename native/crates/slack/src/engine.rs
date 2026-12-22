@@ -17,7 +17,7 @@ use crate::canvas::{self, Canvas, Change};
 use crate::client::{Client, Error, Fetch, Fetched, Session};
 use crate::id::{Id, Ts};
 use crate::model::{
-    Boot, Channel, Command, Count, CustomEmoji, Message, Prefs, SearchHit, Section, Team,
+    Boot, Channel, Command, Count, CustomEmoji, Draft, Message, Prefs, SearchHit, Section, Team,
     ThreadPreview, User, Usergroup, decode_each,
 };
 
@@ -148,6 +148,19 @@ pub enum Cmd {
         channel: Id,
         ts: Ts,
         on: bool,
+    },
+    /// Loads the messages that the user did not send.
+    Drafts,
+    /// Keeps a draft in Slack, or sends it later.
+    SaveDraft(Box<Draft>),
+    DropDraft(Box<Draft>),
+    /// Keeps a message for later and reminds the user at a time, in Unix seconds.
+    Remind {
+        channel: Id,
+        ts: Ts,
+        at: i64,
+        /// The message was kept before.
+        known: bool,
     },
     /// Takes a link preview away from the user's own message.
     RemoveAttachment {
@@ -357,11 +370,13 @@ pub enum Event {
     Usergroups(Vec<Usergroup>),
     Commands(Vec<Command>),
     SkinTone(u8),
-    /// The user turned a setting of their account on or off.
-    Pref {
-        name: String,
-        on: bool,
-    },
+    Drafts(Vec<Draft>),
+    /// Slack keeps this draft now, or keeps this change of it.
+    Draft(Box<Draft>),
+    /// A draft was sent or deleted.
+    DraftGone(String),
+    /// Another client changed one of the user's settings.
+    Pref(String, Value),
     Upload {
         id: u64,
         progress: Progress,
@@ -667,6 +682,7 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
         emoji_use,
         skin_tone: skin_tone(&prefs["preferred_skin_tone"]),
         prefs: switches,
+        settings: prefs.as_object().cloned().unwrap_or_default(),
         threads_unread: counts["threads"]["has_unreads"] == true,
         thread_mentions: counts["threads"]["mention_count"].as_u64().unwrap_or(0) as u32,
         counts: self::counts(counts),
@@ -1245,6 +1261,84 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                     out.send(failed("change what is saved for later", error));
                 }
                 _ => {}
+            }
+        }
+        Cmd::Drafts => {
+            let params = [("is_active", "true"), ("limit", "100")];
+            if let Ok(found) = client.call("drafts.list", &params).await {
+                let drafts = found["drafts"].as_array().into_iter().flatten();
+                out.send(Event::Drafts(drafts.filter_map(Draft::from_json).collect()));
+            }
+        }
+        Cmd::SaveDraft(draft) => {
+            let mut to = json!({"channel_id": draft.channel});
+            if let Some(root) = draft.thread {
+                to["thread_ts"] = json!(root.to_string());
+                to["broadcast"] = json!(draft.broadcast);
+            }
+            let to = json!([to]).to_string();
+            let blocks = body::to_blocks(&draft.body).to_string();
+            let (at, request) = (draft.at.to_string(), crate::store::client_msg_id());
+            let mut params = vec![
+                ("blocks", blocks.as_str()),
+                ("destinations", &to),
+                ("attachments", "[]"),
+                ("file_ids", "[]"),
+                ("is_from_composer", "true"),
+            ];
+            let method = if draft.id.is_empty() {
+                params.push(("client_msg_id", &request));
+                "drafts.create"
+            } else {
+                params.push(("draft_id", &draft.id));
+                params.push(("client_last_updated_ts", &draft.updated));
+                "drafts.update"
+            };
+            if draft.at > 0 {
+                params.push(("date_scheduled", &at));
+            }
+            match client.call(method, &params).await {
+                Ok(saved) => {
+                    if let Some(draft) = Draft::from_json(&saved["draft"]) {
+                        out.send(Event::Draft(Box::new(draft)));
+                    }
+                }
+                Err(error) if draft.at > 0 => {
+                    out.send(Event::Draft(draft));
+                    out.send(failed("schedule the message", error));
+                }
+                // The text is still in the box, so there is nothing to say.
+                Err(_) => {}
+            }
+        }
+        Cmd::DropDraft(draft) => {
+            let params = [
+                ("draft_id", draft.id.as_str()),
+                ("client_last_updated_ts", draft.updated.as_str()),
+            ];
+            if let Err(error) = client.call("drafts.delete", &params).await
+                && !matches!(&error, Error::Slack(code) if code == "draft_not_found")
+            {
+                out.send(Event::Draft(draft));
+                out.send(failed("delete the draft", error));
+            }
+        }
+        Cmd::Remind {
+            channel,
+            ts,
+            at,
+            known,
+        } => {
+            let method = if known { "saved.update" } else { "saved.add" };
+            let (ts, at) = (ts.to_string(), at.to_string());
+            let params = [
+                ("item_type", "message"),
+                ("item_id", channel.as_str()),
+                ("ts", &ts),
+                ("date_due", &at),
+            ];
+            if let Err(error) = client.call(method, &params).await {
+                out.send(failed("set the reminder", error));
             }
         }
         Cmd::RemoveAttachment { channel, ts, id } => {
@@ -1879,14 +1973,22 @@ pub fn live_event(value: &Value) -> Option<Event> {
             user: id("user")?,
             joined: kind == "member_joined_channel",
         },
+        "draft_create" | "draft_update" => {
+            let draft = &value["draft"];
+            match Draft::from_json(draft) {
+                Some(draft) => Event::Draft(Box::new(draft)),
+                None => Event::DraftGone(draft["id"].as_str()?.to_owned()),
+            }
+        }
+        "draft_delete" | "draft_send" => {
+            let id = value["draft_id"].as_str().or(value["draft"]["id"].as_str());
+            Event::DraftGone(id?.to_owned())
+        }
         "pref_change" => match value["name"].as_str()? {
             "muted_channels" => Event::Muted(muted_list(&value["value"])),
             "all_notifications_prefs" => Event::Muted(muted_prefs(&value["value"])?),
             "preferred_skin_tone" => Event::SkinTone(skin_tone(&value["value"])),
-            name => Event::Pref {
-                name: name.to_owned(),
-                on: value["value"].as_bool()?,
-            },
+            name => Event::Pref(name.to_owned(), value["value"].clone()),
         },
         "file_change" | "file_public" => Event::FileChanged(id("file_id")?),
         "file_deleted" => Event::FileGone(id("file_id")?),

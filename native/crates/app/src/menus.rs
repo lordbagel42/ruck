@@ -12,7 +12,7 @@ use crate::icons::Icon;
 use crate::overlay::{self, Confirm, Overlay, Run};
 use crate::state::State;
 use crate::{
-    composer, details, emoji_picker, header, messages, search, sections, switcher, theme, ui,
+    composer, details, emoji_picker, header, messages, search, sections, switcher, theme, times, ui,
 };
 
 /// What the open menu acts on.
@@ -31,18 +31,18 @@ pub enum Row {
     Heading(String),
 }
 
-/// Makes the lines of a menu that opens beside its item.
+/// Makes the lines of a menu that opens from an item.
 pub type More = Rc<dyn Fn(&State) -> Vec<Row>>;
 
 pub struct Item {
     pub label: String,
     pub icon: Option<Icon>,
     pub danger: bool,
-    /// Shows a check mark.
+    /// The choice that holds now. It shows a check mark.
     pub active: bool,
     /// A second line that explains it.
     pub detail: Option<String>,
-    /// The shortcut that does the same.
+    /// The keys that do the same, at the right. One letter also works while the menu is open.
     pub keys: Option<String>,
     pub more: Option<More>,
     pub run: Run,
@@ -102,6 +102,11 @@ impl Item {
         self
     }
 
+    fn has_key(&self, key: &str) -> bool {
+        let keys = self.keys.as_deref();
+        keys.is_some_and(|keys| keys.eq_ignore_ascii_case(key))
+    }
+
     pub fn danger(mut self) -> Self {
         self.danger = true;
         self
@@ -114,38 +119,111 @@ impl From<Item> for Row {
     }
 }
 
+/// A menu, or one that opened from an item of the menu before it.
+struct Level {
+    rows: Vec<Row>,
+    /// The row that Enter runs.
+    active: Option<usize>,
+}
+
+impl Level {
+    fn new(rows: Vec<Row>) -> Self {
+        Self { rows, active: None }
+    }
+
+    /// Moves to the next item in a direction, past lines and around the ends.
+    fn step(&mut self, back: bool) {
+        let count = self.rows.len();
+        let mut at = self.active.unwrap_or(if back { 0 } else { count - 1 });
+        for _ in 0..count {
+            at = if back {
+                (at + count - 1) % count
+            } else {
+                (at + 1) % count
+            };
+            if matches!(self.rows[at], Row::Item(_)) {
+                self.active = Some(at);
+                return;
+            }
+        }
+    }
+
+    fn item(&self) -> Option<&Item> {
+        match self.rows.get(self.active?)? {
+            Row::Item(item) => Some(item),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Ui {
     pub target: Option<Target>,
     /// Where the menu opens, in window points.
-    pub at: [f32; 2],
+    at: [f32; 2],
     /// The button that opened it, where there is one.
     anchor: Option<(String, Side, Align)>,
-    rows: Vec<Row>,
-    /// The row that Enter runs.
-    active: Option<usize>,
+    width: f32,
+    levels: Vec<Level>,
     /// What the user typed to find an item, and when.
     typed: (String, f64),
-    sub: Option<Sub>,
-    width: f32,
 }
 
-/// The menu beside the row `of`.
-struct Sub {
-    of: usize,
-    rows: Vec<Row>,
-    active: Option<usize>,
+impl Ui {
+    /// Where the last menu opened, in window points.
+    pub fn place(&self) -> [f32; 2] {
+        self.at
+    }
 }
+
+const WIDTH: f32 = 300.0;
 
 /// Opens the menu of a message, person or conversation. `at` is in window points.
 pub fn open(s: &mut State, target: Target, at: [f32; 2], tx: &mut Tx) {
     let rows = match &target {
-        Target::Message { channel, ts } => message(s, channel, *ts),
+        Target::Message { channel, ts } => message(s, channel, *ts, true),
         Target::User(user) => person(s, user),
         Target::Channel(channel) => conversation(s, channel),
     };
     show(s, rows, at, tx);
     s.menus.target = Some(target);
+}
+
+/// Opens what the last button over a message offers. The other buttons are beside it, so this
+/// leaves them out.
+pub fn more_actions(s: &mut State, channel: &Id, ts: Ts, button: String, tx: &mut Tx) {
+    let rows = message(s, channel, ts, false);
+    show(s, rows, [0.0; 2], tx);
+    beside(s, button, Side::Bottom, Align::End);
+    s.menus.target = Some(Target::Message {
+        channel: channel.clone(),
+        ts,
+    });
+}
+
+/// Runs the action of a message that has this key, such as `e` to edit it.
+pub fn message_key(s: &mut State, channel: &Id, ts: Ts, key: &str, tx: &mut Tx) -> bool {
+    let rows = message(s, channel, ts, true);
+    let found = rows.into_iter().find_map(|row| match row {
+        Row::Item(item) if item.has_key(key) => Some(item),
+        _ => None,
+    });
+    let Some(item) = found else { return false };
+    if let Some(more) = item.more {
+        let target = Target::Message {
+            channel: channel.clone(),
+            ts,
+        };
+        s.menus.target = Some(target.clone());
+        let rows = more(s);
+        show(s, rows, [0.0; 2], tx);
+        s.menus.target = Some(target);
+        let spot = messages::hovered_key(s).unwrap_or_default();
+        beside(s, spot, Side::Bottom, Align::End);
+    } else {
+        (item.run)(s, tx);
+    }
+    true
 }
 
 /// Opens a menu with these rows.
@@ -155,14 +233,10 @@ pub fn show(s: &mut State, rows: Vec<Row>, at: [f32; 2], tx: &mut Tx) {
     }
     tx.instant();
     s.menus = Ui {
-        target: None,
         at,
-        anchor: None,
-        rows,
-        active: None,
-        typed: Default::default(),
-        sub: None,
-        width: 300.0,
+        width: WIDTH,
+        levels: vec![Level::new(rows)],
+        ..Ui::default()
     };
     overlay::push(s, Overlay::Menu);
 }
@@ -172,21 +246,35 @@ pub fn beside(s: &mut State, key: impl Into<String>, side: Side, align: Align) {
     s.menus.anchor = Some((key.into(), side, align));
 }
 
-/// Sets the width of the menu that just opened.
+/// Gives the menu that just opened another width.
 pub fn width(s: &mut State, width: f32) {
     s.menus.width = width;
 }
 
-fn run(s: &mut State, (sub, at): (bool, usize), tx: &mut Tx) {
-    let rows = match &s.menus.sub {
-        Some(sub_menu) if sub => &sub_menu.rows,
-        _ => &s.menus.rows,
-    };
-    let Some(Row::Item(item)) = rows.get(at) else {
+/// Starts the menu that just opened at one of its rows.
+pub fn start_at(s: &mut State, at: usize, tx: &mut Tx) {
+    if let Some(level) = s.menus.levels.last_mut() {
+        level.active = Some(at);
+        tx.scroll_into_view(row_key(0, at));
+    }
+}
+
+/// Whether the button with this key has its menu open.
+pub fn is_open(s: &State, key: &str) -> bool {
+    let anchor = s.menus.anchor.as_ref();
+    matches!(s.overlay, Some(Overlay::Menu)) && anchor.is_some_and(|(anchor, ..)| anchor == key)
+}
+
+/// Runs the active item of the last menu, or opens the menu that it leads to.
+fn run(s: &mut State, tx: &mut Tx) {
+    let Some(item) = s.menus.levels.last().and_then(Level::item) else {
         return;
     };
     if item.more.is_some() {
-        point(s, (sub, at));
+        unfold(s);
+        if let Some(level) = s.menus.levels.last_mut() {
+            level.step(false);
+        }
         return;
     }
     let run = item.run.clone();
@@ -194,124 +282,117 @@ fn run(s: &mut State, (sub, at): (bool, usize), tx: &mut Tx) {
     run(s, tx);
 }
 
-/// Makes a row the current one, and opens the menu it has.
-fn point(s: &mut State, (sub, at): (bool, usize)) {
-    if sub {
-        if let Some(sub) = &mut s.menus.sub {
-            sub.active = Some(at);
-        }
-        return;
+/// Opens the menu that the active item of the last menu leads to.
+fn unfold(s: &mut State) {
+    let last = s.menus.levels.last();
+    let more = last
+        .and_then(Level::item)
+        .and_then(|item| item.more.clone());
+    if let Some(more) = more {
+        let rows = more(s);
+        s.menus.levels.push(Level::new(rows));
     }
-    s.menus.active = Some(at);
-    if s.menus.sub.as_ref().is_some_and(|sub| sub.of == at) {
-        return;
-    }
-    let more = match s.menus.rows.get(at) {
-        Some(Row::Item(item)) => item.more.clone(),
-        _ => None,
-    };
-    s.menus.sub = more.map(|more| Sub {
-        of: at,
-        rows: more(s),
-        active: None,
-    });
 }
 
-/// The next item in a direction, past lines and around the ends.
-fn step(rows: &[Row], from: Option<usize>, back: bool) -> Option<usize> {
-    let count = rows.len();
-    let mut at = from.unwrap_or(if back { 0 } else { count - 1 });
-    for _ in 0..count {
-        at = if back {
-            (at + count - 1) % count
-        } else {
-            (at + 1) % count
-        };
-        if matches!(rows[at], Row::Item(_)) {
-            return Some(at);
-        }
+fn hover(s: &mut State, depth: usize, at: usize) {
+    let levels = &mut s.menus.levels;
+    if levels
+        .get(depth)
+        .is_none_or(|level| level.active == Some(at))
+    {
+        return;
     }
-    from
+    levels.truncate(depth + 1);
+    levels[depth].active = Some(at);
+    unfold(s);
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let ui = &mut s.menus;
-    let inside = ui.sub.as_ref().is_some_and(|sub| sub.active.is_some());
-    let (rows, active) = match &mut ui.sub {
-        Some(sub) if inside => (&sub.rows, &mut sub.active),
-        _ => (&ui.rows, &mut ui.active),
+    let nested = ui.levels.len() > 1;
+    let Some(level) = ui.levels.last_mut() else {
+        return false;
     };
     match &event.key {
-        Key::Down => *active = step(rows, *active, false),
-        Key::Up => *active = step(rows, *active, true),
-        Key::Home => *active = step(rows, None, false),
-        Key::End => *active = step(rows, None, true),
-        Key::Right if !inside => {
-            if let Some(at) = *active {
-                point(s, (false, at));
-                if let Some(sub) = &mut s.menus.sub {
-                    sub.active = step(&sub.rows, None, false);
-                }
-            }
+        Key::Down => level.step(false),
+        Key::Up => level.step(true),
+        Key::Home => {
+            level.active = None;
+            level.step(false);
         }
-        Key::Left => {
-            ui.sub = None;
+        Key::End => {
+            level.active = None;
+            level.step(true);
         }
-        Key::Enter => {
-            if let Some(at) = *active {
-                run(s, (inside, at), tx);
-            }
+        Key::Right if level.item().is_some_and(|item| item.more.is_some()) => run(s, tx),
+        Key::Left if nested => {
+            ui.levels.pop();
         }
-        Key::Text(typed) if typed == " " && ui.typed.0.is_empty() => {
-            if let Some(at) = *active {
-                run(s, (inside, at), tx);
-            }
-        }
+        Key::Enter => run(s, tx),
+        Key::Text(typed) if typed == " " && ui.typed.0.is_empty() => run(s, tx),
         Key::Text(typed) if !event.mods.cmd && !event.mods.alt => {
+            let keyed = level
+                .rows
+                .iter()
+                .position(|row| matches!(row, Row::Item(item) if item.has_key(typed)));
+            if keyed.is_some() {
+                level.active = keyed;
+                run(s, tx);
+                return true;
+            }
             let now = tx.clock();
             if now - ui.typed.1 > 0.8 {
                 ui.typed.0.clear();
             }
             ui.typed.0.push_str(&typed.to_lowercase());
             ui.typed.1 = now;
-            let found = rows.iter().position(|row| {
+            let found = level.rows.iter().position(|row| {
                 matches!(row, Row::Item(item) if item.label.to_lowercase().starts_with(&ui.typed.0))
             });
-            *active = found.or(*active);
+            level.active = found.or(level.active);
         }
         Key::Tab => {}
         _ => return false,
     }
-    if !inside
-        && s.menus
-            .sub
-            .as_ref()
-            .is_some_and(|sub| Some(sub.of) != s.menus.active)
-    {
-        s.menus.sub = None;
-    }
-    if let Some(at) = s.menus.active {
-        tx.scroll_into_view(format!("menu-{at}"));
+    let depth = s.menus.levels.len().saturating_sub(1);
+    if let Some(at) = s.menus.levels.last().and_then(|level| level.active) {
+        tx.scroll_into_view(row_key(depth, at));
     }
     true
 }
 
+fn row_key(depth: usize, at: usize) -> String {
+    format!("menu-{depth}-{at}")
+}
+
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let ui = &s.menus;
-    let active = ui.active.map(|at| format!("menu-{at}"));
-    let rows = lines(&ui.rows, false, ui.active);
-    let sub = ui.sub.as_ref().map(|sub| {
-        ui::surface(col())
-            .key("submenu")
-            .role("menu")
-            .label("More")
-            .anchored_fit(format!("menu-{}", sub.of), Side::Right, Align::Start, 0.0)
-            .w(280.0)
-            .py(12.0)
-            .min_h(0.0)
-            .child(ui::scroller("submenu-list").children(lines(&sub.rows, true, sub.active)))
+    let depth = ui.levels.len().saturating_sub(1);
+    let active = ui.levels.last().and_then(|level| level.active);
+    let active = active.map(|at| row_key(depth, at)).unwrap_or_default();
+    let mut levels = ui.levels.iter().enumerate().map(|(depth, level)| {
+        let list = ui::scroller(format!("menu-list-{depth}"));
+        let rows = level.rows.iter().enumerate();
+        list.children(rows.map(|(at, line)| {
+            match line {
+                Row::Line => el()
+                    .w_full()
+                    .py(8.0)
+                    .child(el().w_full().h(1.0).fill(theme::border())),
+                Row::Heading(title) => text(title.clone())
+                    .font(theme::LABEL)
+                    .color(theme::muted())
+                    .w_full()
+                    .h(28.0)
+                    .px(24.0)
+                    .align_y(Align::Center)
+                    .truncate(),
+                Row::Item(item) => entry(item, depth, at, level.active == Some(at)),
+            }
+        }))
     });
-    let menu = ui::surface(col()).key("menu").role("menu").label("Actions");
+    let face = || ui::surface(col()).role("menu").py(12.0).min_h(0.0);
+    let menu = face().key("menu").label("Actions").w(ui.width);
     let menu = match &ui.anchor {
         Some((key, side, align)) => menu
             .anchored_fit(key.clone(), *side, *align, 4.0)
@@ -323,63 +404,35 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             2.0,
         ),
     };
-    menu.modal_tx(true, overlay::close)
-        .w(ui.width)
-        .py(12.0)
-        .min_h(0.0)
-        .children(sub)
-        .child(
-            col()
-                .key("menu-list")
-                .w_full()
-                .shrink()
-                .min_h(0.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .focusable(true)
-                .autofocus()
-                .no_focus_ring()
-                .active_descendant(active.unwrap_or_default())
-                .on_key(on_key)
-                .children(rows),
-        )
+    let first = levels.next().map(|list| {
+        list.focusable(true)
+            .autofocus()
+            .no_focus_ring()
+            .active_descendant(active)
+            .on_key(on_key)
+    });
+    let menu = menu.modal_tx(true, overlay::close).children(first);
+    let deeper = levels.enumerate().map(|(above, list)| {
+        let from = ui.levels[above].active.unwrap_or_default();
+        face()
+            .key(format!("menu-{}", above + 1))
+            .label("More actions")
+            .w(240.0)
+            .anchored_fit(row_key(above, from), Side::Right, Align::Start, 0.0)
+            .child(list)
+    });
+    menu.children(deeper)
 }
 
-fn lines(rows: &[Row], sub: bool, active: Option<usize>) -> Vec<El> {
-    let name = if sub { "submenu" } else { "menu" };
-    let line = |(at, line): (usize, &Row)| match line {
-        Row::Line => el()
-            .key(format!("{name}-{at}"))
-            .w_full()
-            .py(8.0)
-            .child(el().w_full().h(1.0).fill(theme::border())),
-        Row::Heading(label) => row()
-            .key(format!("{name}-{at}"))
-            .w_full()
-            .h(26.0)
-            .px(24.0)
-            .center_y()
-            .child(
-                text(label.clone())
-                    .font(theme::LABEL)
-                    .color(theme::muted())
-                    .shrink()
-                    .truncate(),
-            ),
-        Row::Item(item) => entry(item, name, (sub, at), active == Some(at)),
-    };
-    rows.iter().enumerate().map(line).collect()
-}
-
-fn entry(item: &Item, name: &str, at: (bool, usize), active: bool) -> El {
-    let (color, faint) = match (active, item.danger) {
-        (true, _) => (theme::on_color(), theme::on_color()),
-        (false, true) => (theme::danger(), theme::danger()),
-        (false, false) => (theme::text(), theme::muted()),
+fn entry(item: &Item, depth: usize, at: usize, active: bool) -> El {
+    let (color, faint) = match (active, item.danger, item.active) {
+        (true, ..) => (theme::on_color(), theme::on_color()),
+        (false, true, _) => (theme::danger(), theme::danger()),
+        (false, false, true) => (theme::link(), theme::link()),
+        (false, false, false) => (theme::text(), theme::faint()),
     };
     let mut line = row()
-        .key(format!("{name}-{}", at.1))
+        .key(row_key(depth, at))
         .role("menuitem")
         .label(item.label.clone())
         .w_full()
@@ -387,18 +440,32 @@ fn entry(item: &Item, name: &str, at: (bool, usize), active: bool) -> El {
         .px(24.0)
         .gap(10.0)
         .center_y()
-        .on_hover(move |s: &mut State| point(s, at))
-        .on_press(move |s: &mut State, tx: &mut Tx| run(s, at, tx));
+        .cursor(rune::Cursor::Pointer)
+        .on_hover(move |s: &mut State| hover(s, depth, at))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            hover(s, depth, at);
+            s.menus.levels.truncate(depth + 1);
+            run(s, tx);
+        });
     if active {
         line = line.fill(if item.danger {
             theme::red()
         } else {
-            theme::accent()
+            theme::selected()
         });
+    }
+    if item.active {
+        line = line
+            .a11y_selected(true)
+            .child(
+                Icon::Check
+                    .el(16.0, color)
+                    .pin(Some(4.0), Some(6.0), None, None),
+            );
     }
     let quiet = |label: String| text(label).font(theme::LABEL).color(faint);
     line = line
-        .children(item.icon.map(|icon| icon.el(18.0, faint)))
+        .children(item.icon.map(|icon| icon.el(18.0, color)))
         .child(
             col()
                 .grow(1.0)
@@ -412,13 +479,11 @@ fn entry(item: &Item, name: &str, at: (bool, usize), active: bool) -> El {
                         .truncate(),
                 )
                 .children(item.detail.clone().map(|detail| quiet(detail).wrap())),
-        )
-        .children(item.keys.clone().map(quiet));
-    if item.active {
-        line = line.child(Icon::Check.el(16.0, faint));
-    }
+        );
     if item.more.is_some() {
-        line = line.child(Icon::Right.el(16.0, faint));
+        line = line.child(Icon::Right.el(15.0, color));
+    } else {
+        line = line.children(item.keys.clone().map(quiet));
     }
     line
 }
@@ -475,12 +540,12 @@ pub fn link(s: &State, channel: &Id, message: Option<&Message>) -> String {
     link
 }
 
-fn message(s: &State, channel: &Id, ts: Ts) -> Vec<Row> {
+/// `all` adds what the buttons over a message do.
+fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
     let Some(message) = s.store().message(channel, ts).cloned() else {
         return Vec::new();
     };
     let id = channel.clone();
-    let mine = message.user.as_ref() == Some(&s.store().me);
     if message.delivery != Delivery::Sent {
         if message.delivery == Delivery::Sending {
             return Vec::new();
@@ -499,77 +564,135 @@ fn message(s: &State, channel: &Id, ts: Ts) -> Vec<Row> {
             .into(),
         ];
     }
-    let mut rows = Vec::new();
+    let mine = message.user.as_ref() == Some(&s.store().me);
+    let me = s.store().me.clone();
+    let admin = s.store().user(&me).is_some_and(|me| me.is_admin);
+    let root = message.thread_ts.unwrap_or(ts);
     let writable = !message.is_deleted() && !message.ephemeral;
-    if writable {
-        let at = id.clone();
-        rows.push(
-            Item::new("Add reaction…", Icon::Smile, move |s, tx| {
+    let mut rows: Vec<Row> = Vec::new();
+    if all && writable {
+        let (react, reply, forward, save) = (id.clone(), id.clone(), id.clone(), id.clone());
+        let saved = message.saved;
+        rows.extend([
+            Item::new("Add reaction…", Icon::AddReaction, move |s, tx| {
                 let target = emoji_picker::Target::Reaction {
-                    channel: at.clone(),
+                    channel: react.clone(),
                     ts,
                 };
-                emoji_picker::open(s, target, "", tx);
+                let anchor = messages::hovered_key(s).unwrap_or_default();
+                emoji_picker::open(s, target, anchor, tx);
             })
+            .keys("R")
             .into(),
-        );
-        let (at, root) = (id.clone(), message.thread_ts.unwrap_or(ts));
-        rows.push(
             Item::new("Reply in thread", Icon::Thread, move |s, tx| {
-                s.open_thread(&at, root, tx);
-                let spot = composer::Spot::new(&at, Some(root));
+                s.open_thread(&reply, root, tx);
+                let spot = composer::Spot::new(&reply, Some(root));
                 tx.focus_when_shown(composer::key(&spot), false);
             })
+            .keys("T")
+            .into(),
+            Item::new("Forward message…", Icon::Forward, move |s, tx| {
+                composer::forward::open(s, &forward, ts, tx);
+            })
+            .keys("F")
+            .into(),
+            Item::new(
+                if saved {
+                    "Remove from Later"
+                } else {
+                    "Save for later"
+                },
+                Icon::Bookmark,
+                move |s, _| {
+                    let cmd = s.store_mut().save_for_later(&save, ts, !saved);
+                    s.send(cmd);
+                },
+            )
+            .keys("A")
+            .into(),
+            Row::Line,
+        ]);
+    }
+    if !message.ephemeral {
+        let (at, reply) = (id.clone(), message.is_reply());
+        rows.push(
+            Item::new("Mark unread", Icon::Unread, move |s, _| {
+                let cmd = if reply {
+                    s.store_mut().mark_thread_unread(&at, root, ts)
+                } else {
+                    s.store_mut().mark_unread(&at, ts)
+                };
+                s.send(cmd);
+            })
+            .keys("U")
             .into(),
         );
+    }
+    if writable {
+        rows.push(
+            Item::more("Remind me", times::reminders)
+                .icon(Icon::Clock)
+                .keys("M")
+                .into(),
+        );
+        let (at, first) = (id.clone(), s.store().message(channel, root).cloned());
+        let on = first.is_some_and(|first| first.subscribed);
+        let label = match (on, message.reply_count > 0 || message.is_reply()) {
+            (true, _) => "Turn off notifications for replies",
+            (false, true) => "Get notified about new replies",
+            (false, false) => "Get notified about replies",
+        };
+        rows.push(
+            Item::new(
+                label,
+                if on { Icon::BellOff } else { Icon::Bell },
+                move |s, _| {
+                    let cmd = s.store_mut().follow(&at, root, !on);
+                    s.send(cmd);
+                },
+            )
+            .into(),
+        );
+    }
+    if !rows.is_empty() {
         rows.push(Row::Line);
     }
-    let (at, unread) = (id.clone(), message.clone());
-    rows.push(
-        Item::new("Mark unread", Icon::Unread, move |s, _| {
-            let root = unread.thread_ts.filter(|_| unread.is_reply());
-            let cmd = match root {
-                Some(root) => s.store_mut().mark_thread_unread(&at, root, ts),
-                None => s.store_mut().mark_unread(&at, ts),
-            };
-            s.send(cmd);
-        })
-        .into(),
-    );
     let (at, linked) = (id.clone(), message.clone());
     rows.push(
         Item::new("Copy link", Icon::Link, move |s, tx| {
             let link = link(s, &at, Some(&linked));
             copy(s, link, "the link", tx);
         })
+        .keys("L")
         .into(),
     );
     let copied = message.clone();
     rows.push(
-        Item::new("Copy text", Icon::Copy, move |s, tx| {
+        Item::new("Copy message", Icon::Copy, move |s, tx| {
             let text = messages::body::plain(s, &copied.body);
-            copy(s, text, "the text", tx);
+            copy(s, text, "the message", tx);
         })
+        .keys(crate::keys::name("C"))
         .into(),
     );
-    plugin_rows(
-        s,
-        &mut rows,
-        Place::MessageAction,
-        &(id.clone(), message.clone()),
-        |(channel, message)| plugins::Target::Message(channel, message),
-    );
-    rows.push(Row::Line);
-    let (at, opened) = (id.clone(), message.clone());
-    rows.push(
-        Item::new("Open in Slack", Icon::External, move |s, tx| {
-            let link = link(s, &at, Some(&opened));
-            s.open_url(&link, tx);
-        })
-        .into(),
-    );
-    let me = s.store().me.clone();
-    let admin = s.store().user(&me).is_some_and(|me| me.is_admin);
+    if writable && !message.is_system() {
+        rows.push(Row::Line);
+        let (at, pinned) = (id.clone(), message.pinned_by.is_some());
+        let place = match (pinned, s.store().channel(&id).is_some_and(Channel::is_dm)) {
+            (true, false) => "Unpin from channel",
+            (true, true) => "Unpin from this conversation",
+            (false, false) => "Pin to channel",
+            (false, true) => "Pin to this conversation",
+        };
+        rows.push(
+            Item::new(place, Icon::Pin, move |s, _| {
+                let cmd = s.store_mut().pin(&at, ts, !pinned);
+                s.send(cmd);
+            })
+            .keys("P")
+            .into(),
+        );
+    }
     if writable && (mine || admin) && !message.is_system() {
         rows.push(Row::Line);
         if mine {
@@ -578,17 +701,35 @@ fn message(s: &State, channel: &Id, ts: Ts) -> Vec<Row> {
                 Item::new("Edit message", Icon::Edit, move |s, tx| {
                     composer::edit(s, &at, ts, tx);
                 })
+                .keys("E")
                 .into(),
             );
         }
+        let at = id.clone();
         rows.push(
             Item::new("Delete message…", Icon::Trash, move |s, _| {
-                confirm_delete(s, &id, ts);
+                confirm_delete(s, &at, ts);
             })
+            .keys("Delete")
             .danger()
             .into(),
         );
     }
+    plugin_rows(
+        s,
+        &mut rows,
+        Place::MessageAction,
+        &(id.clone(), message.clone()),
+        |(channel, message)| plugins::Target::Message(channel, message),
+    );
+    rows.push(Row::Line);
+    rows.push(
+        Item::new("Open in Slack", Icon::External, move |s, tx| {
+            let link = link(s, &id, Some(&message));
+            s.open_url(&link, tx);
+        })
+        .into(),
+    );
     rows
 }
 

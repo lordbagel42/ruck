@@ -156,6 +156,8 @@ palette! {
     link_wash_hover: alpha(hex(0x1d_9b_d1), 0.2), alpha(hex(0x1d_9b_d1), 0.2);
     /// The row of a pinned or saved message.
     pinned: alpha(hex(0xf2_c7_44), 0.1), alpha(hex(0xf2_c7_44), 0.2);
+    /// The row of a message that the user edits.
+    edit_wash: alpha(hex(0xf2_c7_44), 0.2), alpha(hex(0xf2_c7_44), 0.2);
     /// The line above new messages.
     new_line: hex(0xde_4e_2b), hex(0xe0_1e_5a);
     /// What lies under a dialog.
@@ -232,12 +234,17 @@ pub const HEADING: TextStyle = style(22.0, 900.0, 28.0);
 /// The label under a tab of the rail.
 pub const TINY: TextStyle = style(11.0, 400.0, 16.0);
 pub const TINY_BOLD: TextStyle = style(11.0, 700.0, 12.0);
+pub const HEADER: TextStyle = style(18.0, 900.0, 22.0);
+pub const HEADER_MEDIUM: TextStyle = style(16.0, 900.0, 22.0);
 /// The name of a conversation where it begins.
 pub const INTRO: TextStyle = style(28.0, 900.0, 34.0);
 pub const LABEL: TextStyle = style(13.0, 400.0, 18.0);
 pub const LABEL_BOLD: TextStyle = style(13.0, 700.0, 18.0);
 pub const SMALL: TextStyle = style(12.0, 400.0, 16.0);
 pub const SMALL_BOLD: TextStyle = style(12.0, 700.0, 16.0);
+/// The line under the message box.
+pub const HINT: TextStyle = style(11.0, 400.0, 16.0);
+pub const HINT_BOLD: TextStyle = style(11.0, 700.0, 16.0);
 /// The `APP` mark.
 pub const BADGE: TextStyle = style(10.0, 700.0, 12.0);
 pub const CODE: TextStyle = TextStyle {

@@ -14,8 +14,8 @@ use crate::client::Error;
 use crate::engine::{Cmd, Event, Outgoing};
 use crate::id::{Id, Ts};
 use crate::model::{
-    Boot, Channel, ChannelKind, Command, CustomEmoji, Delivery, Message, Prefs, Reaction, Section,
-    Team, ThreadPreview, User, Usergroup,
+    Boot, Channel, ChannelKind, Command, CustomEmoji, Delivery, Draft, Message, Prefs, Reaction,
+    Section, Team, ThreadPreview, User, Usergroup,
 };
 
 /// How many conversations stay in memory after the user leaves them.
@@ -169,6 +169,10 @@ pub struct Store {
     /// 0 for the yellow skin, or Slack's 2 to 6.
     pub skin_tone: u8,
     pub prefs: Prefs,
+    /// The user's settings in Slack, by Slack's names.
+    settings: serde_json::Map<String, serde_json::Value>,
+    /// What the user wrote and did not send, newest first, with the messages that go out later.
+    pub drafts: Vec<Draft>,
     users: FxHashMap<Id, Arc<User>>,
     /// The lowercase names of each user, for suggestions while the user types.
     directory: Vec<(Id, Box<str>)>,
@@ -889,6 +893,27 @@ impl Store {
         }
     }
 
+    /// One of the user's settings in Slack, by Slack's name.
+    pub fn pref(&self, name: &str) -> &serde_json::Value {
+        self.settings.get(name).unwrap_or(&serde_json::Value::Null)
+    }
+
+    /// Whether a setting is on. Slack sends `true` in two forms.
+    pub fn is_on(&self, name: &str) -> bool {
+        let value = self.pref(name);
+        value == true || value == "true"
+    }
+
+    /// Changes one of the user's settings in Slack.
+    pub fn set_pref(&mut self, name: &'static str, value: serde_json::Value) -> Cmd {
+        let sent = match &value {
+            serde_json::Value::String(text) => text.clone(),
+            value => value.to_string(),
+        };
+        self.settings.insert(name.to_owned(), value);
+        Cmd::Pref { name, value: sent }
+    }
+
     /// Marks a conversation unread from one message on.
     pub fn mark_unread(&mut self, channel: &Id, ts: Ts) -> Option<Cmd> {
         let state = self.channels.get_mut(channel)?;
@@ -965,6 +990,20 @@ impl Store {
             channel: channel.clone(),
             ts,
             on,
+        }
+    }
+
+    /// Keeps a message for later and reminds the user at a time, in Unix seconds.
+    pub fn remind(&mut self, channel: &Id, ts: Ts, at: i64) -> Cmd {
+        let known = self
+            .message(channel, ts)
+            .is_some_and(|message| message.saved);
+        self.edit(channel, ts, |message| message.saved = true);
+        Cmd::Remind {
+            channel: channel.clone(),
+            ts,
+            at,
+            known,
         }
     }
 
@@ -1221,10 +1260,21 @@ impl Store {
             }
             Event::Commands(commands) => self.commands = commands,
             Event::SkinTone(tone) => self.skin_tone = tone,
-            Event::Pref { name, on } => {
+            Event::Drafts(drafts) => {
+                self.drafts = drafts;
+                self.drafts.sort_by(|a, b| b.updated.cmp(&a.updated));
+            }
+            Event::Draft(draft) => {
+                self.drafts.retain(|known| known.id != draft.id);
+                self.drafts.insert(0, *draft);
+            }
+            Event::DraftGone(id) => self.drafts.retain(|draft| draft.id != id),
+            Event::Pref(name, value) => {
+                let on = value == true || value == "true";
                 if self.prefs.set(&name, on) {
                     self.names_version += 1;
                 }
+                self.settings.insert(name, value);
             }
             Event::SignedOut(_)
             | Event::AllChannels(_)
@@ -1253,7 +1303,7 @@ impl Store {
         self.loud = boot.loud.into_iter().collect();
         self.emoji_use = boot.emoji_use;
         self.skin_tone = boot.skin_tone;
-        self.prefs = boot.prefs;
+        self.settings = boot.settings;
         self.threads_unread = boot.threads_unread;
         self.thread_mentions = boot.thread_mentions;
         self.booted = true;

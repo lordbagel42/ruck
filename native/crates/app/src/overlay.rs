@@ -10,6 +10,7 @@ use crate::state::State;
 use crate::ui::{self, Look};
 use crate::{
     chrome, composer, details, emoji_picker, menus, messages, profile, settings, switcher, theme,
+    times,
 };
 
 /// How many seconds a toast stays.
@@ -46,6 +47,11 @@ pub enum Overlay {
     Status,
     /// Changes the name of a file before it is sent.
     FileName,
+    /// Sends a message on to another conversation.
+    Forward,
+    /// Asks for a day and a time.
+    Time,
+    Calendar,
     /// The menu on a day line.
     Dates(Ts),
     /// A picture over the whole window.
@@ -163,6 +169,9 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Link => composer::link::view(s, cx),
         Overlay::Status => profile::status_view(s, cx),
         Overlay::FileName => composer::rename_view(s),
+        Overlay::Forward => composer::forward::view(s, cx),
+        Overlay::Time => times::view(s, cx),
+        Overlay::Calendar => times::calendar_view(s),
         Overlay::Dates(ts) => messages::dates::view(s, *ts),
         Overlay::Viewer => messages::viewer::view(s),
         Overlay::Plugin { plugin, modal } => plugin_view(s, plugin, modal),

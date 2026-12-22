@@ -1,7 +1,8 @@
 //! The message box.
 
 mod complete;
-mod draft;
+pub mod draft;
+pub mod forward;
 pub mod link;
 mod rules;
 mod upload;
@@ -10,8 +11,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use rune::{
-    Block as Line, CodeBlockStyle, Cursor, Cx, El, InputCause, IntoMemoKey, Key, KeyEvent, Mark,
-    PillStyle, RichStyle, ScrollSpec, TextEdit, Tx, col, el, row, spacer, text, text_input,
+    Align, Block as Line, CodeBlockStyle, Cursor, Cx, El, InputCause, IntoMemoKey, Key, KeyEvent,
+    Mark, PillStyle, RichStyle, ScrollSpec, Side, TextEdit, Tx, col, el, row, spacer, text,
+    text_input,
 };
 use rustc_hash::FxHashMap;
 use taut_plugins::{Hook, Open, Outcome, Place, Target};
@@ -21,13 +23,16 @@ use taut_slack::model::Channel;
 use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
+use crate::menus::{self, Item};
 use crate::overlay::{self, Confirm};
 use crate::state::State;
-use crate::{emoji_picker, menus, theme, ui};
+use crate::{emoji_picker, theme, times, ui};
 
 pub use complete::view as suggestions;
 pub use upload::{attach_paths, drop_zone, rename_view};
 
+/// How far the box grows in place of a message.
+const TALLEST_EDIT: f32 = 320.0;
 /// How often others hear that the user types, in seconds. Slack's client uses the same rate.
 const TYPING_EVERY: f64 = 3.0;
 
@@ -81,10 +86,9 @@ pub struct Ui {
     last: Option<Spot>,
     /// The message that the user edits.
     editing: Option<Spot>,
-    /// Whether the formatting buttons are hidden.
-    plain: bool,
     typed: Option<(Spot, f64)>,
     complete: complete::Ui,
+    forward: forward::Ui,
     link: link::Ui,
     upload: upload::Ui,
 }
@@ -96,9 +100,9 @@ impl Default for Ui {
             blank: draft::blank(),
             last: None,
             editing: None,
-            plain: false,
             typed: None,
             complete: complete::Ui::default(),
+            forward: forward::Ui::default(),
             link: link::Ui::default(),
             upload: upload::Ui::default(),
         }
@@ -139,6 +143,14 @@ pub fn key(spot: &Spot) -> String {
 
 fn box_key(spot: &Spot) -> String {
     format!("{}-box", key(spot))
+}
+
+/// The bytes of the line that has the caret.
+fn line_of(edit: &TextEdit) -> std::ops::Range<usize> {
+    let text = &edit.text;
+    let from = text[..edit.focus].rfind('\n').map_or(0, |at| at + 1);
+    let to = text[edit.focus..].find('\n');
+    from..to.map_or(text.len(), |at| edit.focus + at)
 }
 
 fn in_code(edit: &TextEdit) -> bool {
@@ -225,9 +237,11 @@ pub fn edit(s: &mut State, channel: &Id, ts: Ts, tx: &mut Tx) {
 }
 
 /// Whether the box of [`edit_view`] takes the place of a message's content now.
-pub fn is_editing(s: &State, channel: &Id, ts: Ts) -> bool {
+pub fn is_editing(s: &State, channel: &Id, in_thread: bool, ts: Ts) -> bool {
     let editing = s.composer.editing.as_ref();
-    editing.is_some_and(|spot| spot.channel == *channel && spot.edit == Some(ts))
+    editing.is_some_and(|spot| {
+        spot.edit == Some(ts) && spot.channel == *channel && spot.thread.is_some() == in_thread
+    })
 }
 
 fn stop_edit(s: &mut State, tx: &mut Tx) {
@@ -357,6 +371,17 @@ fn toggle(s: &mut State, spot: &Spot, format: Format, tx: &mut Tx) {
     match format {
         Format::Mark(mark) => edit.toggle_mark(mark),
         Format::Line(line) => edit.toggle_block(line),
+        Format::Rule => {
+            edit.undo_group(|edit| {
+                if edit.active_block() != Line::Paragraph || !edit.text[line_of(edit)].is_empty() {
+                    edit.insert("\n");
+                }
+                edit.set_block(Line::Rule);
+                edit.insert("\n");
+                edit.set_block(Line::Paragraph);
+            });
+            changed(s, spot, tx);
+        }
         Format::Link => return link::open(s, spot, tx),
     }
     tx.focus(key(spot), false);
@@ -366,6 +391,8 @@ fn toggle(s: &mut State, spot: &Spot, format: Format, tx: &mut Tx) {
 enum Format {
     Mark(Mark),
     Line(Line),
+    /// A line across the message.
+    Rule,
     Link,
 }
 
@@ -572,6 +599,39 @@ fn run(s: &mut State, spot: &Spot, name: String, rest: String, tx: &mut Tx) {
     });
 }
 
+/// Keeps the message in Slack, which sends it at a time in Unix seconds.
+fn schedule(s: &mut State, spot: &Spot, at: i64, tx: &mut Tx) {
+    let Some(draft) = s.composer.drafts.get(spot) else {
+        return;
+    };
+    let content = clean(s, draft::read(&draft.text));
+    let text = body::to_mrkdwn(&content);
+    match s.plugins.before_send(&spot.open(), &text) {
+        Outcome::Send(sent) => {
+            let content = if sent == text {
+                content
+            } else {
+                body::mrkdwn(&sent)
+            };
+            s.send(Cmd::SaveDraft(Box::new(taut_slack::model::Draft {
+                channel: spot.channel.clone(),
+                thread: spot.thread,
+                broadcast: draft.broadcast,
+                body: content,
+                at,
+                ..Default::default()
+            })));
+            let when = times::name(s, at);
+            let place = s.channel_name(&spot.channel).to_string();
+            clear(s, spot);
+            s.toast(format!("The message to {place} goes out {when}"), tx);
+        }
+        Outcome::Taken => clear(s, spot),
+        Outcome::Cancel | Outcome::Ask { .. } => {}
+    }
+    tx.focus(key(spot), false);
+}
+
 fn clear(s: &mut State, spot: &Spot) {
     s.composer.drafts.remove(spot);
     s.composer.typed = None;
@@ -642,13 +702,19 @@ pub fn view(s: &State, channel: &Id, thread: Option<Ts>, cx: &mut Cx<State>) -> 
         area = area.children(s.plugins.composer_banner::<State>(&spot.open(), &text));
     }
     area.children(upload::progress_view(s, &spot))
-        .child(message_box(s, &spot, &known, cx))
+        // Slack lets the box take half of the window.
+        .child(message_box(
+            s,
+            &spot,
+            &known,
+            (cx.window_height() * 0.5).max(120.0),
+        ))
         .child(status_line(s, &spot))
         .gap(0.0)
 }
 
 /// The box that takes the place of a message's content while the user edits it.
-pub fn edit_view(s: &State, cx: &mut Cx<State>) -> El {
+pub fn edit_view(s: &State) -> El {
     let Some(spot) = &s.composer.editing else {
         return el();
     };
@@ -656,8 +722,8 @@ pub fn edit_view(s: &State, cx: &mut Cx<State>) -> El {
     let known = known.unwrap_or_default();
     col()
         .w_full()
-        .py(4.0)
-        .child(message_box(s, spot, &known, cx))
+        .pb(8.0)
+        .child(message_box(s, spot, &known, TALLEST_EDIT))
 }
 
 /// What shows in place of the box where the user cannot write.
@@ -719,21 +785,21 @@ fn placeholder(s: &State, spot: &Spot, channel: &Channel) -> String {
     }
 }
 
-fn message_box(s: &State, spot: &Spot, channel: &Channel, cx: &mut Cx<State>) -> El {
+fn message_box(s: &State, spot: &Spot, channel: &Channel, tallest: f32) -> El {
     let draft = s.composer.drafts.get(spot);
     let edit = draft.map_or(&s.composer.blank, |draft| &draft.text);
     let mut surface = col()
         .key(box_key(spot))
         .w_full()
-        .radius(8.0)
+        .radius(if spot.edit.is_some() { 4.0 } else { 8.0 })
         .fill(theme::raised())
         .border(1.0, theme::box_edge())
         .focus_ring_for(key(spot), 1.0, -1.0, theme::input_edge())
         .focus_ring_always();
-    if !s.composer.plain {
-        surface = surface.child(toolbar(spot, edit));
+    if shows_format(s) {
+        surface = surface.child(toolbar(s, spot, edit));
     }
-    surface = surface.child(field(s, spot, channel, edit, cx));
+    surface = surface.child(field(s, spot, channel, edit, tallest));
     if let Some(draft) = draft.filter(|draft| !draft.files.is_empty()) {
         surface = surface.child(upload::files_view(s, spot, &draft.files));
     }
@@ -747,9 +813,22 @@ fn message_box(s: &State, spot: &Spot, channel: &Channel, cx: &mut Cx<State>) ->
     surface.child(footer(s, spot, draft))
 }
 
-fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, cx: &mut Cx<State>) -> El {
-    let (bound, typed_at) = (spot.clone(), spot.clone());
-    let (moved_at, keyed, pasted) = (spot.clone(), spot.clone(), spot.clone());
+/// Slack's name for the setting that shows the formatting buttons. It is off for a new user.
+const FORMAT_PREF: &str = "msg_input_sticky_composer";
+
+fn shows_format(s: &State) -> bool {
+    s.store().is_on(FORMAT_PREF)
+}
+
+/// Shows or hides the formatting buttons. Slack keeps the choice.
+fn toggle_format(s: &mut State, _: &mut Tx) {
+    let on = shows_format(s);
+    let cmd = s.store_mut().set_pref(FORMAT_PREF, (!on).into());
+    s.send(cmd);
+}
+
+/// A field for text with the formats, mentions and emoji of a message. Add `on_edit` to it.
+pub fn rich_input(s: &State, edit: &TextEdit) -> El {
     let me = s.store().me.to_string();
     let pictures: FxHashMap<String, rune::InlineImage> = edit
         .pills()
@@ -758,10 +837,31 @@ fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, cx: &mut Cx
             Some((id.to_owned(), picture(s, name)?))
         })
         .collect();
-    let input = text_input(edit, theme::BODY)
+    text_input(edit, theme::BODY)
+        .color(theme::body())
+        .no_focus_ring()
+        .caret(theme::text(), theme::selection())
+        .rich_style(RichStyle {
+            code_fg: Some(theme::code()),
+            code_bg: theme::surface(),
+            code_block_bg: theme::surface(),
+            link: theme::link(),
+            quote_bar: theme::edge(),
+            marker: Some(theme::body()),
+        })
+        .code_block_style(CodeBlockStyle::default().padding(8.0, 8.0).spacing(4.0))
+        .pill_style(move |id| pill_style(id, &me))
+        .pill_inline_image(move |id| pictures.get(id).cloned())
+        .return_inserts_newline(true)
+        .spellcheck(true)
+}
+
+fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, tallest: f32) -> El {
+    let (bound, typed_at) = (spot.clone(), spot.clone());
+    let (moved_at, keyed, pasted) = (spot.clone(), spot.clone(), spot.clone());
+    let input = rich_input(s, edit)
         .key(key(spot))
         .label(placeholder(s, spot, channel))
-        .color(theme::text())
         .placeholder(
             if spot.edit.is_some() {
                 "Edit message".to_owned()
@@ -771,24 +871,10 @@ fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, cx: &mut Cx
             theme::faint(),
         )
         .w_full()
-        .min_h(38.0)
-        .px(12.0)
-        .py(8.0)
-        .no_focus_ring()
-        .caret(theme::text(), theme::selection())
-        .rich_style(RichStyle {
-            code_fg: Some(theme::code()),
-            code_bg: theme::surface(),
-            code_block_bg: theme::surface(),
-            link: theme::link(),
-            quote_bar: theme::muted(),
-            marker: Some(theme::text()),
-        })
-        .code_block_style(CodeBlockStyle::default().padding(8.0, 8.0).spacing(4.0))
-        .pill_style(move |id| pill_style(id, &me))
-        .pill_inline_image(move |id| pictures.get(id).cloned())
-        .return_inserts_newline(true)
-        .spellcheck(true)
+        .min_h(39.5)
+        .px(13.0)
+        .pt(9.0)
+        .pb(8.0)
         .on_edit_opt(move |s: &mut State| Some(s.composer.text_mut(&bound)))
         .on_input_change(move |s: &mut State, tx: &mut Tx| typed(s, &typed_at, tx))
         .on_input_selection(move |s: &mut State, tx: &mut Tx| changed(s, &moved_at, tx))
@@ -796,8 +882,6 @@ fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, cx: &mut Cx
         .on_input_paste(move |s: &mut State, content, tx: &mut Tx| {
             on_paste(s, &pasted, content, tx)
         });
-    // Slack lets the box take half of the window.
-    let tallest = (cx.window_height() * 0.5).max(120.0);
     col()
         .key(format!("{}-scroll", key(spot)))
         .w_full()
@@ -824,9 +908,9 @@ fn pill_style(id: &str, me: &str) -> PillStyle {
     }
     let loud = id.starts_with('!') || id.strip_prefix('@') == Some(me);
     let (fg, bg) = if loud {
-        (theme::orange(), theme::yellow_wash())
+        (theme::orange(), theme::mention_wash())
     } else {
-        (theme::link(), theme::blue_wash())
+        (theme::link(), theme::link_wash())
     };
     PillStyle::new()
         .bg(bg)
@@ -838,20 +922,8 @@ fn pill_style(id: &str, me: &str) -> PillStyle {
 
 /// A button in the box: 28 points, with Slack's small radius.
 fn tool(id: impl IntoMemoKey, label: &str, icon: Icon, on: bool) -> El {
-    let button = el()
-        .key(id)
-        .role("button")
-        .label(label)
-        .help(label)
-        .help_above()
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
+    let button = face(id, label)
         .size(28.0, 28.0)
-        .center()
-        .radius(4.0)
-        .hover_fill(theme::hover())
-        .press_fill(theme::press())
         .child(icon.el(18.0, if on { theme::text() } else { theme::muted() }));
     if on {
         button.fill(theme::surface()).checked(true)
@@ -860,117 +932,204 @@ fn tool(id: impl IntoMemoKey, label: &str, icon: Icon, on: bool) -> El {
     }
 }
 
-fn toolbar(spot: &Spot, edit: &TextEdit) -> El {
-    let block = edit.active_block();
-    let code = block == Line::Code;
-    let line = || el().w(1.0).h(20.0).mx(4.0).fill(theme::border());
-    let ctrl = |keys: &'static [&'static str]| keys;
-    let button = |id: &'static str, label: &str, icon, on, keys: &[&'static str], format| {
-        let spot = spot.clone();
-        let format: Format = format;
-        let button = tool(id, label, icon, on)
-            .help_keys(keys.iter().copied())
-            .on_press(move |s: &mut State, tx: &mut Tx| toggle(s, &spot, format.clone(), tx));
-        // A code block holds no other format.
-        if code && !matches!(format_of(id), Some(Line::Code)) {
-            button.opacity(0.35)
-        } else {
-            button
-        }
-    };
-    let mark = |id, label, icon, keys, mark: Mark| {
-        let on = !code && edit.has_mark(&mark);
-        button(id, label, icon, on, keys, Format::Mark(mark))
-    };
-    row()
-        .w_full()
-        .padding(4.0)
-        .gap(1.0)
-        .center_y()
-        .clip_rounded(0.0)
-        .child(mark(
-            "bold",
-            "Bold",
-            Icon::Bold,
-            ctrl(&["Ctrl", "B"]),
-            Mark::Bold,
-        ))
-        .child(mark(
-            "italic",
-            "Italic",
-            Icon::Italic,
-            ctrl(&["Ctrl", "I"]),
-            Mark::Italic,
-        ))
-        .child(mark(
-            "underline",
-            "Underline",
-            Icon::Underline,
-            ctrl(&["Ctrl", "U"]),
-            Mark::Underline,
-        ))
-        .child(mark(
-            "strike",
-            "Strikethrough",
-            Icon::Strike,
-            ctrl(&["Ctrl", "Shift", "X"]),
-            Mark::Strike,
-        ))
-        .child(line())
-        .child(button(
-            "link",
-            "Link",
-            Icon::Link,
-            edit.active_link().is_some(),
-            ctrl(&["Ctrl", "Shift", "U"]),
-            Format::Link,
-        ))
-        .child(line())
-        .child(button(
-            "numbers",
-            "Ordered list",
-            Icon::NumberList,
-            matches!(block, Line::Numbered(_)),
-            ctrl(&["Ctrl", "Shift", "7"]),
-            Format::Line(Line::Numbered(0)),
-        ))
-        .child(button(
-            "bullets",
-            "Bulleted list",
-            Icon::BulletList,
-            matches!(block, Line::Bullet(_)),
-            ctrl(&["Ctrl", "Shift", "8"]),
-            Format::Line(Line::Bullet(0)),
-        ))
-        .child(line())
-        .child(button(
-            "quote",
-            "Blockquote",
-            Icon::Quote,
-            block == Line::Quote,
-            ctrl(&["Ctrl", "Shift", "9"]),
-            Format::Line(Line::Quote),
-        ))
-        .child(line())
-        .child(mark(
-            "code",
-            "Code",
-            Icon::Code,
-            ctrl(&["Ctrl", "Shift", "C"]),
-            Mark::Code,
-        ))
-        .child(button(
-            "code-block",
-            "Code block",
-            Icon::CodeBlock,
-            code,
-            ctrl(&["Ctrl", "Alt", "Shift", "C"]),
-            Format::Line(Line::Code),
-        ))
+fn face(id: impl IntoMemoKey, label: &str) -> El {
+    el().key(id)
+        .role("button")
+        .label(label)
+        .help(label)
+        .help_above()
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .center()
+        .radius(4.0)
+        .hover_fill(theme::hover())
+        .press_fill(theme::press())
 }
 
-fn format_of(id: &str) -> Option<Line> {
-    (id == "code-block").then_some(Line::Code)
+/// One button of the formatting row.
+struct Tool {
+    id: &'static str,
+    label: &'static str,
+    icon: Icon,
+    keys: &'static [&'static str],
+    format: Format,
+}
+
+const TOOLS: [&[Tool]; 3] = [
+    &[
+        Tool {
+            id: "bold",
+            label: "Bold",
+            icon: Icon::Bold,
+            keys: &["Ctrl", "B"],
+            format: Format::Mark(Mark::Bold),
+        },
+        Tool {
+            id: "italic",
+            label: "Italic",
+            icon: Icon::Italic,
+            keys: &["Ctrl", "I"],
+            format: Format::Mark(Mark::Italic),
+        },
+        Tool {
+            id: "underline",
+            label: "Underline",
+            icon: Icon::Underline,
+            keys: &["Ctrl", "U"],
+            format: Format::Mark(Mark::Underline),
+        },
+        Tool {
+            id: "strike",
+            label: "Strikethrough",
+            icon: Icon::Strike,
+            keys: &["Ctrl", "Shift", "X"],
+            format: Format::Mark(Mark::Strike),
+        },
+    ],
+    &[
+        Tool {
+            id: "link",
+            label: "Link",
+            icon: Icon::Link,
+            keys: &["Ctrl", "Shift", "U"],
+            format: Format::Link,
+        },
+        Tool {
+            id: "numbers",
+            label: "Ordered list",
+            icon: Icon::NumberList,
+            keys: &["Ctrl", "Shift", "7"],
+            format: Format::Line(Line::Numbered(0)),
+        },
+        Tool {
+            id: "bullets",
+            label: "Bulleted list",
+            icon: Icon::BulletList,
+            keys: &["Ctrl", "Shift", "8"],
+            format: Format::Line(Line::Bullet(0)),
+        },
+    ],
+    &[
+        Tool {
+            id: "quote",
+            label: "Blockquote",
+            icon: Icon::Quote,
+            keys: &["Ctrl", "Shift", "9"],
+            format: Format::Line(Line::Quote),
+        },
+        Tool {
+            id: "code",
+            label: "Code",
+            icon: Icon::Code,
+            keys: &["Ctrl", "Shift", "C"],
+            format: Format::Mark(Mark::Code),
+        },
+        Tool {
+            id: "code-block",
+            label: "Code block",
+            icon: Icon::CodeBlock,
+            keys: &["Ctrl", "Alt", "Shift", "C"],
+            format: Format::Line(Line::Code),
+        },
+        Tool {
+            id: "divider",
+            label: "Divider",
+            icon: Icon::Divider,
+            keys: &[],
+            format: Format::Rule,
+        },
+    ],
+];
+
+fn toolbar(s: &State, spot: &Spot, edit: &TextEdit) -> El {
+    let block = edit.active_block();
+    let code = block == Line::Code;
+    let button = |tool: &'static Tool| {
+        let on = match &tool.format {
+            Format::Mark(mark) => !code && edit.has_mark(mark),
+            Format::Line(Line::Numbered(_)) => matches!(block, Line::Numbered(_)),
+            Format::Line(Line::Bullet(_)) => matches!(block, Line::Bullet(_)),
+            Format::Line(line) => block == *line,
+            Format::Link => edit.active_link().is_some(),
+            Format::Rule => false,
+        };
+        let spot = spot.clone();
+        let mut face = self::tool(tool.id, tool.label, tool.icon, on)
+            .on_press(move |s: &mut State, tx: &mut Tx| toggle(s, &spot, tool.format.clone(), tx));
+        if !tool.keys.is_empty() {
+            face = face.help_keys(tool.keys.iter().copied());
+        }
+        // A code block holds no other format.
+        if code && tool.id != "code-block" {
+            face = face.opacity(0.35);
+        }
+        face
+    };
+    let mut bar = row()
+        .w_full()
+        .h(38.0)
+        .pt(5.0)
+        .px(5.0)
+        .gap(4.0)
+        .center_y()
+        .clip_rounded(0.0);
+    for (at, group) in TOOLS.iter().enumerate() {
+        if at > 0 {
+            bar = bar.child(el().w(1.0).h(20.0).mx(3.0).fill(theme::border()));
+        }
+        bar = bar.children(group.iter().map(button));
+        if at == 0 {
+            bar = bar.child(headings(s, spot, block));
+        }
+    }
+    bar
+}
+
+/// The button that opens the kinds of paragraph.
+fn headings(s: &State, spot: &Spot, block: Line) -> El {
+    let anchor = format!("{}-paragraph", key(spot));
+    let icon = match block {
+        Line::Heading(level) => Icon::Heading(level),
+        _ => Icon::Paragraph,
+    };
+    let open = menus::is_open(s, &anchor);
+    let (spot, at) = (spot.clone(), anchor.clone());
+    let mut button = face(anchor, "Paragraph")
+        .size(38.0, 28.0)
+        .child(
+            row()
+                .center_y()
+                .child(icon.el(18.0, theme::muted()))
+                .child(Icon::Down.el(14.0, theme::muted())),
+        )
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            let now = s.composer.text(&spot).map(TextEdit::active_block);
+            let kinds = [
+                ("Paragraph", Icon::Paragraph, Line::Paragraph),
+                ("Big heading", Icon::Heading(1), Line::Heading(1)),
+                ("Medium heading", Icon::Heading(2), Line::Heading(2)),
+                ("Small heading", Icon::Heading(3), Line::Heading(3)),
+            ];
+            let rows = kinds.map(|(label, icon, line)| {
+                let spot = spot.clone();
+                let on = now.unwrap_or_default() == line;
+                Item::new(label, icon, move |s, tx| {
+                    s.composer.text_mut(&spot).set_block(line);
+                    changed(s, &spot, tx);
+                    tx.focus(key(&spot), false);
+                })
+                .checked(on)
+                .into()
+            });
+            menus::show(s, rows.into(), [0.0; 2], tx);
+            menus::beside(s, at.clone(), Side::Top, Align::Start);
+            menus::width(s, 250.0);
+        });
+    if open {
+        button = button.fill(theme::surface());
+    }
+    button
 }
 
 fn broadcast(s: &State, spot: &Spot, on: bool) -> El {
@@ -1008,38 +1167,43 @@ fn broadcast(s: &State, spot: &Spot, on: bool) -> El {
 }
 
 fn footer(s: &State, spot: &Spot, draft: Option<&Draft>) -> El {
-    let ready =
-        draft.is_some_and(|draft| !draft.text.text.trim().is_empty() || !draft.files.is_empty());
-    let mut line = row().w_full().h(40.0).pl(6.0).pr(6.0).gap(2.0).center_y();
+    let written = draft.is_some_and(|draft| !draft.text.text.trim().is_empty());
+    let ready = written || draft.is_some_and(|draft| !draft.files.is_empty());
+    let mut line = row().w_full().h(41.0).px(7.0).pb(7.0).gap(4.0).center_y();
     let at = |name: &str| format!("{}-{name}", key(spot));
     if spot.edit.is_none() {
-        let picked = spot.clone();
-        line = line.child(
-            tool(at("attach"), "Attach", Icon::Plus, false)
-                .radius(14.0)
-                .fill(theme::surface())
-                .on_press(move |_: &mut State, tx: &mut Tx| upload::pick(picked.clone(), tx)),
-        );
+        line = line.child(plus(s, spot).mr(-2.0));
     }
-    let label = if s.composer.plain {
-        "Show formatting"
-    } else {
+    let shown = shows_format(s);
+    let label = if shown {
         "Hide formatting"
+    } else {
+        "Show formatting"
     };
+    let color = if shown { theme::text() } else { theme::muted() };
+    let format = face(at("format"), label)
+        .size(28.0, 28.0)
+        .child(Icon::Text.el(20.0, color))
+        .children(shown.then(|| {
+            el().pin(Some(4.0), None, Some(4.0), Some(3.5))
+                .h(1.0)
+                .fill(theme::text())
+        }))
+        .checked(shown)
+        .on_press(toggle_format);
     let emoji = at("emoji");
     let (anchor, faced, named) = (emoji.clone(), spot.clone(), spot.clone());
+    let emoji_open = emoji_picker::is_open(s, &emoji);
     line = line
-        .child(
-            tool(at("format"), label, Icon::Text, !s.composer.plain)
-                .on_press(|s: &mut State, _: &mut Tx| s.composer.plain = !s.composer.plain),
-        )
-        .child(tool(emoji, "Emoji", Icon::Smile, false).on_press(
+        .child(format)
+        .child(tool(emoji, "Emoji", Icon::Smile, emoji_open).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 s.composer.last = Some(faced.clone());
                 emoji_picker::open(s, emoji_picker::Target::Composer, anchor.clone(), tx);
             },
-        ))
-        .child(
+        ));
+    if spot.edit.is_none() {
+        line = line.child(
             tool(at("mention"), "Mention someone", Icon::Mention, false).on_press(
                 move |s: &mut State, tx: &mut Tx| {
                     let edit = s.composer.text_mut(&named);
@@ -1051,6 +1215,22 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>) -> El {
                 },
             ),
         );
+        let slashed = spot.clone();
+        let mut slash = tool(at("slash"), "Shortcuts", Icon::Slash, false);
+        // A command must be the whole message.
+        slash = if written {
+            slash.opacity(0.3).disabled(true)
+        } else {
+            slash.on_press(move |s: &mut State, tx: &mut Tx| {
+                s.composer.text_mut(&slashed).insert("/");
+                changed(s, &slashed, tx);
+                tx.focus(key(&slashed), false);
+            })
+        };
+        line = line
+            .child(el().w(1.0).h(20.0).mx(2.0).fill(theme::border()))
+            .child(slash);
+    }
     let open = spot.open();
     let entries = s
         .plugins
@@ -1083,33 +1263,101 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>) -> El {
                     .on_press(move |s: &mut State, tx: &mut Tx| save_edit(s, &saved, tx)),
             );
     }
-    let sent = spot.clone();
-    let mut send = el()
-        .key(at("send"))
-        .role("button")
-        .label("Send now")
-        .help("Send now")
-        .help_above()
-        .focusable(true)
-        .press_on_return()
-        .size(32.0, 28.0)
-        .center()
-        .radius(4.0)
-        .child(Icon::Send.el(16.0, if ready { theme::text() } else { theme::faint() }));
-    send = if ready {
-        send.fill(theme::SEND)
-            .hover_fill(theme::SEND_HOVER)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut State, tx: &mut Tx| submit(s, &sent, tx))
+    line.child(send_buttons(spot, ready))
+}
+
+/// The round button that adds something to the message.
+fn plus(s: &State, spot: &Spot) -> El {
+    let anchor = format!("{}-attach", key(spot));
+    let open = menus::is_open(s, &anchor);
+    let (spot, at) = (spot.clone(), anchor.clone());
+    let icon = if open { Icon::Close } else { Icon::Plus };
+    face(anchor, "Attach")
+        .size(28.0, 28.0)
+        .radius(14.0)
+        .fill(if open {
+            theme::surface_strong()
+        } else {
+            theme::surface()
+        })
+        .child(icon.el(16.0, theme::muted()))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            let picked = spot.clone();
+            let rows = vec![
+                Item::new("Upload from your computer", Icon::Laptop, move |_, tx| {
+                    upload::pick(picked.clone(), tx);
+                })
+                .keys(crate::keys::name("U"))
+                .into(),
+            ];
+            menus::show(s, rows, [0.0; 2], tx);
+            menus::beside(s, at.clone(), Side::Top, Align::Start);
+            menus::width(s, 360.0);
+        })
+}
+
+/// The button that sends, and beside it the one that sends later.
+fn send_buttons(spot: &Spot, ready: bool) -> El {
+    let group = format!("{}-send-group", key(spot));
+    let color = if ready {
+        theme::on_color()
     } else {
-        send.disabled(true)
+        theme::text()
     };
-    line.child(send)
+    let part = |name: &str, label: &str, icon: Icon, width: f32| {
+        let part = face(format!("{}-{name}", key(spot)), label)
+            .size(width, 28.0)
+            .child(icon.el(16.0, color));
+        if ready {
+            part.hover_fill(theme::SEND_HOVER)
+        } else {
+            part.disabled(true)
+        }
+    };
+    let mut send = part("send", "Send now", Icon::SendNow, 31.0);
+    let mut later = part("later", "Schedule for later", Icon::Down, 28.0);
+    let mut buttons = row().key(group.clone()).h(28.0).radius(4.0).center_y();
+    if ready {
+        let (sent, planned) = (spot.clone(), spot.clone());
+        send = send.on_press(move |s: &mut State, tx: &mut Tx| submit(s, &sent, tx));
+        later = later.on_press(move |s: &mut State, tx: &mut Tx| {
+            let mut rows = vec![menus::Row::Heading("Schedule message".to_owned())];
+            for (label, at) in times::schedule(s) {
+                let spot = planned.clone();
+                rows.push(Item::plain(label, move |s, tx| schedule(s, &spot, at, tx)).into());
+            }
+            let spot = planned.clone();
+            rows.push(menus::Row::Line);
+            rows.push(
+                Item::plain("Custom time", move |s, tx| {
+                    let spot = spot.clone();
+                    let then = Rc::new(move |s: &mut State, at, tx: &mut Tx| {
+                        schedule(s, &spot, at, tx);
+                    });
+                    times::ask(s, "Schedule message", "Schedule Message", then, tx);
+                })
+                .into(),
+            );
+            menus::show(s, rows, [0.0; 2], tx);
+            menus::beside(s, group.clone(), Side::Top, Align::End);
+            menus::width(s, 260.0);
+        });
+        buttons = buttons.fill(theme::SEND);
+    } else {
+        buttons = buttons.opacity(0.3);
+    }
+    let line = el().w(1.0).h(20.0);
+    let line = if ready {
+        line.fill(theme::white(0.4))
+    } else {
+        line
+    };
+    buttons.child(send).child(line).child(later)
 }
 
 /// The line under the box: who types, and how to break a line.
 fn status_line(s: &State, spot: &Spot) -> El {
-    let line = row().w_full().h(24.0).px(12.0).gap(8.0).center_y();
+    let line = row().w_full().h(24.0).pl(12.0).pr(8.0).gap(8.0).center_y();
     let people: Vec<(Id, String)> = {
         let ids: Vec<Id> = s
             .store()
@@ -1137,8 +1385,8 @@ fn status_line(s: &State, spot: &Spot) -> El {
         .text(spot)
         .is_some_and(|edit| !edit.text.is_empty());
     let hint = row()
-        .child(small("Shift + Return".to_owned()).font(theme::SMALL_BOLD))
-        .child(small(" to add a new line".to_owned()));
+        .child(small("Shift + Return".to_owned()).font(theme::HINT_BOLD))
+        .child(small(" to add a new line".to_owned()).font(theme::HINT));
     line.children(who)
         .child(spacer())
         .children(writing.then_some(hint))

@@ -430,6 +430,35 @@ pub fn select(key: &str, value: &str) -> El {
         .child(Icon::Down.el(16.0, theme::muted()))
 }
 
+/// A [`select`] with an icon before its value.
+pub fn picker(key: &str, icon: Icon, value: &str) -> El {
+    row()
+        .key(key)
+        .role("combobox")
+        .label(value)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .h(36.0)
+        .px(12.0)
+        .gap(6.0)
+        .center_y()
+        .radius(8.0)
+        .border(1.0, theme::input_edge())
+        .hover_fill(theme::surface())
+        .child(icon.el(16.0, theme::muted()))
+        .child(
+            text(value)
+                .font(theme::BODY)
+                .color(theme::text())
+                .grow(1.0)
+                .shrink()
+                .truncate(),
+        )
+        .child(Icon::Down.el(16.0, theme::text()))
+}
+
 /// The surface of menus, pickers and suggestion lists.
 pub fn surface(surface: El) -> El {
     surface
@@ -740,6 +769,16 @@ pub fn author(s: &State, message: &Message) -> String {
         (None, Some(user)) => s.user_name(user).to_string(),
         (None, None) => message.app_name.clone().unwrap_or_default(),
     }
+}
+
+/// `#general`, or the names of the people in a direct message.
+pub fn place_name(s: &State, channel: &Id) -> String {
+    let dm = s
+        .store()
+        .channel(channel)
+        .is_some_and(|channel| channel.is_dm());
+    let mark = if dm { "" } else { "#" };
+    format!("{mark}{}", s.channel_name(channel))
 }
 
 /// `1 member`, `2 members`, `1,200 members`.

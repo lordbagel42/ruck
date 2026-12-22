@@ -6,7 +6,7 @@ use taut_slack::Id;
 
 use crate::overlay::Overlay;
 use crate::state::{Page, State, Tab};
-use crate::{directory, messages, search, sidebar, switcher};
+use crate::{directory, menus, messages, search, sidebar, switcher};
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -156,6 +156,20 @@ fn plugin_shortcut(event: &KeyEvent) -> Option<Shortcut> {
 
 /// Keys that nothing focused took.
 pub fn unhandled(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    // One letter acts on the message under the pointer, as in Slack.
+    if s.overlay.is_none() && !event.mods.cmd && !event.mods.ctrl && !event.mods.alt {
+        let key = match &event.key {
+            Key::Text(text) => text.as_str(),
+            Key::Delete => "Delete",
+            _ => "",
+        };
+        if !key.is_empty()
+            && let Some((channel, ts)) = messages::hovered(s)
+            && menus::message_key(s, &channel, ts, key, tx)
+        {
+            return true;
+        }
+    }
     match &event.key {
         Key::Escape if s.overlay.is_some() => s.overlay = None,
         Key::Escape if s.sidebar.drawer => s.sidebar.drawer = false,

@@ -741,6 +741,43 @@ pub struct Command {
     pub app: String,
 }
 
+/// A message that is not sent. Slack keeps it for all of the user's devices.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Draft {
+    /// Empty until Slack knows it.
+    pub id: String,
+    /// Empty where the user did not say who gets it.
+    pub channel: Id,
+    pub thread: Option<Ts>,
+    /// Also show the reply in the channel.
+    pub broadcast: bool,
+    pub body: Body,
+    /// When Slack sends it, in Unix seconds. 0 for a plain draft.
+    pub at: i64,
+    /// Slack takes a change only with the time of the newest one.
+    pub updated: String,
+}
+
+impl Draft {
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let to = &value["destinations"][0];
+        let gone = value["is_deleted"] == true || value["is_sent"] == true;
+        let id = value["id"].as_str().filter(|_| !gone)?;
+        Some(Self {
+            id: id.to_owned(),
+            channel: Id::new(to["channel_id"].as_str().unwrap_or_default()),
+            thread: to["thread_ts"].as_str().and_then(Ts::parse),
+            broadcast: to["broadcast"] == true,
+            body: body::parse(&value["blocks"], ""),
+            at: value["date_scheduled"].as_i64().unwrap_or(0),
+            updated: value["last_updated_ts"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        })
+    }
+}
+
 /// Everything a session starts with.
 #[derive(Clone, Debug, Default)]
 pub struct Boot {
@@ -758,6 +795,8 @@ pub struct Boot {
     /// 0 for the yellow skin, or Slack's 2 to 6.
     pub skin_tone: u8,
     pub prefs: Prefs,
+    /// The user's settings in Slack, by Slack's names.
+    pub settings: serde_json::Map<String, Value>,
 }
 
 /// The settings of the user's account that decide how messages show.

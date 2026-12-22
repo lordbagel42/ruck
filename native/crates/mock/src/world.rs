@@ -56,6 +56,8 @@ pub struct World {
     pub sections: Value,
     pub muted: Vec<String>,
     /// The settings that the user changed.
+    /// Messages that are not sent, by their owner and id.
+    pub drafts: BTreeMap<(String, String), serde_json::Value>,
     pub prefs: serde_json::Map<String, serde_json::Value>,
     pub active: BTreeSet<String>,
     /// `(user, channel)` to the last message read.

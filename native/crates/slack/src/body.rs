@@ -123,7 +123,8 @@ pub struct Button {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Block {
     Text(Vec<Inline>),
-    Header(String),
+    /// A title and its level, from 1 to 3. The titles of apps have 0.
+    Header(String, u8),
     Quote(Vec<Inline>),
     Code(String),
     List {
@@ -205,7 +206,7 @@ pub fn plain_text(body: &[Block], mut name: impl FnMut(&Inline) -> String) -> St
         match block {
             Block::Text(items) | Block::Quote(items) => line(&mut out, items),
             Block::Context { text, .. } | Block::Thumb { text, .. } => line(&mut out, text),
-            Block::Header(text) | Block::Code(text) => out.push_str(text),
+            Block::Header(text, _) | Block::Code(text) => out.push_str(text),
             Block::List { items, .. } | Block::Fields(items) => {
                 for (index, item) in items.iter().enumerate() {
                     if index > 0 {
@@ -313,10 +314,10 @@ fn parse_block(block: &Value, out: &mut Body) {
                 out.push(Block::Fields(fields.iter().map(text_object).collect()));
             }
         }
-        "header" => out.push(Block::Header(emoji::replace_shortcodes(str_of(
-            &block["text"],
-            "text",
-        )))),
+        "header" => out.push(Block::Header(
+            emoji::replace_shortcodes(str_of(&block["text"], "text")),
+            block["level"].as_u64().unwrap_or(0).min(3) as u8,
+        )),
         "divider" => out.push(Block::Divider),
         "markdown" => out.extend(mrkdwn(str_of(block, "text"))),
         "image" => {
@@ -963,7 +964,7 @@ pub fn to_mrkdwn(content: &[Block]) -> String {
                     to.items(item, "");
                 }
             }
-            Block::Header(text) => to.put(&escape(text), Style::BOLD),
+            Block::Header(text, _) => to.put(&escape(text), Style::BOLD),
             Block::Fields(fields) => {
                 for field in fields {
                     to.items(field, "");
@@ -981,14 +982,32 @@ pub fn to_mrkdwn(content: &[Block]) -> String {
     to.out
 }
 
-/// Writes content as the `rich_text` block that Slack's own message box makes.
+/// Writes content as the blocks that Slack's own message box makes.
 pub fn to_blocks(content: &[Block]) -> Value {
     let section = |items: &[Inline]| {
         let items: Vec<Value> = items.iter().map(write_inline).collect();
         json!({"type": "rich_text_section", "elements": items})
     };
+    let mut blocks = Vec::new();
     let mut elements = Vec::new();
     for block in content {
+        // Titles and lines stand between the parts of rich text.
+        let apart = match block {
+            Block::Header(title, level) => json!({
+                "type": "header", "level": level,
+                "text": {"type": "plain_text", "text": title, "emoji": true},
+            }),
+            Block::Divider => json!({"type": "divider"}),
+            _ => Value::Null,
+        };
+        if !apart.is_null() {
+            if !elements.is_empty() {
+                let elements = std::mem::take(&mut elements);
+                blocks.push(json!({"type": "rich_text", "elements": elements}));
+            }
+            blocks.push(apart);
+            continue;
+        }
         elements.push(match block {
             Block::Text(items) => section(items),
             Block::Quote(items) => {
@@ -1019,7 +1038,10 @@ pub fn to_blocks(content: &[Block]) -> Value {
             _ => continue,
         });
     }
-    json!([{"type": "rich_text", "elements": elements}])
+    if !elements.is_empty() || blocks.is_empty() {
+        blocks.push(json!({"type": "rich_text", "elements": elements}));
+    }
+    blocks.into()
 }
 
 fn write_inline(item: &Inline) -> Value {

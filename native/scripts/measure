@@ -29,7 +29,8 @@ start to first full frame | 300
 starts with an empty frame first | 0
 CPU with a moving emoji | 10
 memory at rest | 260
-CPU at rest | 1
+CPU while the caret blinks | 0.5
+CPU at rest | 0.06
 memory after 50 switches | 290
 threads | 25
 a frame without a key | 2
@@ -75,6 +76,8 @@ app() {
 	"$target/taut-mock" --port $port --quiet >"$dir/mock.log" 2>&1 & pids+=($!)
 	Xvfb :97 -screen 0 1280x800x24 >"$dir/screen.log" 2>&1 & pids+=($!)
 	export DISPLAY=:97
+	# The log would go to the real server, because a saved workspace counts as a real one.
+	export TAUT_SERVER=http://127.0.0.1:$port
 	unset WAYLAND_DISPLAY
 	until [ -e /tmp/.X11-unix/X97 ]; do sleep 0.1; done
 	sleep 1
@@ -107,10 +110,12 @@ app() {
 	row 'starts with an empty frame first' "$(grep -c 'empty-first true' "$dir/starts" || true) of 7"
 
 	memory() { awk '/^Rss/ {rss = $2} /^Private/ {own += $2} END {printf "%.0f MB, %.0f MB of it private\n", rss / 1024, own / 1024}' /proc/$pid/smaps_rollup; }
-	cpu() { awk '{sub(/.*\) /, ""); print $12 + $13}' /proc/$pid/stat; }
+	# In ns. /proc/PID/stat counts only steps of 10 ms, and a rest of 20 s uses less than 5 of them.
+	# A thread that ends in between takes its time with it, so this compares thread by thread.
+	cpu() { grep -H '' /proc/$pid/task/*/schedstat 2>/dev/null | awk -F '[/: ]' '{print $5, $7}'; }
 	cpu_over() {
-		before=$(cpu); sleep "$1"; after=$(cpu)
-		awk -v used=$((after - before)) -v rate="$(getconf CLK_TCK)" -v over="$1" 'BEGIN {printf "%.2f %%\n", used / rate / over * 100}'
+		cpu >"$dir/before"; sleep "$1"; cpu >"$dir/after"
+		awk -v over="$1" 'NR == FNR {before[$1] = $2; next} {used += $2 - before[$1]} END {printf "%.3f %%\n", used / over / 1e7}' "$dir/before" "$dir/after"
 	}
 	open
 	sleep 10
@@ -119,7 +124,10 @@ app() {
 	xdotool mousemove 800 300 click 1 key alt+Down
 	sleep 5
 	row 'memory at rest' "$(memory)"
-	row 'CPU at rest' "$(cpu_over 20)"
+	row 'CPU while the caret blinks' "$(cpu_over 30)"
+	# The caret stops 60 s after the last key. From then on Ruck draws once a minute, for the ages of threads.
+	sleep 40
+	row 'CPU at rest' "$(cpu_over 60)"
 	for _ in $(seq 50); do xdotool key alt+Down; sleep 0.15; done
 	sleep 5
 	row 'memory after 50 switches' "$(memory)"

@@ -702,9 +702,10 @@ pub fn load_linked(s: &mut State) {
 
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     // Some times say how long ago they were.
-    let secs = Ts::now().secs();
-    let mut changed = s.messages.minute.replace(secs / 60) != Some(secs / 60);
-    tx.wake_at(now + (60 - secs % 60) as f64);
+    let minute = Ts::now().secs() / 60;
+    let mut changed = s.messages.minute.replace(minute) != Some(minute);
+    // Each poll must ask for the same moment. Those that differ all wake the app, each minute anew.
+    tx.wake_at_unix((minute + 1) * 60_000);
     if let Some((_, _, until)) = &s.messages.marked {
         if now >= *until {
             s.messages.marked = None;

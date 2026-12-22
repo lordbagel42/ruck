@@ -121,8 +121,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let on = is_on(s);
     let mut changed = std::mem::replace(&mut s.focus.was_on, on) != on;
     if on && ends(s) < ENDLESS {
-        let left = (ends(s) - times::now()).clamp(1, 3600);
-        tx.wake_after(std::time::Duration::from_secs(left as u64));
+        tx.wake_at_unix(ends(s) * 1000);
     }
     let busy = s.overlay.is_some();
     let ui = &mut s.focus;

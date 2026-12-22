@@ -274,8 +274,10 @@ pub fn over_link(s: &State, channel: &Id, ts: Ts) -> Option<El> {
         body::run(s, &lines, paint).max_lines(LINES)
     };
     let hours_24 = s.store().prefs.hours_24;
+    // The small words stand in a line of the usual height.
     let time = text(when::stamp(ts.secs(), hours_24))
         .font(theme::SMALL)
+        .py((theme::BODY.line_height - theme::SMALL.line_height) / 2.0)
         .color(theme::muted());
     Some(card.child(head).child(said).child(time))
 }

@@ -254,6 +254,36 @@ fn a_voice_message_is_recorded_and_sent() {
 }
 
 #[test]
+fn a_video_clip_is_paused_looked_at_and_sent() {
+    let mut window = window();
+    window.click("composer-video");
+    window.until("the camera shows", super::film::ready);
+    window.click("film-record");
+    let length = |s: &State| super::film::length(s).unwrap_or_default();
+    window.until("the clip has a second", |s| length(s) >= 1.0);
+    window.press(Key::Text(" ".into()));
+    let paused = length(&window.rt.state);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let still = length(&window.rt.state) - paused;
+    assert!(still < 0.2, "it went on for {still} s");
+    window.press(Key::Text(" ".into()));
+    window.until("it goes on", |s| length(s) > paused + 0.5);
+    window.click("film-stop");
+    window.click("film-done");
+    window.press(Key::Enter);
+    let file = |s: &State| {
+        let channel = s.shared.open.borrow().channel.clone().unwrap();
+        let store = s.store();
+        let last = store.timeline(&channel).unwrap().messages.last().cloned();
+        last.and_then(|message| message.files.first().cloned())
+    };
+    window.until("the clip is sent", |s| file(s).is_some());
+    let sent = file(&window.rt.state).unwrap();
+    assert!(sent.is_video() && sent.subtype == "slack_video", "{sent:?}");
+    assert!(sent.name.ends_with(".mp4"), "{}", sent.name);
+}
+
+#[test]
 fn escape_drops_a_voice_message() {
     let mut window = window();
     window.write("still here");

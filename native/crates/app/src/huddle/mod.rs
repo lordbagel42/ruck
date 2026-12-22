@@ -13,6 +13,8 @@ mod tests;
 mod video;
 mod window;
 
+pub use video::{Place, own_film};
+
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -381,6 +383,16 @@ pub fn devices(s: &State) -> Devices {
 pub fn has_microphone(s: &State) -> bool {
     let known = s.huddle.devices.lock();
     rune::is_headless() || cfg!(test) || known.is_ok_and(|known| !known.inputs.is_empty())
+}
+
+/// The cameras that the system knows.
+pub fn known_cameras(s: &State) -> Vec<Device> {
+    let known = s.huddle.devices.lock().unwrap_or_else(|p| p.into_inner());
+    known.cameras.clone()
+}
+
+pub fn has_camera(s: &State) -> bool {
+    !known_cameras(s).is_empty()
 }
 
 /// Asks the system for its microphones and speakers, which can take a while.

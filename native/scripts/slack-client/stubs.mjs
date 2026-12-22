@@ -26,7 +26,7 @@ const team = {
   },
   avatar_base_url: 'https://ca.slack-edge.com/',
   is_verified: false,
-  prefs: {},
+  prefs: boot.team.prefs,
   onboarding_channel_id: null,
   date_create: 1700000000,
   limit_ts: 0,
@@ -203,6 +203,7 @@ export default {
     features: {},
     team_prefs: {
       toplevel_prefs: {
+        ...boot.team.prefs,
         allow_lists: 'full',
         allow_spaceship: 'full',
         canvas_version_history_enabled: true,

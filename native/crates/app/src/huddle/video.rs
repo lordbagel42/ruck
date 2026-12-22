@@ -52,6 +52,11 @@ impl Place {
         })
     }
 
+    /// Turns the left side to the right, as a mirror does.
+    pub fn mirror(&self, on: bool) {
+        self.surface.set_mirrored(on);
+    }
+
     /// The size of the video, once there is a picture.
     pub fn size(&self) -> Option<(f32, f32)> {
         let size = self.size.load(Relaxed);
@@ -285,6 +290,14 @@ fn film(s: &State, screen: bool, place: &Arc<Place>) -> Film {
         (false, false) => Input::Camera(s.prefs.camera.clone()),
     };
     Film::new(input, Some(place.clone()))
+}
+
+/// A film of the camera or of a screen for a clip, and the place that shows it.
+pub fn own_film(s: &State, screen: bool) -> (Arc<Place>, Film) {
+    let place = Place::new(s.waker.clone(), &Arc::default());
+    place.mirror(!screen);
+    let film = film(s, screen, &place);
+    (place, film)
 }
 
 pub fn toggle_camera(s: &mut State, _: &mut Tx) {

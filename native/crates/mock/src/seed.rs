@@ -224,7 +224,7 @@ pub fn world(options: &Options, base: &str) -> World {
     }
     let mut rng = Rng(options.seed);
     let mut world = World {
-        team: json!({"id": "T0MOCK0001", "name": "Test Workspace", "domain": "test-workspace", "url": base,
+        team: json!({"id": "T0MOCK0001", "name": "Test Workspace", "domain": "test-workspace", "url": base, "prefs": prefs(),
             "icon": {"image_88": format!("{base}/public/avatar/T0MOCK0001.png"), "image_132": format!("{base}/public/avatar/T0MOCK0001.png")}}),
         me: ME.into(),
         ..World::default()
@@ -471,12 +471,17 @@ pub fn world(options: &Options, base: &str) -> World {
 }
 
 /// A small workspace with other people, for a client that has two of them.
+/// The settings of a workspace that change what a client offers.
+fn prefs() -> Value {
+    json!({"allow_video_clips": true, "allow_audio_clips": true, "allow_media_transcriptions": true})
+}
+
 fn second(options: &Options, base: &str) -> World {
     const TEAM: &str = "T0MOCK0002";
     let mut rng = Rng(options.seed);
     let icon = format!("{base}/public/avatar/{TEAM}.png");
     let mut world = World {
-        team: json!({"id": TEAM, "name": "Second Workspace", "domain": "second-workspace", "url": base,
+        team: json!({"id": TEAM, "name": "Second Workspace", "domain": "second-workspace", "url": base, "prefs": prefs(),
             "icon": {"image_88": icon, "image_132": icon}}),
         me: ME_TOO.into(),
         ..World::default()

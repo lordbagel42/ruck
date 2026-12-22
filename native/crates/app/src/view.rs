@@ -225,6 +225,7 @@ pub const SCENES: &[Scene] = &[
         });
     }),
     ("profile-edit", |s| s.scene = Some(profile::open_edit)),
+    ("video-clip", |s| s.scene = Some(composer::film::open_here)),
     ("status", |s| s.scene = Some(profile::open_status)),
     ("list", |s| s.scene = Some(lists::scenes::table)),
     ("list-board", |s| s.scene = Some(lists::scenes::board)),

@@ -1169,7 +1169,11 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                     let mut added = world.add_file(&name, mimetype(&name), content, &state.base);
                     if kind == "slack_audio" {
                         added["subtype"] = kind.into();
-                        added["mimetype"] = "audio/webm".into();
+                        added["mimetype"] = "audio/mp4".into();
+                        added["aac"] = added["url_private"].clone();
+                    } else if kind == "slack_video" {
+                        added["subtype"] = kind.into();
+                        added["mp4"] = added["url_private"].clone();
                     } else if !kind.is_empty() {
                         added["mode"] = "snippet".into();
                         added["filetype"] = kind.into();

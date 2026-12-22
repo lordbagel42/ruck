@@ -57,12 +57,14 @@ pub enum Source {
     },
     /// A voice message.
     Clip(Arc<[u8]>),
+    /// A video that was recorded here.
+    Film(Arc<[u8]>),
 }
 
 impl Source {
     async fn read(self) -> std::io::Result<Vec<u8>> {
         match self {
-            Self::Bytes(bytes) | Self::Clip(bytes) => Ok(bytes.to_vec()),
+            Self::Bytes(bytes) | Self::Clip(bytes) | Self::Film(bytes) => Ok(bytes.to_vec()),
             Self::Path(path) => tokio::fs::read(path).await,
             Self::Snippet { text, .. } => Ok(text.as_bytes().to_vec()),
         }
@@ -784,6 +786,8 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
                 .as_str()
                 .or_else(|| team["icon"]["image_88"].as_str())
                 .map(str::to_owned),
+            no_audio_clips: team["prefs"]["allow_audio_clips"] == false,
+            no_video_clips: team["prefs"]["allow_video_clips"] == false,
         },
         channels,
         users,
@@ -1635,6 +1639,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 let kind = match &source {
                     Source::Snippet { kind, .. } => kind.clone().map(FileKind::Snippet),
                     Source::Clip(_) => Some(FileKind::Audio),
+                    Source::Film(_) => Some(FileKind::Video),
                     _ => None,
                 };
                 match source.read().await {

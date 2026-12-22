@@ -1,21 +1,16 @@
-//! Records a voice message, as a WebM file with Opus sound.
+//! Records a voice message or a video clip, as an MP4 file.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::Filming;
 use crate::audio::{Audio, Devices};
+use crate::film::{Film, News, Studio};
+use crate::mp4::{self, STEP, Shot};
 
-/// The sound of one packet.
-const STEP: Duration = Duration::from_millis(20);
-
-/// Why there is no recording.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Error {
-    NoMicrophone,
-    NoEncoder,
-}
+/// How often a whole picture comes, so that a player can go to any part. In packets of sound.
+const WHOLE: usize = 100;
 
 /// A finished recording.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,155 +21,271 @@ pub struct Clip {
     pub levels: Vec<f32>,
 }
 
-/// Records until it is finished or dropped.
+#[derive(Default)]
+struct Tape {
+    sound: Vec<Vec<u8>>,
+    levels: Vec<f32>,
+    film: mp4::Film,
+    /// The clock time of the start, as if it never paused. None while it does not run.
+    from: Option<Instant>,
+    problem: Option<String>,
+}
+
+impl Tape {
+    fn length(&self) -> Duration {
+        STEP * self.sound.len() as u32
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    tape: Mutex<Tape>,
+    ended: AtomicBool,
+    paused: AtomicBool,
+    muted: AtomicBool,
+}
+
+impl Shared {
+    fn tape(&self) -> MutexGuard<'_, Tape> {
+        self.tape.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Records until it is finished or dropped. The sound is its clock.
 pub struct Recorder {
-    stop: Arc<AtomicBool>,
-    levels: Arc<Mutex<Vec<f32>>>,
-    thread: Option<JoinHandle<Result<Vec<Vec<u8>>, Error>>>,
+    shared: Arc<Shared>,
+    studio: Option<Arc<Studio>>,
+    started: bool,
 }
 
 impl Recorder {
-    pub fn start(devices: Devices) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let levels = Arc::new(Mutex::new(Vec::new()));
-        let (ended, heard) = (stop.clone(), levels.clone());
+    pub fn sound() -> Self {
+        Self {
+            shared: Arc::default(),
+            studio: None,
+            started: false,
+        }
+    }
+
+    /// Shows a camera or a screen at once, and records it from [`Self::start`] on. `news` runs on
+    /// another thread.
+    pub fn film(film: Film, news: impl Fn(Filming) + Send + 'static) -> std::io::Result<Self> {
+        let mut recorder = Self::sound();
+        let shared = recorder.shared.clone();
+        let studio = Studio::new(film, move |told| match told {
+            News::Runs(width, height) => {
+                let mut tape = shared.tape();
+                // A file has one size.
+                if tape.film.shots.is_empty() {
+                    (tape.film.width, tape.film.height) = (width, height);
+                }
+                drop(tape);
+                news(Filming::Runs(width, height));
+            }
+            News::Frame(sent) => {
+                let mut tape = shared.tape();
+                let now = tape
+                    .from
+                    .map(|from| sent.at.saturating_duration_since(from));
+                let at = now.unwrap_or_else(|| tape.length());
+                tape.film.shots.push(Shot {
+                    data: sent.data,
+                    at,
+                });
+            }
+            News::Ended(Ok(())) => news(Filming::Ended),
+            News::Ended(Err(error)) => news(Filming::Failed(error.to_string())),
+        })?;
+        recorder.studio = Some(Arc::new(studio));
+        Ok(recorder)
+    }
+
+    pub fn start(&mut self, devices: Devices) {
+        self.started = true;
         let devices = Devices {
             only_records: true,
             ..devices
         };
-        let thread = std::thread::spawn(move || {
-            let mut audio = Audio::new(devices, false).map_err(|_| Error::NoEncoder)?;
-            if !audio.has_mic() {
-                return Err(Error::NoMicrophone);
+        let (shared, studio) = (self.shared.clone(), self.studio.clone());
+        std::thread::spawn(move || {
+            if let Err(problem) = record(&shared, studio.as_deref(), devices) {
+                shared.tape().problem = Some(problem);
             }
-            let mut packets = Vec::new();
-            while !ended.load(Ordering::Relaxed) {
-                audio.tick(Instant::now(), |packet| {
-                    packets.push(packet.data);
-                    // Speech is from about -50 dB to -10 dB.
-                    let level = (f32::from(packet.level) + 50.0) / 40.0;
-                    if let Ok(mut heard) = heard.lock() {
-                        heard.push(level.clamp(0.0, 1.0));
-                    }
-                });
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Ok(packets)
         });
-        Self {
-            stop,
-            levels,
-            thread: Some(thread),
-        }
+    }
+
+    pub fn started(&self) -> bool {
+        self.started
+    }
+
+    pub fn pause(&self, pause: bool) {
+        self.shared.paused.store(pause, Ordering::Relaxed);
+    }
+
+    pub fn paused(&self) -> bool {
+        self.shared.paused.load(Ordering::Relaxed)
+    }
+
+    pub fn mute(&self, mute: bool) {
+        self.shared.muted.store(mute, Ordering::Relaxed);
+    }
+
+    pub fn muted(&self) -> bool {
+        self.shared.muted.load(Ordering::Relaxed)
     }
 
     /// The loudness so far, from 0 to 1, 50 times a second.
     pub fn levels(&self) -> Vec<f32> {
-        self.levels
-            .lock()
-            .map_or_else(|_| Vec::new(), |levels| levels.clone())
+        self.shared.tape().levels.clone()
     }
 
     pub fn length(&self) -> Duration {
-        let count = self.levels.lock().map_or(0, |levels| levels.len());
-        STEP * count as u32
+        self.shared.tape().length()
     }
 
-    /// Whether it stopped by itself, because the machine has no microphone.
-    pub fn failed(&self) -> bool {
-        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    /// Why it stopped by itself, for example because the machine has no microphone.
+    pub fn problem(&self) -> Option<String> {
+        self.shared.tape().problem.clone()
     }
 
-    pub fn finish(mut self) -> Result<Clip, Error> {
-        self.stop.store(true, Ordering::Relaxed);
-        let thread = self.thread.take().ok_or(Error::NoEncoder)?;
-        let packets = thread.join().map_err(|_| Error::NoEncoder)??;
-        Ok(Clip {
-            file: webm(&packets),
-            length: STEP * packets.len() as u32,
-            levels: self.levels(),
-        })
+    pub fn finish(self) -> Clip {
+        let mut tape = std::mem::take(&mut *self.shared.tape());
+        let length = tape.length();
+        tape.film.shots.retain(|shot| shot.at <= length);
+        Clip {
+            file: mp4::write(&tape.sound, &tape.film),
+            length,
+            levels: tape.levels,
+        }
     }
 }
 
 impl Drop for Recorder {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.shared.ended.store(true, Ordering::Relaxed);
     }
 }
 
-/// One element of a WebM file: its ID, its size and what it holds.
-fn element(id: u32, content: &[u8]) -> Vec<u8> {
-    let mut out: Vec<u8> = id
-        .to_be_bytes()
-        .into_iter()
-        .skip_while(|b| *b == 0)
-        .collect();
-    out.extend((content.len() as u64 | 1 << 56).to_be_bytes());
-    out.extend(content);
-    out
-}
-
-fn number(id: u32, value: u64) -> Vec<u8> {
-    element(id, &value.to_be_bytes())
-}
-
-fn webm(packets: &[Vec<u8>]) -> Vec<u8> {
-    /// The encoder's delay at 48 kHz, which a player leaves out.
-    const DELAY: u16 = 312;
-    let step = STEP.as_millis() as u64;
-    let head = [
-        number(0x4286, 1),
-        number(0x42f7, 1),
-        number(0x42f2, 4),
-        number(0x42f3, 8),
-        element(0x4282, b"webm"),
-        number(0x4287, 4),
-        number(0x4285, 2),
-    ];
-    let length = (packets.len() as u64 * step) as f64;
-    let info = [
-        // Times are in milliseconds.
-        number(0x2a_d7b1, 1_000_000),
-        element(0x4489, &length.to_be_bytes()),
-        element(0x4d80, b"taut"),
-        element(0x5741, b"taut"),
-    ];
-    let mut opus = b"OpusHead\x01\x01".to_vec();
-    opus.extend(DELAY.to_le_bytes());
-    opus.extend(48_000_u32.to_le_bytes());
-    opus.extend([0, 0, 0]);
-    let track = [
-        number(0xd7, 1),
-        number(0x73c5, 1),
-        number(0x83, 2),
-        number(0x9c, 0),
-        element(0x86, b"A_OPUS"),
-        element(0x63a2, &opus),
-        number(0x56aa, u64::from(DELAY) * 1_000_000 / 48),
-        number(0x56bb, 80_000_000),
-        element(
-            0xe1,
-            &[element(0xb5, &48_000_f64.to_be_bytes()), number(0x9f, 1)].concat(),
-        ),
-    ];
-    let mut body = element(0x1549_a966, &info.concat());
-    body.extend(element(0x1654_ae6b, &element(0xae, &track.concat())));
-    // The time of a packet in its cluster has 16 bits, so each cluster holds 10 s.
-    let per_cluster = 10_000 / step as usize;
-    for (at, packets) in packets.chunks(per_cluster).enumerate() {
-        let mut cluster = number(0xe7, (at * per_cluster) as u64 * step);
-        for (at, packet) in packets.iter().enumerate() {
-            // Track 1, its time, and a mark that it needs no other packet.
-            let mut block = vec![0x81];
-            block.extend((at as u16 * step as u16).to_be_bytes());
-            block.push(0x80);
-            block.extend(packet);
-            cluster.extend(element(0xa3, &block));
+fn record(shared: &Shared, studio: Option<&Studio>, devices: Devices) -> Result<(), String> {
+    let mut audio = Audio::new(devices, false).map_err(|error| error.to_string())?;
+    if !audio.has_mic() {
+        return Err("There is no microphone.".to_owned());
+    }
+    let mut films = false;
+    while !shared.ended.load(Ordering::Relaxed) {
+        let paused = shared.paused.load(Ordering::Relaxed);
+        if let Some(studio) = studio
+            && films == paused
+        {
+            films = !paused;
+            studio.send(films);
         }
-        body.extend(element(0x1f43_b675, &cluster));
+        audio.muted = shared.muted.load(Ordering::Relaxed);
+        let now = Instant::now();
+        let mut new = Vec::new();
+        audio.tick(now, |packet| new.push(packet));
+        if paused {
+            shared.tape().from = None;
+        } else if !new.is_empty() {
+            let mut tape = shared.tape();
+            let before = tape.sound.len();
+            for packet in new {
+                tape.sound.push(packet.data);
+                // Speech is from about -50 dB to -10 dB.
+                let level = (f32::from(packet.level) + 50.0) / 40.0;
+                tape.levels.push(level.clamp(0.0, 1.0));
+            }
+            if tape.from.is_none() {
+                tape.from = now.checked_sub(tape.length());
+            }
+            let whole = before / WHOLE != tape.sound.len() / WHOLE;
+            drop(tape);
+            if let Some(studio) = studio.filter(|_| whole) {
+                studio.refresh();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
-    let mut file = element(0x1a45_dfa3, &head.concat());
-    file.extend(element(0x1853_8067, &body));
-    file
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Fake, Input, Scene};
+
+    /// The content of the atom at this path.
+    fn find<'a>(mut data: &'a [u8], path: &[&[u8; 4]]) -> Option<&'a [u8]> {
+        let (name, rest) = path.split_first()?;
+        while let Some((size, after)) = data.split_first_chunk::<4>() {
+            let size = u32::from_be_bytes(*size) as usize;
+            let (this, next) = (&data[8..size], &data[size..]);
+            if after.starts_with(*name) {
+                return if rest.is_empty() {
+                    Some(this)
+                } else {
+                    find(this, rest)
+                };
+            }
+            data = next;
+        }
+        None
+    }
+
+    fn word(data: &[u8], at: usize) -> usize {
+        let bytes = data[at * 4..].first_chunk::<4>().copied();
+        u32::from_be_bytes(bytes.unwrap_or_default()) as usize
+    }
+
+    #[test]
+    fn a_film_leaves_out_its_pause_and_points_at_its_pictures() {
+        let film = Film {
+            most: (320, 180),
+            ..Film::new(Input::Fake(Scene::Person([90, 40, 60])), None)
+        };
+        let Ok(mut recorder) = Recorder::film(film, |_| {}) else {
+            panic!("no thread for the camera");
+        };
+        let devices = Devices {
+            fake: Some(Fake::default()),
+            ..Devices::default()
+        };
+        recorder.start(devices);
+        let wait = |time: Duration| {
+            while recorder.length() < time {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(Duration::from_secs(1));
+        recorder.pause(true);
+        std::thread::sleep(Duration::from_millis(1500));
+        let paused = recorder.length();
+        assert!(paused < Duration::from_millis(1300), "{paused:?}");
+        recorder.pause(false);
+        wait(paused + Duration::from_secs(1));
+        let clip = recorder.finish();
+        if let Some(path) = std::env::var_os("CLIP") {
+            assert!(std::fs::write(path, &clip.file).is_ok());
+        }
+        assert_eq!(clip.levels.len() as u32 * STEP, clip.length);
+
+        let table = [b"moov", b"trak", b"mdia", b"minf", b"stbl"];
+        let get = |name| {
+            let path: Vec<&[u8; 4]> = table.into_iter().chain([name]).collect();
+            find(&clip.file, &path).unwrap_or_default()
+        };
+        let (places, sizes, wholes) = (get(b"stco"), get(b"stsz"), get(b"stss"));
+        let count = word(places, 1);
+        assert!(count > 20, "{count} pictures");
+        // It starts with a whole picture, and again after the pause.
+        assert_eq!(word(wholes, 2), 1);
+        assert!(word(wholes, 1) > 1);
+        for at in 0..count {
+            let from = word(places, 2 + at);
+            let part = word(&clip.file[from..], 0);
+            assert!(part + 4 <= word(sizes, 3 + at), "picture {at}");
+            let kind = clip.file[from + 4] & 0x1f;
+            assert!(kind == 1 || kind == 5, "picture {at} is a {kind}");
+        }
+    }
 }

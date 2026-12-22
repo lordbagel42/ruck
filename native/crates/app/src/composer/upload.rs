@@ -27,6 +27,8 @@ pub struct Attached {
     pub source: Source,
     /// What a voice message sounds like.
     pub clip: Option<super::clip::Info>,
+    /// A picture of a video clip.
+    pub still: Option<super::film::Still>,
 }
 
 impl Attached {
@@ -97,6 +99,7 @@ pub fn attach(s: &mut State, spot: &Spot, sources: Vec<(String, Source)>, tx: &m
             description: String::new(),
             source,
             clip: None,
+            still: None,
         });
     }
     if left_out {
@@ -158,6 +161,7 @@ pub fn made(s: &mut State, name: String, source: Source) -> Attached {
         description: String::new(),
         source,
         clip: None,
+        still: None,
     }
 }
 
@@ -362,7 +366,7 @@ pub fn files_view(s: &State, spot: &Spot, files: &[Attached]) -> El {
         .children(files.iter().map(|file| {
             let id = file.id;
             let (remove, rename) = (spot.clone(), spot.clone());
-            let card = if file.is_picture() {
+            let card = if file.is_picture() || file.still.is_some() {
                 tile(s, file, 62.0)
             } else if let Some(clip) = &file.clip {
                 row()
@@ -451,6 +455,16 @@ fn tile(s: &State, file: &Attached, size: f32) -> El {
         .radius(if size > 40.0 { 12.0 } else { 4.0 })
         .center()
         .border(1.0, theme::border());
+    if let Some(still) = &file.still {
+        let sign = el()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center()
+            .child(Icon::Play.el(size * 0.35, theme::WHITE));
+        return square
+            .clip_rounded(12.0)
+            .child(still.el(size, 1.0))
+            .child(sign);
+    }
     let picture = file
         .is_picture()
         .then(|| s.pictures.local(file.id, &file.source))

@@ -13,6 +13,7 @@ mod fake;
 mod film;
 #[cfg(target_os = "linux")]
 mod linux;
+mod mp4;
 mod picture;
 #[cfg(target_os = "linux")]
 mod pixels;

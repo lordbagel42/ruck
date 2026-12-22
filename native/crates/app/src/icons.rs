@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use rune::{Color, El, LineCap, Shape, canvas};
+use rune::{Area, Color, El, FillRule, LineCap, Path, Shape, canvas};
 use rustc_hash::FxHashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -15,6 +15,8 @@ pub enum Icon {
     Audio,
     Bookmark,
     Document,
+    CloudUp,
+    CloudDown,
     Download,
     Image,
     Minus,
@@ -204,6 +206,12 @@ impl Icon {
             Self::Document => "M5 2.5h6.5L15.5 6.5v11h-10.5zM11.5 2.5v4h4M7.5 10h5M7.5 13h5",
             Self::Download => "M10 3v9.5M6 9l4 4 4-4M3.5 16.5h13",
             Self::Image => "M3 4h14v12H3zM3 13l4-4 3.5 3.5L13 10l4 4M13 7.3v.1",
+            Self::CloudUp => {
+                "M6 15.500h-.500a3.700 3.700 0 0 1-.6-7.300 5.200 5.200 0 0 1 10.200 0 3.700 3.700 0 0 1-.6 7.300H14M10 17v-6.500M7.500 12.700L10 10.200l2.500 2.500"
+            }
+            Self::CloudDown => {
+                "M6 15.500h-.500a3.700 3.700 0 0 1-.6-7.300 5.200 5.200 0 0 1 10.200 0 3.700 3.700 0 0 1-.6 7.300H14M10 10v6.700M7.500 14.300l2.500 2.500 2.500-2.500"
+            }
             Self::Minus => "M4 10h12",
             Self::Play => "M6.5 4l9 6-9 6z",
             Self::Pause => "M7 4.500v11M13 4.500v11",
@@ -611,7 +619,7 @@ impl Icon {
                 | Self::MessageFilled
                 | Self::FilesFilled
         ) {
-            shape = shape.fill_svg(self.path(), color);
+            shape = shape.fill_area(&area(self.path()), color);
         }
         if self == Self::MicFilled {
             let stand = "M4.500 9.500a5.500 5.500 0 0 0 11 0M10 15v2.500M7 17.500h6";
@@ -623,7 +631,7 @@ impl Icon {
             _ => "",
         };
         if !corners.is_empty() {
-            shape = shape.fill_svg(corners, color);
+            shape = shape.fill_area(&area(corners), color);
         }
         shape
     }
@@ -697,4 +705,9 @@ impl Icon {
             _ => return None,
         })
     }
+}
+
+/// A filled outline, cut into triangles once and not at each frame.
+fn area(path: &str) -> Area {
+    Area::new(&Path::from_svg(path), FillRule::NonZero)
 }

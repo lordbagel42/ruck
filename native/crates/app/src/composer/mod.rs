@@ -3,6 +3,7 @@
 mod clip;
 pub mod complete;
 pub mod draft;
+pub mod film;
 pub mod forward;
 pub mod link;
 pub mod preview;
@@ -136,6 +137,7 @@ pub struct Ui {
     unsend: Option<Spot>,
     typed: Option<(Spot, f64)>,
     clip: clip::Ui,
+    film: film::Ui,
     complete: complete::Ui,
     forward: forward::Ui,
     link: link::Ui,
@@ -156,6 +158,7 @@ impl Default for Ui {
             unsend: None,
             typed: None,
             clip: clip::Ui::default(),
+            film: film::Ui::default(),
             complete: complete::Ui::default(),
             forward: forward::Ui::default(),
             link: link::Ui::default(),
@@ -502,7 +505,7 @@ pub fn uploaded(s: &mut State, id: u64, progress: &Progress, tx: &mut Tx) {
 /// Runs what waits for a time. Returns whether something visible changed.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     sync::tick(s, now, tx);
-    preview::tick(s, now) | complete::tick(s, now) | clip::tick(s, now, tx)
+    preview::tick(s, now) | complete::tick(s, now) | clip::tick(s, now, tx) | film::tick(s, now, tx)
 }
 
 // ---- typing ----
@@ -1313,17 +1316,13 @@ pub fn rich_input(s: &State, edit: &TextEdit) -> El {
         })
         .collect();
     let mut input = text_input(edit, theme::BODY);
-    // Each of these makes Rune lay out the styles again, so a draft sets only what it uses.
-    if edit.pills().next().is_some() {
-        input = input.pill_style(move |id| pill_style(id, &me));
+    // Each setter here lays out the styles of the whole draft again. A field without its text
+    // only keeps the setting, and the last setter then does that work once for all of them.
+    let mut words = input.text.take();
+    if let Some(words) = &mut words {
+        words.color = theme::body();
     }
-    if !pictures.is_empty() {
-        input = input.pill_inline_image(move |id| pictures.get(id).cloned());
-    }
-    input
-        .color(theme::body())
-        .no_focus_ring()
-        .caret(theme::text(), theme::selection())
+    input = input
         .rich_style(RichStyle {
             code_fg: Some(theme::code()),
             code_bg: theme::surface(),
@@ -1332,7 +1331,15 @@ pub fn rich_input(s: &State, edit: &TextEdit) -> El {
             quote_bar: theme::edge(),
             marker: Some(theme::body()),
         })
-        .code_block_style(CodeBlockStyle::default().padding(8.0, 8.0).spacing(4.0))
+        .code_block_style(CodeBlockStyle::default().padding(8.0, 8.0).spacing(4.0));
+    if !pictures.is_empty() {
+        input = input.pill_inline_image(move |id| pictures.get(id).cloned());
+    }
+    input.text = words;
+    input
+        .pill_style(move |id| pill_style(id, &me))
+        .no_focus_ring()
+        .caret(theme::text(), theme::selection())
         .return_inserts_newline(true)
         .spellcheck(s.prefs.spellcheck)
 }
@@ -1766,16 +1773,24 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
                 tx.focus(key(&slashed), false);
             })
         };
-        let spoken = spot.clone();
-        let speaks = shows("audio") && huddle::has_microphone(s);
+        let (spoken, seen) = (spot.clone(), spot.clone());
+        let team = &s.store().team;
+        let hears = huddle::has_microphone(s);
+        let speaks = !team.no_audio_clips && shows("audio") && hears;
+        let films = !team.no_video_clips && shows("audio") && hears && huddle::has_camera(s);
+        let video = films.then(|| {
+            tool(at("video"), "Record video clip", Icon::Video, false)
+                .on_press(move |s: &mut State, tx: &mut Tx| film::open(s, &seen, tx))
+        });
         let audio = speaks.then(|| {
             tool(at("audio"), "Record audio clip", Icon::Mic, false)
                 .on_press(move |s: &mut State, tx: &mut Tx| clip::start(s, &spoken, tx))
         });
-        if audio.is_some() || shows("slash") {
+        if video.is_some() || audio.is_some() || shows("slash") {
             line = line.child(el().w(1.0).h(20.0).mx(2.0).fill(theme::border()));
         }
         line = line
+            .children(video)
             .children(audio)
             .children(shows("slash").then_some(slash));
     }

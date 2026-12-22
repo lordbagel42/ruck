@@ -34,6 +34,11 @@ pub struct Team {
     pub name: String,
     pub domain: String,
     pub icon: Option<String>,
+    /// The workspace does not want recorded messages of these kinds.
+    #[serde(default)]
+    pub no_audio_clips: bool,
+    #[serde(default)]
+    pub no_video_clips: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

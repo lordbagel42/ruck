@@ -55,9 +55,11 @@ pub fn start(s: &mut State, spot: &Spot, tx: &mut Tx) {
     if let Some(fake) = &mut devices.fake {
         fake.voice = Voice::Mumble(140.0);
     }
+    let mut recorder = Recorder::sound();
+    recorder.start(devices);
     s.composer.clip.recording = Some(Recording {
         spot: spot.clone(),
-        recorder: Recorder::start(devices),
+        recorder,
     });
     tx.focus("clip-stop", false);
     tx.wake_at(tx.clock() + STEP);
@@ -73,27 +75,20 @@ fn finish(s: &mut State, tx: &mut Tx) {
     let Some(Recording { spot, recorder }) = s.composer.clip.recording.take() else {
         return;
     };
-    match recorder.finish() {
-        Ok(clip) => {
-            let info = Info {
-                seconds: clip.length.as_secs() as u32,
-                levels: clip.levels.into(),
-            };
-            let source = Source::Clip(clip.file.into());
-            upload::attach(
-                s,
-                &spot,
-                vec![("audio_message.webm".to_owned(), source)],
-                tx,
-            );
-            if let Some(file) = s.composer.draft_mut(&spot).files.last_mut() {
-                file.clip = Some(info);
-            }
-        }
-        Err(_) => {
-            s.toast("Taut cannot use your microphone".to_owned(), tx);
-            tx.focus(super::key(&spot), false);
-        }
+    if recorder.problem().is_some() {
+        s.toast("Taut cannot use your microphone".to_owned(), tx);
+        return tx.focus(super::key(&spot), false);
+    }
+    let clip = recorder.finish();
+    let info = Info {
+        seconds: clip.length.as_secs() as u32,
+        levels: clip.levels.into(),
+    };
+    let source = Source::Clip(clip.file.into());
+    let files = vec![("audio_message.m4a".to_owned(), source)];
+    upload::attach(s, &spot, files, tx);
+    if let Some(file) = s.composer.draft_mut(&spot).files.last_mut() {
+        file.clip = Some(info);
     }
 }
 
@@ -103,7 +98,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return false;
     };
     let long = recording.recorder.length().as_secs_f32() >= LIMIT;
-    if long || recording.recorder.failed() {
+    if long || recording.recorder.problem().is_some() {
         finish(s, tx);
         return true;
     }

@@ -68,6 +68,8 @@ pub enum Overlay {
     AddEmoji,
     /// Sends a message on to another conversation.
     Forward,
+    /// Records a video clip.
+    Film,
     /// Writes a text file.
     Snippet,
     /// Asks for a day and a time.
@@ -289,6 +291,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::FileName => composer::rename_view(s),
         Overlay::AddEmoji => emoji_add::view(s),
         Overlay::Forward => composer::forward::view(s, cx),
+        Overlay::Film => composer::film::view(s, cx),
         Overlay::Snippet => composer::snippet::view(s, cx),
         Overlay::Time => times::view(s, cx),
         Overlay::Scheduled => crate::drafts::edit_view(s),

@@ -244,6 +244,14 @@ pub const SCENES: &[Scene] = &[
     ("huddle-health", |s| s.scene = Some(huddle::scenes::health)),
     ("huddle-more", |s| s.scene = Some(huddle::scenes::more)),
     ("huddle-audio", |s| s.scene = Some(huddle::scenes::audio)),
+    ("huddle-cameras", |s| {
+        s.scene = Some(huddle::scenes::cameras);
+    }),
+    ("huddle-camera", |s| s.scene = Some(huddle::scenes::camera)),
+    ("huddle-share", |s| s.scene = Some(huddle::scenes::share)),
+    ("huddle-sharing", |s| {
+        s.scene = Some(huddle::scenes::sharing);
+    }),
     ("huddle-invite", |s| s.scene = Some(huddle::scenes::invite)),
     ("thread", |s| s.scene = Some(messages::scenes::thread)),
     ("threads", |s| {

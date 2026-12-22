@@ -51,6 +51,7 @@ pub struct Prefs {
     pub searches: Vec<String>,
     /// The devices for huddles, or none for those that the system uses.
     pub microphone: Option<String>,
+    pub camera: Option<String>,
     pub speaker: Option<String>,
 }
 
@@ -72,6 +73,7 @@ impl Default for Prefs {
             collapsed: BTreeSet::new(),
             searches: Vec::new(),
             microphone: None,
+            camera: None,
             speaker: None,
         }
     }

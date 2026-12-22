@@ -191,6 +191,11 @@ pub fn push(s: &mut State, overlay: Overlay) {
     }
 }
 
+/// Whether one of the open windows fits.
+pub fn is_open(s: &State, fits: impl Fn(&Overlay) -> bool) -> bool {
+    s.overlay.iter().chain(&s.overlays.below).any(fits)
+}
+
 /// Closes the window on top.
 pub fn close(s: &mut State, tx: &mut Tx) {
     tx.instant();

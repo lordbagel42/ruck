@@ -5,7 +5,7 @@ use rune::Tx;
 use taut_huddle::Voice;
 use taut_slack::Id;
 
-use super::{Link, Panel, RAISED_HAND, panels, react, set_sticker};
+use super::{Link, Panel, RAISED_HAND, panels, react, set_sticker, video};
 use crate::overlay;
 use crate::state::State;
 
@@ -47,11 +47,67 @@ fn wait(s: &mut State, run: fn(&mut State, &mut Tx)) {
         }
         if count >= 3 {
             run(s, tx);
-            s.huddle.stages = false;
+            films(s);
         } else {
             std::thread::sleep(std::time::Duration::from_millis(10));
             wait(s, run);
         }
+    });
+}
+
+/// Waits until each video that a scene turned on has a picture.
+fn films(s: &mut State) {
+    s.ask("api.test", Vec::new(), |s, _, _| {
+        let live = s.huddle.live.as_ref();
+        let preview = s.huddle.preview.as_ref();
+        let preview = usize::from(preview.is_some_and(|preview| preview.place.size().is_some()));
+        if live.is_some_and(|live| live.videos.count_shown() + preview < s.huddle.films) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            films(s);
+        } else {
+            s.huddle.stages = false;
+        }
+    });
+}
+
+/// Turns videos of the others on.
+fn film(s: &mut State, videos: &[(&str, bool)]) {
+    s.huddle.films = videos.len();
+    if let Some(mock) = &s.mock {
+        for (user, screen) in videos {
+            mock.film(user, *screen, true);
+        }
+    }
+}
+
+/// The user and Ada have their cameras on.
+pub fn cameras(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, tx| {
+        film(s, &[("UADA", false)]);
+        s.huddle.films += 1;
+        video::toggle_camera(s, tx);
+    });
+}
+
+/// Ada shares her screen, and two others have their cameras on.
+pub fn share(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, _| {
+        film(s, &[("UADA", true), ("UADA", false), ("UWREN", false)]);
+    });
+}
+
+/// The user shares their own screen.
+pub fn sharing(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, tx| {
+        s.huddle.films = 1;
+        video::toggle_screen(s, tx);
+    });
+}
+
+pub fn camera(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, tx| {
+        s.huddle.films = 1;
+        panels::open_video(s, tx);
     });
 }
 

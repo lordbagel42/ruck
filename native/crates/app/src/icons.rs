@@ -180,6 +180,7 @@ pub enum Icon {
     VideoOff,
     /// A page in front of another one, with an arrow out of it.
     NewWindow,
+    VideoFilled,
 }
 
 impl Icon {
@@ -530,6 +531,9 @@ impl Icon {
             Self::VideoOff => {
                 "M11.500 4H3.500A1.500 1.500 0 0 0 2 5.500V14M6.500 16h5a1.500 1.500 0 0 0 1.500-1.500V9M13 12.500l5 3v-10l-2 1.200M15.500 2.500L2.500 17.500"
             }
+            Self::VideoFilled => {
+                "M4 4h7.500A1.500 1.500 0 0 1 13 5.500v9a1.500 1.500 0 0 1-1.500 1.500H4a1.500 1.500 0 0 1-1.500-1.500v-9A1.500 1.500 0 0 1 4 4zM14.500 8.500l3.500-2.500v8l-3.500-2.500z"
+            }
             Self::Grow => {
                 "M4 3.500h12a1.500 1.500 0 0 1 1.500 1.500v10a1.500 1.500 0 0 1-1.500 1.500H4A1.500 1.500 0 0 1 2.500 15V5A1.500 1.500 0 0 1 4 3.500z"
             }
@@ -597,6 +601,7 @@ impl Icon {
                 | Self::CaretLeft
                 | Self::BubbleFilled
                 | Self::MicFilled
+                | Self::VideoFilled
                 | Self::Signal
                 | Self::MessageFilled
                 | Self::FilesFilled

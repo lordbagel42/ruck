@@ -1,10 +1,10 @@
 //! What opens over the buttons of the huddle's window.
 
-use rune::{Align, Cx, El, Side, TextEdit, Tx, col, el, row, spacer, text};
+use rune::{Align, Cx, El, Side, SurfaceFit, TextEdit, Tx, col, el, row, spacer, text};
 use taut_huddle::Device;
 use taut_slack::Id;
 
-use super::Link;
+use super::{Link, video};
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body;
@@ -20,6 +20,8 @@ pub enum Panel {
     /// The connection and the devices.
     Health,
     Topic,
+    /// The user's camera before the others see it.
+    Camera,
 }
 
 /// Slack's stickers, with its words for them.
@@ -37,12 +39,13 @@ pub fn open(s: &mut State, panel: Panel, tx: &mut Tx) {
     overlay::push(s, Overlay::Huddle(panel));
 }
 
-pub fn view(s: &State, panel: Panel, _: &mut Cx<State>) -> El {
+pub fn view(s: &State, panel: Panel, cx: &mut Cx<State>) -> El {
     match panel {
         Panel::Stickers => stickers(s),
         Panel::People => people(s),
         Panel::Health => health(s),
         Panel::Topic => topic(s),
+        Panel::Camera => camera(s, cx.env().scale),
     }
 }
 
@@ -298,6 +301,126 @@ pub fn open_audio(s: &mut State, tx: &mut Tx) {
     rows.push(Item::plain("Audio & video preferences", super::open_preferences).into());
     menus::show(s, rows, [0.0; 2], tx);
     menus::beside(s, "huddle-audio", Side::Top, Align::Center);
+}
+
+pub fn open_video(s: &mut State, tx: &mut Tx) {
+    super::look_for_devices(s);
+    let camera = s.prefs.camera.clone();
+    video::look_at(s, camera);
+    open(s, Panel::Camera, tx);
+}
+
+fn camera(s: &State, scale: f32) -> El {
+    let Some(preview) = &s.huddle.preview else {
+        return el();
+    };
+    let known = s.huddle.devices.lock().unwrap_or_else(|p| p.into_inner());
+    let name = known
+        .cameras
+        .iter()
+        .find(|camera| Some(&camera.id) == preview.camera.as_ref())
+        .or(known.cameras.first())
+        .map_or("System default", |camera| camera.name.as_str());
+    let side = 216.0;
+    let film = preview
+        .place
+        .el(side, side, scale, SurfaceFit::Fill)
+        .radius(4.0)
+        .clip_rounded(4.0);
+    let state = match (&preview.problem, preview.place.size()) {
+        (Some(why), _) => Some(why.as_str()),
+        (None, None) => Some("Starting the camera…"),
+        (None, Some(_)) => None,
+    };
+    let on = s
+        .huddle
+        .live
+        .as_ref()
+        .is_some_and(|live| live.videos.camera.is_some());
+    panel(
+        "huddle-camera-panel",
+        "Video settings",
+        "huddle-video",
+        Align::Center,
+    )
+    .w(240.0)
+    .px(12.0)
+    .py(12.0)
+    .gap(8.0)
+    .child(
+        el().size(side, side)
+            .radius(4.0)
+            .fill(theme::surface())
+            .child(film)
+            .children(state.map(|state| {
+                el().px(12.0)
+                    .py(12.0)
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .center()
+                    .child(
+                        text(state)
+                            .role("status")
+                            .font(theme::LABEL)
+                            .color(theme::muted())
+                            .wrap(),
+                    )
+            })),
+    )
+    .child(
+        text("Camera source")
+            .font(theme::BODY_BOLD)
+            .color(theme::text()),
+    )
+    .child(ui::select("huddle-camera-source", name).on_press(choose_camera))
+    .child(
+        row()
+            .w_full()
+            .pt(4.0)
+            .gap(8.0)
+            .justify_end()
+            .child(
+                ui::button("huddle-camera-dismiss", "Dismiss", Look::Plain)
+                    .on_press(overlay::close),
+            )
+            .child(
+                ui::button(
+                    "huddle-camera-use",
+                    if on { "Switch Camera" } else { "Turn On" },
+                    Look::Primary,
+                )
+                .default_button()
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    let preview = s.huddle.preview.take();
+                    overlay::close(s, tx);
+                    video::use_camera(s, preview.and_then(|preview| preview.camera));
+                }),
+            ),
+    )
+}
+
+fn choose_camera(s: &mut State, tx: &mut Tx) {
+    let used = s
+        .huddle
+        .preview
+        .as_ref()
+        .map(|preview| preview.camera.clone());
+    let used = used.flatten();
+    let known = s
+        .huddle
+        .devices
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let rows = known.cameras.iter().enumerate().map(|(at, camera)| {
+        let id = camera.id.clone();
+        let on = Some(&id) == used.as_ref() || used.is_none() && at == 0;
+        let item = Item::plain(camera.name.clone(), move |s, _| {
+            video::look_at(s, Some(id.clone()));
+        });
+        Row::from(item.checked(on))
+    });
+    menus::show(s, rows.collect(), [0.0; 2], tx);
+    menus::beside(s, "huddle-camera-source", Side::Bottom, Align::Start);
 }
 
 pub fn toggle_self(s: &mut State) {

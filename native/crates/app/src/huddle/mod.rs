@@ -2,12 +2,15 @@
 //!
 //! `taut-huddle` holds the call on a thread of its own. Its events land in [`tick`]. The huddle
 //! has a window of its own (`window.rs`); `parts.rs` draws what the main window shows of it.
+//! `video.rs` holds the cameras and screens, and `stage.rs` draws a shared screen.
 
 mod panels;
 mod parts;
 pub mod scenes;
+mod stage;
 #[cfg(test)]
 mod tests;
+mod video;
 mod window;
 
 use std::rc::Rc;
@@ -64,6 +67,8 @@ pub struct Ui {
     callers: FxHashMap<Id, Id>,
     window: Option<WindowHandle>,
     devices: Arc<Mutex<Known>>,
+    /// The camera that the user looks at before the others see it.
+    preview: Option<video::Preview>,
     /// What the user writes as the huddle's topic.
     topic: TextEdit,
     /// Whether the direct message that opens next starts a huddle.
@@ -72,6 +77,8 @@ pub struct Ui {
     met: bool,
     /// Whether a scene still waits for its guests.
     pub stages: bool,
+    /// How many videos the scene turned on.
+    films: usize,
     /// Whether the main window shows the huddle's window, because a snapshot takes the main one.
     pub poses: bool,
 }
@@ -81,6 +88,7 @@ pub struct Ui {
 struct Known {
     inputs: Vec<Device>,
     outputs: Vec<Device>,
+    cameras: Vec<Device>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +105,7 @@ pub struct Live {
     /// The huddle's ID, once Slack gave the way in.
     pub room: String,
     attendee: String,
+    credentials: Option<Credentials>,
     call: Option<Call>,
     events: Option<mpsc::Receiver<taut_huddle::Event>>,
     pub link: Link,
@@ -116,6 +125,8 @@ pub struct Live {
     pub sticker: Option<String>,
     pub hides_self: bool,
     pub page: usize,
+    pub videos: video::Videos,
+    pub look: stage::Look,
     repeat_at: f64,
     status_at: f64,
     /// Whether Taut wrote the status that others see.
@@ -255,6 +266,7 @@ fn go_in(s: &mut State, channel: &Id, tx: &mut Tx) {
         channel: channel.clone(),
         room: String::new(),
         attendee: String::new(),
+        credentials: None,
         call: None,
         events: None,
         link: Link::Connecting,
@@ -274,6 +286,8 @@ fn go_in(s: &mut State, channel: &Id, tx: &mut Tx) {
         sticker: None,
         hides_self: false,
         page: 0,
+        videos: video::Videos::default(),
+        look: stage::Look::default(),
         repeat_at: 0.0,
         status_at: f64::INFINITY,
         wrote_status: false,
@@ -299,6 +313,7 @@ fn came_in(s: &mut State, entry: Entry, tx: &mut Tx) {
         audio_host: entry.audio_host,
     };
     let (sender, events) = mpsc::channel();
+    live.credentials = Some(credentials.clone());
     let call = taut_huddle::join(credentials, devices, live.muted, move |event| {
         // The window can be gone before the call hears that it is over.
         let _ = sender.send(event);
@@ -371,12 +386,22 @@ pub fn has_microphone(s: &State) -> bool {
 /// Asks the system for its microphones and speakers, which can take a while.
 pub fn look_for_devices(s: &State) {
     if rune::is_headless() || cfg!(test) {
+        s.huddle
+            .devices
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .cameras = video::cameras();
         return;
     }
     let (known, waker) = (s.huddle.devices.clone(), s.waker.clone());
     std::thread::spawn(move || {
         let (inputs, outputs) = taut_huddle::audio::list();
-        *known.lock().unwrap_or_else(|p| p.into_inner()) = Known { inputs, outputs };
+        let cameras = video::cameras();
+        *known.lock().unwrap_or_else(|p| p.into_inner()) = Known {
+            inputs,
+            outputs,
+            cameras,
+        };
         if let Some(waker) = waker {
             waker();
         }
@@ -555,6 +580,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= heard(s, event, now, tx);
     }
     changed |= load_thread(s);
+    changed |= video::tick(s, now, tx);
     let me = s.store().me.clone();
     let Some(live) = &mut s.huddle.live else {
         return true;
@@ -606,8 +632,6 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
             }
         }
         Heard::Reconnecting => live.link = Link::Broken,
-        // The window has no place for videos yet.
-        Heard::Videos(_) | Heard::Film(_) => {}
         Heard::People(people) => {
             let mut list: Vec<Person> = Vec::with_capacity(people.len());
             for person in people {
@@ -691,6 +715,8 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
             return told(s, &from, &peer, now);
         }
         Heard::Microphone(works) => live.microphone = works,
+        Heard::Videos(videos) => video::came(s, videos),
+        Heard::Film(news) => video::filmed(s, news, tx),
         Heard::Ended(end) => ended(s, &end, tx),
     }
     true
@@ -1014,6 +1040,11 @@ fn resize(large: bool, tx: &mut Tx) {
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if s.overlay.is_some() {
         return false;
+    }
+    let full = s.huddle.live.as_ref().is_some_and(|live| live.look.full);
+    if full && event.key == rune::Key::Escape {
+        stage::set_full(s, false, tx);
+        return true;
     }
     key(s, event, tx)
 }

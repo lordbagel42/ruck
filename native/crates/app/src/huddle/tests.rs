@@ -5,7 +5,8 @@ use taut_huddle::Voice;
 use taut_slack::Id;
 use taut_slack::huddles::{MOMENTS, Peer, STAYS, Whom};
 
-use super::{Link, WINDOW};
+use super::video::Place;
+use super::{Link, WINDOW, stage};
 use crate::state::State;
 use crate::testing::Window;
 
@@ -218,4 +219,100 @@ fn the_thread_shows_what_the_user_writes_in_it() {
     window.frame();
     let mut texts = window.rt.elements().into_iter().filter_map(|it| it.text);
     assert!(texts.any(|text| text.contains("hello from here")));
+}
+
+fn film(window: &Window, user: &str, screen: bool, on: bool) {
+    window
+        .rt
+        .state
+        .mock
+        .as_ref()
+        .unwrap()
+        .film(user, screen, on);
+}
+
+fn has_picture(place: Option<&std::sync::Arc<Place>>) -> bool {
+    place.is_some_and(|place| place.size().is_some())
+}
+
+#[test]
+fn cameras_show_on_the_tiles() {
+    let mut window = inside();
+    turn(&mut window);
+    come(&window, "UADA", Voice::Silence, false);
+    window.until("ada is here", |s| count(s) == 2);
+    film(&window, "UADA", false, true);
+    window.until("a picture of ada", |s| {
+        let live = s.huddle.live.as_ref().unwrap();
+        has_picture(live.videos.camera_of("UADA", "U0ME"))
+    });
+    window.click("huddle-camera");
+    window.until("the user's own picture", |s| {
+        let live = s.huddle.live.as_ref().unwrap();
+        has_picture(live.videos.camera_of("U0ME", "U0ME"))
+    });
+    window.click("huddle-camera");
+    film(&window, "UADA", false, false);
+    window.until("no videos", |s| {
+        let live = s.huddle.live.as_ref().unwrap();
+        live.videos.camera.is_none() && live.videos.others.is_empty()
+    });
+}
+
+#[test]
+fn the_user_looks_at_their_camera_before_the_others_do() {
+    let mut window = inside();
+    turn(&mut window);
+    window.click("huddle-video");
+    window.until("a preview", |s| {
+        let preview = s.huddle.preview.as_ref();
+        has_picture(preview.map(|preview| &preview.place))
+    });
+    let live = window.rt.state.huddle.live.as_ref().unwrap();
+    assert!(live.videos.camera.is_none(), "nobody else sees it");
+    window.click("huddle-camera-use");
+    window.until("the camera is on", |s| {
+        let live = s.huddle.live.as_ref().unwrap();
+        s.huddle.preview.is_none() && live.videos.camera.is_some()
+    });
+}
+
+#[test]
+fn a_shared_screen_shows_large_until_the_user_goes_back() {
+    let mut window = inside();
+    turn(&mut window);
+    come(&window, "UADA", Voice::Silence, false);
+    window.until("ada is here", |s| count(s) == 2);
+    film(&window, "UADA", true, true);
+    let me: Id = "U0ME".into();
+    let own = me.clone();
+    window.until("a picture of the screen", move |s| {
+        let live = s.huddle.live.as_ref().unwrap();
+        stage::active(live, &own).is_some_and(|share| share.place.size().is_some())
+    });
+    window.click("huddle-zoom-in");
+    window.click("huddle-to-grid");
+    let live = window.rt.state.huddle.live.as_ref().unwrap();
+    assert!(stage::active(live, &me).is_none());
+    let stream = live.videos.shares(&me)[0].stream.unwrap();
+    window.click(&format!("huddle-share-{stream}"));
+    let live = window.rt.state.huddle.live.as_ref().unwrap();
+    assert!(stage::active(live, &me).is_some());
+    // The user's own share stands beside it, and ends with the same button.
+    window.click("huddle-share");
+    window.until("two screens", {
+        let me = me.clone();
+        move |s| s.huddle.live.as_ref().unwrap().videos.shares(&me).len() == 2
+    });
+    window.click("huddle-share");
+    film(&window, "UADA", true, false);
+    window.until("no screens", move |s| {
+        s.huddle
+            .live
+            .as_ref()
+            .unwrap()
+            .videos
+            .shares(&me)
+            .is_empty()
+    });
 }

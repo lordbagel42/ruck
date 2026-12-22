@@ -40,6 +40,8 @@ The end of `#general` has one message of every common type. The end of `#design`
 
 Video and sound need GStreamer on Linux, also in snapshots: `sudo apt-get install gstreamer1.0-{plugins-base,plugins-good,plugins-bad,libav,alsa}`.
 
+Cameras and shared screens are made up in snapshots and tests. `TAUT_FAKE_VIDEO=1` does the same in a real window.
+
 When Slack does something the mock does not, teach the mock first.
 
 ## Copy Slack's interface
@@ -55,7 +57,7 @@ The goal is a close copy of Slack's current desktop client in its dark theme, an
 ## Where things live
 
 - `crates/slack`: protocol, sync engine (network threads) and `Store` (UI thread). No UI.
-- `crates/huddle`: calls over Amazon Chime, with sound and video. No Slack and no UI. Its video codec needs `nasm` to build.
+- `crates/huddle`: calls over Amazon Chime, with sound and video. No Slack and no UI. It needs `nasm` to build, and on Linux also `clang` and `libpipewire-0.3-dev`.
 - `crates/mock`: the test workspace. `chime.rs` is the media server of its huddles.
 - `crates/app/src/testing.rs`: `Window` runs the whole app without a screen on its own test workspace. Tests click, type and read back what the server has. `canvas/tests.rs` shows how.
 - `crates/plugins`: the plugin host. `api.js` is the `taut` module that plugins import.

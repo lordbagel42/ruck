@@ -1,0 +1,477 @@
+//! The videos of a huddle: where they show, which of them the call receives, and the user's own.
+
+use std::cell::Cell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc;
+
+use rune::native_surface::{
+    ByteFrame, ColorGamut, ColorInfo, Format, Matrix, PlaneRecycler, Transfer,
+};
+use rune::{El, NativeSurface, SurfaceFit, Tx, Waker, el};
+use taut_huddle::{
+    Call, Command, Device, End, Event, Film, Filming, Input, Picture, Pool, Scene, Show, Video,
+    Watch,
+};
+use taut_slack::{Id, huddles};
+
+use super::{Panel, stage};
+use crate::overlay::{self, Overlay};
+use crate::state::State;
+
+/// A place in a window that shows one video. The threads of the call put their pictures in it, and
+/// the window draws the newest one without asking the views.
+pub struct Place {
+    surface: NativeSurface,
+    /// How many pixels wide it is. 0 while no view shows it.
+    width: AtomicU32,
+    /// Whether the last view drew it.
+    drawn: AtomicBool,
+    /// Nobody sees the window.
+    hidden: Arc<AtomicBool>,
+    /// The width and height of the last picture.
+    size: AtomicU64,
+    count: AtomicU64,
+    waker: Option<Waker>,
+}
+
+impl Place {
+    fn new(waker: Option<Waker>, hidden: &Arc<AtomicBool>) -> Arc<Self> {
+        let surface = NativeSurface::new();
+        if let Some(waker) = &waker {
+            surface.set_waker(waker.clone());
+        }
+        Arc::new(Self {
+            surface,
+            width: AtomicU32::new(0),
+            drawn: AtomicBool::new(false),
+            hidden: hidden.clone(),
+            size: AtomicU64::new(0),
+            count: AtomicU64::new(0),
+            waker,
+        })
+    }
+
+    /// The size of the video, once there is a picture.
+    pub fn size(&self) -> Option<(f32, f32)> {
+        let size = self.size.load(Relaxed);
+        (size != 0).then_some(((size >> 32) as f32, size as u32 as f32))
+    }
+
+    /// Shows the video in a box, and tells the call how sharp it must be.
+    pub fn el(&self, width: f32, height: f32, scale: f32, fit: SurfaceFit) -> El {
+        // A wide video that fills a square is larger than the square.
+        let shape = self.size().map_or(1.0, |(w, h)| w / h);
+        let wide = match fit {
+            SurfaceFit::Fill => width.max(height * shape),
+            _ => width.min(height * shape),
+        };
+        self.drawn.store(true, Relaxed);
+        self.see((wide * scale) as u32);
+        el().size(width, height).native_surface(&self.surface, fit)
+    }
+
+    fn see(&self, width: u32) {
+        let old = self.width.swap(width, Relaxed);
+        // The call must hear when somebody starts or stops to look.
+        if (old == 0) != (width == 0) {
+            self.wake();
+        }
+    }
+
+    fn wake(&self) {
+        if let Some(waker) = &self.waker {
+            waker();
+        }
+    }
+}
+
+struct Recycler(Pool);
+
+impl PlaneRecycler for Recycler {
+    fn recycle(&self, planes: [Vec<u8>; 2]) {
+        self.0.give(planes);
+    }
+}
+
+const COLOR: ColorInfo = ColorInfo {
+    matrix: Matrix::Bt601,
+    transfer: Transfer::Srgb,
+    gamut: ColorGamut::Srgb,
+};
+
+impl Show for Place {
+    fn width(&self) -> u32 {
+        if self.hidden.load(Relaxed) {
+            return 0;
+        }
+        self.width.load(Relaxed)
+    }
+
+    fn show(&self, picture: Picture) {
+        let size = u64::from(picture.width) << 32 | u64::from(picture.height);
+        let frame = ByteFrame::new(
+            picture.width,
+            picture.height,
+            Format::Nv12Video,
+            COLOR,
+            picture.planes,
+        );
+        let id = self.count.fetch_add(1, Relaxed);
+        let recycler = Arc::new(Recycler(picture.pool));
+        // A picture that the window refuses is lost, and the next one comes soon.
+        let _ = self.surface.push_bytes_with_recycler(frame, id, recycler);
+        let old = self.size.swap(size, Relaxed);
+        // Only the shape matters to the views.
+        let shape = |size: u64| (size >> 32) as f32 / (size as u32).max(1) as f32;
+        if old == 0 || (shape(old) - shape(size)).abs() > 0.01 {
+            self.wake();
+        }
+    }
+}
+
+/// A video of somebody else.
+pub struct Other {
+    pub video: Video,
+    pub user: Id,
+    pub place: Arc<Place>,
+}
+
+/// A shared screen.
+pub struct Share<'a> {
+    /// None for the user's own.
+    pub stream: Option<u32>,
+    pub user: Id,
+    pub place: &'a Arc<Place>,
+}
+
+impl Share<'_> {
+    pub fn name(&self, s: &State) -> String {
+        let store = s.store();
+        let user = store.user(&self.user);
+        user.map_or_else(String::new, |user| user.full_name().to_owned())
+    }
+}
+
+/// The user's own camera or screen.
+pub struct Own {
+    pub place: Arc<Place>,
+    /// A shared screen has a call of its own.
+    call: Option<(Call, mpsc::Receiver<Event>)>,
+}
+
+#[derive(Default)]
+pub struct Videos {
+    pub others: Vec<Other>,
+    pub camera: Option<Own>,
+    pub screen: Option<Own>,
+    /// The streams that the call sends us.
+    watched: Vec<u32>,
+    hidden: Arc<AtomicBool>,
+    /// When to look again whether the window is hidden.
+    look_at: f64,
+    /// The pixels of a point in the window that shows the videos.
+    pub scale: Cell<f32>,
+}
+
+impl Videos {
+    /// The camera of a person.
+    pub fn camera_of(&self, user: &str, me: &str) -> Option<&Arc<Place>> {
+        if user == me {
+            return self.camera.as_ref().map(|own| &own.place);
+        }
+        let mut others = self.others.iter();
+        let found = others.find(|other| !other.video.screen && *other.user == *user);
+        found.map(|other| &other.place)
+    }
+
+    /// How many videos have a picture.
+    pub fn count_shown(&self) -> usize {
+        let own = self.camera.iter().chain(&self.screen).map(|own| &own.place);
+        let places = self.others.iter().map(|other| &other.place).chain(own);
+        places.filter(|place| place.size().is_some()).count()
+    }
+
+    /// Every shared screen, the user's own last.
+    pub fn shares(&self, me: &Id) -> Vec<Share<'_>> {
+        let others = self.others.iter().filter(|other| other.video.screen);
+        let others = others.map(|other| Share {
+            stream: Some(other.video.stream),
+            user: other.user.clone(),
+            place: &other.place,
+        });
+        let own = self.screen.iter().map(|own| Share {
+            stream: None,
+            user: me.clone(),
+            place: &own.place,
+        });
+        others.chain(own).collect()
+    }
+
+    /// Tells the places that this view did not draw that nobody sees them.
+    pub fn sweep(&self) {
+        let own = self.camera.iter().chain(&self.screen).map(|own| &own.place);
+        for place in self.others.iter().map(|other| &other.place).chain(own) {
+            if !place.drawn.swap(false, Relaxed) {
+                place.see(0);
+            }
+        }
+    }
+
+    /// The videos of the others changed.
+    fn arrange(&mut self, videos: Vec<Video>, waker: &Option<Waker>) {
+        let mut old = std::mem::take(&mut self.others);
+        for video in videos {
+            let Some(user) = huddles::attendee_user(&video.user) else {
+                continue;
+            };
+            // A new connection gives new numbers to the same videos.
+            let same = old.iter().position(|other| {
+                other.video.attendee == video.attendee && other.video.screen == video.screen
+            });
+            let place = match same {
+                Some(at) => old.swap_remove(at).place,
+                None => Place::new(waker.clone(), &self.hidden),
+            };
+            self.others.push(Other { video, user, place });
+        }
+    }
+
+    /// Which videos to receive now, if that changed.
+    fn wants(&mut self) -> Option<Vec<Watch>> {
+        let hidden = self.hidden.load(Relaxed);
+        let seen = self
+            .others
+            .iter()
+            .filter(|other| !hidden && other.place.width.load(Relaxed) > 0);
+        let watches: Vec<Watch> = seen
+            .map(|other| Watch {
+                stream: other.video.stream,
+                on: other.place.clone(),
+            })
+            .collect();
+        let streams: Vec<u32> = watches.iter().map(|watch| watch.stream).collect();
+        if streams == self.watched {
+            return None;
+        }
+        self.watched = streams;
+        Some(watches)
+    }
+}
+
+/// The made-up picture of the user.
+const FACE: Scene = Scene::Person([74, 98, 116]);
+
+/// Whether to show made-up pictures in place of a camera and a screen.
+fn pretends() -> bool {
+    rune::is_headless() || cfg!(test) || std::env::var_os("TAUT_FAKE_VIDEO").is_some()
+}
+
+pub fn cameras() -> Vec<Device> {
+    if pretends() {
+        return vec![Device {
+            id: "fake".into(),
+            name: "Test camera".into(),
+        }];
+    }
+    taut_huddle::cameras()
+}
+
+fn film(s: &State, screen: bool, place: &Arc<Place>) -> Film {
+    let input = match (pretends(), screen) {
+        (true, true) => Input::Fake(Scene::Screen),
+        (true, false) => Input::Fake(FACE),
+        (false, true) => Input::Screen,
+        (false, false) => Input::Camera(s.prefs.camera.clone()),
+    };
+    Film::new(input, Some(place.clone()))
+}
+
+pub fn toggle_camera(s: &mut State, _: &mut Tx) {
+    let on = s.huddle.live.as_ref();
+    match on.is_some_and(|live| live.videos.camera.is_some()) {
+        true => stop_camera(s),
+        false => start_camera(s),
+    }
+}
+
+fn stop_camera(s: &mut State) {
+    if let Some(live) = &mut s.huddle.live {
+        live.videos.camera = None;
+        live.send(Command::Film(None));
+    }
+}
+
+fn start_camera(s: &mut State) {
+    let Some(live) = &s.huddle.live else { return };
+    let place = Place::new(s.waker.clone(), &live.videos.hidden);
+    place.surface.set_mirrored(true);
+    let film = film(s, false, &place);
+    if let Some(live) = &mut s.huddle.live {
+        live.send(Command::Film(Some(film)));
+        live.videos.camera = Some(Own { place, call: None });
+    }
+}
+
+/// The user's camera before the others see it.
+pub struct Preview {
+    pub place: Arc<Place>,
+    pub camera: Option<String>,
+    /// Why there are no pictures.
+    news: mpsc::Receiver<String>,
+    pub problem: Option<String>,
+    _film: Option<taut_huddle::Preview>,
+}
+
+/// Shows a camera to the user alone. None is the one that the system uses.
+pub fn look_at(s: &mut State, camera: Option<String>) {
+    // Two films cannot always use one camera.
+    s.huddle.preview = None;
+    let place = Place::new(s.waker.clone(), &Arc::default());
+    place.surface.set_mirrored(true);
+    let input = match pretends() {
+        true => Input::Fake(FACE),
+        false => Input::Camera(camera.clone()),
+    };
+    let (sender, news) = mpsc::channel();
+    let waker = s.waker.clone();
+    let film = Film::new(input, Some(place.clone()));
+    let film = taut_huddle::preview(film, move |event| {
+        if let Filming::Failed(why) = event {
+            let _ = sender.send(why);
+            if let Some(waker) = &waker {
+                waker();
+            }
+        }
+    });
+    let problem = film.as_ref().err().map(ToString::to_string);
+    s.huddle.preview = Some(Preview {
+        place,
+        camera,
+        news,
+        problem,
+        _film: film.ok(),
+    });
+}
+
+/// Shows a camera to everyone, and uses it from now on.
+pub fn use_camera(s: &mut State, id: Option<String>) {
+    s.prefs.camera = id;
+    start_camera(s);
+}
+
+pub fn toggle_screen(s: &mut State, tx: &mut Tx) {
+    let Some(live) = &mut s.huddle.live else {
+        return;
+    };
+    // The call of the share ends with it.
+    if live.videos.screen.take().is_some() {
+        return;
+    }
+    let Some(credentials) = live.credentials.clone() else {
+        return s.toast("The huddle is not connected yet".to_owned(), tx);
+    };
+    let place = Place::new(s.waker.clone(), &live.videos.hidden);
+    let film = film(s, true, &place);
+    let (sender, events) = mpsc::channel();
+    let waker = s.waker.clone();
+    let call = taut_huddle::share(&credentials, film, move |event| {
+        // The share can be over before its call hears it.
+        let _ = sender.send(event);
+        if let Some(waker) = &waker {
+            waker();
+        }
+    });
+    match call {
+        Ok(call) => {
+            if let Some(live) = &mut s.huddle.live {
+                let call = Some((call, events));
+                live.videos.screen = Some(Own { place, call });
+            }
+        }
+        Err(error) => s.toast(format!("Could not share your screen. {error}"), tx),
+    }
+}
+
+/// The videos of the others changed.
+pub fn came(s: &mut State, videos: Vec<Video>) {
+    let waker = s.waker.clone();
+    if let Some(live) = &mut s.huddle.live {
+        live.videos.arrange(videos, &waker);
+    }
+}
+
+/// The user's own camera started or stopped.
+pub fn filmed(s: &mut State, news: Filming, tx: &mut Tx) {
+    let Some(live) = &mut s.huddle.live else {
+        return;
+    };
+    match news {
+        Filming::Runs(..) => {}
+        Filming::Ended => live.videos.camera = None,
+        Filming::Failed(why) => {
+            live.videos.camera = None;
+            s.toast(format!("Could not turn on your video. {why}"), tx);
+        }
+    }
+}
+
+/// Does what is due. Returns whether anything changed.
+pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = share_events(s, tx);
+    if let Some(preview) = &mut s.huddle.preview {
+        if let Ok(why) = preview.news.try_recv() {
+            preview.problem = Some(why);
+            changed = true;
+        }
+        let shows = |overlay: &Overlay| matches!(overlay, Overlay::Huddle(Panel::Camera));
+        if !overlay::is_open(s, shows) {
+            s.huddle.preview = None;
+        }
+    }
+    let poses = s.huddle.poses || cfg!(test);
+    let window = s.huddle.window.clone();
+    let me = s.store().me.clone();
+    let Some(live) = &mut s.huddle.live else {
+        return changed;
+    };
+    let videos = &mut live.videos;
+    if !videos.others.is_empty() || videos.camera.is_some() || videos.screen.is_some() {
+        if videos.look_at <= now {
+            videos.look_at = now + 1.0;
+            let seen = window.is_some_and(|window| {
+                !window.is_closed() && !window.is_minimized().unwrap_or(false)
+            });
+            videos.hidden.store(!seen && !poses, Relaxed);
+        }
+        tx.wake_at(videos.look_at);
+    }
+    if let Some(watches) = videos.wants() {
+        live.send(Command::Watch(watches));
+    }
+    stage::tidy(live, &me, tx);
+    changed
+}
+
+fn share_events(s: &mut State, tx: &mut Tx) -> bool {
+    let live = s.huddle.live.as_ref();
+    let own = live.and_then(|live| live.videos.screen.as_ref()?.call.as_ref());
+    let events: Vec<Event> = own.map_or_else(Vec::new, |(_, events)| events.try_iter().collect());
+    let mut changed = false;
+    for event in events {
+        let why = match event {
+            Event::Film(Filming::Failed(why)) | Event::Ended(End::Failed(why)) => Some(why),
+            Event::Film(Filming::Ended) | Event::Ended(_) => None,
+            _ => continue,
+        };
+        if let Some(live) = &mut s.huddle.live {
+            live.videos.screen = None;
+        }
+        changed = true;
+        if let Some(why) = why {
+            s.toast(format!("Could not share your screen. {why}"), tx);
+            break;
+        }
+    }
+    changed
+}

@@ -2,10 +2,12 @@
 
 use std::rc::Rc;
 
-use rune::{Align, Cx, El, ScrollSpec, Side, Span, SpanBox, Tx, col, el, row, spacer, text};
+use rune::{
+    Align, Cx, El, ScrollSpec, Side, Span, SpanBox, SurfaceFit, Tx, col, el, row, spacer, text,
+};
 use taut_slack::Id;
 
-use super::{Link, Live, Panel, RAISED_HAND, Reaction};
+use super::{Link, Live, Panel, RAISED_HAND, Reaction, stage, video};
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::{body, list, row::Spot};
@@ -26,6 +28,7 @@ const LEAST_TILE: f32 = 106.0;
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     crate::view::set_mode(s, cx);
     let size = cx.window_size();
+    let scale = cx.env().scale;
     let root = el()
         .key("huddle-root")
         .w_full()
@@ -34,11 +37,42 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let Some(live) = &s.huddle.live else {
         return root;
     };
+    live.videos.scale.set(scale);
     let large = size.0 >= 700.0 && size.1 >= 480.0;
+    let shared = stage::active(live, &s.store().me);
+    if let Some(share) = shared.as_ref().filter(|_| live.look.full) {
+        let tools = el()
+            .hover_group()
+            .pin(Some(0.0), None, Some(0.0), Some(0.0))
+            .h(TOOLBAR + 24.0)
+            .justify_end()
+            .child(
+                toolbar(s, live, true, size.0)
+                    .fill(s.prefs.chrome().window)
+                    .group_opacity(0.0, 1.0),
+            );
+        let root = root
+            .child(stage::view(s, live, share, size.0, size.1))
+            .child(bubbles(s, live).pin(None, None, Some(10.0), Some(TOOLBAR + 10.0)))
+            .child(tools)
+            .children(overlay::view(s, cx));
+        live.videos.sweep();
+        return root;
+    }
     let content = if large {
         let pane = live.shows_thread && size.0 >= 860.0;
-        let room = size.0 - 8.0 - if pane { PANE } else { 0.0 };
         let height = size.1 - TITLE - TOOLBAR;
+        let beside = match (pane, &shared) {
+            (true, _) => PANE,
+            (false, Some(_)) => stage::STRIP,
+            (false, None) => 0.0,
+        };
+        let room = size.0 - 8.0 - beside;
+        let main = match &shared {
+            Some(share) => stage::view(s, live, share, room, height),
+            None => tiles(s, live, true, room, height),
+        };
+        let strip = shared.as_ref().filter(|_| !pane);
         row()
             .key("huddle-content")
             .w_full()
@@ -53,22 +87,44 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .radius(6.0)
                     .clip_rounded(6.0)
                     .border(1.0, s.prefs.chrome().edge())
-                    .child(tiles(s, live, true, room, height).grow(1.0).h_full())
-                    .children(pane.then(|| thread(s, live, cx))),
+                    .child(main.grow(1.0).h_full())
+                    .child(bubbles(s, live).pin(None, None, Some(beside + 10.0), Some(10.0)))
+                    .children(strip.map(|share| stage::column(s, live, share, height)))
+                    .children(pane.then(|| {
+                        let line = shared.as_ref().map(|share| stage::line(s, live, share));
+                        col()
+                            .w(PANE)
+                            .h_full()
+                            .min_h(0.0)
+                            .children(line)
+                            .child(thread(s, live, cx).grow(1.0))
+                    })),
             )
     } else {
-        tiles(s, live, false, size.0, size.1 - TITLE - TOOLBAR).grow(1.0)
-    };
-    root.child(
-        col()
-            .w_full()
-            .h_full()
+        let height = size.1 - TITLE - TOOLBAR;
+        let main = match &shared {
+            Some(share) => stage::small(s, live, share, size.0, height),
+            None => tiles(s, live, false, size.0, height),
+        };
+        el().w_full()
+            .grow(1.0)
             .min_h(0.0)
-            .child(title(s, live, large))
-            .child(content)
-            .child(toolbar(s, live, large, size.0)),
-    )
-    .children(overlay::view(s, cx))
+            .child(main)
+            .child(bubbles(s, live).pin(None, None, Some(10.0), Some(10.0)))
+    };
+    let root = root
+        .child(
+            col()
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .child(title(s, live, large))
+                .child(content)
+                .child(toolbar(s, live, large, size.0)),
+        )
+        .children(overlay::view(s, cx));
+    live.videos.sweep();
+    root
 }
 
 /// `Huddle in general`, or the topic that somebody gave it.
@@ -150,26 +206,33 @@ pub fn grid(count: usize, width: f32, height: f32, gap: f32, most: f32) -> (usiz
     best
 }
 
-/// A face in the huddle.
-struct Tile {
-    user: Id,
-    muted: bool,
-    /// The word on a person who is not here yet.
-    waits: Option<&'static str>,
+/// Someone or something that has a tile.
+pub enum Face {
+    Person {
+        user: Id,
+        muted: bool,
+        /// The word on a person who is not here yet.
+        waits: Option<&'static str>,
+    },
+    /// A shared screen by its stream. None is the user's own.
+    Screen(Option<u32>),
 }
 
-fn faces(s: &State, live: &Live) -> Vec<Tile> {
+/// Everyone and everything in the huddle, but not the screen that shows large.
+pub fn faces(s: &State, live: &Live, large: Option<Option<u32>>) -> Vec<Face> {
     let store = s.store();
-    let mut out: Vec<Tile> = live
-        .people
-        .iter()
-        .filter(|person| !(live.hides_self && person.user == store.me && live.people.len() > 1))
-        .map(|person| Tile {
+    let mut out = stage::others(live, &store.me, large);
+    let alone = live.people.len() == 1;
+    for person in &live.people {
+        if live.hides_self && person.user == store.me && !alone {
+            continue;
+        }
+        out.push(Face::Person {
             user: person.user.clone(),
             muted: person.muted,
             waits: None,
-        })
-        .collect();
+        });
+    }
     let huddle = store.huddle(&live.channel);
     for (user, answer) in huddle.into_iter().flat_map(|huddle| &huddle.invited) {
         let here = huddle.is_some_and(|huddle| huddle.people.contains(user));
@@ -179,8 +242,8 @@ fn faces(s: &State, live: &Live) -> Vec<Tile> {
             "declined" => "Declined",
             _ => continue,
         };
-        if !here && !out.iter().any(|tile| tile.user == *user) {
-            out.push(Tile {
+        if !here && !live.people.iter().any(|person| person.user == *user) {
+            out.push(Face::Person {
                 user: user.clone(),
                 muted: false,
                 waits: Some(word),
@@ -190,8 +253,63 @@ fn faces(s: &State, live: &Live) -> Vec<Tile> {
     out
 }
 
+/// The part of the tiles that shows, when there are too many for the place.
+pub struct Page {
+    size: usize,
+    count: usize,
+    at: usize,
+}
+
+impl Page {
+    pub fn new(count: usize, size: usize, at: usize) -> Self {
+        let last = count.div_ceil(size).max(1) - 1;
+        Self {
+            size,
+            count,
+            at: at.min(last),
+        }
+    }
+
+    pub fn range(&self) -> std::ops::Range<usize> {
+        let from = self.at * self.size;
+        from..self.count.min(from + self.size)
+    }
+
+    /// The button to the next or the last page, if there is one.
+    pub fn arrow(&self, next: bool, upright: bool) -> Option<El> {
+        let to = if next {
+            Some(self.at + 1).filter(|to| to * self.size < self.count)?
+        } else {
+            self.at.checked_sub(1)?
+        };
+        let (key, label) = if next {
+            ("huddle-after", "Next page")
+        } else {
+            ("huddle-before", "Previous page")
+        };
+        let icon = match (upright, next) {
+            (true, true) => Icon::Down,
+            (true, false) => Icon::Up,
+            (false, true) => Icon::Right,
+            (false, false) => Icon::Left,
+        };
+        let button = ui::plain_button(key, label)
+            .size(28.0, 28.0)
+            .radius(8.0)
+            .fill(theme::raised())
+            .hover_brightness(1.2)
+            .child(icon.el(18.0, theme::text()))
+            .on_press(move |s: &mut State, _: &mut Tx| {
+                if let Some(live) = &mut s.huddle.live {
+                    live.page = to;
+                }
+            });
+        Some(button)
+    }
+}
+
 fn tiles(s: &State, live: &Live, large: bool, width: f32, height: f32) -> El {
-    let faces = faces(s, live);
+    let faces = faces(s, live, None);
     let (gap, most, low) = if large {
         (GAP, f32::INFINITY, CLEAR)
     } else {
@@ -205,38 +323,18 @@ fn tiles(s: &State, live: &Live, large: bool, width: f32, height: f32) -> El {
     // As many as fit without too small tiles. The rest is on other pages.
     let least = if large { LEAST_TILE } else { 72.0 };
     let fits = |space: f32| ((space + gap) / (least + gap)).floor().max(1.0) as usize;
-    let page_size = (fits(w) * fits(h)).max(1);
-    let pages = faces.len().div_ceil(page_size).max(1);
-    let page = live.page.min(pages - 1);
-    let shown = &faces[page * page_size..faces.len().min((page + 1) * page_size)];
+    let page = Page::new(faces.len(), (fits(w) * fits(h)).max(1), live.page);
+    let shown = &faces[page.range()];
     let (columns, size) = grid(shown.len(), w, h, gap, most);
-    let rows = shown.chunks(columns).map(|line| {
+    let radius = if large { 12.0 } else { 4.0 };
+    let rows = shown.chunks(columns).enumerate().map(|(at, line)| {
         row()
+            .key(format!("huddle-line-{at}"))
             .gap(gap)
             .center()
-            .children(line.iter().map(|face| tile(s, live, face, size, large)))
+            .children(line.iter().map(|face| tile(s, live, face, size, radius)))
     });
-    let arrow = |key: &'static str, label: &str, icon: Icon, to: Option<usize>, left: bool| {
-        to.map(|to| {
-            ui::plain_button(key, label)
-                .size(28.0, 40.0)
-                .radius(8.0)
-                .fill(theme::raised())
-                .hover_brightness(1.2)
-                .child(icon.el(18.0, theme::text()))
-                .on_press(move |s: &mut State, _: &mut Tx| {
-                    if let Some(live) = &mut s.huddle.live {
-                        live.page = to;
-                    }
-                })
-                .pin(
-                    left.then_some(4.0),
-                    Some(height / 2.0 - 20.0),
-                    (!left).then_some(4.0),
-                    None,
-                )
-        })
-    };
+    let middle = Some(height / 2.0 - 14.0);
     el().key("huddle-people")
         .role("list")
         .label("People in the huddle")
@@ -252,28 +350,56 @@ fn tiles(s: &State, live: &Live, large: bool, width: f32, height: f32) -> El {
                 .pb(low)
                 .children(rows),
         )
-        .children(arrow(
-            "huddle-before",
-            "Previous page",
-            Icon::Left,
-            page.checked_sub(1),
-            true,
-        ))
-        .children(arrow(
-            "huddle-after",
-            "Next page",
-            Icon::Right,
-            Some(page + 1).filter(|next| *next < pages),
-            false,
-        ))
+        .children(
+            page.arrow(false, false)
+                .map(|arrow| arrow.pin(Some(4.0), middle, None, None)),
+        )
+        .children(
+            page.arrow(true, false)
+                .map(|arrow| arrow.pin(None, middle, Some(4.0), None)),
+        )
         .children((!large).then(|| signal(live)))
-        .child(bubbles(s, live))
 }
 
-fn tile(s: &State, live: &Live, face: &Tile, size: f32, large: bool) -> El {
-    let user = &face.user;
-    let speaks = live.is_speaking(user) && !face.muted;
-    let radius = if large { 12.0 } else { 4.0 };
+/// The person's camera, or else their picture.
+pub fn face(s: &State, live: &Live, user: &Id, size: f32, radius: f32) -> El {
+    let camera = live.videos.camera_of(user, &s.store().me);
+    let film = camera.map(|place| place.el(size, size, live.videos.scale.get(), SurfaceFit::Fill));
+    // The call sends the video once a view shows its place, so the place is there from the start.
+    if let Some(film) = film
+        .as_ref()
+        .filter(|_| camera.is_some_and(|place| place.size().is_some()))
+    {
+        return film.clone().radius(radius).clip_rounded(radius);
+    }
+    let store = s.store();
+    let user = store.user(user).map(|user| &**user);
+    ui::avatar(&s.pictures, user, size).radius(radius)
+}
+
+pub fn tile(s: &State, live: &Live, face: &Face, size: f32, radius: f32) -> El {
+    match face {
+        Face::Person { user, muted, waits } => {
+            person(s, live, (user, *muted, *waits), size, radius)
+        }
+        Face::Screen(stream) => {
+            let shares = live.videos.shares(&s.store().me);
+            let share = shares.iter().find(|share| share.stream == *stream);
+            share.map_or_else(el, |share| stage::tile(s, live, share, size, radius))
+        }
+    }
+}
+
+fn person(
+    s: &State,
+    live: &Live,
+    (user, muted, waits): (&Id, bool, Option<&'static str>),
+    size: f32,
+    radius: f32,
+) -> El {
+    let speaks = live.is_speaking(user) && !muted;
+    // The small window has corners of its own and no names.
+    let large = radius > 4.0;
     let (name, pronouns) = {
         let store = s.store();
         let known = store.user(user);
@@ -281,16 +407,13 @@ fn tile(s: &State, live: &Live, face: &Tile, size: f32, large: bool) -> El {
         let pronouns = known.map(|user| user.pronouns.clone());
         (name.unwrap_or_default(), pronouns.unwrap_or_default())
     };
-    let picture = {
-        let store = s.store();
-        ui::avatar(&s.pictures, store.user(user).map(|user| &**user), size).radius(radius)
-    };
-    let picture = if face.waits.is_some() {
+    let picture = self::face(s, live, user, size, radius);
+    let picture = if waits.is_some() {
         picture.opacity(0.35)
     } else {
         picture
     };
-    let mark = (face.muted || speaks).then(|| {
+    let mark = (muted || speaks).then(|| {
         let (fill, icon, ink) = if speaks {
             (theme::WHITE, Icon::Audio, theme::SEND)
         } else {
@@ -307,7 +430,7 @@ fn tile(s: &State, live: &Live, face: &Tile, size: f32, large: bool) -> El {
                 .pin(Some(5.0), None, None, Some(5.0))
         }
     });
-    let label = (large && face.waits.is_none()).then(|| {
+    let label = (large && waits.is_none()).then(|| {
         row()
             .h(28.0)
             .px(8.0)
@@ -317,7 +440,7 @@ fn tile(s: &State, live: &Live, face: &Tile, size: f32, large: bool) -> El {
             .fill(theme::raised())
             .border(1.0, theme::border())
             .max_w(size - 16.0)
-            .children(face.muted.then(|| Icon::MicOff.el(16.0, theme::text())))
+            .children(muted.then(|| Icon::MicOff.el(16.0, theme::text())))
             .child(
                 text(name.clone())
                     .font(theme::LABEL_BOLD)
@@ -333,7 +456,7 @@ fn tile(s: &State, live: &Live, face: &Tile, size: f32, large: bool) -> El {
             .group_opacity(0.0, 1.0)
             .pin(Some(8.0), None, None, Some(8.0))
     });
-    let waits = face.waits.map(|word| {
+    let word = waits.map(|word| {
         el().pin(Some(0.0), None, Some(0.0), Some(8.0))
             .items_center()
             .child(
@@ -378,7 +501,7 @@ fn tile(s: &State, live: &Live, face: &Tile, size: f32, large: bool) -> El {
         format!("huddle-tile-menu-{user}"),
     );
     let anchor = spot.clone();
-    let more = (large && face.waits.is_none()).then(|| {
+    let more = (large && waits.is_none()).then(|| {
         ui::plain_button(spot, &format!("Actions for {name}"))
             .size(32.0, 32.0)
             .radius(8.0)
@@ -392,7 +515,7 @@ fn tile(s: &State, live: &Live, face: &Tile, size: f32, large: bool) -> El {
             })
             .pin(None, Some(8.0), Some(8.0), None)
     });
-    let state = match (face.waits, face.muted, speaks) {
+    let state = match (waits, muted, speaks) {
         (Some(word), ..) => word,
         (_, true, _) => "muted",
         (_, _, true) => "speaking",
@@ -408,7 +531,7 @@ fn tile(s: &State, live: &Live, face: &Tile, size: f32, large: bool) -> El {
         .child(picture)
         .children(mark)
         .children(label)
-        .children(waits)
+        .children(word)
         .children(sticker)
         .children(more)
         .on_secondary_press(move |s: &mut State, at, tx| {
@@ -507,7 +630,6 @@ fn bubbles(s: &State, live: &Live) -> El {
         .key("huddle-reactions")
         .items_end()
         .gap(6.0)
-        .pin(None, None, Some(10.0), Some(10.0))
         .children(live.reactions.iter().map(bubble))
 }
 
@@ -744,15 +866,26 @@ fn toolbar(s: &State, live: &Live, large: bool, width: f32) -> El {
             ui::plain_button("huddle-audio", "Audio settings").on_press(super::panels::open_audio);
         split(s, on, menus::is_open(s, "huddle-audio"), main, more)
     };
-    let ink = plate(s, false).1;
     let camera = {
-        let main = ui::plain_button("huddle-camera", "Turn on video")
-            .child(Icon::VideoOff.el(20.0, ink))
-            .on_press(no_video);
-        let more = ui::plain_button("huddle-video", "Video settings").on_press(no_video);
-        split(s, false, false, main, more)
+        let on = live.videos.camera.is_some();
+        let (label, icon) = if on {
+            ("Turn off video", Icon::VideoFilled)
+        } else {
+            ("Turn on video", Icon::VideoOff)
+        };
+        let main = ui::plain_button("huddle-camera", label)
+            .checked(on)
+            .child(icon.el(20.0, plate(s, on).1))
+            .on_press(video::toggle_camera);
+        let more =
+            ui::plain_button("huddle-video", "Video settings").on_press(super::panels::open_video);
+        split(s, on, menus::is_open(s, "huddle-video"), main, more)
     };
-    let screen = tool(s, "huddle-share", "Share screen", Icon::Screen, false).on_press(no_video);
+    let screen = {
+        let on = live.videos.screen.is_some();
+        let label = if on { "Stop sharing" } else { "Share screen" };
+        tool(s, "huddle-share", label, Icon::Screen, on).on_press(video::toggle_screen)
+    };
     let hand = {
         let on = live.sticker.is_some();
         let raised = live.sticker.as_deref() == Some(RAISED_HAND);
@@ -886,10 +1019,6 @@ fn toolbar(s: &State, live: &Live, large: bool, width: f32) -> El {
         .child(row().w(100.0).grow(1.0).child(left))
         .child(middle)
         .child(row().w(100.0).grow(1.0).justify_end().child(leave))
-}
-
-fn no_video(s: &mut State, tx: &mut Tx) {
-    s.toast("Taut cannot send video yet".to_owned(), tx);
 }
 
 #[cfg(test)]

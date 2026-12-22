@@ -45,6 +45,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("browse", |s| s.scene = Some(directory::open)),
     ("people", |s| s.scene = Some(directory::open_people)),
+    ("people-titles", |s| s.scene = Some(directory::scene)),
     ("groups", |s| s.scene = Some(directory::open_groups)),
     ("group", |s| {
         s.scene = Some(|s, tx| profile::group::open(s, &"S00DESIGN".into(), tx));

@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use rune::{Align, Cx, El, Key, KeyEvent, Side, Tx, col, el, row, text};
+use rune::{Align, Cx, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, row, text, text_input};
 use taut_plugins::{self as plugins, Place};
 use taut_slack::engine::Cmd;
 use taut_slack::model::{Channel, Delivery, Message, User};
@@ -40,6 +40,8 @@ pub type More = Rc<dyn Fn(&State) -> Vec<Row>>;
 pub struct Item {
     pub label: String,
     pub icon: Option<Icon>,
+    /// Whose picture it shows.
+    pub user: Option<Id>,
     pub danger: bool,
     /// Grey, and does nothing.
     pub off: bool,
@@ -70,6 +72,7 @@ impl Item {
         Self {
             label: label.into(),
             icon: Some(icon),
+            user: None,
             danger: false,
             off: false,
             active: false,
@@ -102,6 +105,11 @@ impl Item {
 
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn user(mut self, user: Id) -> Self {
+        self.user = Some(user);
         self
     }
 
@@ -177,7 +185,8 @@ impl Level {
     /// Moves to the next item in a direction, past lines and around the ends.
     fn step(&mut self, back: bool) {
         let count = self.rows.len();
-        let mut at = self.active.unwrap_or(if back { 0 } else { count - 1 });
+        let last = count.saturating_sub(1);
+        let mut at = self.active.unwrap_or(if back { 0 } else { last });
         for _ in 0..count {
             at = if back {
                 (at + count - 1) % count
@@ -213,9 +222,29 @@ pub struct Ui {
     make: Option<More>,
     /// What the user typed to find an item, and when.
     typed: (String, f64),
+    find: Option<Find>,
+}
+
+/// A field over the first menu, which narrows it down.
+struct Find {
+    edit: TextEdit,
+    hint: &'static str,
+    /// The words, and the version of the names, that the lines were made for.
+    shown: (String, u64),
 }
 
 impl Ui {
+    /// What the user looks for in the open menu.
+    pub fn find(&self) -> &str {
+        let find = self.find.as_ref();
+        find.map_or("", |find| find.edit.text.trim())
+    }
+
+    /// The field, where the menu has one.
+    pub fn field(&self) -> Option<&TextEdit> {
+        self.find.as_ref().map(|find| &find.edit)
+    }
+
     /// Where the last menu opened, in window points.
     pub fn place(&self) -> [f32; 2] {
         self.at
@@ -305,6 +334,57 @@ pub fn show_ticks(
     show(s, first, [0.0; 2], tx);
     beside(s, key, Side::Bottom, align);
     s.menus.make = Some(Rc::new(rows));
+}
+
+/// Opens such a menu with a field over it. `rows` reads the words from [`Ui::find`].
+pub fn show_find(
+    s: &mut State,
+    rows: impl Fn(&State) -> Vec<Row> + 'static,
+    key: impl Into<String>,
+    align: Align,
+    hint: &'static str,
+    tx: &mut Tx,
+) {
+    s.menus.find = None;
+    let first = rows(s);
+    // A menu without lines still has its field.
+    show(s, vec![Row::Line], [0.0; 2], tx);
+    s.menus.levels[0].rows = first;
+    s.menus.levels[0].step(false);
+    beside(s, key, Side::Bottom, align);
+    s.menus.width = 282.0;
+    s.menus.make = Some(Rc::new(rows));
+    let names = s.store().names_version;
+    s.menus.find = Some(Find {
+        edit: TextEdit::default(),
+        hint,
+        shown: (String::new(), names),
+    });
+    tx.focus_when_shown("menu-find", false);
+}
+
+/// Makes the lines again after the user typed or Slack found more names.
+pub fn poll(s: &mut State) -> bool {
+    let names = s.store().names_version;
+    let Some(find) = &mut s.menus.find else {
+        return false;
+    };
+    if find.shown.1 == names && find.shown.0 == find.edit.text {
+        return false;
+    }
+    let typed = find.shown.0 != find.edit.text;
+    find.shown = (find.edit.text.clone(), names);
+    refresh(s);
+    if let Some(level) = s.menus.levels.first_mut() {
+        if typed {
+            level.active = None;
+        }
+        // The return key takes the first one that fits.
+        if level.active.is_none() {
+            level.step(false);
+        }
+    }
+    true
 }
 
 /// Makes the lines of every open menu again, and keeps the active ones.
@@ -404,14 +484,21 @@ fn hover(s: &mut State, depth: usize, at: usize) {
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    // The return key can come before the lines follow the last letter.
+    poll(s);
     let ui = &mut s.menus;
     let nested = ui.levels.len() > 1;
+    let writes = ui.find.is_some();
     let Some(level) = ui.levels.last_mut() else {
         return false;
     };
     match &event.key {
         Key::Down => level.step(false),
         Key::Up => level.step(true),
+        Key::Enter => run(s, tx),
+        Key::Tab => {}
+        // The other keys are for the field.
+        _ if writes => return false,
         Key::Home => {
             level.active = None;
             level.step(false);
@@ -424,7 +511,6 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Left if nested => {
             ui.levels.pop();
         }
-        Key::Enter => run(s, tx),
         Key::Text(typed) if typed == " " && ui.typed.0.is_empty() => run(s, tx),
         Key::Text(typed) if !event.mods.cmd && !event.mods.alt => {
             let keyed = level
@@ -447,7 +533,6 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             });
             level.active = found.or(level.active);
         }
-        Key::Tab => {}
         _ => return false,
     }
     let depth = s.menus.levels.len().saturating_sub(1);
@@ -517,12 +602,20 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             menu.anchored_rect_fit([open.at[0], top, 1.0, 1.0], Side::Bottom, Align::Start, 2.0)
         }
     };
-    let first = levels.next().map(|list| {
-        list.focusable(true)
+    let first = levels.next().map(|list| match &open.find {
+        // The field would take the return key for itself.
+        Some(find) => col()
+            .w_full()
+            .min_h(0.0)
+            .on_key_preview(on_key)
+            .child(finder(find, active))
+            .child(list),
+        None => list
+            .focusable(true)
             .autofocus()
             .no_focus_ring()
             .active_descendant(active)
-            .on_key(on_key)
+            .on_key(on_key),
     });
     let menu = menu.modal_tx(true, overlay::close).children(first);
     let deeper = levels.enumerate().map(|(above, list)| {
@@ -535,6 +628,43 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(list)
     });
     menu.children(deeper)
+}
+
+fn finder(find: &Find, active: String) -> El {
+    row().w_full().px(22.0).pt(12.0).pb(8.0).child(
+        row()
+            .grow(1.0)
+            .h(38.0)
+            .pl(12.0)
+            .center_y()
+            .radius(8.0)
+            .border(1.0, theme::input_edge())
+            .focus_within_ring(2.0, 0.0, theme::link())
+            .child(Icon::Search.el(16.0, theme::text()))
+            .child(
+                text_input(&find.edit, theme::BODY)
+                    .key("menu-find")
+                    .label(find.hint)
+                    .single_line()
+                    .placeholder(find.hint, theme::faint())
+                    .color(theme::text())
+                    .grow(1.0)
+                    .shrink()
+                    .h(34.0)
+                    .px(6.0)
+                    .align_y(Align::Center)
+                    .no_focus_ring()
+                    .active_descendant(active)
+                    .on_edit(|s: &mut State| {
+                        let find = s.menus.find.get_or_insert_with(|| Find {
+                            edit: TextEdit::default(),
+                            hint: "",
+                            shown: Default::default(),
+                        });
+                        &mut find.edit
+                    }),
+            ),
+    )
 }
 
 fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
@@ -589,7 +719,12 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
             .checked(on)
             .child(settings::mark(on, false, !item.off).mr(4.0));
     }
+    let person = item.user.as_ref().map(|user| {
+        let user = s.store().user(user).cloned();
+        ui::avatar(&s.pictures, user.as_deref(), 20.0)
+    });
     line = line
+        .children(person)
         .children(item.icon.map(|icon| {
             if item.plate {
                 let chrome = s.prefs.chrome();
@@ -662,6 +797,7 @@ fn plugin_rows<T: Clone + 'static>(
         rows.push(Row::Item(Item {
             label: entry.label.clone(),
             icon: entry.icon.as_deref().and_then(Icon::named),
+            user: None,
             danger: false,
             off: false,
             active: entry.active,

@@ -286,7 +286,11 @@ impl Channel {
             ChannelKind::Public
         };
         let dm = matches!(kind, ChannelKind::Im | ChannelKind::Mpim);
-        let topic = |key: &str| body::unescape(value[key]["value"].as_str().unwrap_or_default());
+        // The results of a search have only the text.
+        let topic = |key: &str| {
+            let text = value[key]["value"].as_str().or(value[key].as_str());
+            body::unescape(text.unwrap_or_default())
+        };
         Some(Self {
             id: Id::new(id),
             kind,

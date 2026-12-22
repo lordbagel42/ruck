@@ -357,12 +357,13 @@ impl State {
     pub fn tick(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut changed = sign_in::poll(self, tx) | notify::poll(self, tx);
         changed |= switcher::poll(self, now, tx) | self.take_copy(tx);
+        changed |= crate::menus::poll(self);
         if self.link.lost_at.is_some_and(|at| now >= at + PATIENCE) && !self.link.offline {
             self.link.offline = true;
             changed = true;
         }
         crate::activity::tick(self, now);
-        crate::directory::tick(self);
+        crate::directory::tick(self, now, tx);
         crate::files::tick(self, now, tx);
         crate::workflows::tick(self, now, tx);
         self.save(now, tx);

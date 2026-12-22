@@ -162,20 +162,38 @@ fn a_search_narrows_down_and_opens_a_message() {
     let shown = |window: &Window, text: &str| texts(window).iter().any(|it| it.contains(text));
     window.until("results", |s| s.search.found() > Some(0));
     window.click("filter-from");
-    window.press(Key::Down);
     window.press(Key::Enter);
     assert_eq!(window.rt.state.search.query(), "shader from:me");
     window.until("the answer", |s| s.search.found().is_some());
     // The menu is still open on the same line.
     window.press(Key::Enter);
     assert_eq!(window.rt.state.search.query(), "shader");
+    // The field finds people who wrote none of the results.
+    window.write("kav");
+    wait_for_text(&mut window, "kavya");
+    window.press(Key::Enter);
+    assert_eq!(window.rt.state.search.query(), "shader from:@kavya");
+    window.press(Key::Enter);
     window.press(Key::Escape);
     window.until("results", |s| s.search.found() > Some(0));
     window.frame();
     assert!(shown(&window, "rosa"));
 }
 
+/// Draws until a text shows, for names that Slack has to look up.
+fn wait_for_text(window: &mut Window, text: &str) {
+    for _ in 0..500 {
+        window.frame();
+        if texts(window).iter().any(|it| it == text) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("{text} does not show");
+}
+
 fn tick(window: &mut Window, label: &str) {
+    wait_for_text(window, label);
     window.rt.click_by_role("menuitemcheckbox", label);
     window.frame();
 }
@@ -255,6 +273,10 @@ fn a_channel_is_joined_and_left_from_the_directory() {
     };
     window.until("every channel", |s| member(s) == Some(false));
     window.write("books");
+    window.until("one channel", |s| {
+        s.channels_shown() == Some(vec!["books".into()])
+    });
+    window.frame();
     window.click("act");
     window.until("joined", |s| member(s) == Some(true));
     window.click("act");
@@ -471,6 +493,51 @@ fn the_activity_tab_asks_about_invitations_and_names_the_people_of_threads() {
     window.frame();
     assert!(!shown(&window, "Invitations to review"));
     assert!(shown(&window, "The weekly release is ready"));
+}
+
+#[test]
+fn the_directory_narrows_down_people_and_channels() {
+    let mut window = Window::new();
+    window.run(crate::directory::open_people);
+    window.until("the people", |s| s.people_shown().0 == 12);
+    window.frame();
+    // Slack closes the advice once, for good.
+    window.click("directory-advice-close");
+    // It fades.
+    for _ in 0..60 {
+        window.frame();
+    }
+    assert!(
+        !texts(&window)
+            .iter()
+            .any(|it| it == "Invite your team to Slack")
+    );
+    window.click("directory-title");
+    window.write("emb");
+    tick(&mut window, "Embedded");
+    window.press(Key::Escape);
+    window.until("the people of one title", |s| s.people_shown() == (1, true));
+    assert!(texts(&window).iter().any(|it| it == "dmitri"));
+
+    window.run(crate::directory::open);
+    let shows = |s: &State, name: &str| {
+        let shown = s.channels_shown();
+        shown.is_some_and(|names| names.iter().any(|it| it == name))
+    };
+    window.until("the channels", |s| shows(s, "books") && shows(s, "design"));
+    window.click("directory-show");
+    window.press(Key::Down);
+    window.press(Key::Down);
+    window.press(Key::Down);
+    window.press(Key::Enter);
+    window.until("the other channels", |s| {
+        shows(s, "books") && !shows(s, "design")
+    });
+    window.run(|_, tx| tx.focus("directory-field", false));
+    window.write("a11");
+    window.until("one channel", |s| {
+        s.channels_shown() == Some(vec!["a11y".into()])
+    });
 }
 
 #[test]

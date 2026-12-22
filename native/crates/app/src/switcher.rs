@@ -111,7 +111,14 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         (Some(Overlay::Switcher), _) => &s.switcher.edit,
         (Some(Overlay::AddPeople), _) => &s.invite.people.find,
         (None, Page::Compose) => &s.compose.to.find,
-        (None, Page::Browse) => s.directory.typed(),
+        (None, Page::Browse) => match s.directory.outside() {
+            Some(field) => field,
+            None => return false,
+        },
+        (Some(Overlay::Menu), _) => match s.menus.field() {
+            Some(field) => field,
+            None => return false,
+        },
         _ => return false,
     };
     let text = needle(&text.text);

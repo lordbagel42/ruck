@@ -433,19 +433,36 @@ pub fn me(s: &State) -> String {
 
 /// The people of the results, the last conversations and the search itself.
 pub fn people_rows(s: &State, of: Of, name: &'static str) -> Vec<Row> {
+    let words = s.menus.find().trim_start_matches('@').to_lowercase();
+    if !words.is_empty() {
+        let mut found = switcher::matching(s, &words, |it| matches!(it, Target::User(_)));
+        found.truncate(OFFERED + 1);
+        let store = s.store();
+        let rows = found.iter().filter_map(|it| match it {
+            Target::User(id) => store.user(id),
+            Target::Channel(_) => None,
+        });
+        let rows = rows.map(|user| {
+            let item = tick(s, of, user.name(), format!("{name}@{}", user.handle));
+            item.user(user.id.clone()).into()
+        });
+        return or_nothing(rows.collect());
+    }
     let mut rows = Vec::new();
     let own = if name == "from:" { "me".into() } else { me(s) };
-    rows.push(tick(s, of, "You", format!("{name}{own}")).into());
-    let mut handles: Vec<(String, String)> = Vec::new();
+    let you = s.store().me.clone();
+    let you = tick(s, of, "You", format!("{name}{own}")).user(you);
+    rows.push(you.into());
+    let mut people: Vec<(Id, String, String)> = Vec::new();
     {
         let store = s.store();
         let mut add = |user: &Id| {
             if let Some(user) = store.user(user)
                 && user.id != store.me
-                && handles.len() < OFFERED + 1
-                && !handles.iter().any(|(handle, _)| *handle == user.handle)
+                && people.len() < OFFERED + 1
+                && !people.iter().any(|(id, ..)| *id == user.id)
             {
-                handles.push((user.handle.clone(), user.name().to_owned()));
+                people.push((user.id.clone(), user.handle.clone(), user.name().to_owned()));
             }
         };
         let picked = of.query(s).split_whitespace();
@@ -462,17 +479,41 @@ pub fn people_rows(s: &State, of: Of, name: &'static str) -> Vec<Row> {
             channel.user.iter().for_each(&mut add);
         }
     }
-    for (handle, label) in handles {
-        rows.push(tick(s, of, label, format!("{name}@{handle}")).into());
+    for (id, handle, label) in people {
+        let item = tick(s, of, label, format!("{name}@{handle}"));
+        rows.push(item.user(id).into());
     }
-    if of == Of::Results {
+    if of == Of::Results && name != "from:" {
         rows.push(Row::Line);
         rows.push(ask_more("Someone else…", name));
     }
     rows
 }
 
+/// Says so where a menu has no line for what the user typed.
+pub fn or_nothing(rows: Vec<Row>) -> Vec<Row> {
+    if rows.is_empty() {
+        vec![Row::Heading("Nothing found".into())]
+    } else {
+        rows
+    }
+}
+
 pub fn in_rows(s: &State, of: Of) -> Vec<Row> {
+    let words = s.menus.find().trim_start_matches('#').to_lowercase();
+    let line = |channel: &Id| -> Row {
+        let filter = format!("in:{}", place(s, channel));
+        tick(s, of, ui::place_name(s, channel), filter).into()
+    };
+    if !words.is_empty() {
+        let mut found = switcher::matching(s, &words, |it| matches!(it, Target::Channel(_)));
+        found.truncate(OFFERED + 1);
+        let rows = found.iter().filter_map(|it| match it {
+            Target::Channel(id) => Some(line(id)),
+            Target::User(_) => None,
+        });
+        return or_nothing(rows.collect());
+    }
     let picked: Vec<Id> = {
         let store = s.store();
         let words = of.query(s).split_whitespace();
@@ -496,18 +537,7 @@ pub fn in_rows(s: &State, of: Of) -> Vec<Row> {
             seen.push(channel.clone());
         }
     }
-    let mut rows: Vec<Row> = seen
-        .iter()
-        .map(|channel| {
-            let filter = format!("in:{}", place(s, channel));
-            tick(s, of, ui::place_name(s, channel), filter).into()
-        })
-        .collect();
-    if of == Of::Results {
-        rows.push(Row::Line);
-        rows.push(ask_more("Somewhere else…", "in:"));
-    }
-    rows
+    seen.iter().map(line).collect()
 }
 
 /// The day `back` days ago, as filters write it.
@@ -715,6 +745,7 @@ fn many_chip(
     icon: Option<Icon>,
     label: &str,
     name: &'static str,
+    hint: Option<&'static str>,
     rows: fn(&State) -> Vec<Row>,
 ) -> El {
     let words = s.search.query.split_whitespace();
@@ -725,7 +756,10 @@ fn many_chip(
         (Some(_), more) => format!("{label}: {}", more + 1),
     };
     let on = !many(s, &[name]).is_empty();
-    menu_chip(key, icon, &label, on, rows)
+    ui::chip(key, icon, &label, on, true).on_press(move |s: &mut State, tx: &mut Tx| match hint {
+        Some(hint) => menus::show_find(s, rows, key, Align::Start, hint, tx),
+        None => menus::show_ticks(s, rows, key, Align::Start, tx),
+    })
 }
 
 // ---- the page ----
@@ -882,13 +916,22 @@ fn filters(s: &State) -> El {
     let inside = |s: &State| in_rows(s, Of::Results);
     let people = Some(Icon::Person);
     let line = line
-        .child(many_chip(s, "filter-from", people, "From", "from:", from))
+        .child(many_chip(
+            s,
+            "filter-from",
+            people,
+            "From",
+            "from:",
+            Some("Ex. Zoe Maxwell"),
+            from,
+        ))
         .child(many_chip(
             s,
             "filter-in",
             Some(Icon::Hash),
             "In",
             "in:",
+            Some("Ex. #project-unicorn"),
             inside,
         ));
     let flag = |key: &'static str, icon: Icon, label: &str, filter: String| {
@@ -941,6 +984,7 @@ fn filters(s: &State) -> El {
             None,
             "File type",
             "type:",
+            None,
             type_rows,
         ))
         .child(menu_chip("filter-date", None, "Date", date, dates))

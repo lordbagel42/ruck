@@ -1115,6 +1115,8 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             let info = world.file_info.get(need("file")?).ok_or("file_not_found")?;
             Ok(json!({"file": info, "comments": []}))
         }
+        "search.modules.people" => Ok(search_people(&state.lock(), text("query"), params)),
+        "search.modules.channels" => Ok(search_channels(&state.lock(), me, text("query"), params)),
         "search.modules.files" => Ok(search_files(&state.lock(), me, text("query"), params)),
         "files.list" => {
             let world = state.lock();
@@ -1602,6 +1604,183 @@ fn is_kind(file: &Value, kind: &str) -> bool {
 }
 
 /// Finds files by their title, with the filters `type:`, `from:` and `in:`.
+/// One page of what a search found, and the facts about the pages.
+fn page_of(module: &str, params: &Params, found: Vec<Value>, most: usize) -> Value {
+    let number = |name: &str| params.get(name).and_then(|text| text.parse().ok());
+    let count = number("count").unwrap_or(20).clamp(1, most);
+    let page = number("page").unwrap_or(1).max(1);
+    let total = found.len();
+    let items: Vec<_> = found
+        .into_iter()
+        .skip((page - 1) * count)
+        .take(count)
+        .collect();
+    json!({
+        "module": module,
+        "items": items,
+        "pagination": {"total_count": total, "page": page, "per_page": count, "page_count": total.div_ceil(count)},
+    })
+}
+
+/// Where a user lives. Some keep it to themselves.
+fn home_town(user: &Value) -> String {
+    let towns = ["", "Amsterdam", "Lisbon", "Nairobi", "Osaka", "Porto"];
+    let id = user["id"].as_str().unwrap_or_default();
+    let sum: usize = id.bytes().map(usize::from).sum();
+    towns[sum % towns.len()].to_owned()
+}
+
+fn search_people(world: &World, query: &str, params: &Params) -> Value {
+    let query = query.to_lowercase();
+    let list = |name: &str| -> Vec<String> {
+        let list = params.get(name).map_or("", String::as_str).split(',');
+        list.filter(|one| !one.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let (titles, towns) = (list("profile_title"), list("profile_location"));
+    let (kinds, teams) = (list("account_type"), list("external_shared_team_ids"));
+    let days = list("profile_celebration");
+    let word = |value: &Value| value.as_str().unwrap_or_default().to_lowercase();
+    let fits = |all: &[String], own: &str| all.is_empty() || all.iter().any(|one| own == one);
+    let kind = |user: &Value| {
+        let kinds = [
+            ("deleted", "6"),
+            ("is_ultra_restricted", "5"),
+            ("is_restricted", "4"),
+            ("is_owner", "1"),
+            ("is_admin", "2"),
+        ];
+        let known = kinds.iter().find(|(flag, _)| user[*flag] == true);
+        known.map_or("3", |(_, kind)| kind)
+    };
+    let mut found: Vec<&Value> = world
+        .users
+        .values()
+        .filter(|user| {
+            let profile = &user["profile"];
+            let names = [
+                &user["name"],
+                &user["real_name"],
+                &profile["display_name"],
+                &profile["title"],
+            ];
+            names.into_iter().any(|name| word(name).contains(&query))
+                && fits(&titles, &word(&profile["title"]))
+                && fits(&towns, &home_town(user).to_lowercase())
+                && fits(&kinds, kind(user))
+                && fits(&teams, &word(&user["team_id"]))
+                && (days.is_empty() || profile["start_date"].is_string())
+        })
+        .filter(|user| user["deleted"] != true || !kinds.is_empty())
+        .collect();
+    let shown = |user: &Value| {
+        let name = word(&user["profile"]["display_name"]);
+        if name.is_empty() {
+            word(&user["real_name"])
+        } else {
+            name
+        }
+    };
+    found.sort_by_key(|user| {
+        // Slack recommends people whom the user knows. Here those are the ones online.
+        let known = world
+            .active
+            .contains(user["id"].as_str().unwrap_or_default());
+        let best = params.get("sort").is_some_and(|sort| sort != "name");
+        (best && !known, shown(user))
+    });
+    if params.get("sort_dir").is_some_and(|dir| dir == "desc")
+        && params.get("sort").is_some_and(|sort| sort == "name")
+    {
+        found.reverse();
+    }
+    let count = |of: &dyn Fn(&Value) -> String| {
+        let mut all = std::collections::BTreeMap::new();
+        for user in world.users.values() {
+            *all.entry(of(user)).or_insert(0) += 1;
+        }
+        all.remove("");
+        let mut all: Vec<_> = all.into_iter().collect();
+        all.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        let all = all.into_iter().take(10);
+        all.map(|(value, count)| json!({"value": value, "facet_count": count, "checked": false}))
+            .collect::<Vec<_>>()
+    };
+    let titles = count(&|user| {
+        let title = user["profile"]["title"].as_str();
+        title.unwrap_or_default().to_owned()
+    });
+    let hints = json!({"title": titles, "location": count(&home_town)});
+    let found = found.into_iter().cloned().collect();
+    // Small pages, so that a test workspace has more than one.
+    let mut page = page_of("people", params, found, 12);
+    page["filter_suggestions"] = hints;
+    page
+}
+
+fn search_channels(world: &World, me: &str, query: &str, params: &Params) -> Value {
+    let query = query.to_lowercase();
+    let text = |name: &str| params.get(name).map_or("", String::as_str);
+    let kind = text("channel_type");
+    let teams = text("external_shared_team_ids");
+    let mut found: Vec<(&Value, usize, bool)> = world
+        .channels
+        .values()
+        .filter(|channel| {
+            let info = &channel.info;
+            let flag = |name: &str| info[name] == true;
+            let mine = channel.members.contains(me);
+            let known = |name: &str| {
+                let words = info[name]["value"].as_str().or(info[name].as_str());
+                words.is_some_and(|words| words.to_lowercase().contains(&query))
+            };
+            let shared = info["connected_team_ids"].as_array().into_iter().flatten();
+            let mut shared = shared.filter_map(Value::as_str);
+            flag("is_channel")
+                && !flag("is_list")
+                && (mine || !flag("is_private"))
+                && (known("name") || known("purpose"))
+                && match kind {
+                    "public" => !flag("is_private") && !flag("is_archived"),
+                    "private" => flag("is_private") && !flag("is_archived"),
+                    "archived" => flag("is_archived"),
+                    "external_shared" => flag("is_ext_shared"),
+                    _ => !flag("is_archived"),
+                }
+                && (teams.is_empty() || teams.split(',').any(|team| shared.any(|one| one == team)))
+                && (text("exclude_my_channels") != "1" || !mine)
+                && (text("search_only_my_channels") != "true" || mine)
+        })
+        .map(|channel| {
+            let mine = channel.members.contains(me);
+            (&channel.info, channel.members.len(), mine)
+        })
+        .collect();
+    found.sort_by_key(|(info, members, _)| {
+        let name = info["name"].as_str().unwrap_or_default();
+        let created = info["created"].as_u64().unwrap_or_default();
+        let number = match text("sort") {
+            "name" => 0,
+            "created" => created,
+            "relevant" => u64::from(name.starts_with(&query)),
+            _ => *members as u64,
+        };
+        let up = text("sort_dir") == "asc" || number == 0;
+        (if up { number } else { u64::MAX - number }, name)
+    });
+    if text("sort") == "name" && text("sort_dir") == "desc" {
+        found.reverse();
+    }
+    let found = found.into_iter().map(|(info, members, mine)| {
+        let mut item = info.clone();
+        item["member_count"] = json!(members);
+        item["is_member"] = json!(mine);
+        item
+    });
+    page_of("channels", params, found.collect(), 100)
+}
+
 fn search_files(world: &World, me: &str, query: &str, params: &Params) -> Value {
     let query = query.to_lowercase();
     let text = |name: &str| params.get(name).map_or("", String::as_str);

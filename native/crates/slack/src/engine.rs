@@ -110,8 +110,6 @@ pub enum Cmd {
     Find(Vec<Id>),
     ChannelInfo(Id),
     Members(Id),
-    /// Every public channel, for browsing.
-    AllChannels,
     Threads {
         before: Option<Ts>,
     },
@@ -331,8 +329,6 @@ pub enum Event {
     Company(Team),
     Channel(Box<Channel>),
     Channels(Vec<Channel>),
-    /// The answer to [`Cmd::AllChannels`] is complete.
-    AllChannels(Result<(), Error>),
     ChannelGone(Id),
     Sections(Vec<Section>),
     Muted(Vec<Id>),
@@ -1185,29 +1181,6 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                     channel,
                     users: decode_each(page["members"].clone()),
                 });
-            }
-        }
-        Cmd::AllChannels => {
-            let mut cursor = String::new();
-            loop {
-                let mut params = vec![
-                    ("limit", "1000"),
-                    ("types", "public_channel"),
-                    ("exclude_archived", "true"),
-                ];
-                if !cursor.is_empty() {
-                    params.push(("cursor", cursor.as_str()));
-                }
-                match client.call("conversations.list", &params).await {
-                    Ok(page) => {
-                        out.send(Event::Channels(channels(&page["channels"])));
-                        cursor = next_cursor(&page);
-                        if cursor.is_empty() {
-                            return out.send(Event::AllChannels(Ok(())));
-                        }
-                    }
-                    Err(error) => return out.send(Event::AllChannels(Err(error))),
-                }
             }
         }
         Cmd::Threads { before } => {

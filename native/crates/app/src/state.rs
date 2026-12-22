@@ -454,7 +454,6 @@ impl State {
         match &event {
             Event::Search { .. } => search::landed(self, &event),
             Event::View { .. } => blocks::landed(self, &event, tx),
-            Event::AllChannels(_) => directory::landed(self, &event),
             Event::DmOpened(channel) if !composing => self.open_channel(&channel.clone(), tx),
             // This one repeats until it works, so the window shows it in place of the messages.
             Event::Failed { what, .. } if *what == "load the workspace" => {}

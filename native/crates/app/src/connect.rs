@@ -31,6 +31,15 @@ pub struct Ui {
     error: Option<(String, String)>,
 }
 
+impl Ui {
+    /// The other companies that the workspace knows, with their names.
+    pub fn names(&self) -> Vec<(String, String)> {
+        let orgs = self.orgs.iter();
+        orgs.map(|org| (org.id.to_string(), org.name.clone()))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 impl Ui {
     /// The channels of the invitations that wait for an answer of the user.

@@ -1724,7 +1724,6 @@ impl Store {
             | Event::HuddleEntry { .. }
             | Event::HuddleInvite { .. }
             | Event::HuddleInviteGone(_)
-            | Event::AllChannels(_)
             | Event::Upload { .. }
             | Event::Notice(_)
             | Event::Search { .. }

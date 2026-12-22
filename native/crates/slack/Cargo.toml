@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 futures-util.workspace = true
+pulldown-cmark.workspace = true
 reqwest.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true

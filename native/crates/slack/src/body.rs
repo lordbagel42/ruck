@@ -120,6 +120,42 @@ pub struct Button {
     pub danger: bool,
 }
 
+/// A box of an app with a picture, words and buttons. One alone or several side by side.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Card {
+    pub hero: Option<Picture>,
+    pub icon: Option<Picture>,
+    pub title: Vec<Inline>,
+    pub subtitle: Vec<Inline>,
+    pub text: Vec<Inline>,
+    pub small: Vec<Inline>,
+    pub buttons: Vec<Button>,
+}
+
+/// A video on another site. It plays there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Video {
+    pub title: String,
+    pub url: String,
+    pub text: String,
+    /// The site and who made it. Both can be empty.
+    pub by: [String; 2],
+    pub icon: Option<String>,
+    pub thumb: Option<String>,
+}
+
+/// A call in another app.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Call {
+    pub name: String,
+    pub join: Option<String>,
+    pub started: i64,
+    pub ended: i64,
+    pub people: Vec<Id>,
+    /// The number that people use to join.
+    pub number: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Block {
     Text(Vec<Inline>),
@@ -139,7 +175,7 @@ pub enum Block {
         title: Option<String>,
     },
     Context {
-        icon: Option<Picture>,
+        icons: Vec<Picture>,
         text: Vec<Inline>,
     },
     Fields(Vec<Vec<Inline>>),
@@ -149,8 +185,21 @@ pub enum Block {
         picture: Picture,
     },
     Buttons(Vec<Button>),
+    /// Text with a button on its right.
+    Aside {
+        text: Vec<Inline>,
+        button: Button,
+    },
     /// Rows of cells. The first row is the header.
     Table(Vec<Vec<Vec<Inline>>>),
+    Cards(Vec<Card>),
+    Video(Box<Video>),
+    Call(Box<Call>),
+    /// A coloured box with Slack's name for its level, such as `warning`.
+    Alert {
+        level: String,
+        text: Vec<Inline>,
+    },
     /// A block Taut cannot draw. Holds Slack's block type.
     Unsupported(String),
 }
@@ -205,8 +254,20 @@ pub fn plain_text(body: &[Block], mut name: impl FnMut(&Inline) -> String) -> St
         }
         match block {
             Block::Text(items) | Block::Quote(items) => line(&mut out, items),
-            Block::Context { text, .. } | Block::Thumb { text, .. } => line(&mut out, text),
+            Block::Context { text, .. } | Block::Thumb { text, .. } | Block::Aside { text, .. } => {
+                line(&mut out, text)
+            }
             Block::Header(text, _) | Block::Code(text) => out.push_str(text),
+            Block::Alert { text, .. } => line(&mut out, text),
+            Block::Cards(cards) => {
+                for card in cards {
+                    line(&mut out, &card.title);
+                    out.push('\n');
+                    line(&mut out, &card.text);
+                }
+            }
+            Block::Video(video) => out.push_str(&video.title),
+            Block::Call(call) => out.push_str(&call.name),
             Block::List { items, .. } | Block::Fields(items) => {
                 for (index, item) in items.iter().enumerate() {
                     if index > 0 {
@@ -299,16 +360,11 @@ fn parse_block(block: &Value, out: &mut Body) {
         "section" => {
             let text = text_object(&block["text"]);
             let accessory = &block["accessory"];
-            match picture(accessory) {
-                Some(picture) => out.push(Block::Thumb { text, picture }),
-                None => {
-                    if !text.is_empty() {
-                        out.push(Block::Text(text));
-                    }
-                    if let Some(button) = button(accessory) {
-                        out.push(Block::Buttons(vec![button]));
-                    }
-                }
+            match (picture(accessory), button(accessory)) {
+                (Some(picture), _) => out.push(Block::Thumb { text, picture }),
+                (None, Some(button)) => out.push(Block::Aside { text, button }),
+                (None, None) if text.is_empty() => {}
+                (None, None) => out.push(Block::Text(text)),
             }
             if let Some(fields) = block["fields"].as_array() {
                 out.push(Block::Fields(fields.iter().map(text_object).collect()));
@@ -319,24 +375,54 @@ fn parse_block(block: &Value, out: &mut Body) {
             block["level"].as_u64().unwrap_or(0).min(3) as u8,
         )),
         "divider" => out.push(Block::Divider),
-        "markdown" => out.extend(mrkdwn(str_of(block, "text"))),
+        "markdown" => out.extend(crate::markdown::parse(str_of(block, "text"))),
         "image" => {
             if let Some(picture) = picture(block) {
                 let title = opt(&block["title"], "text");
                 out.push(Block::Image { picture, title });
             }
         }
-        "video" => out.push(Block::Text(vec![Inline::Link {
-            url: opt(block, "title_url").unwrap_or_else(|| str_of(block, "video_url").to_owned()),
-            label: opt(&block["title"], "text"),
-            style: Style::BOLD,
-        }])),
+        "video" => {
+            let by = [str_of(block, "provider_name"), str_of(block, "author_name")];
+            out.push(Block::Video(Box::new(Video {
+                title: emoji::replace_shortcodes(str_of(&block["title"], "text")),
+                url: opt(block, "title_url")
+                    .unwrap_or_else(|| str_of(block, "video_url").to_owned()),
+                text: emoji::replace_shortcodes(str_of(&block["description"], "text")),
+                by: by.map(str::to_owned),
+                icon: opt(block, "provider_icon_url"),
+                thumb: opt(block, "thumbnail_url"),
+            })));
+        }
+        "card" => out.push(Block::Cards(vec![card(block)])),
+        "carousel" => {
+            let cards = block["elements"].as_array().into_iter().flatten();
+            out.push(Block::Cards(cards.map(card).collect()));
+        }
+        "alert" => out.push(Block::Alert {
+            level: str_of(block, "level").to_owned(),
+            text: text_object(&block["text"]),
+        }),
+        "call" => {
+            let call = &block["call"]["v1"];
+            let people = call["all_participants"].as_array().into_iter().flatten();
+            out.push(Block::Call(Box::new(Call {
+                name: opt(call, "name").unwrap_or_else(|| "Call".to_owned()),
+                join: opt(call, "join_url"),
+                started: call["date_start"].as_i64().unwrap_or(0),
+                ended: call["date_end"].as_i64().unwrap_or(0),
+                people: people
+                    .filter_map(|user| Some(Id::new(&opt(user, "slack_id")?)))
+                    .collect(),
+                number: str_of(call, "display_id").to_owned(),
+            })));
+        }
         "context" => {
-            let mut icon = None;
+            let mut icons = Vec::new();
             let mut text = Vec::new();
             for element in block["elements"].as_array().into_iter().flatten() {
                 if str_of(element, "type") == "image" {
-                    icon = icon.or_else(|| picture(element));
+                    icons.extend(picture(element));
                 } else {
                     if !text.is_empty() {
                         text.push(Inline::Text("  ".into(), Style::default()));
@@ -344,7 +430,7 @@ fn parse_block(block: &Value, out: &mut Body) {
                     text.extend(text_object(element));
                 }
             }
-            out.push(Block::Context { icon, text });
+            out.push(Block::Context { icons, text });
         }
         "actions" => {
             let buttons: Vec<_> = block["elements"]
@@ -378,6 +464,19 @@ fn parse_block(block: &Value, out: &mut Body) {
         // The file is also in the message's `files`.
         "file" => {}
         other => out.push(Block::Unsupported(other.to_owned())),
+    }
+}
+
+fn card(block: &Value) -> Card {
+    let actions = block["actions"].as_array().into_iter().flatten();
+    Card {
+        hero: picture(&block["hero_image"]),
+        icon: picture(&block["icon"]),
+        title: text_object(&block["title"]),
+        subtitle: text_object(&block["subtitle"]),
+        text: text_object(&block["body"]),
+        small: text_object(&block["subtext"]),
+        buttons: actions.filter_map(button).collect(),
     }
 }
 
@@ -587,7 +686,7 @@ fn lines(text: &str, out: &mut Body) {
     flush(&mut group, in_quote);
 }
 
-fn push_text(out: &mut Vec<Inline>, text: &str, style: Style) {
+pub(crate) fn push_text(out: &mut Vec<Inline>, text: &str, style: Style) {
     if text.is_empty() {
         return;
     }
@@ -933,7 +1032,11 @@ pub fn to_mrkdwn(content: &[Block]) -> String {
         }
         match block {
             Block::Text(items) | Block::Context { text: items, .. } => to.items(items, ""),
-            Block::Thumb { text, .. } => to.items(text, ""),
+            Block::Thumb { text, .. } | Block::Aside { text, .. } | Block::Alert { text, .. } => {
+                to.items(text, "");
+            }
+            Block::Video(video) => to.put(&escape(&video.title), Style::BOLD),
+            Block::Call(call) => to.put(&escape(&call.name), Style::BOLD),
             Block::Quote(items) => {
                 to.out.push_str("&gt; ");
                 to.items(items, "&gt; ");
@@ -975,7 +1078,11 @@ pub fn to_mrkdwn(content: &[Block]) -> String {
                     to.items(cell, "");
                 }
             }
-            Block::Divider | Block::Image { .. } | Block::Buttons(_) | Block::Unsupported(_) => {}
+            Block::Divider
+            | Block::Image { .. }
+            | Block::Buttons(_)
+            | Block::Cards(_)
+            | Block::Unsupported(_) => {}
         }
         to.end_line();
     }

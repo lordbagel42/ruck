@@ -2565,6 +2565,7 @@ name = "taut-slack"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "pulldown-cmark",
  "reqwest",
  "rustc-hash",
  "serde",

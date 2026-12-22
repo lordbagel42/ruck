@@ -314,6 +314,14 @@ pub fn world(options: &Options, base: &str) -> World {
         }
     }
     showcase(&mut world, "C0001GENERAL", options.now, base);
+    let design = CHANNELS.iter().position(|(name, ..)| *name == "design");
+    let design = design.map_or(1, |index| index + 1);
+    parts(
+        &mut world,
+        &format!("C{design:04}DESIGN"),
+        options.now,
+        base,
+    );
 
     for (index, other) in [
         "UADA",
@@ -775,6 +783,106 @@ fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
         world,
         json!({"user": "UMINA", "text": "<!here> the docs sprint starts in 10 minutes in <#C0013EVENTS>. <@U0ME> you are on the list :sparkles:",
         "reactions": [{"name": "wave::skin-tone-4", "count": 2, "users": ["UPRIYA", "UQUINN"]}]}),
+    );
+}
+
+/// The parts of messages that are rarer than those in `#general`, at the end of `#design`.
+fn parts(world: &mut World, channel: &str, now: u64, base: &str) {
+    let mut at = now - 60 * MINUTE;
+    let mut add = |world: &mut World, mut message: Value| {
+        at += 4 * MINUTE;
+        message["type"] = json!("message");
+        message["ts"] = json!(ts(at));
+        world.insert(channel, message).expect("a seeded channel");
+    };
+    let scene = |name: &str| format!("{base}/public/scene/{name}.png");
+    let mut voice = world.add_file(
+        "audio_message.m4a",
+        "audio/mp4",
+        Content::Bytes(include_bytes!("../assets/voice.m4a").to_vec()),
+        base,
+    );
+    let wave: Vec<u32> = (0..100_u32)
+        .map(|at| 12 + (at * at * 7 + at * 13) % 71 + (at % 9) * 2)
+        .collect();
+    let url = voice["url_private"].clone();
+    merge(
+        &mut voice,
+        json!({"subtype": "slack_audio", "duration_ms": 9000, "aac": url, "audio_wave_samples": wave, "media_display_type": "audio",
+            "transcription": {"status": "complete", "locale": "en-US", "preview": {"content": "Hey, I tried the new sensor board and the readings are much more stable now. The only thing left is the case", "has_more": true}}}),
+    );
+    add(
+        world,
+        json!({"user": "UGRACE", "text": "", "files": [voice]}),
+    );
+    let mut clip = world.add_file(
+        "colour-test.mp4",
+        "video/mp4",
+        Content::Bytes(include_bytes!("../assets/clip.mp4").to_vec()),
+        base,
+    );
+    let url = clip["url_private"].clone();
+    merge(
+        &mut clip,
+        json!({"duration_ms": 6000, "mp4": url, "thumb_video": scene("clip"), "thumb_video_w": 480, "thumb_video_h": 270, "original_w": 480, "original_h": 270, "media_display_type": "video"}),
+    );
+    add(
+        world,
+        json!({"user": "UMINA", "text": "The first test of the colours", "files": [clip]}),
+    );
+    let mut paper = world.add_file(
+        "zine-layout.pdf",
+        "application/pdf",
+        Content::Bytes(b"%PDF-1.4 test".to_vec()),
+        base,
+    );
+    merge(
+        &mut paper,
+        json!({"thumb_pdf": scene("zine"), "thumb_pdf_w": 320, "thumb_pdf_h": 200}),
+    );
+    add(
+        world,
+        json!({"user": "UZOE", "text": "Page one is ready to print", "files": [paper]}),
+    );
+    add(
+        world,
+        json!({"user": "UBRAM", "text": "Worth 4 minutes", "blocks": [{"type": "video", "block_id": "v1",
+            "title": {"type": "plain_text", "text": "How a plotter draws curves"}, "title_url": "https://example.com/watch/plotter",
+            "description": {"type": "plain_text", "text": "Two motors, one pen, and a lot of small straight lines."},
+            "video_url": "https://example.com/embed/plotter", "thumbnail_url": scene("plotter"), "alt_text": "A plotter",
+            "author_name": "Making Things", "provider_name": "ExampleTube", "provider_icon_url": format!("{base}/public/emoji/blob-yay.png")}]}),
+    );
+    add(
+        world,
+        json!({"user": "UISSUES", "bot_id": "BISSUES", "app_id": "AISSUES", "bot_profile": {"id": "BISSUES", "name": "Issue Tracker"}, "text": "A call started", "blocks": [
+            {"type": "call", "block_id": "c1", "call_id": "R0001CALL", "api_decoration_available": false, "call": {"v1": {"id": "R0001CALL", "app_id": "AISSUES", "name": "Design review",
+                "date_start": now / 1_000_000 - 1500, "date_end": 0, "display_id": "705-292-868", "join_url": "https://example.com/call/705292868", "desktop_app_join_url": "", "has_ended": false,
+                "active_participants": [{"slack_id": "UADA"}, {"slack_id": "UZOE"}], "all_participants": [{"slack_id": "UADA"}, {"slack_id": "UZOE"}, {"slack_id": "UBRAM"}]}}}]}),
+    );
+    let card = |name: &str, words: &str| {
+        json!({"type": "card", "block_id": name, "hero_image": {"type": "image", "image_url": scene(name), "alt_text": name, "image_width": 320, "image_height": 200},
+            "title": {"type": "mrkdwn", "text": format!("*{name}*")}, "subtitle": {"type": "mrkdwn", "text": "Open until Friday"}, "body": {"type": "mrkdwn", "text": words},
+            "actions": [{"type": "button", "text": {"type": "plain_text", "text": "Vote"}, "url": "https://example.com/vote", "style": "primary", "action_id": "vote"}]})
+    };
+    add(
+        world,
+        json!({"user": "UISSUES", "bot_id": "BISSUES", "app_id": "AISSUES", "bot_profile": {"id": "BISSUES", "name": "Issue Tracker"}, "text": "Pick a cover", "blocks": [
+            {"type": "alert", "block_id": "a1", "level": "warning", "text": {"type": "mrkdwn", "text": "The vote ends on *Friday*. You did not vote yet."}},
+            {"type": "carousel", "block_id": "k1", "elements": [
+                card("Hills", "Calm colours. It prints well in two inks."), card("Harbour", "More contrast, but it needs four inks."), card("Night", "The dark one.")]}]}),
+    );
+    add(
+        world,
+        json!({"user": "UISSUES", "bot_id": "BISSUES", "app_id": "AISSUES", "bot_profile": {"id": "BISSUES", "name": "Issue Tracker"}, "text": "Lunch?", "blocks": [
+            {"type": "section", "block_id": "p0", "text": {"type": "mrkdwn", "text": "*Where do we have lunch?* Poll by <@UESME>"}},
+            {"type": "divider", "block_id": "p1"},
+            {"type": "section", "block_id": "p2", "text": {"type": "mrkdwn", "text": ":sushi: *Ace Wasabi Rock-n-Roll*\nThe best roll in the area"}, "accessory": {"type": "button", "text": {"type": "plain_text", "emoji": true, "text": "Vote"}, "value": "1", "action_id": "v1"}},
+            {"type": "context", "block_id": "p3", "elements": [
+                {"type": "image", "image_url": format!("{base}/public/avatar/UADA.png"), "alt_text": "ada"}, {"type": "image", "image_url": format!("{base}/public/avatar/UBRAM.png"), "alt_text": "bram"},
+                {"type": "plain_text", "emoji": true, "text": "2 votes"}]},
+            {"type": "section", "block_id": "p4", "text": {"type": "mrkdwn", "text": ":hamburger: *Super Hungryman*\nBurgers for a crowd"}, "accessory": {"type": "button", "text": {"type": "plain_text", "emoji": true, "text": "Vote"}, "value": "2", "action_id": "v2"}},
+            {"type": "context", "block_id": "p5", "elements": [{"type": "mrkdwn", "text": "No votes"}]},
+            {"type": "markdown", "block_id": "p6", "text": "Written in **Markdown**, with a [link](https://example.com) and `code`."}]}),
     );
 }
 

@@ -15,8 +15,8 @@ use crate::client::Error;
 use crate::engine::{Cmd, Event, Outgoing};
 use crate::id::{Id, Ts};
 use crate::model::{
-    Boot, Channel, ChannelKind, Command, CustomEmoji, Delivery, Draft, Message, Prefs, Reaction,
-    Section, Team, ThreadPreview, User, Usergroup,
+    Boot, Channel, ChannelKind, Command, CustomEmoji, Delivery, Draft, Message, Prefs, Reaction, Section,
+    Team, ThreadPreview, User, Usergroup,
 };
 
 /// How many conversations stay in memory after the user leaves them.
@@ -888,11 +888,10 @@ impl Store {
         state.has_unreads = false;
         state.mentions = 0;
         self.sidebar_version += 1;
-        Some(Cmd::Mark {
+        (!state.last_read.is_zero()).then(|| Cmd::Mark {
             channel: channel.clone(),
             ts: state.last_read,
         })
-        .filter(|_| !state.last_read.is_zero())
     }
 
     /// One of the user's settings in Slack, by Slack's name.

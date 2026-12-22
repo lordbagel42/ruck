@@ -10,6 +10,7 @@ pub mod emoji;
 pub mod engine;
 pub mod id;
 pub mod lists;
+pub mod markdown;
 pub mod model;
 pub mod store;
 

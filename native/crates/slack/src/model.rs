@@ -660,7 +660,7 @@ impl Message {
             edited: value["edited"]["ts"].as_str().and_then(Ts::parse),
             pinned_by: value["pinned_info"]["pinned_by"]
                 .as_str()
-                .or_else(|| Some("").filter(|_| has("pinned_to")))
+                .or_else(|| has("pinned_to").then_some(""))
                 .map(Id::new),
             saved: is_saved(&value["saved"]) || value["is_starred"] == true,
             ephemeral: value["is_ephemeral"].as_bool().unwrap_or(false),

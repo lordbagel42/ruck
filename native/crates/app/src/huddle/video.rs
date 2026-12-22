@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use rune::native_surface::{
     ByteFrame, ColorGamut, ColorInfo, Format, Matrix, PlaneRecycler, Transfer,
 };
-use rune::{Align, El, NativeSurface, Side, SurfaceFit, Tx, Waker, el};
+use rune::{Align, El, LiveRev, NativeSurface, Side, SurfaceFit, Tx, Waker, el};
 use taut_huddle::{
     Call, Command, Device, End, Event, Film, Filming, Input, Picture, Pool, Scene, Show, Video,
     Watch,
@@ -20,11 +20,15 @@ use crate::icons::Icon;
 use crate::menus::{self, Item};
 use crate::overlay::{self, Overlay};
 use crate::state::State;
+use crate::theme;
 
 /// A place in a window that shows one video. The threads of the call put their pictures in it, and
 /// the window draws the newest one without asking the views.
 pub struct Place {
     surface: NativeSurface,
+    /// Changes with each picture. It wakes the windows that draw it, which the app's own waker
+    /// does not do for a second window.
+    beat: LiveRev,
     /// How many pixels wide it is. 0 while no view shows it.
     width: AtomicU32,
     /// Whether the last view drew it.
@@ -33,22 +37,22 @@ pub struct Place {
     hidden: Arc<AtomicBool>,
     /// The width and height of the last picture.
     size: AtomicU64,
+    /// Whether the views must hear about a new shape.
+    reshaped: AtomicBool,
     count: AtomicU64,
     waker: Option<Waker>,
 }
 
 impl Place {
     fn new(waker: Option<Waker>, hidden: &Arc<AtomicBool>) -> Arc<Self> {
-        let surface = NativeSurface::new();
-        if let Some(waker) = &waker {
-            surface.set_waker(waker.clone());
-        }
         Arc::new(Self {
-            surface,
+            surface: NativeSurface::new(),
+            beat: LiveRev::new(),
             width: AtomicU32::new(0),
             drawn: AtomicBool::new(false),
             hidden: hidden.clone(),
             size: AtomicU64::new(0),
+            reshaped: AtomicBool::new(false),
             count: AtomicU64::new(0),
             waker,
         })
@@ -65,6 +69,11 @@ impl Place {
         (size != 0).then_some(((size >> 32) as f32, size as u32 as f32))
     }
 
+    /// Whether the shape changed since the last question.
+    pub fn is_reshaped(&self) -> bool {
+        self.reshaped.swap(false, Relaxed)
+    }
+
     /// Shows the video in a box, and tells the call how sharp it must be.
     pub fn el(&self, width: f32, height: f32, scale: f32, fit: SurfaceFit) -> El {
         // A wide video that fills a square is larger than the square.
@@ -75,7 +84,14 @@ impl Place {
         };
         self.drawn.store(true, Relaxed);
         self.see((wide * scale) as u32);
-        el().size(width, height).native_surface(&self.surface, fit)
+        let beat = el()
+            .size(1.0, 1.0)
+            .shape_with_live(&self.beat, |_, _, shape| {
+                shape.fill_svg("M0 0h1v1H0z", theme::alpha(theme::WHITE, 0.0))
+            });
+        el().size(width, height)
+            .native_surface(&self.surface, fit)
+            .child(beat.inert())
     }
 
     fn see(&self, width: u32) {
@@ -128,10 +144,12 @@ impl Show for Place {
         let recycler = Arc::new(Recycler(picture.pool));
         // A picture that the window refuses is lost, and the next one comes soon.
         let _ = self.surface.push_bytes_with_recycler(frame, id, recycler);
+        self.beat.bump();
         let old = self.size.swap(size, Relaxed);
         // Only the shape matters to the views.
         let shape = |size: u64| (size >> 32) as f32 / (size as u32).max(1) as f32;
         if old == 0 || (shape(old) - shape(size)).abs() > 0.01 {
+            self.reshaped.store(true, Relaxed);
             self.wake();
         }
     }
@@ -194,9 +212,7 @@ impl Videos {
 
     /// How many videos have a picture.
     pub fn count_shown(&self) -> usize {
-        let own = self.camera.iter().chain(&self.screen).map(|own| &own.place);
-        let places = self.others.iter().map(|other| &other.place).chain(own);
-        places.filter(|place| place.size().is_some()).count()
+        self.places().filter(|place| place.size().is_some()).count()
     }
 
     #[cfg(test)]
@@ -222,8 +238,7 @@ impl Videos {
 
     /// Tells the places that this view did not draw that nobody sees them.
     pub fn sweep(&self) {
-        let own = self.camera.iter().chain(&self.screen).map(|own| &own.place);
-        for place in self.others.iter().map(|other| &other.place).chain(own) {
+        for place in self.places() {
             if !place.drawn.swap(false, Relaxed) {
                 place.see(0);
             }
@@ -247,6 +262,11 @@ impl Videos {
             };
             self.others.push(Other { video, user, place });
         }
+    }
+
+    fn places(&self) -> impl Iterator<Item = &Arc<Place>> {
+        let own = self.camera.iter().chain(&self.screen).map(|own| &own.place);
+        self.others.iter().map(|other| &other.place).chain(own)
     }
 
     /// Which videos to receive now, if that changed.
@@ -474,6 +494,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             preview.problem = Some(why);
             changed = true;
         }
+        changed |= preview.place.is_reshaped();
         let shows = |overlay: &Overlay| matches!(overlay, Overlay::Huddle(Panel::Camera));
         if !overlay::is_open(s, shows) {
             s.huddle.preview = None;
@@ -495,6 +516,9 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             videos.hidden.store(!seen && !poses, Relaxed);
         }
         tx.wake_at(videos.look_at);
+    }
+    for place in videos.places() {
+        changed |= place.is_reshaped();
     }
     if let Some(watches) = videos.wants() {
         live.send(Command::Watch(watches));

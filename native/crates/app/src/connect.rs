@@ -515,10 +515,21 @@ pub fn external(s: &State, body: El) -> El {
     }
     people.sort();
     if query.is_empty() && orgs.is_empty() {
-        // Slack answers with an error where the plan has no shared channels.
+        let none = channels.is_empty() && people.is_empty();
         return match &ui.orgs_load {
             Load::Never | Load::Now => body.child(el().h(14.0)).child(ui::loading("Loading")),
-            _ if channels.is_empty() && people.is_empty() => body.child(welcome(s)),
+            Load::Failed(error) if !none => {
+                found(s, body.child(orgs_failed(error)), &[], &channels, &people)
+            }
+            // Slack refuses this where the plan has no shared channels.
+            Load::Failed(error) if !error.starts_with("Slack refused") => body.child(
+                ui::notice(Icon::Offline, "The connections did not load", error).child(
+                    ui::button("retry", "Try again", Look::Plain)
+                        .mt(12.0)
+                        .on_press(|s: &mut State, _: &mut Tx| load_orgs(s)),
+                ),
+            ),
+            _ if none => body.child(welcome(s)),
             _ => found(s, body, &[], &channels, &people),
         };
     }
@@ -534,6 +545,34 @@ pub fn external(s: &State, body: El) -> El {
         ));
     }
     found(s, body, &orgs, &channels, &people)
+}
+
+/// Over the channels and people that the app knows without the list of companies.
+fn orgs_failed(error: &str) -> El {
+    row()
+        .key("orgs-failed")
+        .role("alert")
+        .w_full()
+        .mt(16.0)
+        .px(16.0)
+        .py(10.0)
+        .gap(12.0)
+        .center_y()
+        .radius(8.0)
+        .border(1.0, theme::border())
+        .child(Icon::Offline.el(18.0, theme::muted()))
+        .child(
+            text(format!("The connected organizations did not load. {error}"))
+                .font(theme::LABEL)
+                .color(theme::text())
+                .grow(1.0)
+                .shrink()
+                .wrap(),
+        )
+        .child(
+            ui::small_button("retry", "Try again", Look::Plain)
+                .on_press(|s: &mut State, _: &mut Tx| load_orgs(s)),
+        )
 }
 
 fn found(s: &State, body: El, orgs: &[&Org], channels: &[Id], people: &[(String, Id)]) -> El {

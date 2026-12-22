@@ -74,7 +74,7 @@ pub fn view(
     let picture = attachment.image.as_ref().map(|image| image.url.as_str());
     let picture = picture.or(attachment.thumb.as_deref()).filter(|_| media);
     let card = match kind {
-        Kind::Page => page(s, attachment, picture),
+        Kind::Page => page(s, attachment, picture, spot.is_narrow(s)),
         Kind::Video | Kind::Music | Kind::Post => tall(s, attachment, kind, picture),
         Kind::Picture => {
             let Some(image) = attachment.image.as_ref().filter(|_| media) else {
@@ -147,13 +147,15 @@ fn hold(s: &State, spot: &Spot, message: &Message, attachment: &Attachment, card
     card.hover_group().child(cross)
 }
 
-fn title(attachment: &Attachment) -> El {
+pub(super) fn name(attachment: &Attachment) -> El {
     let title = attachment.title.as_deref().unwrap_or_default();
     text(taut_slack::emoji::replace_shortcodes(title))
         .font(theme::CARD_TITLE)
         .color(theme::text())
-        .shrink()
-        .truncate()
+}
+
+fn title(attachment: &Attachment) -> El {
+    name(attachment).shrink().truncate()
 }
 
 fn words(s: &State, attachment: &Attachment, lines: usize) -> Option<El> {
@@ -194,9 +196,15 @@ pub(super) fn site(
     )
 }
 
-fn page(s: &State, attachment: &Attachment, picture: Option<&str>) -> El {
+fn page(s: &State, attachment: &Attachment, picture: Option<&str>, narrow: bool) -> El {
     let words = words(s, attachment, 2);
     let short = words.is_none() && picture.is_none();
+    let words = words.filter(|_| !narrow);
+    let title = if narrow {
+        name(attachment).wrap().max_lines(2)
+    } else {
+        title(attachment)
+    };
     let side = if short { SHORT } else { SIDE };
     let gap = if words.is_some() { 4.0 } else { 0.0 };
     let left = col()
@@ -206,7 +214,7 @@ fn page(s: &State, attachment: &Attachment, picture: Option<&str>) -> El {
         .h(side)
         .px(12.0)
         .justify_center()
-        .child(title(attachment).w_full().mb(4.0))
+        .child(title.w_full().mb(4.0))
         .children(words)
         .children(site(s, attachment, None, None).map(|site| site.pt(gap)));
     let right = el()

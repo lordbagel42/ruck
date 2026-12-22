@@ -117,12 +117,7 @@ pub fn view(s: &State) -> Option<El> {
     let mut attachments = messages.get(at.ok()?)?.attachments.iter();
     let attachment = attachments.find(|attachment| attachment.id == glance.id)?;
 
-    let title = attachment.title.as_deref().unwrap_or_default();
-    let title = text(taut_slack::emoji::replace_shortcodes(title))
-        .font(theme::CARD_TITLE)
-        .color(theme::text())
-        .w_full()
-        .wrap();
+    let title = links::name(attachment).w_full().wrap();
     let mut words = body::plain(s, &attachment.body);
     if let Some((end, _)) = words.char_indices().nth(MOST) {
         words.truncate(end);

@@ -8,7 +8,7 @@ use rune::{Cursor, El, Link, LinkPaint, Span, Tx, col, el, memo, rich, row, text
 use rustc_hash::FxHasher;
 use taut_plugins::{Hook, Place};
 use taut_slack::body::{Block, Body, Inline, Style};
-use taut_slack::model::{Delivery, Message};
+use taut_slack::model::{ChannelKind, Delivery, Message};
 use taut_slack::{Id, Ts};
 
 use super::body::{self, Paint};
@@ -16,7 +16,7 @@ use super::look::{self, Look};
 use super::{attachments, files, reactions, when};
 use crate::blocks::Host;
 use crate::icons::Icon;
-use crate::state::State;
+use crate::state::{Pane, State};
 use crate::{composer, emoji_picker, menus, profile, theme, ui};
 
 /// Messages by one author within this many seconds share their name and picture.
@@ -42,6 +42,23 @@ impl Spot {
             thread,
             split: s.is_split(),
         }
+    }
+
+    /// Whether the cards of links have no room for their words. The limit is Slack's.
+    pub fn is_narrow(&self, s: &State) -> bool {
+        let side = !self.split
+            && self.thread.is_some_and(
+                |open| matches!(&s.pane, Some(Pane::Thread { root, .. }) if *root == open),
+            );
+        let place = if self.split {
+            1
+        } else if side {
+            2
+        } else {
+            0
+        };
+        let around = if self.thread.is_some() { 32.0 } else { 40.0 };
+        s.card_width[place].get() - around - GUTTER - 8.0 <= 475.0
     }
 
     /// Starts every key, because keys are unique in the window.
@@ -108,8 +125,13 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
         .map(|_| crate::huddle::is_in(s, &spot.channel))
         .hash(&mut hash);
     s.blocks.version.hash(&mut hash);
+    let cards = !message.attachments.is_empty();
+    (cards && spot.is_narrow(s)).hash(&mut hash);
     if let Some(latest) = message.latest_reply {
         when::ago(latest.secs()).hash(&mut hash);
+    }
+    if spot.thread.is_some() {
+        when::age(message.ts.secs()).hash(&mut hash);
     }
     if composer::is_editing(s, spot, message.ts) {
         return build(s, spot, message, &look, &above);
@@ -385,9 +407,15 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
     let named = !joined && !message.is_deleted() && !edits;
     if let Some(card) = &mut card {
         let title = std::mem::replace(&mut card.title, el());
+        let away = message.is_broadcast() && spot.thread.is_none();
+        let words = if away {
+            Some(preamble(s, spot, message, "started in a thread:"))
+        } else {
+            card.words.take()
+        };
         content = content
             .child(title.child(time(s, message, spot.thread.is_some())))
-            .children(card.words.take())
+            .children(words)
             .children(extras(s, spot, message));
     } else if veiled {
         content = content.children(veil(s, spot, message));
@@ -590,16 +618,14 @@ fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::C
         );
     }
     if spot.thread.is_some() && message.is_broadcast() {
-        let dm = s
-            .store()
-            .channel(&spot.channel)
-            .is_some_and(|channel| channel.is_dm());
-        let label = if dm {
-            "Also sent as direct message".to_owned()
-        } else {
-            format!("Also sent to #{}", s.channel_name(&spot.channel))
+        let store = s.store();
+        let kind = store.channel(&spot.channel).map(|channel| channel.kind);
+        let label = match kind {
+            Some(ChannelKind::Im) => "Also sent as direct message",
+            Some(ChannelKind::Mpim) => "Also sent to the group",
+            _ => "Also sent to the channel",
         };
-        add(Icon::Thread, theme::link(), label, 0);
+        add(Icon::Thread, theme::link(), label.to_owned(), 0);
     }
     (out, tint)
 }
@@ -698,7 +724,7 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]
         );
     }
     if spot.thread.is_none() && message.is_broadcast() {
-        out.push(preamble(s, spot, message));
+        out.push(preamble(s, spot, message, "replied to a thread:"));
     }
     let sending = message.delivery != Delivery::Sent;
     let quiet = message.is_system() || sending;
@@ -759,7 +785,7 @@ fn extras(s: &State, spot: &Spot, message: &Message) -> Vec<El> {
 }
 
 /// `replied to a thread: …`, above a reply that is also in the channel.
-fn preamble(s: &State, spot: &Spot, message: &Message) -> El {
+fn preamble(s: &State, spot: &Spot, message: &Message, does: &'static str) -> El {
     let root = message.thread_ts.unwrap_or(message.ts);
     let known = s.store().message(&spot.channel, root).cloned();
     let title = known
@@ -771,11 +797,7 @@ fn preamble(s: &State, spot: &Spot, message: &Message) -> El {
     row()
         .w_full()
         .gap(4.0)
-        .child(
-            text("replied to a thread:")
-                .font(theme::BODY)
-                .color(theme::muted()),
-        )
+        .child(text(does).font(theme::BODY).color(theme::muted()))
         .child(
             text(title)
                 .key("root")

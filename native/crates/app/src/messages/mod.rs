@@ -72,6 +72,7 @@ pub struct Ui {
     /// Messages of hidden people that the reader looks at anyway.
     unveiled: FxHashSet<(Id, Ts)>,
     pictures_seen: u64,
+    minute: Option<i64>,
     pub viewer: viewer::Ui,
     pub media: media::Ui,
     page: thread::Page,
@@ -538,7 +539,10 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
 
 /// Runs before each frame that follows a change. Returns whether something here changed.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    // Some times say how long ago they were.
+    let secs = Ts::now().secs();
+    let mut changed = s.messages.minute.replace(secs / 60) != Some(secs / 60);
+    tx.wake_at(now + (60 - secs % 60) as f64);
     if let Some((_, _, until)) = &s.messages.marked {
         if now >= *until {
             s.messages.marked = None;

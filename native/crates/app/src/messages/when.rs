@@ -64,16 +64,27 @@ pub fn short(secs: i64, hours_24: bool) -> String {
     format!("{day}{}{clock}", lang::open().at)
 }
 
-/// `Yesterday at 9:41 AM`, `Sunday at 9:41 AM` or `Mar 4th at 9:41 AM`, and only the time for today.
+/// `Just now`, `5 minutes ago`, `Today at 9:41 AM`, `Sunday at 9:41 AM` or `Mar 4 at 9:41 AM`,
+/// for the messages of a thread.
 pub fn long(secs: i64, hours_24: bool) -> String {
+    match Ts::now().secs() - secs {
+        ..60 => return "Just now".to_owned(),
+        60..3600 => return ago(secs),
+        _ => {}
+    }
     let clock = clock(secs, hours_24);
     let day = match today() - day(secs) {
-        0 => return clock,
-        1 => lang::open().near(-1).unwrap_or_default().to_owned(),
+        near @ ..2 => lang::open().near(-near).unwrap_or_default().to_owned(),
         2..7 => weekday(secs).to_owned(),
         _ => month_day(secs),
     };
     format!("{day}{}{clock}", lang::open().at)
+}
+
+/// Changes whenever [`long`] writes something else.
+pub fn age(secs: i64) -> (i64, i64) {
+    let minutes = (Ts::now().secs() - secs) / 60;
+    (minutes.min(60), today())
 }
 
 /// `March 4, 2026`.

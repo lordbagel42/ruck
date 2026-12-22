@@ -117,7 +117,7 @@ pub struct State {
     /// Whether the views draw the split card now. See [`State::is_split`].
     drawn: Cell<Option<bool>>,
     /// How wide the page and the split card are now.
-    pub card_width: [Cell<f32>; 2],
+    pub card_width: [Cell<f32>; 3],
     /// The side pane takes all the room of the main card.
     pub pane_alone: Cell<bool>,
     /// What the side pane showed before it closed.

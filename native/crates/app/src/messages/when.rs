@@ -149,6 +149,20 @@ pub fn ago(secs: i64) -> String {
     }
 }
 
+/// `20 minutes`, `1 hour` or `3 days`, rounded as Slack rounds the time to a to-do.
+pub fn span(secs: i64) -> String {
+    let secs = secs.abs();
+    let rounded = |unit: i64| (secs + unit / 2) / unit;
+    let (count, unit) = match secs {
+        ..2700 => (rounded(60).max(1), "minute"),
+        2700..5400 => (1, "hour"),
+        5400..86_400 => (rounded(3600), "hour"),
+        86_400..172_800 => (1, "day"),
+        _ => (rounded(86_400), "day"),
+    };
+    crate::ui::count(count as usize, unit)
+}
+
 /// When the newest reply came. One reply needs no word for which one it was.
 pub fn last_reply(secs: i64, count: u32, hours_24: bool) -> String {
     let only = count == 1;

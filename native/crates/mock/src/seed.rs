@@ -418,11 +418,9 @@ pub fn world(options: &Options, base: &str) -> World {
     controls["ts"] = json!(ts(options.now - 50 * MINUTE));
     controls["type"] = json!("message");
     world.insert("D0009DIRECT", controls).ok();
-    let joined = json!({"type": "message", "subtype": "channel_join", "user": ME, "inviter": "UMINA",
-        "text": format!("<@{ME}> has joined the channel"), "ts": ts(options.now - 3 * DAY)});
-    world
-        .insert("C0009MUSIC", joined)
-        .expect("a seeded channel");
+    for line in lines_of_slack(options.now - 3 * DAY) {
+        world.insert("C0009MUSIC", line).expect("a seeded channel");
+    }
     let group = "G0001GROUP";
     let members = [ME, "UGRACE", "UTOMO", "UDMITRI"].map(str::to_owned).into();
     world.channels.insert(
@@ -677,6 +675,60 @@ fn canvases(world: &mut World, now: u64) {
 fn set_status(user: &mut Value, emoji: &str, text: &str) {
     user["profile"]["status_emoji"] = json!(emoji);
     user["profile"]["status_text"] = json!(text);
+}
+
+/// What Slack itself writes in a conversation, from the time of the user's own arrival on.
+fn lines_of_slack(from: u64) -> Vec<Value> {
+    let person = |user: &str, subtype: &str, words: &str| json!({"type": "message", "user": user, "subtype": subtype, "text": words});
+    let step = |user: &str, subtype: &str, by: Option<&str>| {
+        let verb = if subtype == "channel_join" {
+            "joined"
+        } else {
+            "left"
+        };
+        let mut line = person(user, subtype, &format!("<@{user}> has {verb} the channel"));
+        if let Some(by) = by {
+            line["inviter"] = json!(by);
+        }
+        line
+    };
+    let mut topic = person(
+        "UYUSUF",
+        "channel_topic",
+        "set the channel topic: Loud, but *kind*. :wave:",
+    );
+    topic["topic"] = json!("Loud, but *kind*. :wave:");
+    let mut name = person(
+        "UYUSUF",
+        "channel_name",
+        "has renamed the channel from \"noise\" to \"music\"",
+    );
+    (name["old_name"], name["name"]) = (json!("noise"), json!("music"));
+    let said = |user: &str, text: &str| json!({"type": "message", "user": user, "text": text});
+    let mut lines = vec![
+        step(ME, "channel_join", Some("UMINA")),
+        said("UADA", "Welcome! The playlist is in the canvas."),
+        step("UZOE", "channel_join", Some("UADA")),
+        step("UTOMO", "channel_join", Some("UADA")),
+        step("UBRAM", "channel_join", None),
+        step("UWREN", "channel_leave", None),
+        step("UZOE", "channel_leave", None),
+        step("UZOE", "channel_join", Some("UADA")),
+        topic,
+        name,
+        said("UYUSUF", "Same people, better name."),
+        person("UYUSUF", "channel_archive", "archived the channel"),
+        person("UYUSUF", "channel_unarchive", "un-archived the channel"),
+        person(
+            "UYUSUF",
+            "channel_posting_permissions",
+            "set posting permissions",
+        ),
+    ];
+    for (line, at) in lines.iter_mut().zip(0..) {
+        line["ts"] = json!(ts(from + at * 1_000_000));
+    }
+    lines
 }
 
 fn put(world: &mut World, channel: &str, user: &str, text: &str, at: u64) {

@@ -1482,7 +1482,7 @@ fn closed(s: &State, channel: &Channel, thread: Option<Ts>) -> Option<El> {
 
 fn placeholder(s: &State, spot: &Spot, channel: &Channel) -> String {
     if spot.thread.is_some() {
-        return "Reply…".to_owned();
+        return "Reply to thread…".to_owned();
     }
     let name = s.channel_name(&channel.id);
     if channel.is_dm() {
@@ -1493,6 +1493,24 @@ fn placeholder(s: &State, spot: &Spot, channel: &Channel) -> String {
     } else {
         format!("Message #{name}")
     }
+}
+
+/// The placeholder inside the box. The lock of a private channel is a picture over it.
+fn hint(s: &State, spot: &Spot, channel: &Channel) -> String {
+    let words = placeholder(s, spot, channel);
+    if has_lock(spot, channel) {
+        // The space is as wide as the lock.
+        words.replacen(" #", " \u{2003}", 1)
+    } else {
+        words
+    }
+}
+
+fn has_lock(spot: &Spot, channel: &Channel) -> bool {
+    spot.thread.is_none()
+        && spot.edit.is_none()
+        && !spot.note
+        && channel.kind == taut_slack::model::ChannelKind::Private
 }
 
 fn message_box(s: &State, spot: &Spot, channel: &Channel, tallest: f32) -> El {
@@ -1635,7 +1653,7 @@ fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, tallest: f3
                 let hint = s.composer.note_hint;
                 hint.unwrap_or("Add a message, if you’d like.").to_owned()
             } else {
-                placeholder(s, spot, channel)
+                hint(s, spot, channel)
             },
             theme::faint(),
         )
@@ -1669,6 +1687,12 @@ fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, tallest: f3
             stick_bottom: false,
         })
         .child(input)
+        .children((edit.text.is_empty() && has_lock(spot, channel)).then(|| {
+            Icon::Lock
+                .el(14.0, theme::faint())
+                .pin(Some(74.5), Some(13.0), None, None)
+                .inert()
+        }))
 }
 
 /// The picture of a custom emoji, sized for a line of text.
@@ -1937,7 +1961,11 @@ fn broadcast(s: &State, spot: &Spot, on: bool) -> El {
     let channel = s.store().channel(&spot.channel).cloned();
     let place = channel.filter(|channel| !channel.is_dm()).map(|channel| {
         let private = channel.kind == taut_slack::model::ChannelKind::Private;
-        let icon = if private { Icon::Lock } else { Icon::Hash };
+        let icon = if private {
+            Icon::LockFilled
+        } else {
+            Icon::HashBold
+        };
         let name = text(s.channel_name(&spot.channel).to_string());
         row()
             .gap(2.0)
@@ -1995,7 +2023,7 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
     let written = draft.is_some_and(|draft| !draft.text.text.trim().is_empty());
     let full = written || draft.is_some_and(Draft::carries);
     let ready = full && !s.link.offline;
-    let mut line = row().h(41.0).px(7.0).pb(7.0).gap(4.0).center_y();
+    let mut line = row().h(41.0).px(7.0).pb(3.0).gap(4.0).center_y();
     line = if slim {
         line.h(39.5).pb(0.0)
     } else {
@@ -2080,13 +2108,15 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
             tool(at("audio"), "Record audio clip", Icon::Mic, false)
                 .on_press(move |s: &mut State, tx: &mut Tx| clip::start(s, &spoken, tx))
         });
-        if video.is_some() || audio.is_some() || shows("slash") {
-            line = line.child(el().w(1.0).h(20.0).mx(2.0).fill(theme::border()));
-        }
+        let rule = || el().w(1.0).h(20.0).ml(2.0).mr(4.0).fill(theme::border());
+        let records = video.is_some() || audio.is_some();
         line = line
+            .children(records.then(rule))
             .children(video)
-            .children(audio)
-            .children(shows("slash").then_some(slash));
+            .children(audio);
+        if shows("slash") {
+            line = line.child(rule().ml(4.0)).child(slash);
+        }
     }
     if spot.thread.is_some() && spot.edit.is_none() && broadcast_place(s) == "button" {
         let on = draft.is_some_and(|draft| draft.broadcast);
@@ -2167,7 +2197,7 @@ fn plus(s: &State, spot: &Spot) -> El {
         } else {
             theme::surface()
         })
-        .child(icon.el(16.0, theme::muted()))
+        .child(icon.el(20.0, theme::muted()))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             let picked = spot.clone();
             let written = spot.clone();

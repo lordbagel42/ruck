@@ -953,6 +953,68 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
         );
         uncopied = Some(range);
     }
+    finish(run, uncopied)
+}
+
+/// A part of a line that Slack itself writes in a conversation.
+pub enum Word<'a> {
+    Text(String),
+    /// The name of a person, which looks like the words around it.
+    Person(&'a Id, String),
+    /// Some people without their names, which a tooltip tells.
+    Others(String, String),
+    Items(&'a [Inline]),
+}
+
+/// Draws such a line, and the time after it.
+pub fn notice(s: &State, words: &[Word], time: Option<i64>) -> El {
+    let mut style = theme::LABEL;
+    style.line_height = 19.5;
+    let mut run = Run::new(
+        s,
+        Paint {
+            style,
+            color: theme::muted(),
+            jumbo: false,
+            ..Paint::default()
+        },
+    );
+    for word in words {
+        match word {
+            Word::Text(words) => run.words(words, Style::default()),
+            Word::Person(user, name) => {
+                let range = run.push(name);
+                let hover = LinkPaint::new().underline(theme::muted());
+                run.links
+                    .push(Link::new(range, format!("u:{user}")).hover(hover));
+            }
+            Word::Others(words, names) => {
+                let range = run.push(words);
+                run.helps.push((range, names.clone()));
+            }
+            Word::Items(items) => items.iter().for_each(|item| run.item(item)),
+        }
+    }
+    let uncopied = time.map(|secs| {
+        let hours_24 = s.store().prefs.hours_24;
+        // Slack leaves 8 points. This space takes them at its size.
+        let gap = run.push("\u{2003}");
+        run.spans.push(Span::new(gap.start, gap.end).size(11.0));
+        let range = run.push(&when::clock(secs, hours_24));
+        run.spans.push(
+            Span::new(range.start, range.end)
+                .size(theme::SMALL.size)
+                .color(theme::time()),
+        );
+        run.helps.push((range.clone(), when::full(secs, hours_24)));
+        gap.start..range.end
+    });
+    finish(run, uncopied)
+}
+
+/// The element of a paragraph.
+fn finish(run: Run, uncopied: Option<Range<usize>>) -> El {
+    let paint = run.paint;
     let mut style = paint.style;
     if paint.jumbo && !run.text.is_empty() {
         style.line_height = JUMBO;

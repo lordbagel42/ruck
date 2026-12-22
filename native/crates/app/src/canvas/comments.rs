@@ -361,21 +361,8 @@ pub fn pane(s: &State, canvas: &Id) -> El {
     let shown: Vec<&Talk> = talks
         .filter(|talk| talk.replies > 0 && talk.archived == archived)
         .collect();
-    let head = row()
-        .w_full()
-        .h(50.0)
-        .pl(if ui::has_back(s) { 16.0 } else { 20.0 })
-        .pr(12.0)
+    let head = ui::pane_bar(s, "Comments")
         .gap(8.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .children(ui::back(s))
-        .child(
-            text("Comments")
-                .role("heading")
-                .font(theme::TITLE)
-                .color(theme::text()),
-        )
         .child(spacer())
         .child(
             ui::select("canvas-comments-filter", which)

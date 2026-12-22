@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use rune::{Align, Cx, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, row, text, text_input};
 use taut_plugins::{self as plugins, Place};
-use taut_slack::engine::Cmd;
+use taut_slack::engine::{Cmd, Todo};
 use taut_slack::model::{Channel, Delivery, Message, User};
 use taut_slack::{Id, Ts};
 
@@ -317,7 +317,11 @@ pub fn more_actions(s: &mut State, channel: &Id, ts: Ts, button: String, tx: &mu
 pub fn message_key(s: &mut State, channel: &Id, ts: Ts, key: &str, tx: &mut Tx) -> bool {
     let mut rows = message(s, channel, ts, true);
     let inner = rows.iter().filter_map(|row| match row {
-        Row::Item(item) if ["Organize", "Remind me"].contains(&&*item.label) => item.more.clone(),
+        Row::Item(item)
+            if ["Organize", "Add a reminder", "Edit reminder"].contains(&&*item.label) =>
+        {
+            item.more.clone()
+        }
         _ => None,
     });
     let inner: Vec<_> = inner.collect();
@@ -1008,8 +1012,8 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
         rows.extend([edit.keys("E").into(), Row::Line]);
     }
     if all && writable {
-        let (react, reply, forward, save) = (id.clone(), id.clone(), id.clone(), id.clone());
-        let saved = message.saved;
+        let (react, reply, forward, todo) = (id.clone(), id.clone(), id.clone(), id.clone());
+        let open = message.due.is_some();
         rows.extend([
             Item::new("Add reaction…", Icon::AddReaction, move |s, tx| {
                 let target = emoji_picker::Target::Reaction {
@@ -1034,16 +1038,13 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
             .keys("F")
             .into(),
             Item::new(
-                if saved {
-                    "Remove from Later"
+                if open { "Complete to-do" } else { "Add to-do" },
+                if open {
+                    Icon::CheckCircle
                 } else {
-                    "Save for later"
+                    Icon::AddTodo
                 },
-                Icon::Bookmark,
-                move |s, _| {
-                    let cmd = s.store_mut().save_for_later(&save, ts, !saved);
-                    s.send(cmd);
-                },
+                move |s, tx| messages::turn_todo(s, &todo, ts, tx),
             )
             .keys("A")
             .into(),
@@ -1066,11 +1067,46 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
         );
     }
     if writable {
+        let (keep, clear) = (id.clone(), id.clone());
+        let (saved, todo) = (message.saved, message.due.is_some());
+        let label = match (saved, todo) {
+            (_, true) => "Move to Saved",
+            (true, _) => "Remove from Saved",
+            _ => "Add to saved",
+        };
         rows.push(
-            Item::more("Remind me", times::reminders)
+            Item::new(label, Icon::Bookmark, move |s, _| {
+                let cmd = if todo {
+                    s.store_mut().set_todo(&keep, ts, Todo::Keep)
+                } else {
+                    s.store_mut().save_for_later(&keep, ts, !saved)
+                };
+                s.send(cmd);
+            })
+            .keys(crate::keys::name("Shift+S"))
+            .into(),
+        );
+        let label = if todo {
+            "Edit reminder"
+        } else {
+            "Add a reminder"
+        };
+        rows.push(
+            Item::more(label, times::reminders)
                 .icon(Icon::Reminder)
                 .into(),
         );
+        if todo {
+            rows.push(
+                Item::new("Clear to-do", Icon::Eraser, move |s, tx| {
+                    let cmd = s.store_mut().set_todo(&clear, ts, Todo::Clear);
+                    s.send(cmd);
+                    s.toast("To-do cleared".to_owned(), tx);
+                })
+                .danger()
+                .into(),
+            );
+        }
         let (at, first) = (id.clone(), s.store().message(channel, root).cloned());
         let on = first.is_some_and(|first| first.subscribed);
         let label = if on {

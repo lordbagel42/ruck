@@ -242,6 +242,26 @@ pub fn back(s: &State) -> Option<El> {
     })
 }
 
+/// Whether the side pane is under the header of a channel. That header is as wide as both, as in
+/// Slack.
+pub fn is_low(s: &State) -> bool {
+    let beside = !s.is_split() && s.pane.is_some() && !s.pane_alone.get() && !s.prefs.simple;
+    beside && matches!(s.page, crate::state::Page::Channel(_))
+}
+
+/// The bar at the top of a pane, with the way back and the title.
+pub fn pane_bar(s: &State, title: &str) -> El {
+    let bar = row().w_full().h(50.0).pl(16.0).pr(12.0).center_y();
+    let words = text(title.to_owned()).role("heading").shrink().truncate();
+    if is_low(s) {
+        let words = words.font(theme::NAME).color(theme::body());
+        return bar.h(49.0).child(words);
+    }
+    bar.border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .children(back(s))
+        .child(words.font(theme::TITLE).color(theme::text()))
+}
+
 /// Closes a pane that has another way out than [`back`].
 pub fn pane_close(s: &State, key: &'static str) -> Option<El> {
     let shown = !fills_window(s) && (s.is_split() || !s.pane_alone.get());
@@ -843,12 +863,12 @@ pub fn tabs(tabs: impl IntoIterator<Item = El>) -> El {
 }
 
 /// A tab with an icon, over a page.
-pub fn page_tab(key: impl IntoMemoKey, label: &str, icon: Icon, here: bool) -> El {
+pub fn page_tab(s: &State, key: impl IntoMemoKey, label: &str, icon: Icon, here: bool) -> El {
     let color = if here { theme::text() } else { theme::muted() };
     let line = el()
-        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .pin(Some(0.0), None, Some(0.0), Some(-1.0))
         .h(2.0)
-        .fill(theme::tab_line());
+        .fill(s.prefs.chrome().line);
     row()
         .key(key)
         .role("tab")
@@ -864,9 +884,9 @@ pub fn page_tab(key: impl IntoMemoKey, label: &str, icon: Icon, here: bool) -> E
             row()
                 .shrink()
                 .h(28.0)
-                .mt(4.0)
+                .mt(5.0)
                 .px(8.0)
-                .gap(5.0)
+                .gap(4.0)
                 .center_y()
                 .radius(6.0)
                 .group_fill(theme::hover())

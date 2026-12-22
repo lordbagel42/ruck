@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use rune::Tx;
 use rustc_hash::{FxHashMap, FxHashSet};
-use taut_slack::engine::Event;
+use taut_slack::engine::{Event, Todo};
 use taut_slack::model::{Delivery, Message};
 use taut_slack::store::{Load, Timeline};
 use taut_slack::{Id, Store, Ts};
@@ -43,7 +43,7 @@ pub use reactions::hint;
 pub use row::Spot;
 
 use crate::cards;
-use crate::state::{Page, Pane, State};
+use crate::state::{Page, Pane, State, Tab};
 
 /// How long a message that the user jumped to stays marked.
 const MARK_SECS: f64 = 2.5;
@@ -769,4 +769,22 @@ pub fn on_escape(s: &mut State) -> bool {
     let spot = reading.spot.clone();
     mark_read(s, &spot);
     true
+}
+
+/// Begins a to-do for a message, or completes the one that it has.
+pub fn turn_todo(s: &mut State, channel: &Id, ts: Ts, tx: &mut Tx) {
+    let open = {
+        let store = s.store();
+        let message = store.message(channel, ts);
+        message.is_some_and(|message| message.due.is_some())
+    };
+    let (change, news) = if open {
+        (Todo::Complete, "To-do marked complete")
+    } else {
+        (Todo::Add(Ts::now().secs()), "To-do added")
+    };
+    let cmd = s.store_mut().set_todo(channel, ts, change);
+    s.send(cmd);
+    let view: crate::overlay::Run = Rc::new(|s, tx| s.open_tab(Tab::Later, tx));
+    crate::overlay::toast_with(s, news.to_owned(), Some(("View to-dos", view)), tx);
 }

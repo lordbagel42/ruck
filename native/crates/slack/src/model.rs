@@ -917,6 +917,12 @@ pub struct Message {
     pub pinned_by: Option<Id>,
     /// The user keeps it for later.
     pub saved: bool,
+    /// When the user wants to do it, in Unix seconds. Only a to-do has this.
+    #[serde(default)]
+    pub due: Option<i64>,
+    /// When the user kept it. A to-do without a time of its own is due then.
+    #[serde(default)]
+    pub kept_at: Option<i64>,
     /// Moderators stopped the replies to it.
     #[serde(default)]
     pub locked: bool,
@@ -985,7 +991,7 @@ impl Message {
                 set("description", "purpose")
             }
             "channel_name" | "group_name" => match (part("old_name"), part("name")) {
-                (Some(old), Some(new)) => format!("renamed the channel from “{old}” to “{new}”"),
+                (Some(old), Some(new)) => format!("renamed the channel from “{old}” to “{new}”."),
                 (None, Some(new)) => format!("named the conversation “{new}”"),
                 (Some(old), None) => format!("removed the conversation name “{old}”"),
                 (None, None) => return None,
@@ -1083,6 +1089,11 @@ impl Message {
                 .or_else(|| has("pinned_to").then_some(""))
                 .map(Id::new),
             saved: is_saved(&value["saved"]) || value["is_starred"] == true,
+            // Slack writes 1 for "no time".
+            due: value["saved"]["date_due"]
+                .as_i64()
+                .filter(|due| *due > 1 && is_saved(&value["saved"])),
+            kept_at: value["saved"]["date_created"].as_i64(),
             ephemeral: value["is_ephemeral"].as_bool().unwrap_or(false),
             client_msg_id: some("client_msg_id"),
             delivery: Delivery::Sent,

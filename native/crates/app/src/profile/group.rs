@@ -72,7 +72,7 @@ pub fn view(s: &State, id: &Id) -> El {
         let under = el()
             .pin(Some(0.0), None, Some(0.0), Some(0.0))
             .h(2.0)
-            .fill(theme::tab_line());
+            .fill(s.prefs.chrome().line);
         row()
             .key(key.to_owned())
             .role("tab")
@@ -147,15 +147,7 @@ pub fn view(s: &State, id: &Id) -> El {
         .grow(1.0)
         .children(rows)
     });
-    let header = row()
-        .w_full()
-        .h(49.0)
-        .pl(16.0)
-        .pr(12.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .children(ui::back(s))
-        .child(text("User Group").font(theme::TITLE).color(theme::text()))
+    let header = ui::pane_bar(s, "User Group")
         .child(spacer())
         .children(ui::pane_close(s, "group-close"));
     col()

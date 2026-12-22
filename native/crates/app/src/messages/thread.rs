@@ -52,21 +52,8 @@ fn header(s: &State, channel: &Id, root: Ts) -> El {
     let alone =
         s.is_split() || s.pane_alone.get() || crate::view::is_wide(s) || ui::fills_window(s);
     let place = alone.then(|| place(s, channel)).flatten();
-    row()
-        .w_full()
-        .h(50.0)
-        .pl(16.0)
-        .pr(8.0)
+    ui::pane_bar(s, "Thread")
         .gap(4.0)
-        .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .children(ui::back(s))
-        .child(
-            text("Thread")
-                .role("heading")
-                .font(theme::TITLE)
-                .color(theme::text()),
-        )
         .child(row().grow(1.0).shrink().pl(8.0).children(place))
         .children(s.plugins.thread_header::<State>(&open))
         .children(super::moderation::button(s, channel, root))

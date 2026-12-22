@@ -102,9 +102,12 @@ impl Reader {
     }
 
     fn say(&mut self, text: &str) -> Ts {
+        self.post(json!({"type": "message", "user": "UADA", "text": text}))
+    }
+
+    fn post(&mut self, message: Value) -> Ts {
         let mock = self.window.rt.state.mock.as_ref().unwrap();
         let before = self.newest();
-        let message = json!({"type": "message", "user": "UADA", "text": text});
         mock.say(&self.spot.channel, message);
         let spot = self.spot.clone();
         self.window.until("the message arrives", |s| {
@@ -307,6 +310,85 @@ fn messages_are_read_when_the_newest_one_shows() {
     }
     wait(&mut reader);
     assert!(has_read(&reader), "the reader got to it");
+}
+
+#[test]
+fn people_who_come_and_go_share_one_line() {
+    let mut reader = Reader::new("cats");
+    let mut step = |user: &str, subtype: &str, by: Option<&str>| {
+        let text = format!("<@{user}> has joined the channel");
+        let mut line = json!({"type": "message", "user": user, "subtype": subtype, "text": text});
+        if let Some(by) = by {
+            line["inviter"] = json!(by);
+        }
+        reader.post(line);
+        let who = Id::new(user);
+        reader
+            .window
+            .until("the name loads", |s| s.store().user(&who).is_some());
+        reader.rest();
+        let shown = texts(&reader.window);
+        let mut lines = shown.iter().filter(|text| text.contains("#cats"));
+        lines.next_back().cloned().unwrap_or_default()
+    };
+    let starts = |line: String, words: &str| assert!(line.starts_with(words), "{line}");
+    let (join, leave) = ("channel_join", "channel_leave");
+    let first = step("UZOE", join, Some("UADA"));
+    starts(first, "zoe was added to #cats by ada.");
+    step("UTOMO", join, Some("UADA"));
+    let other = step("UBRAM", join, None);
+    starts(
+        other,
+        "zoe and tomo were added to #cats by ada. Also, bram joined.",
+    );
+    // Who leaves again did not only join.
+    let gone = step("UBRAM", leave, None);
+    let words = "zoe and tomo were added to #cats by ada. Also, bram joined and left.";
+    starts(gone, words);
+    step("UWREN", join, Some("UADA"));
+    let many = step("ULEO", join, Some("UADA"));
+    let words = "zoe and 3 others were added to #cats by ada. Also, bram joined and left.";
+    starts(many, words);
+    // Another message ends the line.
+    reader.say("Welcome!");
+    let mut step = |line| {
+        reader.post(line);
+        texts(&reader.window)
+    };
+    let shown = step(json!({"type": "message", "user": "UZOE", "subtype": leave, "text": "left"}));
+    assert!(shown.iter().any(|text| text.starts_with("zoe left #cats.")));
+}
+
+#[test]
+fn a_message_becomes_a_to_do_and_is_done() {
+    let mut reader = Reader::new("cats");
+    let ts = reader.say("Feed them");
+    let y = reader.top_of(ts).expect("the message shows");
+    let label = |reader: &Reader| {
+        let shown = texts(&reader.window);
+        let found = shown.iter().find(|text| text.contains(" · View to-dos"));
+        found.cloned()
+    };
+    reader.window.rt.pointer_move(700.0, y + 10.0);
+    reader.rest();
+    reader.window.click("todo");
+    reader.rest();
+    assert_eq!(label(&reader).as_deref(), Some("To-do added · View to-dos"));
+
+    let (channel, soon) = (reader.spot.channel.clone(), Ts::now().secs() + 7200);
+    reader.window.run(|s, _| {
+        let cmd = s.store_mut().remind(&channel, ts, soon);
+        s.send(cmd);
+    });
+    reader.rest();
+    let due = "To-do due in 2 hours · View to-dos";
+    assert_eq!(label(&reader).as_deref(), Some(due));
+
+    reader.window.click("todo");
+    reader.rest();
+    assert_eq!(label(&reader), None);
+    let store = reader.window.rt.state.store();
+    assert!(!store.message(&channel, ts).unwrap().saved);
 }
 
 /// Slack's messages often name a group only by its ID.

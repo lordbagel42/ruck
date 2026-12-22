@@ -45,7 +45,14 @@ pub enum Icon {
     Table,
     Close,
     Hash,
+    /// With thick lines, beside a title.
+    HashBold,
     Lock,
+    LockFilled,
+    /// A checked circle with a plus, for a new to-do.
+    AddTodo,
+    /// Lines with an arrow, for what goes to a list.
+    ToList,
     Search,
     FindInPage,
     Send,
@@ -318,8 +325,17 @@ impl Icon {
             Self::VolumeOff => "M3.500 8v4h2.500l4 3.500v-11l-4 3.500zM13.500 8l4 4M17.500 8l-4 4",
             Self::Table => "M3.5 4h13v12h-13zM3.5 8h13M3.5 12h13M8.5 4v12",
             Self::Close => "M5 5l10 10M15 5L5 15",
-            Self::Hash => {
+            Self::Hash | Self::HashBold => {
                 "M8.2 3.2L6 16.800M14 3.200l-2.200 13.600M3.600 7.300h13.600M2.800 12.700h13.600"
+            }
+            Self::LockFilled => {
+                "M4.800 8.200h10.400a1.200 1.200 0 0 1 1.200 1.200v6.600a1.200 1.200 0 0 1-1.200 1.200H4.800a1.200 1.200 0 0 1-1.200-1.200V9.400a1.200 1.200 0 0 1 1.200-1.200z"
+            }
+            Self::AddTodo => {
+                "M16.200 9.200A6.800 6.800 0 1 1 10.800 3.800M6.200 10.300l2.500 2.500 4-4.800M15.500 2.500v5M13 5h5"
+            }
+            Self::ToList => {
+                "M3 5h14M3 10h7M3 15h7M12.500 12.500h5M15.200 10l2.500 2.500-2.500 2.500"
             }
             Self::Lock => {
                 "M4.800 8.800h10.400a.8.8 0 0 1 .8.8v6.600a.8.8 0 0 1-.8.8H4.800a.8.8 0 0 1-.8-.8V9.600a.8.8 0 0 1 .8-.8zM6.800 8.800V6.200a3.200 3.200 0 0 1 6.400 0v2.600"
@@ -804,7 +820,7 @@ impl Icon {
     fn shape(self, color: Color) -> Shape {
         let weight = if matches!(self, Self::Dots | Self::More | Self::Grip) {
             2.8
-        } else if matches!(self, Self::Bold) {
+        } else if matches!(self, Self::Bold | Self::HashBold) {
             2.0
         } else {
             1.4
@@ -838,6 +854,7 @@ impl Icon {
                 | Self::CaretLeft
                 | Self::BubbleFilled
                 | Self::MicFilled
+                | Self::LockFilled
                 | Self::VideoFilled
                 | Self::Signal
                 | Self::MessageFilled
@@ -850,9 +867,13 @@ impl Icon {
         ) {
             shape = shape.fill_area(&area(self.path()), color);
         }
-        if self == Self::MicFilled {
-            let stand = "M4.500 9.500a5.500 5.500 0 0 0 11 0M10 15v2.500M7 17.500h6";
-            shape = shape.stroke_svg(stand, weight, LineCap::Round, color);
+        let lines = match self {
+            Self::MicFilled => "M4.500 9.500a5.500 5.500 0 0 0 11 0M10 15v2.500M7 17.500h6",
+            Self::LockFilled => "M6.300 8.200V6.300a3.700 3.700 0 0 1 7.400 0v1.900",
+            _ => "",
+        };
+        if !lines.is_empty() {
+            shape = shape.stroke_svg(lines, weight, LineCap::Round, color);
         }
         let corners = match self {
             Self::Grow => "M10.500 5.500H15.500V9.500zM4.500 10.500V14.500H9.500z",

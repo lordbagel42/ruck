@@ -283,10 +283,10 @@ fn act(window: &mut Window, name: &str) -> Option<()> {
             window.click("unpin-ok");
         }
         "save" => {
-            message(window, "docs sprint", &["Save for later"]);
+            message(window, "docs sprint", &["Add to saved"]);
         }
         "unsave" => {
-            message(window, "docs sprint", &["Remove from Later"]);
+            message(window, "docs sprint", &["Remove from Saved"]);
         }
         "mark-unread" => {
             message(window, "docs sprint", &["Mark unread"]);
@@ -299,7 +299,7 @@ fn act(window: &mut Window, name: &str) -> Option<()> {
             message(window, "docs sprint", &["Turn off notifications"]);
         }
         "remind" => {
-            message(window, "docs sprint", &["Remind me", "In 1 hour"]);
+            message(window, "docs sprint", &["Add a reminder", "In 1 hour"]);
         }
         "reply" => {
             thread(window);

@@ -120,24 +120,8 @@ pub fn menu(s: &mut State, id: &Id, tx: &mut Tx) {
 pub fn pane(s: &State, id: &Id, cx: &mut rune::Cx<State>) -> El {
     let opened = id.clone();
     let title = s.lists.title(id).unwrap_or("List").to_owned();
-    let header = row()
-        .w_full()
-        .h(50.0)
-        .pl(16.0)
-        .pr(8.0)
-        .gap(6.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .children(ui::back(s))
-        .child(
-            text(title)
-                .role("heading")
-                .font(theme::TITLE)
-                .color(theme::text())
-                .grow(1.0)
-                .shrink()
-                .truncate(),
-        )
+    let header = ui::pane_bar(s, &title)
+        .child(rune::spacer())
         .child(
             ui::icon_button("list-pane-full", "Open as a page", Icon::Expand).on_press(
                 move |s: &mut State, tx: &mut Tx| {

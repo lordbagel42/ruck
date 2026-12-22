@@ -599,22 +599,8 @@ fn duplicate(s: &mut State, id: &Id, record: &str) {
 /// The pane of an item.
 pub fn pane(s: &State, id: &Id, record: &str, _: &mut Cx<State>) -> El {
     let (list, row_id) = (id.clone(), record.to_owned());
-    let header = row()
-        .w_full()
-        .h(50.0)
-        .pl(16.0)
-        .pr(8.0)
-        .gap(6.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .children(ui::back(s))
-        .child(
-            text("Item")
-                .role("heading")
-                .font(theme::TITLE)
-                .color(theme::text())
-                .grow(1.0),
-        )
+    let header = ui::pane_bar(s, "Item")
+        .child(rune::spacer())
         .child(
             ui::icon_button("item-more", "More actions", Icon::More).on_press(
                 move |s: &mut State, tx: &mut Tx| {

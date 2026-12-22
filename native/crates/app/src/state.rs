@@ -481,7 +481,7 @@ impl State {
 
     /// Waits for the network to go quiet, so that a snapshot shows a loaded workspace.
     fn settle(&mut self, tx: &mut Tx) {
-        for _ in 0..100 {
+        for _ in 0..500 {
             let quiet = Duration::from_millis(if self.store().booted { 150 } else { 3000 });
             self.store().want_everyone();
             workflows::tick(self, 0.0, tx);
@@ -548,7 +548,13 @@ impl State {
             }
             store.take_wanted()
         };
+        let waits = wanted.is_some() && rune::is_headless() && !cfg!(test);
         self.send(wanted);
+        if waits {
+            // A snapshot shows what its own first frames asked for, too.
+            self.settle(tx);
+            changed = true;
+        }
         changed
     }
 

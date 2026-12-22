@@ -140,8 +140,10 @@ palette! {
     on_huddle_badge: hex(0x05_24_1b), hex(0xff_ff_ff);
     /// Text on `selected`, `green`, `red` and `accent`.
     on_color: hex(0xf8_f8_f8), hex(0xff_ff_ff);
-    /// `base-inv-hgl-1`: checked boxes, the open tab in dialogs and the pill for new messages.
+    /// `base-inv-hgl-1`: checked boxes and the open tab in dialogs.
     accent: hex(0x0a_77_a7), hex(0x12_64_a3);
+    /// The pill for new messages.
+    pill: hex(0x12_64_a3), hex(0x12_64_a3);
     /// `base-inv-hgl-2`: primary buttons.
     green: hex(0x17_7e_56), hex(0x00_7a_5a);
     /// `base-inv-imp`: danger buttons.
@@ -193,8 +195,6 @@ palette! {
     check_edge: hex(0x85_85_85), hex(0x76_76_76);
     check_fill: hex(0x99_c8_ff), hex(0x00_75_ff);
     check_mark: hex(0x1a_1d_21), hex(0xff_ff_ff);
-    /// The line under the open tab of a page.
-    tab_line: hex(0xe3_ce_eb), hex(0x83_38_8a);
     /// Selected text in a field.
     selection: alpha(hex(0x2b_a5_ce), 0.35), alpha(hex(0x12_64_a3), 0.25);
     /// Inline code.
@@ -282,6 +282,8 @@ pub struct Chrome {
     pub on_badge: Color,
     /// The dot of a person who is there.
     pub presence: Color,
+    /// The line under the open tab of a page.
+    pub line: Color,
 }
 
 impl Chrome {
@@ -419,6 +421,8 @@ pub const CODE: TextStyle = TextStyle {
 const fn style(size: f32, weight: f32, line_height: f32) -> TextStyle {
     let mut style = TextStyle::new(size, weight);
     style.line_height = line_height;
+    // Slack's font keeps the letters of "fi" apart.
+    style.features = "'liga' 0";
     style
 }
 

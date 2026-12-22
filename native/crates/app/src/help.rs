@@ -83,20 +83,8 @@ fn topic(s: &State, (emoji, title, page): (&str, &'static str, &'static str)) ->
 }
 
 pub fn view(s: &State) -> El {
-    let header = row()
-        .w_full()
-        .h(49.0)
-        .pl(16.0)
-        .pr(12.0)
+    let header = ui::pane_bar(s, "Help")
         .gap(6.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .child(
-            text("Help")
-                .role("heading")
-                .font(theme::TITLE)
-                .color(theme::text()),
-        )
         .child(spacer())
         .child(
             ui::icon_button("help-shortcuts", "Keyboard shortcuts", Icon::Keyboard)

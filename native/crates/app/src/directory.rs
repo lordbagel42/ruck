@@ -650,7 +650,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) {
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let ui = &s.directory;
     let tab = |key: &'static str, label: &str, icon: Icon, tab: Tab| {
-        ui::page_tab(key, label, icon, ui.tab == tab)
+        ui::page_tab(s, key, label, icon, ui.tab == tab)
             .on_press(move |s: &mut State, tx: &mut Tx| pick(s, tab, tx))
     };
     let tabs = row()

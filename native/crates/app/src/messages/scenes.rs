@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use rune::Tx;
+use taut_slack::engine::Todo;
 use taut_slack::model::Message;
-use taut_slack::{Event, Id};
+use taut_slack::{Event, Id, Ts};
 
 use super::{Spot, dates, glance, viewer};
 use crate::composer;
@@ -114,4 +115,54 @@ pub fn link(s: &mut State, _: &mut Tx) {
     if let Some((channel, message)) = found {
         glance::open(s, &Spot::new(s, &channel, None), &message);
     }
+}
+
+/// The small grey lines about people and changes of a channel.
+pub fn lines(s: &mut State, tx: &mut Tx) {
+    let id = s
+        .store()
+        .channels()
+        .find(|channel| channel.name == "music")
+        .map(|channel| channel.id.clone());
+    if let Some(id) = id {
+        s.open_channel(&id, tx);
+        // The test workspace has them 3 days before its start.
+        let start = Ts::now().secs() - 3 * 86_400 - 600;
+        if let Some(start) = Ts::parse(&format!("{start}.000000")) {
+            super::list::jump_to_time(s, &id, start, tx);
+        }
+    }
+}
+
+/// Messages that are to-dos, in each state, with the buttons over one of them.
+pub fn todos(s: &mut State, tx: &mut Tx) {
+    let Some((channel, _)) = find(s, |_| true) else {
+        return;
+    };
+    let last: Vec<Ts> = {
+        let store = s.store();
+        let timeline = store.timeline(&channel);
+        let messages = timeline
+            .into_iter()
+            .flat_map(|timeline| timeline.messages.iter().rev());
+        messages.take(4).map(|message| message.ts).collect()
+    };
+    let now = Ts::now().secs();
+    let turn = |ts: Ts, change: Todo| {
+        let cmd = s.store_mut().set_todo(&channel, ts, change);
+        s.send(cmd);
+    };
+    let [fresh, waits, late, kept] = last[..] else {
+        return;
+    };
+    turn(fresh, Todo::Add(now));
+    turn(late, Todo::Add(now - 6000));
+    for (ts, at) in [(waits, now + 7200), (late, now - 5700)] {
+        let cmd = s.store_mut().remind(&channel, ts, at);
+        s.send(cmd);
+    }
+    let cmd = s.store_mut().save_for_later(&channel, kept, true);
+    s.send(cmd);
+    let spot = Spot::new(s, &channel, None);
+    super::hover(s, &spot, fresh, true, tx.clock());
 }

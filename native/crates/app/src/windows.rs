@@ -513,8 +513,7 @@ pub fn draw(s: &State, cx: &mut Cx<State>) -> El {
     s.card_width[0].set(width - beside);
     s.card_width[2].set(if alone { width } else { pane_width });
     s.pane_alone.set(alone);
-    let page = (!alone).then(|| view::page(s, cx));
-    let pane = view::side(s, pane_width, alone, cx);
+    let main = view::main(s, pane_width, alone, cx);
     let card = row()
         .key("panes")
         .grow(1.0)
@@ -524,8 +523,7 @@ pub fn draw(s: &State, cx: &mut Cx<State>) -> El {
         .clip_rounded(6.0)
         .border(1.0, theme::border())
         .fill(theme::bg())
-        .children(page)
-        .children(pane);
+        .child(main);
     let shell = col()
         .key("shell")
         .w_full()

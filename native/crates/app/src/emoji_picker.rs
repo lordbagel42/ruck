@@ -516,7 +516,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let has_gifs = ui.target == Target::Composer && crate::gifs::are_on(s);
     let picker = if has_gifs {
-        picker.h(room.min(518.0)).child(parts(ui.gifs))
+        picker.h(room.min(518.0)).child(parts(s, ui.gifs))
     } else {
         picker
     };
@@ -531,13 +531,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 /// The tabs with the emoji and the GIFs.
-fn parts(gifs: bool) -> El {
+fn parts(s: &State, gifs: bool) -> El {
     let tab = |key: &'static str, label: &'static str, icon: Icon, shows: bool| {
         let on = gifs == shows;
         let bar = el()
             .pin(Some(0.0), None, Some(0.0), Some(0.0))
             .h(2.0)
-            .fill(if on { theme::tab_line() } else { theme::CLEAR });
+            .fill(if on {
+                s.prefs.chrome().line
+            } else {
+                theme::CLEAR
+            });
         let color = if on { theme::text() } else { theme::body() };
         // The face of the open tab has its real colour.
         let mark = if on && icon == Icon::Smile {

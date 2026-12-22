@@ -1305,7 +1305,13 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         }
         "saved.add" | "saved.update" | "saved.delete" => {
             let (channel, at) = (need("item_id")?.to_owned(), at("ts")?);
+            let due = params.get("date_due").and_then(|due| due.parse().ok());
             state.change(|world| {
+                if method == "saved.add" {
+                    let created = (now() / 1_000_000) as i64;
+                    let entry = ("in_progress".into(), due.unwrap_or(0), created);
+                    world.pages.later.insert((channel.clone(), at), entry);
+                }
                 let key = (me.to_owned(), channel, at);
                 let changed = match method {
                     "saved.add" => world.saved.insert(key),

@@ -326,6 +326,7 @@ impl Theme {
             badge: hex(self.color(3, light)),
             on_badge: hex(self.on(3, light)),
             presence: hex(self.color(2, light)),
+            line: hex(primary.at(if light { 8 } else { 10 }, light)),
         }
     }
 }
@@ -393,6 +394,7 @@ mod tests {
                     ("badge", made.badge, known.badge),
                     ("on_badge", made.on_badge, known.on_badge),
                     ("presence", made.presence, known.presence),
+                    ("line", made.line, known.line),
                 ] {
                     assert!(near(a, b), "{name} {light} {what}: {a:?} is not {b:?}");
                 }

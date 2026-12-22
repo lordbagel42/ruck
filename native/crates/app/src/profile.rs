@@ -203,15 +203,7 @@ pub fn open_files(s: &mut State, id: &Id, tx: &mut Tx) {
 // ---- pane ----
 
 pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
-    let header = row()
-        .w_full()
-        .h(49.0)
-        .pl(16.0)
-        .pr(12.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .children(ui::back(s))
-        .child(text("Profile").font(theme::TITLE).color(theme::text()))
+    let header = ui::pane_bar(s, "Profile")
         .child(spacer())
         .children(ui::pane_close(s, "profile-close"));
     let pane = col()

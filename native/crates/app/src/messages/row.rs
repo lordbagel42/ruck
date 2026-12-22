@@ -7,11 +7,11 @@ use std::sync::Arc;
 use rune::{Cursor, El, Link, LinkPaint, Span, Tx, col, el, memo, rich, row, text};
 use rustc_hash::FxHasher;
 use taut_plugins::{Hook, Place, Tag};
-use taut_slack::body::{Block, Body, Inline, Style};
+use taut_slack::body::{Block, Inline};
 use taut_slack::model::{ChannelKind, Delivery, Message};
 use taut_slack::{Id, Ts};
 
-use super::body::{self, Paint};
+use super::body::{self, Paint, Word};
 use super::look::{self, Look};
 use super::{attachments, files, reactions, when};
 use crate::blocks::Host;
@@ -22,6 +22,8 @@ use crate::{composer, emoji_picker, menus, profile, theme, ui};
 /// Messages by one author within this many seconds share their name and picture.
 const GROUP: i64 = 5 * 60;
 const GUTTER: f32 = 36.0;
+/// The room at both sides of a row.
+const EDGE: f32 = 16.0;
 pub const HIDDEN: &str = "You’re hiding messages from this person.";
 const QUICK: [&str; 3] = ["white_check_mark", "eyes", "raised_hands"];
 
@@ -57,8 +59,7 @@ impl Spot {
         } else {
             0
         };
-        let around = if self.thread.is_some() { 32.0 } else { 40.0 };
-        s.card_width[place].get() - around - GUTTER - 8.0 <= 475.0
+        s.card_width[place].get() - 2.0 * EDGE - GUTTER - 8.0 <= 475.0
     }
 
     /// Starts every key, because keys are unique in the window.
@@ -89,8 +90,9 @@ struct Above {
     /// The same day floats over the list, in the place of the one here.
     floats: bool,
     new: bool,
-    /// The people who came or went right after this one did.
-    crowd: Vec<Id>,
+    /// Who came and went here, where this message says so. The messages after it that say the
+    /// same share its row.
+    moves: Vec<Move>,
 }
 
 /// Draws the message at `at`, or takes the drawing of the last time.
@@ -101,20 +103,19 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
         return el().h(0.0);
     }
     let mut above = above(s, spot, messages, at, &look);
-    let traffic = traffic(message);
-    if traffic.is_some() {
+    if traffic(message).is_some() {
         let quiet = above.day.is_none() && !above.new;
-        if quiet && at > 0 && traffic == self::traffic(&messages[at - 1]) {
+        if quiet && at > 0 && traffic(&messages[at - 1]).is_some() {
             return el().h(0.0);
         }
-        above.crowd = crowd(s, spot, messages, at);
+        above.moves = moves(s, spot, messages, at);
     }
     let ui = &s.messages;
     let mut hash = FxHasher::default();
     message.revision.hash(&mut hash);
     s.look().hash(&mut hash);
     (above.joined, &above.day, above.floats).hash(&mut hash);
-    (above.new, &above.crowd).hash(&mut hash);
+    (above.new, &above.moves).hash(&mut hash);
     let hovered = ui.is_hovered(spot, message.ts);
     (hovered, hovered && s.overlay.is_some()).hash(&mut hash);
     ui.is_marked(spot, message.ts).hash(&mut hash);
@@ -133,6 +134,9 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
     }
     if spot.thread.is_some() {
         when::age(message.ts.secs()).hash(&mut hash);
+    }
+    if message.due.is_some() {
+        due(message).hash(&mut hash);
     }
     if composer::is_editing(s, spot, message.ts) {
         return build(s, spot, message, &look, &above);
@@ -191,7 +195,7 @@ fn above(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize, look: &Lo
         day,
         floats,
         new,
-        crowd: Vec::new(),
+        moves: Vec::new(),
     }
 }
 
@@ -204,47 +208,178 @@ fn traffic(message: &Message) -> Option<bool> {
     }
 }
 
-/// Everyone who did the same right after the message at `at`. They share its row.
-fn crowd(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> Vec<Id> {
-    let kind = traffic(&messages[at]);
-    let day = when::day(messages[at].ts.secs());
-    let line = s.messages.new_line(spot);
-    messages[at + 1..]
-        .iter()
-        .take_while(|message| {
-            traffic(message) == kind
-                && when::day(message.ts.secs()) == day
-                && line.is_none_or(|line| messages[at].ts > line || message.ts <= line)
-        })
-        .filter_map(|message| message.user.clone())
-        .collect()
+/// What a person did in a conversation, over a row of messages about it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Did {
+    Join,
+    Leave,
+    JoinAndLeave,
+    Rejoin,
 }
 
-/// `joined #general along with Ada and 3 others.`
-fn traffic_words(s: &State, spot: &Spot, joined: bool, crowd: &[Id]) -> Body {
-    let text = |words: String| Inline::Text(words, Style::default());
-    let mut words = vec![
-        text(if joined { "joined " } else { "left " }.to_owned()),
-        Inline::Channel {
-            id: spot.channel.clone(),
-            name: None,
-            style: Style::default(),
-        },
-    ];
-    let named = if crowd.len() <= 3 { crowd.len() } else { 2 };
-    let mut names: Vec<String> = crowd[..named]
-        .iter()
-        .map(|user| s.user_name(user).to_string())
-        .collect();
-    if crowd.len() > named {
-        names.push(format!("{} others", crowd.len() - named));
+#[derive(PartialEq, Eq, Hash)]
+struct Move {
+    did: Did,
+    /// Who brought them.
+    by: Option<Id>,
+    who: Vec<Id>,
+}
+
+/// Who came and went in the messages from `at` on, until another message, day or "New" line.
+fn moves(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> Vec<Move> {
+    let day = when::day(messages[at].ts.secs());
+    let line = s.messages.new_line(spot);
+    let together = messages[at..].iter().take_while(|message| {
+        traffic(message).is_some()
+            && when::day(message.ts.secs()) == day
+            && line.is_none_or(|line| messages[at].ts > line || message.ts <= line)
+    });
+    // Each person's first and last step.
+    let mut people: Vec<(&Id, bool, bool, Option<&Id>)> = Vec::new();
+    for message in together {
+        let (Some(user), Some(joined)) = (&message.user, traffic(message)) else {
+            continue;
+        };
+        let by = message.inviter.as_ref();
+        match people.iter_mut().find(|person| person.0 == user) {
+            Some(person) => (person.2, person.3) = (joined, by),
+            None => people.push((user, joined, joined, by)),
+        }
     }
-    words.push(text(if names.is_empty() {
-        ".".to_owned()
+    let mut out: Vec<Move> = Vec::new();
+    for (user, first, last, by) in people {
+        let did = match (first, last) {
+            (true, true) => Did::Join,
+            (false, false) => Did::Leave,
+            (true, false) => Did::JoinAndLeave,
+            (false, true) => Did::Rejoin,
+        };
+        let by = by.filter(|by| last && *by != user);
+        match out
+            .iter_mut()
+            .find(|one| one.did == did && one.by.as_ref() == by)
+        {
+            Some(one) => one.who.push(user.clone()),
+            None => out.push(Move {
+                did,
+                by: by.cloned(),
+                who: vec![user.clone()],
+            }),
+        }
+    }
+    out
+}
+
+/// `Ada and Leo were added to #general by Kai. Also, Mina left.`
+fn moves_words<'a>(s: &State, spot: &Spot, moves: &'a [Move]) -> Vec<Word<'a>> {
+    let store = s.store();
+    let dm = store
+        .channel(&spot.channel)
+        .is_some_and(|channel| channel.is_dm());
+    let place = if dm {
+        "the conversation".to_owned()
     } else {
-        format!(" along with {}.", reactions::join(&names))
-    }));
-    vec![Block::Text(words)]
+        format!("#{}", s.channel_name(&spot.channel))
+    };
+    let person = |user: &'a Id| Word::Person(user, s.user_name(user).to_string());
+    let text = |words: &str| Word::Text(words.to_owned());
+    let mut out = Vec::new();
+    for (at, Move { did, by, who }) in moves.iter().enumerate() {
+        match at {
+            0 => {}
+            1 => out.push(text(" Also, ")),
+            _ => out.push(text(" ")),
+        }
+        out.push(person(&who[0]));
+        match &who[1..] {
+            [] => {}
+            [second] => out.extend([text(" and "), person(second)]),
+            [second, third] => {
+                out.extend([text(", "), person(second), text(", and "), person(third)]);
+            }
+            others => {
+                let names: Vec<_> = others.iter().map(|user| s.user_name(user)).collect();
+                let count = format!("{} others", others.len());
+                out.extend([text(" and "), Word::Others(count, names.join(", "))]);
+            }
+        }
+        // Only the first sentence tells the place, and who brought them.
+        let by = by.as_ref().filter(|_| at == 0);
+        let verb = match (did, by) {
+            (Did::Join, Some(_)) if who.len() == 1 => " was added to",
+            (Did::Join, Some(_)) => " were added to",
+            (Did::Join, None) => " joined",
+            (Did::Leave, _) => " left",
+            (Did::JoinAndLeave, _) => " joined and left",
+            (Did::Rejoin, _) => " rejoined",
+        };
+        out.push(text(verb));
+        if at == 0 {
+            out.push(Word::Text(format!(" {place}")));
+        }
+        if let Some(by) = by {
+            out.push(text(if *did == Did::Rejoin {
+                " by invitation from "
+            } else {
+                " by "
+            }));
+            out.push(person(by));
+        }
+        out.push(text("."));
+    }
+    out
+}
+
+/// The mark of a small grey line that tells what happened to the conversation. Other lines of
+/// Slack itself look like messages of the person who caused them.
+fn notice(message: &Message) -> Option<Icon> {
+    let subtype = message.subtype.as_deref()?;
+    let of_channel = subtype
+        .strip_prefix("channel_")
+        .or(subtype.strip_prefix("group_"));
+    match of_channel.unwrap_or(subtype) {
+        "archive" | "unarchive" => Some(Icon::Archive),
+        "join"
+        | "leave"
+        | "topic"
+        | "purpose"
+        | "name"
+        | "convert_to_private"
+        | "convert_to_public"
+        | "posting_permissions"
+        | "folder_item_added"
+        | "folders_organized"
+        | "retention_threshold" => Some(Icon::Hash),
+        _ => None,
+    }
+}
+
+/// What such a line says, after the name of the person.
+fn notice_view(s: &State, spot: &Spot, message: &Message, look: &Look, moves: &[Move]) -> El {
+    let time = (!s.store().prefs.compact).then(|| message.ts.secs());
+    if !moves.is_empty() {
+        return body::notice(s, &moves_words(s, spot, moves), time);
+    }
+    let mut words = Vec::new();
+    if let Some(user) = &look.user {
+        words.push(Word::Person(user, look.name.to_string()));
+        words.push(Word::Text(" ".to_owned()));
+    }
+    let content = look.body.as_ref().unwrap_or(&message.body);
+    for block in content {
+        let Block::Text(items) = block else { continue };
+        // The archive lines tell the name of the channel.
+        if let [Inline::Text(text, _)] = &items[..]
+            && let Some((before, after)) = text.split_once("this channel")
+            && notice(message) == Some(Icon::Archive)
+        {
+            let name = s.channel_name(&spot.channel);
+            words.push(Word::Text(format!("{before}#{name}{after}")));
+        } else {
+            words.push(Word::Items(items));
+        }
+    }
+    body::notice(s, &words, time)
 }
 
 fn build(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above: &Above) -> El {
@@ -346,7 +481,8 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         card = None;
     }
     let gutter = el().w(if compact { 58.0 } else { GUTTER }).mr(8.0);
-    let gutter = if joined || compact {
+    let small = notice(message).filter(|_| !compact);
+    let gutter = if joined || compact || small.is_some() {
         gutter
     } else {
         gutter.py(8.0)
@@ -359,6 +495,11 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
                 .fill(theme::white(0.13))
                 .child(Icon::Trash.el(18.0, theme::time())),
         )
+    } else if let Some(icon) = small {
+        gutter
+            .pt(10.0)
+            .pl(10.0)
+            .child(icon.el(16.0, theme::muted()))
     } else if let Some(card) = card.as_mut().filter(|_| !compact) {
         gutter.child(std::mem::replace(&mut card.mark, el()))
     } else if !joined && !compact {
@@ -405,7 +546,11 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
     if edits {
         content = content.pt(8.0);
     }
-    let named = !joined && !message.is_deleted() && !edits;
+    if small.is_some() {
+        content = content.py(8.0);
+    }
+    let named =
+        !joined && !message.is_deleted() && !edits && small.is_none() && above.moves.is_empty();
     if let Some(card) = &mut card {
         let title = std::mem::replace(&mut card.title, el());
         let away = message.is_broadcast() && spot.thread.is_none();
@@ -433,13 +578,13 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
                     spot,
                     message,
                     look,
-                    &above.crowd,
+                    &above.moves,
                 ))),
         );
     } else {
         content = content
             .children(named.then(|| timed_head(s, spot, message, look)))
-            .children(contents(s, spot, message, look, &above.crowd));
+            .children(contents(s, spot, message, look, &above.moves));
     }
     if look.veiled {
         content = content.child(veil_link(spot, message.ts, veiled));
@@ -461,8 +606,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         .w_full()
         .role("listitem")
         .label(super::spoken::say(s, &spot.channel, message))
-        .pl(if spot.thread.is_some() { 16.0 } else { 20.0 })
-        .pr(if spot.thread.is_some() { 16.0 } else { 20.0 })
+        .px(EDGE)
         .hover_fill(theme::surface())
         .children(labels)
         .child(line)
@@ -563,46 +707,60 @@ fn veil_link(spot: &Spot, ts: Ts, veiled: bool) -> El {
 
 /// Lines above the name, such as who pinned the message, and the colour they give the row.
 fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::Color>) {
+    const TODOS: &str = "View to-dos";
     let mut out = Vec::new();
     let mut tint = None;
+    let line = |icon: Icon, color, words: El| {
+        row()
+            .w_full()
+            .h(19.5)
+            .pl(4.0)
+            .pt(4.0)
+            .items_center()
+            .child(
+                row()
+                    .w(GUTTER)
+                    .mr(8.0)
+                    .justify_end()
+                    .child(icon.el(13.0, color)),
+            )
+            .child(words)
+    };
+    if message.due.is_some() || message.saved {
+        tint = Some(theme::link_wash());
+        let color = theme::highlight();
+        let (icon, label) = if message.due.is_some() {
+            (
+                Icon::CheckCircleFilled,
+                format!("{} · {TODOS}", due(message)),
+            )
+        } else {
+            (Icon::LaterFilled, "Saved for later".to_owned())
+        };
+        let end = label.len();
+        let mut words = rich(label, Vec::new())
+            .font(theme::LABEL_BOLD)
+            .color(color)
+            .shrink()
+            .truncate();
+        if message.due.is_some() {
+            let link = Link::new(end - TODOS.len()..end, "todos");
+            words = words
+                .link(link.hover(LinkPaint::new().underline(color)))
+                .on_link(|s: &mut State, _, tx| s.open_tab(crate::state::Tab::Later, tx));
+        }
+        out.push(line(icon, color, words));
+    }
     // The end of a label can be bold.
     let mut add = |icon: Icon, color, label: String, bold: usize| {
         let spans = vec![Span::new(label.len() - bold, label.len()).weight(700.0)];
-        out.push(
-            row()
-                .w_full()
-                .h(20.0)
-                .pt(4.0)
-                .items_center()
-                .child(
-                    row()
-                        .w(GUTTER)
-                        .mr(8.0)
-                        .justify_end()
-                        .child(icon.el(13.0, color)),
-                )
-                .child(
-                    rich(label, spans)
-                        .font(theme::LABEL)
-                        .color(if icon == Icon::LaterFilled {
-                            color
-                        } else {
-                            theme::time()
-                        })
-                        .shrink()
-                        .truncate(),
-                ),
-        );
+        let words = rich(label, spans)
+            .font(theme::LABEL)
+            .color(theme::time())
+            .shrink()
+            .truncate();
+        out.push(line(icon, color, words));
     };
-    if message.saved {
-        tint = Some(theme::link_wash());
-        add(
-            Icon::LaterFilled,
-            theme::link(),
-            "Saved for later".to_owned(),
-            "Saved for later".len(),
-        );
-    }
     if let Some(user) = &message.pinned_by {
         tint = Some(theme::pinned());
         let name = if *user == s.store().me {
@@ -637,6 +795,20 @@ fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::C
         add(Icon::Thread, theme::link(), label.to_owned(), 0);
     }
     (out, tint)
+}
+
+/// When a to-do is due, as the line over its message tells it.
+fn due(message: &Message) -> String {
+    let now = Ts::now().secs();
+    match message.due {
+        // A new to-do is due at the moment when the user adds it, which tells nothing.
+        Some(due) if message.kept_at.map_or(due <= now, |kept| kept == due) => {
+            "To-do added".to_owned()
+        }
+        Some(due) if due > now => format!("To-do due in {}", when::span(due - now)),
+        Some(due) => format!("To-do overdue by {}", when::span(now - due)),
+        None => String::new(),
+    }
 }
 
 /// The author's name and marks.
@@ -724,7 +896,7 @@ fn time(s: &State, message: &Message, in_thread: bool) -> El {
     .help(when::full(secs, hours_24))
 }
 
-fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]) -> Vec<El> {
+fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, moves: &[Move]) -> Vec<El> {
     if composer::is_editing(s, spot, message.ts) {
         return vec![composer::edit_view(s)];
     }
@@ -749,11 +921,7 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]
         host: Some(Host::Message(&spot.channel, message)),
         ..Paint::default()
     };
-    let words = traffic(message).map(|joined| traffic_words(s, spot, joined, crowd));
-    let mut content = words
-        .as_ref()
-        .or(look.body.as_ref())
-        .unwrap_or(&message.body);
+    let mut content = look.body.as_ref().unwrap_or(&message.body);
     let short;
     if look.decoration.hide_footer
         && let Some((Block::Context { .. }, rest)) = content.split_last()
@@ -761,7 +929,10 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]
         short = rest.to_vec();
         content = &short;
     }
-    if !message.is_deleted() && (!content.is_empty() || paint.edited) {
+    let small = !moves.is_empty() || (notice(message).is_some() && !s.store().prefs.compact);
+    if small {
+        out.push(notice_view(s, spot, message, look, moves));
+    } else if !message.is_deleted() && (!content.is_empty() || paint.edited) {
         let blocks = body::draw(s, content, paint);
         if is_tall(&message.text) {
             // The marks go a little over the text, and not over other messages.
@@ -888,17 +1059,47 @@ fn failed(spot: &Spot, ts: Ts) -> El {
 /// Who replied, how often and when, under the first message of a thread.
 fn replies(s: &State, spot: &Spot, message: &Message) -> El {
     let count = message.reply_count;
+    /// How many faces fit. The last one tells how many more people replied.
+    const FACES: usize = 5;
     let mut faces = row().gap(4.0);
-    for user in message.reply_users.iter().take(5) {
+    let more = message.reply_users.len().saturating_sub(FACES);
+    for (at, user) in message.reply_users.iter().take(FACES).enumerate() {
         let user = s.store().user(user).cloned();
-        faces = faces.child(ui::avatar(&s.pictures, user.as_deref(), 24.0));
+        let face = ui::avatar(&s.pictures, user.as_deref(), 24.0);
+        faces = faces.child(if more > 0 && at + 1 == FACES {
+            let label = if more > 9 {
+                "9+".to_owned()
+            } else {
+                format!("+{more}")
+            };
+            face.child(
+                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .center()
+                    .radius(5.33)
+                    .fill(theme::scrim())
+                    .child(text(label).font(theme::BODY_BOLD).color(theme::white(1.0))),
+            )
+        } else {
+            face
+        });
     }
     let last = message
         .latest_reply
         .map(|ts| when::last_reply(ts.secs(), count, s.store().prefs.hours_24))
         .unwrap_or_default();
     let words = if count == 1 { "reply" } else { "replies" };
-    let quiet = |label: String| text(label).font(theme::LABEL).color(theme::muted());
+    let unread = message.subscribed
+        && message
+            .last_read
+            .is_some_and(|read| message.latest_reply.is_some_and(|latest| read < latest));
+    let unread = unread.then(|| {
+        row()
+            .ml(8.0)
+            .gap(4.0)
+            .items_center()
+            .child(el().size(8.0, 8.0).radius(4.0).fill(theme::danger()))
+            .child(text("Unread").font(theme::LABEL).color(theme::muted()))
+    });
     let (channel, root) = (spot.channel.clone(), message.ts);
     row()
         .key(format!("replies-{root}"))
@@ -926,18 +1127,22 @@ fn replies(s: &State, spot: &Spot, message: &Message) -> El {
                 .color(theme::link())
                 .ml(7.0),
         )
+        .children(unread)
         .child(
-            el().ml(8.0)
-                .grow(1.0)
-                .shrink()
-                .child(quiet(last).w_full().truncate().group_opacity(1.0, 0.0))
-                .child(
-                    quiet("View thread".into())
-                        .pin(Some(0.0), Some(0.0), None, None)
-                        .group_opacity(0.0, 1.0),
-                ),
+            el().ml(8.0).grow(1.0).shrink().child(
+                text(last)
+                    .font(theme::LABEL)
+                    .color(theme::edited())
+                    .w_full()
+                    .truncate()
+                    .group_opacity(0.0, 1.0),
+            ),
         )
-        .child(Icon::Right.el(18.0, theme::time()).group_opacity(0.0, 1.0))
+        .child(
+            Icon::Right
+                .el(18.0, theme::edited())
+                .group_opacity(0.0, 1.0),
+        )
         .on_press(move |s: &mut State, tx: &mut Tx| s.open_thread(&channel, root, tx))
 }
 
@@ -991,6 +1196,8 @@ fn actions_button(spot: &Spot, ts: Ts) -> El {
 
 fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
     let (prefix, ts) = (spot.prefix(), message.ts);
+    // A line of Slack itself has nothing to answer or to forward.
+    let small = notice(message).is_some();
     let mut bar = row()
         .key(format!("{prefix}tools"))
         .role("toolbar")
@@ -1006,6 +1213,7 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
         let channel = spot.channel.clone();
         bar = bar.child(
             tool(format!("quick-{name}"), &format!("React with :{name}:"))
+                .w(30.0)
                 .child(body::emoji(s, &name, 18.0))
                 .on_press(move |s: &mut State| s.react(&channel, ts, &name)),
         );
@@ -1023,7 +1231,7 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
                 emoji_picker::open(s, target, key.clone(), tx);
             }),
     );
-    if spot.thread.is_none() && !message.ephemeral {
+    if spot.thread.is_none() && !message.ephemeral && !small {
         let (channel, root) = (spot.channel.clone(), message.thread_ts.unwrap_or(ts));
         bar = bar.child(
             tool("reply".into(), "Reply in thread")
@@ -1033,7 +1241,7 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
                 }),
         );
     }
-    if !message.ephemeral {
+    if !message.ephemeral && !small {
         let channel = spot.channel.clone();
         bar = bar.child(
             tool("forward".into(), "Forward message…")
@@ -1043,23 +1251,30 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
                 }),
         );
     }
-    let (channel, saved) = (spot.channel.clone(), message.saved);
-    let (label, icon) = if saved {
-        (
-            "Remove from Later",
-            Icon::LaterFilled.el(18.0, theme::link()),
-        )
-    } else {
-        ("Save for later", Icon::Bookmark.el(18.0, theme::time()))
-    };
-    bar = bar.child(
-        tool("save".into(), label)
-            .child(icon)
-            .on_press(move |s: &mut State| {
-                let cmd = s.store_mut().save_for_later(&channel, ts, !saved);
-                s.send(cmd);
-            }),
-    );
+    if !message.ephemeral && !small {
+        let (label, icon) = if message.due.is_some() {
+            (
+                "Complete to-do",
+                Icon::CheckCircleFilled.el(24.0, theme::active()),
+            )
+        } else {
+            ("Add to-do", Icon::AddTodo.el(18.0, theme::time()))
+        };
+        let (channel, listed) = (spot.channel.clone(), spot.channel.clone());
+        bar = bar
+            .child(
+                tool("todo".into(), label).child(icon).on_press(
+                    move |s: &mut State, tx: &mut Tx| super::turn_todo(s, &channel, ts, tx),
+                ),
+            )
+            .child(
+                tool("to-list".into(), "Add to list…")
+                    .child(Icon::ToList.el(18.0, theme::time()))
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        crate::lists::keep::open(s, &listed, ts, tx);
+                    }),
+            );
+    }
     let target = taut_plugins::Target::Message(&spot.channel, message);
     for entry in s.plugins.entries(Place::MessageAction, target) {
         // An entry without an icon is only in the menu.

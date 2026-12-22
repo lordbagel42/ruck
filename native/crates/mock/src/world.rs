@@ -485,8 +485,13 @@ impl World {
                 .saved
                 .contains(&(user.to_owned(), channel.to_owned(), at))
         {
-            message["saved"] =
-                json!({"state": "in_progress", "is_archived": false, "date_completed": 0});
+            let known = self.pages.later.get(&(channel.to_owned(), at));
+            let (state, due, created) = known
+                .map_or(("in_progress", 0, 0), |(state, due, created)| {
+                    (state.as_str(), *due, *created)
+                });
+            let done = if state == "completed" { created } else { 0 };
+            message["saved"] = json!({"state": state, "is_archived": state == "archived", "date_completed": done, "date_due": due, "date_created": created, "todo_state": if state == "completed" { "completed" } else { "to_do" }});
         }
         if message["reply_count"].as_u64().unwrap_or(0) > 0
             && let Some(root) = message["ts"].as_str().and_then(micros)

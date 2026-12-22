@@ -489,7 +489,7 @@ fn new_banner(s: &State, spot: &Spot) -> Option<El> {
         .h(28.0)
         .mt(1.0)
         .radius(14.0)
-        .fill(theme::accent())
+        .fill(theme::pill())
         .shadow(4.0, 12.0, theme::shadow())
         .items_center()
         .child(

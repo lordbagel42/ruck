@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use crate::body::{Body, Inline};
 use crate::client::Error;
 use crate::emoji;
-use crate::engine::{ChannelNews, Cmd, Event, Outgoing, PAGE};
+use crate::engine::{ChannelNews, Cmd, Event, Outgoing, PAGE, Todo};
 use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
 use crate::model::{
@@ -833,6 +833,11 @@ impl Store {
                 self.user(user);
             }
         }
+    }
+
+    /// Whether a view needs something that nobody asked for yet.
+    pub fn is_wanting(&self) -> bool {
+        !self.wanted.borrow().is_empty()
     }
 
     /// The users and channels that views needed since the last call and that must be loaded.
@@ -1735,11 +1740,34 @@ impl Store {
 
     /// Keeps a message for later, or lets it go.
     pub fn save_for_later(&mut self, channel: &Id, ts: Ts, on: bool) -> Cmd {
-        self.edit(channel, ts, |message| message.saved = on);
+        self.edit(channel, ts, |message| {
+            message.saved = on;
+            message.due = None;
+        });
         Cmd::SaveForLater {
             channel: channel.clone(),
             ts,
             on,
+        }
+    }
+
+    /// Makes a to-do of a message, or ends one.
+    pub fn set_todo(&mut self, channel: &Id, ts: Ts, change: Todo) -> Cmd {
+        let known = self
+            .message(channel, ts)
+            .is_some_and(|message| message.saved);
+        self.edit(channel, ts, |message| {
+            message.saved = matches!(change, Todo::Add(_) | Todo::Keep);
+            message.due = change.due();
+            if let Some(due) = message.due {
+                message.kept_at = Some(due);
+            }
+        });
+        Cmd::Todo {
+            channel: channel.clone(),
+            ts,
+            change,
+            known,
         }
     }
 
@@ -1748,7 +1776,10 @@ impl Store {
         let known = self
             .message(channel, ts)
             .is_some_and(|message| message.saved);
-        self.edit(channel, ts, |message| message.saved = true);
+        self.edit(channel, ts, |message| {
+            message.saved = true;
+            message.due = Some(at);
+        });
         Cmd::Remind {
             channel: channel.clone(),
             ts,
@@ -2570,7 +2601,11 @@ impl Store {
             let mut next = (*changed).clone();
             // Slack leaves these out of some change events.
             next.subscribed |= message.subscribed;
-            next.saved |= message.saved;
+            if !next.saved && message.saved {
+                next.saved = true;
+                next.due = message.due;
+                next.kept_at = message.kept_at;
+            }
             next.last_read = next.last_read.max(message.last_read);
             next.edited = next.edited.or(message.edited);
             next.pinned_by = next.pinned_by.or_else(|| message.pinned_by.take());

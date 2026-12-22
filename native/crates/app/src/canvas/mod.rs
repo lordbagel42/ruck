@@ -459,6 +459,7 @@ fn header(s: &State, id: &Id, title: &str, narrow: bool) -> El {
         .get(id)
         .is_some_and(|doc| doc.saving || doc.due.is_some());
     let back = narrow.then(|| ui::back(s)).flatten();
+    let low = narrow && ui::is_low(s);
     row()
         .w_full()
         .h(50.0)
@@ -466,15 +467,18 @@ fn header(s: &State, id: &Id, title: &str, narrow: bool) -> El {
         .pr(12.0)
         .gap(4.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .border_sides(
+            [0.0, 0.0, if low { 0.0 } else { 1.0 }, 0.0],
+            theme::border(),
+        )
         .children(back)
         .child(Icon::Canvas.el(20.0, theme::link()))
         .child(el().w(4.0))
         .child(
             text(title.to_owned())
                 .role("heading")
-                .font(theme::TITLE)
-                .color(theme::text())
+                .font(if low { theme::NAME } else { theme::TITLE })
+                .color(if low { theme::body() } else { theme::text() })
                 .shrink()
                 .truncate(),
         )

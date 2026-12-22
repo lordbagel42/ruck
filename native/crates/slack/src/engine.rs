@@ -207,6 +207,14 @@ pub enum Cmd {
         ts: Ts,
         on: bool,
     },
+    /// Makes a to-do of a message, or ends one.
+    Todo {
+        channel: Id,
+        ts: Ts,
+        change: Todo,
+        /// The message was kept before.
+        known: bool,
+    },
     /// Loads the messages that the user did not send.
     Drafts,
     /// Keeps a draft in Slack, or sends it later.
@@ -787,6 +795,27 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<(Cmd, Span)>, out: Out)
     }
 }
 
+/// What happens to the to-do of a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Todo {
+    /// Begins one that is due at a time, in Unix seconds.
+    Add(i64),
+    Complete,
+    /// Only keeps the message for later.
+    Keep,
+    /// Forgets the message.
+    Clear,
+}
+
+impl Todo {
+    pub(crate) fn due(self) -> Option<i64> {
+        match self {
+            Self::Add(at) => Some(at),
+            _ => None,
+        }
+    }
+}
+
 impl Cmd {
     /// What the command changes. Commands for the same thing run one after the other, because the
     /// last choice of the user has to reach Slack last.
@@ -795,6 +824,7 @@ impl Cmd {
             Self::React { channel, ts, .. }
             | Self::Pin { channel, ts, .. }
             | Self::SaveForLater { channel, ts, .. }
+            | Self::Todo { channel, ts, .. }
             | Self::Remind { channel, ts, .. }
             | Self::RemoveAttachment { channel, ts, .. }
             | Self::Delete { channel, ts } => format!("message {channel} {ts}"),
@@ -1794,6 +1824,44 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             match client.call(method, &params).await {
                 Err(error) if !already(&error) => {
                     out.send(failed("change what is saved for later", error));
+                }
+                _ => {}
+            }
+        }
+        Cmd::Todo {
+            channel,
+            ts,
+            change,
+            known,
+        } => {
+            let (ts, due) = (ts.to_string(), change.due().unwrap_or(0).to_string());
+            let mut params = vec![
+                ("item_type", "message"),
+                ("item_id", channel.as_str()),
+                ("ts", &ts),
+            ];
+            let method = match change {
+                Todo::Add(_) => {
+                    params.extend([("date_due", &*due), ("todo_state", "to_do")]);
+                    if known { "saved.update" } else { "saved.add" }
+                }
+                Todo::Complete => {
+                    params.extend([
+                        ("date_due", "0"),
+                        ("mark", "completed"),
+                        ("todo_state", "completed"),
+                    ]);
+                    "saved.update"
+                }
+                Todo::Keep => {
+                    params.push(("date_due", "0"));
+                    "saved.update"
+                }
+                Todo::Clear => "saved.delete",
+            };
+            match client.call(method, &params).await {
+                Err(error) if !already(&error) => {
+                    out.send(failed("change the to-do", error));
                 }
                 _ => {}
             }

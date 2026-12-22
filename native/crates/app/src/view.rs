@@ -520,6 +520,8 @@ pub const SCENES: &[Scene] = &[
         s.scene = Some(huddle::scenes::away_bar);
     }),
     ("huddle-invite", |s| s.scene = Some(huddle::scenes::invite)),
+    ("lines", |s| s.scene = Some(messages::scenes::lines)),
+    ("todos", |s| s.scene = Some(messages::scenes::todos)),
     ("thread", |s| s.scene = Some(messages::scenes::thread)),
     ("thread-moderation", |s| {
         s.scene = Some(messages::scenes::moderation);
@@ -685,7 +687,7 @@ pub fn pane(s: &State, pane: &Pane, cx: &mut Cx<State>) -> El {
         Pane::Profile(user) => profile::view(s, user, cx),
         Pane::Group(id) => profile::group::view(s, id),
         Pane::Canvas(id) => canvas::pane(s, id, cx),
-        Pane::Shortcuts => shortcuts::view(),
+        Pane::Shortcuts => shortcuts::view(s),
         Pane::Help => crate::help::view(s),
         Pane::Comments(id) => canvas::comments::pane(s, id),
         Pane::Versions(id) if lists::is_here(s, id) => lists::history::pane(s, id),
@@ -770,11 +772,8 @@ fn draw(s: &State, cx: &mut Cx<State>) -> El {
     s.pane_alone.set(pane_alone);
     let wide = is_wide(s).then(|| wide_page(s, page_width, cx));
     let split_card = split.map(|width| split_card(s, (!split_alone).then_some(width), cx));
-    let pane = (wide.is_none() && !split_alone)
-        .then(|| side(s, pane_width, pane_alone, cx))
-        .flatten();
-    let page =
-        (wide.is_none() && !pane_alone && !split_alone).then(|| s.draw(false, || page(s, cx)));
+    let main = (wide.is_none() && !split_alone)
+        .then(|| s.draw(false, || main(s, pane_width, pane_alone, cx)));
     let panes = row().key("panes");
     let panes = if split_alone {
         panes
@@ -789,8 +788,7 @@ fn draw(s: &State, cx: &mut Cx<State>) -> El {
         .border(if theme::is_light() { 0.0 } else { 1.0 }, theme::border())
         .fill(theme::bg())
         .children(sidebar::docked(s))
-        .children(page)
-        .children(pane)
+        .children(main)
         .children(wide)
         .on_focus_within_change(|s: &mut State, on, _: &mut Tx| {
             if on {
@@ -889,8 +887,30 @@ fn wide_page(s: &State, room: f32, cx: &mut Cx<State>) -> El {
         )
 }
 
+/// The page and the side pane. The header of a channel is over both, as in Slack.
+pub fn main(s: &State, pane_width: f32, alone: bool, cx: &mut Cx<State>) -> El {
+    let head = match &s.page {
+        Page::Channel(id) if !alone => Some(header::view(s, id)),
+        _ => None,
+    };
+    let page = (!alone).then(|| match &s.page {
+        Page::Channel(id) => conversation(s, id, page_box(s), cx),
+        _ => page(s, cx),
+    });
+    let pane = side(s, pane_width, alone, cx);
+    let body = row().key("body").w_full().grow(1.0).min_h(0.0);
+    col()
+        .key("main")
+        .grow(1.0)
+        .shrink()
+        .h_full()
+        .min_h(0.0)
+        .children(head)
+        .child(body.children(page).children(pane))
+}
+
 /// The pane at the right of the page. Alone, it takes the place of the page.
-pub fn side(s: &State, width: f32, alone: bool, cx: &mut Cx<State>) -> Option<El> {
+fn side(s: &State, width: f32, alone: bool, cx: &mut Cx<State>) -> Option<El> {
     let content = s
         .pane
         .as_ref()
@@ -1054,7 +1074,11 @@ fn over(s: &State, mut root: El, cx: &mut Cx<State>) -> El {
 
 /// A conversation with its header, tabs and message box.
 fn channel(s: &State, id: &Id, page: El, cx: &mut Cx<State>) -> El {
-    let page = page.child(header::view(s, id));
+    conversation(s, id, page.child(header::view(s, id)), cx)
+}
+
+/// What is under the header of a channel.
+fn conversation(s: &State, id: &Id, page: El, cx: &mut Cx<State>) -> El {
     if let Some(tab) = channel_tabs::page(s, id, cx) {
         return page.child(tab);
     }
@@ -1064,15 +1088,19 @@ fn channel(s: &State, id: &Id, page: El, cx: &mut Cx<State>) -> El {
     composer::drop_zone(s, page, id, None)
 }
 
-pub fn page(s: &State, cx: &mut Cx<State>) -> El {
-    let page = col()
+fn page_box(s: &State) -> El {
+    col()
         .key("page")
         .role("main")
         .label(s.page_name())
         .grow(1.0)
         .shrink()
         .h_full()
-        .min_h(0.0);
+        .min_h(0.0)
+}
+
+pub fn page(s: &State, cx: &mut Cx<State>) -> El {
+    let page = page_box(s);
     match &s.page {
         Page::Empty => match &s.link.error {
             Some(error) => page.center().child(

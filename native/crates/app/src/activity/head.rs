@@ -159,7 +159,7 @@ fn tab(s: &State, view: &View) -> El {
         .children(dot)
         .children(here.then(|| {
             el().h(2.0)
-                .fill(theme::tab_line())
+                .fill(s.prefs.chrome().line)
                 .pin(Some(0.0), None, Some(0.0), Some(0.0))
         }))
         .on_press(move |s: &mut State, tx: &mut Tx| show_view(s, &id, tx))

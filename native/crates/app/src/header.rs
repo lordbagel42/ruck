@@ -3,7 +3,7 @@
 use rune::{Align, Cursor, El, Side, Tx, col, el, row, text};
 use taut_plugins::Hook;
 use taut_slack::Id;
-use taut_slack::model::Channel;
+use taut_slack::model::{Channel, ChannelKind};
 use taut_slack::store::Level;
 
 use crate::details;
@@ -29,7 +29,13 @@ pub fn tools(s: &State) -> Tools {
     let split = s.is_split();
     let width = s.card_width[usize::from(split)].get();
     // The split card needs room to close it.
-    let width = if split { width - 32.0 } else { width };
+    let width = if split {
+        width - 32.0
+    } else if ui::is_low(s) {
+        width + s.card_width[2].get()
+    } else {
+        width
+    };
     Tools {
         huddle: width > 340.0,
         notify: width > 450.0,
@@ -43,7 +49,7 @@ pub fn view(s: &State, id: &Id) -> El {
         .key("header")
         .w_full()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border());
-    let bar = row().w_full().h(50.0).pl(17.0).pr(10.0).center_y();
+    let bar = row().w_full().h(50.0).pt(1.0).pl(18.0).pr(13.0).center_y();
     let Some(channel) = s.store().channel(id).cloned() else {
         return head.child(bar);
     };
@@ -61,6 +67,7 @@ pub fn view(s: &State, id: &Id) -> El {
     let bell = id.clone();
     let muted = s.store().is_muted(id);
     let bar = bar
+        .gap(6.0)
         .children(ui::back(s))
         .children((!slackbot && (direct || channel.is_member)).then(|| star(s, id)))
         .child(title(s, &channel))
@@ -69,9 +76,9 @@ pub fn view(s: &State, id: &Id) -> El {
         } else {
             rune::spacer()
         })
-        .child(row().gap(8.0).pr(8.0).center_y().children(extra))
-        .children(members(s, &channel))
-        .children((tools.huddle && !with_app).then(|| crate::huddle::header_button(s, id).mr(2.0)))
+        .child(row().gap(8.0).center_y().children(extra))
+        .children(members(s, &channel, tools))
+        .children((tools.huddle && !with_app).then(|| crate::huddle::header_button(s, id)))
         .children((channel.is_member && tools.notify && !slackbot).then(|| {
             tool(
                 "notifications",
@@ -112,46 +119,43 @@ pub fn view(s: &State, id: &Id) -> El {
 
 fn tool(key: &'static str, label: &str, icon: Icon) -> El {
     ui::plain_button(key, label)
-        .size(34.0, 28.0)
+        .size(28.0, 28.0)
+        .radius(8.0)
         .hover_fill(theme::hover())
         .press_fill(theme::press())
-        .child(icon.el(17.0, theme::muted()))
+        .child(icon.el(16.0, theme::muted()))
 }
 
+/// The section that holds the conversation. A press moves it to another one.
 fn star(s: &State, id: &Id) -> El {
-    // A channel in a section with an emoji shows that one, and the button moves it.
-    if let Some(emoji) = s.store().section_emoji(id).map(str::to_owned) {
-        let id = id.clone();
-        return ui::plain_button("star", "Move to a section")
-            .size(28.0, 28.0)
-            .mr(4.0)
-            .fill(theme::hover())
-            .hover_fill(theme::press())
-            .child(body::emoji(s, &emoji, 16.0))
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                let rows = crate::sections::targets(s, &id);
-                menus::show(s, rows, [0.0; 2], tx);
-                menus::beside(s, "star", Side::Bottom, Align::Start);
-            });
-    }
-    let on = s.store().is_starred(id);
-    let id = id.clone();
-    let (label, icon, color) = if on {
-        ("Remove from Starred", Icon::Starred, theme::star())
-    } else {
-        ("Move to Starred", Icon::Star, theme::muted())
+    let store = s.store();
+    let starred = store.is_starred(id);
+    let mark = match store.section_emoji(id).map(str::to_owned) {
+        Some(emoji) => body::emoji(s, &emoji, 16.0),
+        None if starred => Icon::Starred.el(20.0, theme::star()),
+        None if store.section_id(id).is_some() => Icon::Section.el(20.0, theme::body()),
+        None => Icon::Star.el(20.0, theme::body()),
     };
-    let button = ui::plain_button("star", label)
+    let button = ui::plain_button("star", "Move channel")
         .size(28.0, 28.0)
-        .mr(4.0)
-        .hover_fill(theme::hover())
-        .child(icon.el(18.0, color))
-        .on_press(move |s: &mut State| set_star(s, &id, !on));
-    if on {
+        .mt(1.0)
+        .radius(8.0);
+    let button = if starred {
         button.fill(theme::yellow_wash())
+    } else if store.section_emoji(id).is_some() {
+        button.fill(theme::hover()).hover_fill(theme::press())
     } else {
-        button
-    }
+        button.hover_fill(theme::raised())
+    };
+    let id = id.clone();
+    button
+        .child(mark)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            let mut rows = vec![Row::Heading("Move to…".into())];
+            rows.extend(crate::sections::targets(s, &id));
+            menus::show(s, rows, [0.0; 2], tx);
+            menus::beside(s, "star", Side::Bottom, Align::Start);
+        })
 }
 
 pub fn set_star(s: &mut State, id: &Id, on: bool) {
@@ -446,11 +450,12 @@ fn title(s: &State, channel: &Channel) -> El {
         .press_on_return()
         .cursor(Cursor::Pointer)
         .shrink()
-        .h(30.0)
+        .h(26.5)
+        .ml(-2.0)
         .px(4.0)
         .gap(2.0)
         .center_y()
-        .radius(6.0)
+        .radius(4.0)
         .hover_fill(theme::hover())
         .on_press(move |s: &mut State, tx: &mut Tx| match &user {
             Some(user) => s.open_profile(user, tx),
@@ -458,13 +463,17 @@ fn title(s: &State, channel: &Channel) -> El {
         })
         .child(match &channel.user {
             Some(user) => ui::avatar_with_presence(s, user, 24.0).mr(6.0),
-            None => sidebar::channel_mark(s, channel, theme::text()).size(18.0, 20.0),
+            None if channel.kind == ChannelKind::Private => {
+                Icon::LockFilled.el(18.0, theme::body())
+            }
+            None if channel.kind == ChannelKind::Public => Icon::HashBold.el(18.0, theme::body()),
+            None => sidebar::channel_mark(s, channel, theme::body()).size(18.0, 20.0),
         })
         .child(
             text(name)
                 .role("heading")
                 .font(theme::TITLE)
-                .color(theme::text())
+                .color(theme::body())
                 .shrink()
                 .truncate(),
         )
@@ -472,7 +481,7 @@ fn title(s: &State, channel: &Channel) -> El {
 
 /// The topic, or the status of the person in a direct message.
 fn about(s: &State, channel: &Channel) -> El {
-    let line = row().gap(6.0).center_y().pl(25.0).pr(16.0);
+    let line = row().gap(6.0).center_y().pt(4.0).pl(18.0).pr(10.0);
     let quiet = |label: String| {
         text(label)
             .font(theme::LABEL)
@@ -516,7 +525,7 @@ fn about(s: &State, channel: &Channel) -> El {
 }
 
 /// A few faces and how many people there are.
-fn members(s: &State, channel: &Channel) -> Option<El> {
+fn members(s: &State, channel: &Channel, tools: Tools) -> Option<El> {
     if channel.user.is_some() {
         return None;
     }
@@ -532,32 +541,84 @@ fn members(s: &State, channel: &Channel) -> Option<El> {
         return None;
     }
     let id = channel.id.clone();
+    let mut faces = row().center_y();
+    let shown = if tools.all && s.store().huddle(&id).is_none() {
+        recent(s, channel)
+    } else {
+        Vec::new()
+    };
+    for (at, user) in shown.iter().enumerate() {
+        let face = ui::avatar(&s.pictures, s.store().user(user).map(|user| &**user), 20.0);
+        // A gap between two faces, where one lies on the next.
+        faces = faces.child(if at == 0 {
+            face
+        } else {
+            el().ml(-6.0)
+                .padding(2.0)
+                .radius(6.5)
+                .fill(theme::bg())
+                .child(face)
+                .mr(-2.0)
+        });
+    }
+    let alone = shown.is_empty();
     Some(
         row()
             .key("members")
             .role("button")
-            .label(ui::count(count, "member"))
-            .help("See the members of this conversation")
+            .label(format!("View all {}", ui::count(count, "member")))
+            .help("View all members of this channel")
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
             .h(28.0)
-            .px(4.0)
-            .gap(6.0)
-            .mr(8.0)
+            .pl(4.0)
+            .pr(if alone { 4.0 } else { 8.0 })
+            .gap(if alone { 4.0 } else { 8.0 })
             .center_y()
-            .radius(6.0)
-            .hover_fill(theme::hover())
+            .radius(8.0)
+            .hover_fill(theme::surface())
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 details::open(s, &id, details::Tab::Members, tx);
             })
-            .child(Icon::Person.el(16.0, theme::muted()))
+            .child(if alone {
+                Icon::Person.el(16.0, theme::muted())
+            } else {
+                faces
+            })
             .child(
                 text(count.to_string())
                     .font(theme::LABEL_BOLD)
                     .color(theme::muted()),
             ),
     )
+}
+
+/// Three people of a channel: those who wrote last, and others where these are too few.
+fn recent(s: &State, channel: &Channel) -> Vec<Id> {
+    /// Messages to look at, because only apps write in some channels.
+    const FAR: usize = 200;
+    let store = s.store();
+    let is_person = |id: &Id| {
+        let user = store.user(id);
+        user.is_some_and(|user| !user.is_bot && !user.deleted) && *id != store.me
+    };
+    let written = store
+        .timeline(&channel.id)
+        .map_or(&[][..], |timeline| &timeline.messages[..]);
+    let written = written.iter().rev().take(FAR);
+    let written = written.filter_map(|message| message.user.as_ref());
+    let others = store.members(&channel.id).unwrap_or(&channel.people);
+    let mut out: Vec<Id> = Vec::new();
+    for id in written.chain(others.iter().take(FAR)) {
+        if is_person(id) && !out.contains(id) {
+            out.push(id.clone());
+            if out.len() == 3 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

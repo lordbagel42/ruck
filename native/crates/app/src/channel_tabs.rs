@@ -448,9 +448,9 @@ impl Entry {
 
     fn view(self, s: &State, channel: &Channel, here: &Tab) -> El {
         match self {
-            Self::Page(tab, label, icon) => page_tab(channel, tab, &label, icon, here),
+            Self::Page(tab, label, icon) => page_tab(s, channel, tab, &label, icon, here),
             Self::NewCanvas => {
-                let add = ui::page_tab("add-canvas", "Add canvas", Icon::AddCanvas, false);
+                let add = ui::page_tab(s, "add-canvas", "Add canvas", Icon::AddCanvas, false);
                 add.on_press(|s: &mut State| begin_here(s))
             }
             Self::Link(link) => link_tab(s, &link),
@@ -515,7 +515,7 @@ fn entries(s: &State, channel: &Channel, here: &Tab) -> Vec<Entry> {
     out
 }
 
-fn page_tab(channel: &Channel, tab: Tab, label: &str, icon: Icon, here: &Tab) -> El {
+fn page_tab(s: &State, channel: &Channel, tab: Tab, label: &str, icon: Icon, here: &Tab) -> El {
     let key = match &tab {
         Tab::Messages => "channel-tab-messages".to_owned(),
         Tab::Home => "channel-tab-home".to_owned(),
@@ -528,7 +528,7 @@ fn page_tab(channel: &Channel, tab: Tab, label: &str, icon: Icon, here: &Tab) ->
     };
     let (open, channel) = (tab.clone(), channel.clone());
     let menu = tab.clone();
-    ui::page_tab(key, label, icon, *here == tab)
+    ui::page_tab(s, key, label, icon, *here == tab)
         .on_press(move |s: &mut State, tx: &mut Tx| show(s, open.clone(), tx))
         .on_secondary_press(move |s: &mut State, at, tx| {
             if let Tab::Folder(id) = &menu {
@@ -628,7 +628,7 @@ pub fn view(s: &State, channel: &Channel) -> El {
     let more = (!rest.is_empty()).then(|| {
         ui::plain_button("tabs-more", "More tabs")
             .h(28.0)
-            .mt(4.0)
+            .mt(5.0)
             .px(8.0)
             .gap(2.0)
             .hover_fill(theme::hover())
@@ -654,15 +654,16 @@ pub fn view(s: &State, channel: &Channel) -> El {
         .w_full()
         .h(37.0)
         .px(16.0)
+        .gap(4.0)
         .children(tabs.into_iter().map(|entry| entry.view(s, channel, &here)))
         .children(more)
         .children((!s.store().is_with_app(channel)).then(|| {
             ui::plain_button("add-tab", "Add a tab")
-                .size(28.0, 28.0)
-                .mt(4.0)
+                .size(32.0, 28.0)
+                .mt(5.0)
                 .hover_fill(theme::hover())
                 .on_press(add_menu)
-                .child(Icon::Plus.el(18.0, theme::muted()))
+                .child(Icon::Plus.el(16.0, theme::muted()))
         }))
 }
 

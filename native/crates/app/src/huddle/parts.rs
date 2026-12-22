@@ -113,8 +113,8 @@ pub fn header_button(s: &State, channel: &Id) -> El {
     };
     let main = ui::plain_button("huddle", &label)
         .h(28.0)
-        .pl(7.0)
-        .pr(3.0)
+        .px(4.0)
+        .radius(8.0)
         .hover_fill(hover)
         .child(
             row()
@@ -125,9 +125,10 @@ pub fn header_button(s: &State, channel: &Id) -> El {
         )
         .on_press(move |s: &mut State, tx: &mut Tx| enter(s, &to, tx));
     let more = ui::plain_button("huddle-menu", "Huddle options")
-        .size(24.0, 28.0)
+        .size(20.0, 28.0)
+        .radius(8.0)
         .hover_fill(hover)
-        .child(Icon::Down.el(14.0, ink))
+        .child(Icon::Down.el(16.0, ink))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             let rows = menu_rows(s, &from);
             menus::show(s, rows, [0.0; 2], tx);
@@ -135,7 +136,7 @@ pub fn header_button(s: &State, channel: &Id) -> El {
             menus::gap(s, -5.0);
             menus::width(s, 198.0);
         });
-    let button = row().center_y().radius(6.0).child(main).child(more);
+    let button = row().center_y().radius(8.0).child(main).child(more);
     if on {
         button.fill(theme::huddle())
     } else {

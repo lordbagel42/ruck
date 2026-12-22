@@ -248,20 +248,8 @@ fn line_view(line: &'static Line) -> El {
         .child(row().center_y().gap(8.0).children(plates(keys, false)))
 }
 
-pub fn view() -> El {
-    let header = row()
-        .w_full()
-        .h(49.0)
-        .pl(16.0)
-        .pr(12.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .child(
-            text("Keyboard Shortcuts")
-                .role("heading")
-                .font(theme::TITLE)
-                .color(theme::text()),
-        )
+pub fn view(s: &State) -> El {
+    let header = ui::pane_bar(s, "Keyboard Shortcuts")
         .child(spacer())
         .child(ui::icon_button("shortcuts-close", "Close", Icon::Close).on_press(toggle));
     let hint = row()

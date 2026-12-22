@@ -165,7 +165,8 @@ pub fn app(launch: Launch) -> App<State> {
         .on_quit(|s, _| s.quit())
         .turn_scope_with_key(windows::enter, windows::leave)
         .settle_ready(Duration::from_secs(20), |s| {
-            s.scene.is_none() && !s.huddle.stages && s.pictures.is_idle()
+            let loaded = s.pictures.is_idle() && !s.store().is_wanting();
+            s.scene.is_none() && !s.huddle.stages && loaded
         })
 }
 

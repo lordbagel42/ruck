@@ -214,22 +214,7 @@ pub fn frame(s: &State, close: Option<fn(&mut State, &mut Tx)>, body: Vec<El>) -
         }
         None => ui::pane_close(s, "versions-close"),
     };
-    let head = row()
-        .w_full()
-        .h(50.0)
-        .pl(if ui::has_back(s) { 16.0 } else { 20.0 })
-        .pr(12.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .children(ui::back(s))
-        .child(
-            text("History")
-                .role("heading")
-                .font(theme::TITLE)
-                .color(theme::text()),
-        )
-        .child(spacer())
-        .children(shut);
+    let head = ui::pane_bar(s, "History").child(spacer()).children(shut);
     let list = (!body.is_empty()).then(|| {
         ui::scroller("versions-list")
             .px(16.0)

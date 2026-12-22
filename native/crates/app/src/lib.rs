@@ -41,5 +41,5 @@ pub fn app(launch: Launch) -> App<State> {
         on_key: Some(State::on_key),
         ..AppSpec::without_init("Taut", (1280.0, 800.0), view::view)
     };
-    App::new_with(spec, move || State::new(launch))
+    App::new_with(spec, move || State::new(launch)).app_id("app.taut.native")
 }

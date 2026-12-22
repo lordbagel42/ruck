@@ -113,11 +113,17 @@ const CTRL: rune::Mods = rune::Mods {
 
 fn window() -> Window {
     let mut window = Window::new();
-    // Names come after the first page.
+    // Names and messages come in any order.
     window.until("people have names", |s| {
         !s.store()
             .find_users("ada", 1, &Default::default())
             .is_empty()
+    });
+    window.until("the page has messages", |s| {
+        let channel = s.shared.open.borrow().channel.clone();
+        let store = s.store();
+        let timeline = channel.and_then(|channel| store.timeline(&channel));
+        timeline.is_some_and(|timeline| !timeline.messages.is_empty())
     });
     window.click("composer");
     window
@@ -515,6 +521,43 @@ fn three_dashes_draw_a_line() {
                     body::Block::Text(_)
                 ]
             )
+    });
+}
+
+/// The keys send it from the box, and the user lands on the message in its new place.
+#[test]
+fn a_forwarded_message_opens_where_it_went() {
+    let mut window = window();
+    window.until("the messages are here", |s| {
+        let store = s.store();
+        let timeline = store.timeline("C0001GENERAL");
+        timeline.is_some_and(|timeline| !timeline.messages.is_empty())
+    });
+    window.run(|s, tx| {
+        let from = taut_slack::Id::from("C0001GENERAL");
+        let ts = s.store().timeline(&from).unwrap().messages[0].ts;
+        super::forward::open(s, &from, ts, tx);
+    });
+    window.click("forward-to");
+    window.write("ship");
+    window.press(Key::Enter);
+    window.write("look");
+    let command = rune::Mods {
+        cmd: true,
+        ctrl: true,
+        ..rune::Mods::NONE
+    };
+    window.press_with(Key::Enter, command);
+    assert!(window.rt.state.overlay.is_none(), "the keys send it");
+    window.until("the message is in its channel", |s| {
+        let channel = s.shared.open.borrow().channel.clone().unwrap();
+        channel.as_str() == "C0003SHIP"
+            && s.store().timeline(&channel).is_some_and(|timeline| {
+                let last = timeline.messages.last();
+                last.is_some_and(|last| {
+                    to_mrkdwn(&last.body) == "look" && !last.attachments.is_empty()
+                })
+            })
     });
 }
 

@@ -1,10 +1,12 @@
 //! The window that forwards a message to another conversation.
 
+use std::time::Instant;
+
 use rune::{Cx, El, Tx, col, row, spacer, text};
 use serde_json::json;
 use taut_slack::body::{self, Block, Inline, Style};
-use taut_slack::engine::Cmd;
-use taut_slack::model::Message;
+use taut_slack::engine::{Cmd, Event};
+use taut_slack::model::{Channel, Message};
 use taut_slack::{Id, Ts, store};
 
 use crate::overlay::{self, Overlay};
@@ -70,7 +72,7 @@ fn start(s: &mut State, ui: Ui, tx: &mut Tx) {
     overlay::push(s, Overlay::Forward);
 }
 
-fn send(s: &mut State, tx: &mut Tx) {
+pub fn send(s: &mut State, tx: &mut Tx) {
     let ui = &s.composer.forward;
     let Some(to) = ui.to.chosen.clone() else {
         return;
@@ -98,29 +100,35 @@ fn send(s: &mut State, tx: &mut Tx) {
         params.push(("attachments", card.to_string()));
     }
     let share = move |s: &mut State, to: &str| {
-        let method = if let Some((channel, ts)) = message {
-            params.extend([
-                ("channel", channel.to_string()),
-                ("timestamp", ts.to_string()),
-                ("share_channel", to.to_owned()),
-                ("client_msg_id", store::client_msg_id()),
-            ]);
-            "chat.shareMessage"
-        } else {
+        let Some((channel, ts)) = message else {
             params.push(("channel", to.to_owned()));
             params.push(("unfurl_links", "true".to_owned()));
-            "chat.postMessage"
+            return s.send(Cmd::Act {
+                what: "share it",
+                method: "chat.postMessage",
+                params,
+                refresh: None,
+            });
         };
-        s.send(Cmd::Act {
-            what: if is_message {
-                "forward the message"
-            } else {
-                "share it"
-            },
-            method,
+        params.extend([
+            ("channel", channel.to_string()),
+            ("timestamp", ts.to_string()),
+            ("share_channel", to.to_owned()),
+            ("client_msg_id", store::client_msg_id()),
+        ]);
+        let to = Id::from(to);
+        // As in Slack, the user then sees the message in its new place.
+        s.ask(
+            "chat.shareMessage",
             params,
-            refresh: None,
-        });
+            move |s, shared, tx| match shared
+                .map(|shared| shared["ts"].as_str().and_then(Ts::parse))
+            {
+                Ok(Some(ts)) => s.open_message(&to, ts, tx),
+                Ok(None) => s.open_channel(&to, tx),
+                Err(error) => s.toast(format!("Could not forward the message. {error}"), tx),
+            },
+        );
     };
     let (known, name) = match &to {
         Target::Channel(id) => (Some(id.clone()), s.channel_name(id)),
@@ -134,9 +142,19 @@ fn send(s: &mut State, tx: &mut Tx) {
                 ("users", user.to_string()),
                 ("return_im", "true".to_owned()),
             ];
-            s.ask("conversations.open", who, |s, opened, tx| match opened {
-                Ok(opened) => share(s, opened["channel"]["id"].as_str().unwrap_or_default()),
-                Err(error) => s.toast(format!("Could not open the conversation. {error}"), tx),
+            s.ask("conversations.open", who, |s, opened, tx| {
+                match opened.map(|opened| Channel::from_json(&opened["channel"])) {
+                    Ok(Some(mut channel)) => {
+                        channel.is_member = true;
+                        channel.is_open = true;
+                        let id = channel.id.clone();
+                        let event = Event::Channel(Box::new(channel));
+                        s.store_mut().apply(event, Instant::now());
+                        share(s, id.as_str());
+                    }
+                    Ok(None) => s.toast("Slack did not open the conversation".to_owned(), tx),
+                    Err(error) => s.toast(format!("Could not open the conversation. {error}"), tx),
+                }
             });
         }
     }

@@ -13,7 +13,7 @@ use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
-use crate::state::State;
+use crate::state::{Pane, State};
 use crate::{canvas, file_sections, lists, theme, ui};
 
 #[derive(Default)]
@@ -203,6 +203,9 @@ pub fn open_link(s: &mut State, url: &str, tx: &mut Tx) -> bool {
     let (kind, id) = (parts.next(), parts.nth(1));
     match (kind, id) {
         (Some("docs"), Some(id)) => {
+            if s.window_by_keys(Pane::Canvas(Id::new(id)), None, tx) {
+                return true;
+            }
             canvas::open_page(s, &Id::new(id), tx);
             let mut fields = query.split('&');
             let section = fields.find_map(|field| field.strip_prefix("focus_section_id="));
@@ -210,6 +213,9 @@ pub fn open_link(s: &mut State, url: &str, tx: &mut Tx) -> bool {
             true
         }
         (Some("lists"), Some(id)) => {
+            if s.window_by_keys(Pane::List(Id::new(id)), None, tx) {
+                return true;
+            }
             lists::open_page(s, &Id::new(id), tx);
             let mut fields = query.split('&');
             if let Some(record) = fields.find_map(|field| field.strip_prefix("record_id=")) {
@@ -251,6 +257,7 @@ pub fn rows(s: &State, id: &Id) -> Vec<Row> {
             })
             .into(),
         );
+        rows.extend(menus::open_rows(s, Pane::Canvas(id.clone()), false));
     }
     rows
 }

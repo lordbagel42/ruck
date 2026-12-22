@@ -181,9 +181,16 @@ pub fn scroller(key: impl IntoMemoKey) -> El {
         })
 }
 
+/// Whether a thread is all that its window shows.
+pub fn fills_window(s: &State) -> bool {
+    s.pane.is_none() && matches!(s.page, crate::state::Page::Thread { .. })
+}
+
 /// Whether the pane that is drawn now leads back to something.
 pub fn has_back(s: &State) -> bool {
-    if s.is_split() {
+    if fills_window(s) {
+        false
+    } else if s.is_split() {
         s.split.len() > 1
     } else {
         s.pane_alone.get()
@@ -212,7 +219,7 @@ pub fn back(s: &State) -> Option<El> {
 
 /// Closes a pane that has another way out than [`back`].
 pub fn pane_close(s: &State, key: &'static str) -> Option<El> {
-    let shown = s.is_split() || !s.pane_alone.get();
+    let shown = !fills_window(s) && (s.is_split() || !s.pane_alone.get());
     shown.then(|| {
         icon_button(key, "Close", Icon::Close)
             .on_press(|s: &mut State, tx: &mut Tx| s.open_pane(None, tx))

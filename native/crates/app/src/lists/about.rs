@@ -100,14 +100,7 @@ pub fn menu(s: &mut State, id: &Id, tx: &mut Tx) {
         );
     }
     if !in_pane {
-        rows.push(Row::Line);
-        let list = here();
-        rows.push(
-            Item::new("Open in split view", Icon::Split, move |s, tx| {
-                s.open_split(Pane::List(list.clone()), tx);
-            })
-            .into(),
-        );
+        rows.extend(menus::open_rows(s, Pane::List(id.clone()), false));
     }
     if editable && documents::is_owner(s, id) {
         rows.push(Row::Line);

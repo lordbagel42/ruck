@@ -73,7 +73,7 @@ pub fn read_out(s: &State, event: &Event, tx: &mut Tx) {
     let Event::Message { channel, message } = event else {
         return;
     };
-    let here = s.is_on_screen(channel) && s.window_focused;
+    let here = s.is_watched(channel, None);
     let mine = message.user.as_ref() == Some(&s.store().me);
     if here
         && !mine

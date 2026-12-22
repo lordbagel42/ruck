@@ -25,7 +25,7 @@ use crate::{
     activity, blocks, builder, canvas, channel_tabs, compose, composer, create, details, directory,
     dms, documents, drafts, emoji_add, emoji_picker, file_sections, files, gifs, huddle, invite,
     later, lists, menus, messages, notify, overlay, plugin_ui, profile, search, section_share,
-    sections, settings, sidebar, sign_in, sweep, switcher, times, unreads, workflows,
+    sections, settings, sidebar, sign_in, sweep, switcher, times, unreads, windows, workflows,
 };
 
 /// What the middle of the window shows.
@@ -34,6 +34,11 @@ pub enum Page {
     #[default]
     Empty,
     Channel(Id),
+    /// A thread that has a window of its own.
+    Thread {
+        channel: Id,
+        root: Ts,
+    },
     Threads,
     Search,
     Browse,
@@ -142,6 +147,10 @@ pub struct State {
     pub link: Link,
     /// The other workspaces that are connected.
     pub sides: Vec<Side>,
+    /// The windows beside the main one.
+    pub windows: windows::Ui,
+    /// The window that waits for a direct message to open.
+    dm_window: Option<String>,
     pub kept: Kept,
     pub notifier: Notifier,
     pub simple: crate::simple::Ui,
@@ -210,7 +219,8 @@ pub type Then = Box<dyn FnOnce(&mut State, Result<serde_json::Value, String>, &m
 #[derive(Default)]
 pub struct Asks {
     last: u64,
-    pub then: FxHashMap<u64, Then>,
+    /// Each with the window that asked.
+    pub then: FxHashMap<u64, (Option<String>, Then)>,
 }
 
 /// The plugins number their own calls from 1, so the app starts far above them.
@@ -278,6 +288,8 @@ impl State {
             files,
             link: Link::default(),
             sides: Vec::new(),
+            windows: windows::Ui::default(),
+            dm_window: None,
             kept: Kept::default(),
             notifier: Notifier::default(),
             simple: Default::default(),
@@ -359,6 +371,33 @@ impl State {
         }
     }
 
+    /// Keeps what to do with the answer to a call, and names the call.
+    fn expect(
+        &mut self,
+        then: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Tx) + 'static,
+    ) -> u64 {
+        self.asks.last += 1;
+        let id = FIRST_ASK + self.asks.last;
+        let window = self.window_key();
+        self.asks.then.insert(id, (window, Box::new(then)));
+        id
+    }
+
+    /// Does what waited for this answer, in the window that asked. Returns the answer if nothing
+    /// waited.
+    pub fn answer(
+        &mut self,
+        id: u64,
+        result: Result<serde_json::Value, String>,
+        tx: &mut Tx,
+    ) -> Option<Result<serde_json::Value, String>> {
+        let Some((window, then)) = self.asks.then.remove(&id) else {
+            return Some(result);
+        };
+        self.post(window.as_deref(), move |s, tx| then(s, result, tx), tx);
+        None
+    }
+
     /// Calls a method of Slack's Web API and gives the answer to `then` on the UI thread.
     pub fn ask(
         &mut self,
@@ -366,9 +405,7 @@ impl State {
         params: Vec<(&str, String)>,
         then: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Tx) + 'static,
     ) {
-        self.asks.last += 1;
-        let id = FIRST_ASK + self.asks.last;
-        self.asks.then.insert(id, Box::new(then));
+        let id = self.expect(then);
         self.send(Cmd::Call {
             id,
             method: method.to_owned(),
@@ -386,9 +423,7 @@ impl State {
         params: Vec<(&'static str, String)>,
         then: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Tx) + 'static,
     ) {
-        self.asks.last += 1;
-        let id = FIRST_ASK + self.asks.last;
-        self.asks.then.insert(id, Box::new(then));
+        let id = self.expect(then);
         self.send(Cmd::CallAccount { id, method, params });
     }
 
@@ -397,9 +432,7 @@ impl State {
         &mut self,
         then: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Tx) + 'static,
     ) {
-        self.asks.last += 1;
-        let id = FIRST_ASK + self.asks.last;
-        self.asks.then.insert(id, Box::new(then));
+        let id = self.expect(then);
         self.send(Cmd::TryHuddles { id });
     }
 
@@ -411,9 +444,7 @@ impl State {
         (field, name, file): (&'static str, String, Source),
         then: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Tx) + 'static,
     ) {
-        self.asks.last += 1;
-        let id = FIRST_ASK + self.asks.last;
-        self.asks.then.insert(id, Box::new(then));
+        let id = self.expect(then);
         self.send(Cmd::CallWithFile {
             id,
             method,
@@ -444,6 +475,9 @@ impl State {
     }
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        if self.in_window() {
+            return windows::poll(self, now, tx);
+        }
         if !self.settled {
             self.settled = true;
             self.settle(tx);
@@ -500,7 +534,14 @@ impl State {
         match &event {
             Event::Search { .. } => search::landed(self, &event),
             Event::View { .. } => blocks::landed(self, &event, tx),
-            Event::DmOpened(channel) if !composing => self.open_channel(&channel.clone(), tx),
+            Event::DmOpened(channel) if !composing => {
+                let (window, channel) = (self.dm_window.take(), channel.clone());
+                self.post(
+                    window.as_deref(),
+                    move |s, tx| s.open_channel(&channel, tx),
+                    tx,
+                );
+            }
             // This one repeats until it works, so the window shows it in place of the messages.
             Event::Failed { what, .. } if *what == "load the workspace" => {}
             Event::Failed { what, error } => {
@@ -521,10 +562,9 @@ impl State {
             Event::Upload { id, progress } => composer::uploaded(self, *id, progress, tx),
             Event::Called { id, result } => {
                 let result = result.clone().map_err(|error| error.to_string());
-                if let Some(then) = self.asks.then.remove(id) {
-                    then(self, result, tx);
+                let Some(result) = self.answer(*id, result, tx) else {
                     return;
-                }
+                };
                 self.plugins.finish(*id, result);
             }
             Event::Fetched { id, result } => {
@@ -542,6 +582,7 @@ impl State {
         self.link.changed |= !matches!(notice, Event::Typing { .. } | Event::Presence { .. });
         self.connection_changed(&notice, tx);
         messages::landed(self, &notice, tx);
+        self.tell_windows(&notice);
         canvas::landed(self, &notice, tx);
         composer::sync::landed(self, &notice);
         lists::landed(self, &notice);
@@ -626,11 +667,13 @@ impl State {
             }
         } else {
             let channel = match &self.page {
-                Page::Channel(channel) => Some(channel),
+                Page::Channel(channel) | Page::Thread { channel, .. } => Some(channel),
                 _ => None,
             };
-            let thread = match &self.pane {
-                Some(Pane::Thread { root, .. }) => Some(*root),
+            let thread = match (&self.pane, &self.page) {
+                (Some(Pane::Thread { root, .. }), _) | (_, Page::Thread { root, .. }) => {
+                    Some(*root)
+                }
                 _ => None,
             };
             (channel, thread)
@@ -641,7 +684,10 @@ impl State {
         };
         if *self.shared.open.borrow() != open {
             self.shared.open.replace(open.clone());
-            self.plugins.emit_open(&open);
+            // The plugins follow the main window.
+            if !self.in_window() {
+                self.plugins.emit_open(&open);
+            }
         }
     }
 
@@ -701,7 +747,7 @@ impl State {
     /// Opens something in the split card in place of what was there. Without a split card, as in
     /// the simple layout, it opens as usual.
     pub fn open_split(&mut self, pane: Pane, tx: &mut Tx) {
-        if !self.prefs.simple {
+        if !self.prefs.simple && !self.in_window() {
             self.in_split = true;
             self.split = vec![pane.clone()];
         }
@@ -782,7 +828,7 @@ impl State {
         } else {
             mods.ctrl
         };
-        if command && mods.alt && !self.in_split && !self.prefs.simple {
+        if command && mods.alt && self.can_part() && !self.prefs.simple {
             self.in_split = true;
             self.split.clear();
         }
@@ -813,14 +859,19 @@ impl State {
     pub fn go(&mut self, page: Page, tx: &mut Tx) {
         tx.instant();
         self.enter_card(false);
-        self.sidebar.drawer = false;
-        crate::simple::page_opened(self, page != self.page);
+        let beside = self.in_window();
+        if !beside {
+            self.sidebar.drawer = false;
+            crate::simple::page_opened(self, page != self.page);
+        }
         // Only the sidebar of Home has a line for these.
         let of_home = matches!(
             page,
             Page::Threads | Page::Browse | Page::Drafts | Page::Unreads | Page::Huddles
         );
-        if self.prefs.simple {
+        if beside {
+            // This window has no sidebar and no tabs.
+        } else if self.prefs.simple {
             self.pane = None;
         } else if of_home && self.tab != Tab::Home {
             self.tab_pages.insert(self.tab, self.page.clone());
@@ -839,7 +890,9 @@ impl State {
         self.part(tx);
         messages::opened(self, tx);
         self.moved();
-        sidebar::reveal(self, tx);
+        if !beside {
+            sidebar::reveal(self, tx);
+        }
     }
 
     /// Goes to the page before this one, or to the one after it.
@@ -957,11 +1010,17 @@ impl State {
     pub fn message_people(&mut self, people: &[Id], tx: &mut Tx) {
         match self.direct_with(people) {
             Some(channel) => self.open_channel(&channel, tx),
-            None => self.send(Cmd::OpenDm(people.to_vec())),
+            None => {
+                self.dm_window = self.window_key();
+                self.send(Cmd::OpenDm(people.to_vec()));
+            }
         }
     }
 
     pub fn open_channel(&mut self, channel: &Id, tx: &mut Tx) {
+        if self.window_by_keys(Pane::Channel(channel.clone()), None, tx) {
+            return;
+        }
         self.split_by_keys(tx);
         self.visited(channel);
         notify::clear(self, channel);
@@ -990,15 +1049,27 @@ impl State {
     }
 
     pub fn open_thread(&mut self, channel: &Id, root: Ts, tx: &mut Tx) {
+        let pane = Pane::Thread {
+            channel: channel.clone(),
+            root,
+        };
+        if self.window_by_keys(pane.clone(), None, tx) {
+            return;
+        }
         let cmd = self.store_mut().open_thread(channel, root);
         self.send(cmd);
-        self.open_pane(
-            Some(Pane::Thread {
-                channel: channel.clone(),
-                root,
-            }),
-            tx,
-        );
+        // In the window of a thread, the next one takes its place.
+        if self.in_window() && matches!(self.page, Page::Empty | Page::Thread { .. }) {
+            self.go(
+                Page::Thread {
+                    channel: channel.clone(),
+                    root,
+                },
+                tx,
+            );
+        } else {
+            self.open_pane(Some(pane), tx);
+        }
         composer::thread_opened(self, channel, root, tx);
     }
 
@@ -1014,6 +1085,9 @@ impl State {
         if let Some(root) = root {
             return self.open_reply(channel, root, ts, tx);
         }
+        if self.window_by_keys(Pane::Channel(channel.clone()), Some(ts), tx) {
+            return;
+        }
         self.split_by_keys(tx);
         self.tabs_mut().leave(channel);
         let cmd = self.store_mut().open_at(channel, ts);
@@ -1024,8 +1098,16 @@ impl State {
 
     /// Opens a thread at one of its replies.
     pub fn open_reply(&mut self, channel: &Id, root: Ts, ts: Ts, tx: &mut Tx) {
+        let pane = Pane::Thread {
+            channel: channel.clone(),
+            root,
+        };
+        if self.window_by_keys(pane, Some(ts), tx) {
+            return;
+        }
         self.split_by_keys(tx);
-        if !self.in_split && !self.shows_channel(channel) {
+        let alone = matches!(self.page, Page::Thread { .. });
+        if !self.in_split && !alone && !self.shows_channel(channel) {
             self.open_channel(channel, tx);
         }
         self.open_thread(channel, root, tx);

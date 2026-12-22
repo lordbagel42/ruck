@@ -797,7 +797,11 @@ pub fn actions(file: &File) -> Vec<Row> {
         .into(),
     ];
     if let Some(split) = split {
-        rows.splice(1..1, [menus::split_row(split, false)]);
+        let open = [
+            menus::split_row(split.clone(), false),
+            menus::window_row(split, None),
+        ];
+        rows.splice(1..1, open);
     }
     rows.insert(0, file_sections::move_item(&file.id).into());
     rows

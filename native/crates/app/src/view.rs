@@ -13,7 +13,7 @@ use crate::{
     activity, builder, canvas, channel_tabs, chrome, compose, composer, details, directory,
     documents, drafts, file_sections, files, header, huddle, huddles_page, icons, lists, messages,
     overlay, own_theme, peek, plugin_ui, profile, search, settings, shortcuts, sidebar, sign_in,
-    simple, switcher, theme, ui, unreads, workflows,
+    simple, switcher, theme, ui, unreads, windows, workflows,
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -641,6 +641,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if huddle::is_window(s, cx) {
         return huddle::window_view(s, cx);
     }
+    if windows::is_here(s, cx) {
+        return windows::draw(s, cx);
+    }
     set_mode(s, cx);
     s.started.viewed(s, cx);
     plugin_ui::sync(s, cx.window_size());
@@ -681,30 +684,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     s.pane_alone.set(pane_alone);
     let split_card = split.map(|width| split_card(s, (!split_alone).then_some(width), cx));
-    let pane = s.pane.as_ref().filter(|_| !split_alone).map(|pane| {
-        let content = s.draw(false, || self::pane(s, pane, cx));
-        let edge = chrome::edge(
-            "pane-edge",
-            "Side pane width",
-            -1.0,
-            |s| s.prefs.pane_width,
-            |s, width| s.prefs.pane_width = width.clamp(300.0, 900.0).round(),
-        );
-        let place = el()
-            .key("pane")
-            .h_full()
-            .min_h(0.0)
-            .fill(theme::bg())
-            .child(content.w_full());
-        if pane_alone {
-            place.grow(1.0).shrink()
-        } else {
-            place
-                .w(pane_width)
-                .border_sides([0.0, 0.0, 0.0, 1.0], theme::border())
-                .child(edge.pin(Some(-4.0), Some(0.0), None, Some(0.0)))
-        }
-    });
+    let pane = (!split_alone)
+        .then(|| side(s, pane_width, pane_alone, cx))
+        .flatten();
     let page = (!pane_alone && !split_alone).then(|| s.draw(false, || page(s, cx)));
     let panes = row().key("panes");
     let panes = if split_alone {
@@ -754,6 +736,35 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let root = over(s, root, cx);
     s.started.drawn(s);
     root
+}
+
+/// The pane at the right of the page. Alone, it takes the place of the page.
+pub fn side(s: &State, width: f32, alone: bool, cx: &mut Cx<State>) -> Option<El> {
+    let content = s
+        .pane
+        .as_ref()
+        .map(|pane| s.draw(false, || self::pane(s, pane, cx)))?;
+    let place = el()
+        .key("pane")
+        .h_full()
+        .min_h(0.0)
+        .fill(theme::bg())
+        .child(content.w_full());
+    if alone {
+        return Some(place.grow(1.0).shrink());
+    }
+    let edge = chrome::edge(
+        "pane-edge",
+        "Side pane width",
+        -1.0,
+        |s| s.prefs.pane_width,
+        |s, width| s.prefs.pane_width = width.clamp(300.0, 900.0).round(),
+    );
+    let place = place
+        .w(width)
+        .border_sides([0.0, 0.0, 0.0, 1.0], theme::border())
+        .child(edge.pin(Some(-4.0), Some(0.0), None, Some(0.0)));
+    Some(place)
 }
 
 /// The width of the split card, or the one that it will have. The defaults are those of Slack's client.
@@ -918,9 +929,14 @@ pub fn page(s: &State, cx: &mut Cx<State>) -> El {
                         .on_press(|s: &mut State| s.reconnect()),
                 ),
             ),
+            None if s.in_window() => page,
             None => page.child(ui::loading("Loading the workspace")),
         },
         Page::Channel(id) => channel(s, id, page, cx),
+        Page::Thread { channel, root } => {
+            let thread = messages::thread::view(s, channel, *root, cx);
+            page.child(composer::drop_zone(s, thread, channel, Some(*root)))
+        }
         Page::Canvas(id) => page.children(canvas::page(s, id, cx)),
         Page::List(id) => page.children(lists::page(s, id, cx)),
         Page::Threads => page

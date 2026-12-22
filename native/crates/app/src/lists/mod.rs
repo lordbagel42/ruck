@@ -241,6 +241,9 @@ pub fn first(s: &State) -> (Id, Id) {
 
 /// Opens a list as the page.
 pub fn open_page(s: &mut State, list: &Id, tx: &mut Tx) {
+    if s.window_by_keys(Pane::List(list.clone()), None, tx) {
+        return;
+    }
     if s.splits(tx) {
         return open_beside(s, list, tx);
     }
@@ -250,6 +253,9 @@ pub fn open_page(s: &mut State, list: &Id, tx: &mut Tx) {
 
 /// Opens a list beside the page or in the split card.
 pub fn open_beside(s: &mut State, list: &Id, tx: &mut Tx) {
+    if s.window_by_keys(Pane::List(list.clone()), None, tx) {
+        return;
+    }
     load(s, list);
     s.open_pane(Some(Pane::List(list.clone())), tx);
 }

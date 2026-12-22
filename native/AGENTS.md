@@ -76,6 +76,7 @@ Look up Rune methods in `/tmp/src/rune/docs/api-index.md` before you guess, for 
 
 - Speed is the point. The UI thread never does I/O. Nothing runs per frame that can run per change. Rows are virtual, and memoized by `message.revision` and `State::look()`.
 - An idle window draws nothing. `poll` returns true only when something visible changed.
+- `windows.rs` opens a channel, thread, canvas or list in a window of its own. All windows share one `State`. Before each turn of such a window, its `Views` (page, pane, overlay, lists of messages, menus) take the place of those of the main window, and go back after it. So a view needs no change, but what must differ by window belongs in `Views`. Work that needs the `Tx` of a window goes through `State::post`; `State::ask` does that for its answer. `State::in_window()` tells whether it is one of these windows.
 - The split card shows what `State::split` holds. A view that draws a conversation asks `State::is_split()`, `here()`, `tabs()` and `side_pane()`, not `page` and `pane`, and its keys differ by card. A menu beside a button uses `ui::beside`, because both cards can have the same key.
 - Never hold `store_mut()` while you call a plugin, and never hold any store borrow across a call that takes `&mut State`. Clone the `Arc` you need, drop the borrow, then call.
 - Read users with `store.user(id)`. A miss is recorded and loaded, and `names_version` grows when it lands.

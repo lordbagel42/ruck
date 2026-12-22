@@ -170,7 +170,7 @@ fn toggle_button(s: &State) -> Option<El> {
     })
 }
 
-fn small_button(s: &State, key: &'static str, label: &str, icon: Icon) -> El {
+pub fn small_button(s: &State, key: &'static str, label: &str, icon: Icon) -> El {
     let chrome = s.prefs.chrome();
     let (size, color) = match icon {
         Icon::Clock | Icon::Help => (20.0, chrome.on_window),

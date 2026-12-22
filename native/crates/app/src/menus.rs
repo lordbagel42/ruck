@@ -10,7 +10,7 @@ use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::overlay::{self, Confirm, Overlay, Run};
-use crate::state::{Pane, State};
+use crate::state::{Page, Pane, State};
 use crate::{
     blocks, composer, details, emoji_picker, header, messages, profile, search, sections, settings,
     switcher, theme, times, ui,
@@ -974,6 +974,16 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
     if !rows.is_empty() {
         rows.push(Row::Line);
     }
+    if s.page == Page::Search && s.can_part() {
+        let pane = match message.thread_ts.filter(|_| message.is_reply()) {
+            Some(root) => Pane::Thread {
+                channel: id.clone(),
+                root,
+            },
+            None => Pane::Channel(id.clone()),
+        };
+        rows.extend([window_row(pane, Some(ts)), Row::Line]);
+    }
     let (at, linked) = (id.clone(), message.clone());
     rows.push(
         Item::new("Copy link", Icon::Link, move |s, tx| {
@@ -1116,9 +1126,7 @@ pub fn thread(s: &mut State, channel: &Id, root: Ts, button: &str, tx: &mut Tx) 
             .into(),
         );
     }
-    if !s.in_split {
-        rows.extend([Row::Line, split_row(split, false)]);
-    }
+    rows.extend(open_rows(s, split, false));
     show(s, rows, [0.0; 2], tx);
     beside(s, button, Side::Bottom, Align::End);
 }
@@ -1417,7 +1425,7 @@ fn conversation(s: &State, id: &Id) -> Vec<Row> {
     let person = user.filter(|user| !user.is_bot && user.id != s.store().me);
     rows.extend(person.map(|user| hide_row(s, &user)));
     conversation_end(s, &mut rows, &channel);
-    rows.extend([Row::Line, split_row(Pane::Channel(id.clone()), true)]);
+    rows.extend(open_rows(s, Pane::Channel(id.clone()), true));
     if direct {
         rows.push(Row::Line);
         let id = id.clone();
@@ -1432,6 +1440,18 @@ fn conversation(s: &State, id: &Id) -> Vec<Row> {
         rows.push(leave_row(&channel));
     }
     rows
+}
+
+/// The other places where something can open. Only the main card offers them, as in Slack.
+pub fn open_rows(s: &State, pane: Pane, keys: bool) -> Vec<Row> {
+    if !s.can_part() {
+        return Vec::new();
+    }
+    vec![
+        Row::Line,
+        split_row(pane.clone(), keys),
+        window_row(pane, None),
+    ]
 }
 
 /// Opens something in the split card.
@@ -1449,6 +1469,19 @@ pub fn split_row(pane: Pane, keys: bool) -> Row {
         item
     };
     item.into()
+}
+
+/// Opens something in a window of its own, at a message if there is one.
+pub fn window_row(pane: Pane, at: Option<Ts>) -> Row {
+    let item = Item::new("Open in new window", Icon::Window, move |s, tx| {
+        s.open_window(pane.clone(), at, tx);
+    });
+    let click = if crate::keys::MAC {
+        "\u{2318} Click"
+    } else {
+        "Ctrl Click"
+    };
+    item.keys(click).into()
 }
 
 fn leave_row(channel: &Channel) -> Row {
@@ -1520,9 +1553,7 @@ fn header_rows(s: &State, id: &Id) -> Vec<Row> {
         let person = user.filter(|user| !user.is_bot && user.id != s.store().me);
         rows.extend(person.map(|user| hide_row(s, &user)));
         conversation_end(s, &mut rows, &channel);
-        if !s.in_split {
-            rows.extend([Row::Line, split_row(Pane::Channel(id.clone()), false)]);
-        }
+        rows.extend(open_rows(s, Pane::Channel(id.clone()), false));
         return rows;
     }
     let inner = id.clone();
@@ -1549,9 +1580,7 @@ fn header_rows(s: &State, id: &Id) -> Vec<Row> {
         ]);
     }
     conversation_end(s, &mut rows, &channel);
-    if !s.in_split {
-        rows.extend([Row::Line, split_row(Pane::Channel(id.clone()), false)]);
-    }
+    rows.extend(open_rows(s, Pane::Channel(id.clone()), false));
     if channel.is_member {
         rows.extend([Row::Line, leave_row(&channel)]);
     }

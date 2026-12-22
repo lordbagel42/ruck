@@ -260,6 +260,7 @@ impl State {
                 crate::notify::load(self);
                 // Only now, so that the open workspace has the network for itself.
                 self.start_sides();
+                self.restore_windows(tx);
             }
             Event::Connected { .. } => self.refresh_open(),
             _ => {}
@@ -335,7 +336,12 @@ impl State {
             _ => None,
         };
         let shown = [page, self.pane.clone(), self.split.last().cloned()];
-        for pane in shown.into_iter().flatten() {
+        let held = self.store().held.clone();
+        let held = held.into_iter().map(|(channel, root)| match root {
+            Some(root) => Pane::Thread { channel, root },
+            None => Pane::Channel(channel),
+        });
+        for pane in shown.into_iter().flatten().chain(held) {
             let cmd = match pane {
                 Pane::Channel(channel) => self.store_mut().open(&channel),
                 Pane::Thread { channel, root } => self.store_mut().open_thread(&channel, root),
@@ -367,6 +373,7 @@ impl State {
         crate::files::tick(self, now, tx);
         crate::documents::existing::tick(self, now, tx);
         crate::workflows::tick(self, now, tx);
+        self.tick_windows();
         self.save(now, tx);
         self.watch_presence();
         let version = (self.store().sidebar_version, self.look(), self.page.clone());
@@ -488,6 +495,7 @@ impl State {
 
     /// The app closes. Waits until everything is saved.
     pub fn quit(&mut self) {
+        self.quits();
         self.save_storage();
         self.save_copy();
         self.files.finish();
@@ -536,6 +544,9 @@ impl State {
             },
             Page::Canvas(id) => self.canvas.title(id).unwrap_or("Canvas").to_owned(),
             Page::List(id) => self.lists.title(id).unwrap_or("List").to_owned(),
+            Page::Thread { channel, .. } => {
+                format!("Thread in {}", crate::ui::place_name(self, channel))
+            }
             Page::Threads => "Threads".to_owned(),
             Page::Search => "Search".to_owned(),
             Page::Browse => "Directories".to_owned(),

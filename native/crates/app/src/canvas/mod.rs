@@ -151,12 +151,18 @@ pub fn first(s: &State) -> Id {
 
 /// Opens a canvas beside the conversation.
 pub fn open(s: &mut State, canvas: &Id, tx: &mut Tx) {
+    if s.window_by_keys(Pane::Canvas(canvas.clone()), None, tx) {
+        return;
+    }
     load(s, canvas);
     s.open_pane(Some(Pane::Canvas(canvas.clone())), tx);
 }
 
 /// Opens a canvas as the page.
 pub fn open_page(s: &mut State, canvas: &Id, tx: &mut Tx) {
+    if s.window_by_keys(Pane::Canvas(canvas.clone()), None, tx) {
+        return;
+    }
     if s.splits(tx) {
         return open(s, canvas, tx);
     }

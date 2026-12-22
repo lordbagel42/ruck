@@ -288,7 +288,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    let mut suggestions = composer::suggestions(s, cx);
+    // A box can show in two windows. The user writes in one of them.
+    let mut suggestions = match s.windows.is_empty() || s.window_focused {
+        true => composer::suggestions(s, cx),
+        false => None,
+    };
     // They lie over a dialog only where the user writes in one.
     if !composer::has_note(s) {
         out.extend(suggestions.take());

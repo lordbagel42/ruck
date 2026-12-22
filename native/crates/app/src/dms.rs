@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use rune::{Align, Cursor, El, ScrollSpec, Side, TextEdit, Tx, col, memo, row, text};
+use rune::{Align, Cursor, El, PointerPress, ScrollSpec, Side, TextEdit, Tx, col, memo, row, text};
 use taut_slack::Id;
 
 use crate::icons::Icon;
@@ -188,7 +188,7 @@ fn draw(s: &State, id: &Id) -> El {
             let emoji = s.store().user(user)?.status_emoji.clone();
             (!emoji.is_empty()).then(|| body::emoji(s, &emoji, 16.0))
         });
-        let open = id.clone();
+        let (open, menu) = (id.clone(), id.clone());
         let strong = if unread {
             theme::NAME
         } else {
@@ -213,7 +213,10 @@ fn draw(s: &State, id: &Id) -> El {
             .gap(8.0)
             .items_start()
             .border_sides([0.0, 0.0, 1.0, 0.0], s.prefs.chrome().edge())
-            .on_press(move |s: &mut State, tx: &mut Tx| s.open_channel(&open, tx));
+            .on_press(move |s: &mut State, tx: &mut Tx| s.open_channel(&open, tx))
+            .on_secondary_press(move |s: &mut State, at: PointerPress, tx: &mut Tx| {
+                menus::open(s, menus::Target::Channel(menu.clone()), [at.x, at.y], tx);
+            });
         let line = if selected {
             line.fill(s.prefs.chrome().edge())
         } else {

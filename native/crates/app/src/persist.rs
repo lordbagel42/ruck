@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
-use rune::Waker;
+use rune::{Waker, WindowPlacement};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -62,6 +62,8 @@ pub struct Prefs {
     pub scenery: String,
     /// The user's own picture for that.
     pub scenery_file: Option<PathBuf>,
+    /// The windows beside the main one, which open again.
+    pub windows: Vec<crate::windows::Saved>,
 }
 
 impl Default for Prefs {
@@ -89,6 +91,50 @@ impl Default for Prefs {
             keeps_noise: false,
             scenery: String::new(),
             scenery_file: None,
+            windows: Vec::new(),
+        }
+    }
+}
+
+/// Where a window is on the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Frame {
+    position: (i32, i32),
+    content: (i32, i32),
+    size: (u32, u32),
+    scale: f64,
+    maximized: bool,
+    full_screen: bool,
+    restore: Option<((i32, i32), (u32, u32))>,
+}
+
+impl From<WindowPlacement> for Frame {
+    fn from(at: WindowPlacement) -> Self {
+        Self {
+            position: at.position,
+            content: at.content_position,
+            size: at.content_size,
+            scale: at.scale,
+            maximized: at.maximized,
+            full_screen: at.full_screen,
+            restore: at.restore,
+        }
+    }
+}
+
+impl From<Frame> for WindowPlacement {
+    fn from(at: Frame) -> Self {
+        Self {
+            position: at.position,
+            content_position: at.content,
+            content_size: at.size,
+            scale: at.scale,
+            maximized: at.maximized,
+            minimized: false,
+            full_screen: at.full_screen,
+            restore: at.restore,
+            display: None,
+            work_area: None,
         }
     }
 }

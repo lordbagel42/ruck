@@ -57,7 +57,7 @@ pub struct Place {
 }
 
 impl Side {
-    fn id(&self) -> Id {
+    pub fn id(&self) -> Id {
         self.store.borrow().team.id.clone()
     }
 
@@ -73,7 +73,7 @@ impl Side {
 
 impl State {
     /// Exchanges the open workspace with another one. The views do not notice.
-    fn swap(&mut self, side: &mut Side) {
+    pub fn swap(&mut self, side: &mut Side) {
         use std::mem::swap;
         swap(&mut self.engine, &mut side.engine);
         self.shared.store.swap(&side.store);
@@ -241,7 +241,7 @@ impl State {
         self.send(Cmd::WatchPresence(Vec::new()));
         self.link.rest();
         // The views that wait for these answers are gone.
-        self.asks.then.clear();
+        self.asks.then.retain(|_, (window, _)| window.is_some());
         let thread = match &self.pane {
             Some(Pane::Thread { channel, root }) => Some((channel.clone(), *root)),
             _ => None,
@@ -378,10 +378,8 @@ impl State {
     fn aside(&mut self, event: Event, tx: &mut Tx) {
         match &event {
             Event::Called { id, result } => {
-                if let Some(then) = self.asks.then.remove(id) {
-                    let result = result.clone().map_err(|error| error.to_string());
-                    then(self, result, tx);
-                }
+                let result = result.clone().map_err(|error| error.to_string());
+                self.answer(*id, result, tx);
                 return;
             }
             Event::Upload { id, progress } => composer::uploaded(self, *id, progress, tx),
@@ -397,10 +395,12 @@ impl State {
         let notice = event.clone();
         self.store_mut().apply(event, Instant::now());
         self.link.follow(&notice, tx);
+        self.tell_windows(&notice);
         match &notice {
             Event::Boot(_) => {
                 self.remember();
                 notify::load(self);
+                self.restore_windows(tx);
             }
             Event::Canvas(_) | Event::CanvasFailed { .. } => canvas::landed(self, &notice, tx),
             Event::Message { channel, .. } => self.store_mut().limit(channel),

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rune::{Align, El, Side, Tx, col, row};
+use rune::{Align, El, PointerPress, Side, Tx, col, row};
 use serde_json::Value;
 use taut_slack::engine::Event;
 use taut_slack::lists::number;
@@ -13,7 +13,7 @@ use crate::cards::{self, Line, Load};
 use crate::icons::Icon;
 use crate::messages::body;
 use crate::plugin_ui::blur_of;
-use crate::state::{Page, State, Tab};
+use crate::state::{Page, Pane, State, Tab};
 use crate::{connect, lists, menus, sidebar, times, ui};
 
 #[derive(Default)]
@@ -551,6 +551,14 @@ fn line(s: &State, item: &Item) -> El {
     let here = matches!(&s.page, Page::Channel(open) if *open == item.channel);
     let key = item.key.clone();
     let (channel, ts, thread) = (item.channel.clone(), item.ts, item.thread);
+    let place = match (&about, thread) {
+        (Some((list, _)), _) => Pane::List(list.clone()),
+        (None, Some(root)) if root != ts => Pane::Thread {
+            channel: channel.clone(),
+            root,
+        },
+        _ => Pane::Channel(channel.clone()),
+    };
     let said = cards::said(message).filter(|_| {
         matches!(
             item.what,
@@ -582,6 +590,9 @@ fn line(s: &State, item: &Item) -> El {
         s.activity.open = Some(key.clone());
         read(s, &key);
         if let Some((list, record)) = &about {
+            if s.window_by_keys(Pane::List(list.clone()), None, tx) {
+                return;
+            }
             lists::open_page(s, list, tx);
             return lists::open_item(s, list, record, tx);
         }
@@ -589,5 +600,12 @@ fn line(s: &State, item: &Item) -> El {
             Some(root) => s.open_reply(&channel, root, ts, tx),
             None => s.open_message(&channel, ts, tx),
         }
+    })
+    .on_secondary_press(move |s: &mut State, at: PointerPress, tx: &mut Tx| {
+        let rows = vec![
+            menus::split_row(place.clone(), true),
+            menus::window_row(place.clone(), Some(ts)),
+        ];
+        menus::show(s, rows, [at.x, at.y], tx);
     })
 }

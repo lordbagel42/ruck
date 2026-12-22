@@ -12,7 +12,7 @@ use taut_slack::{Id, Store, Ts};
 
 use crate::menus::{Item, Row};
 use crate::messages::body;
-use crate::state::{Pane, State};
+use crate::state::State;
 use crate::{settings, sounds, times, ui};
 
 /// Longer texts do not fit in a notification.
@@ -251,18 +251,7 @@ fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
     }
     let muted = store.is_muted(channel);
     let thread = message.thread_ts.filter(|_| message.is_reply());
-    let open = s.shared.open.borrow();
-    let in_split = |root| {
-        let panes = [s.pane.as_ref(), s.split.last()];
-        let thread = |pane: &Pane| matches!(pane, Pane::Thread { root: open, .. } if *open == root);
-        panes.into_iter().flatten().any(thread)
-    };
-    let on_screen = !s.link.aside
-        && s.window_focused
-        && match thread {
-            Some(root) => open.thread == Some(root) || in_split(root),
-            None => s.is_on_screen(channel),
-        };
+    let on_screen = s.is_watched(channel, thread);
     let followed = thread.is_some_and(|root| {
         store
             .message(channel, root)
@@ -307,8 +296,7 @@ pub fn landed(s: &mut State, event: &Event) {
             .push((channel.clone(), message.clone(), Instant::now()));
     }
     if let Event::Message { channel, message } = event
-        && s.window_focused
-        && s.is_on_screen(channel)
+        && s.is_watched(channel, None)
         && !message.is_reply()
         && !message.is_system()
         && message.user.as_ref() != Some(&s.store().me)

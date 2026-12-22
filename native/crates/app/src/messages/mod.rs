@@ -304,29 +304,37 @@ fn leave(s: &mut State, reading: &Reading, tx: &mut Tx) {
     });
 }
 
+/// The conversations and threads that a page and its side pane show.
+pub fn shown(page: &Page, pane: Option<&Pane>) -> impl Iterator<Item = (Id, Option<Ts>)> + use<> {
+    let page = match page {
+        Page::Channel(channel) => Some((channel.clone(), None)),
+        Page::Thread { channel, root } => Some((channel.clone(), Some(*root))),
+        _ => None,
+    };
+    let pane = match pane {
+        Some(Pane::Channel(channel)) => Some((channel.clone(), None)),
+        Some(Pane::Thread { channel, root }) => Some((channel.clone(), Some(*root))),
+        _ => None,
+    };
+    [page, pane].into_iter().flatten()
+}
+
 /// The window shows another page or pane now.
 pub fn opened(s: &mut State, tx: &mut Tx) {
-    let page = match &s.page {
-        Page::Channel(channel) => Some((channel, None, false)),
-        _ => None,
-    };
-    let of = |pane: Option<&'_ Pane>, split| match pane {
-        Some(Pane::Channel(channel)) => Some((channel.clone(), None, split)),
-        Some(Pane::Thread { channel, root }) => Some((channel.clone(), Some(*root), split)),
-        _ => None,
-    };
-    let page = page.map(|(channel, thread, split)| (channel.clone(), thread, split));
-    let shown = [page, of(s.pane.as_ref(), false), of(s.split.last(), true)];
-    let shown: Vec<Spot> = shown
-        .into_iter()
-        .flatten()
-        .map(|(channel, thread, split)| Spot {
+    let main = shown(&s.page, s.pane.as_ref()).map(|place| (place, false));
+    let split = shown(&Page::Empty, s.split.last()).map(|place| (place, true));
+    let shown: Vec<Spot> = main
+        .chain(split)
+        .map(|((channel, thread), split)| Spot {
             channel,
             thread,
             split,
         })
         .collect();
-    s.store_mut().shown = shown.iter().map(|spot| spot.channel.clone()).collect();
+    // The other windows have `Store::held`.
+    if !s.in_window() {
+        s.store_mut().shown = shown.iter().map(|spot| spot.channel.clone()).collect();
+    }
     if s.page != Page::Threads {
         s.messages.page = thread::Page::default();
     }
@@ -478,6 +486,18 @@ fn spots(s: &State, channel: &Id, thread: Option<Ts>) -> Vec<Spot> {
 }
 
 /// Something arrived and is in the store now.
+/// Whether [`landed`] does something with an event.
+pub fn follows(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Threads { .. }
+            | Event::History { .. }
+            | Event::HistoryFailed { .. }
+            | Event::Thread { .. }
+            | Event::Message { .. }
+    )
+}
+
 pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
     match event {
         Event::Threads { .. } => thread::landed(s),

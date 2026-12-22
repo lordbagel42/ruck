@@ -82,6 +82,9 @@ mod times;
 mod ui;
 mod unreads;
 mod view;
+#[cfg(test)]
+mod window_tests;
+mod windows;
 mod workflows;
 
 pub use launch::Launch;
@@ -115,6 +118,7 @@ pub fn app(launch: Launch) -> App<State> {
     .on_key_capture(keys::capture)
     .on_focus(State::on_focus)
     .on_quit(|s, _| s.quit())
+    .turn_scope_with_key(windows::enter, windows::leave)
     .settle_ready(Duration::from_secs(20), |s| {
         s.scene.is_none() && !s.huddle.stages && s.pictures.is_idle()
     })

@@ -265,6 +265,8 @@ pub struct Store {
     pub connected: bool,
     /// The conversations in the views, which keep all their messages.
     pub shown: Vec<Id>,
+    /// The conversations and threads in windows of their own.
+    pub held: Vec<(Id, Option<Ts>)>,
     pub emoji: CustomEmoji,
     pub threads: Vec<ThreadPreview>,
     pub threads_loaded: bool,
@@ -347,11 +349,22 @@ impl Store {
     /// Lets go of what only an open workspace needs. It keeps the newest messages of one
     /// conversation and one thread, to show them when the user comes back.
     pub fn rest(&mut self, open: Option<&Id>, thread: Option<(Id, Ts)>) {
-        self.timelines.retain(|id, _| Some(id) == open);
-        self.replies.retain(|key, _| Some(key) == thread.as_ref());
+        let held = &self.held;
+        let is_held = |id: &Id| held.iter().any(|(held, root)| held == id && root.is_none());
+        self.timelines
+            .retain(|id, _| Some(id) == open || is_held(id));
+        self.replies.retain(|key, _| {
+            Some(key) == thread.as_ref()
+                || held
+                    .iter()
+                    .any(|(id, root)| *id == key.0 && *root == Some(key.1))
+        });
         self.members.clear();
         self.typing.clear();
-        for timeline in self.timelines.values_mut() {
+        for (id, timeline) in &mut self.timelines {
+            if self.held.iter().any(|(held, _)| held == id) {
+                continue;
+            }
             if timeline.detached || timeline.load != Load::Ready {
                 *timeline = Timeline::default();
             }
@@ -362,6 +375,7 @@ impl Store {
     /// Keeps a conversation short while nobody reads it.
     pub fn limit(&mut self, channel: &Id) {
         if let Some(timeline) = self.timelines.get_mut(channel)
+            && !self.held.iter().any(|(held, _)| held == channel)
             && timeline.messages.len() > MAX_IDLE_MESSAGES
         {
             timeline.shorten(PAGE);
@@ -1153,7 +1167,8 @@ impl Store {
     fn trim(&mut self, keep: &Id) {
         for (id, timeline) in &mut self.timelines {
             let extra = timeline.messages.len().saturating_sub(MAX_IDLE_MESSAGES);
-            if id != keep && !self.shown.contains(id) && extra > 0 {
+            let held = self.held.iter().any(|(held, _)| held == id);
+            if id != keep && !held && !self.shown.contains(id) && extra > 0 {
                 timeline.shorten(MAX_IDLE_MESSAGES);
             }
         }

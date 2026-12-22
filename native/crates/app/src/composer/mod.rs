@@ -758,7 +758,8 @@ fn command(typed: &str, content: &Body) -> Option<(String, String)> {
 fn run(s: &mut State, spot: &Spot, name: String, rest: String, tx: &mut Tx) {
     let known = {
         let store = s.store();
-        store.commands.iter().any(|command| command.name == name)
+        // Slack answers for itself until the list is here.
+        store.commands.is_empty() || store.commands.iter().any(|command| command.name == name)
     };
     match name.as_str() {
         "/me" if spot.thread.is_none() && !rest.is_empty() => {}

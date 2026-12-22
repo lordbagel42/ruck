@@ -230,6 +230,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             let mut prefs = json!({
                 "emoji_use": "{\"+1\":42,\"tada\":31,\"eyes\":24,\"heart\":19,\"blob-yay\":12,\"joy\":9,\"rocket\":7,\"thinking_face\":5,\"wave\":3}",
                 "preferred_skin_tone": "",
+                "jumbomoji": true,
             });
             if me == ME {
                 prefs["muted_channels"] = world.muted.join(",").into();

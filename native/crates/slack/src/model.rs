@@ -757,6 +757,35 @@ pub struct Boot {
     pub emoji_use: FxHashMap<String, u32>,
     /// 0 for the yellow skin, or Slack's 2 to 6.
     pub skin_tone: u8,
+    pub prefs: Prefs,
+}
+
+/// The settings of the user's account that decide how messages show.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Prefs {
+    /// Times read `21:41`.
+    pub hours_24: bool,
+    /// A channel opens at the first new message, and not at the newest one.
+    pub start_at_oldest: bool,
+    /// A channel counts as read once it is open, also where the reader did not see all of it.
+    pub read_at_once: bool,
+    /// A message of only emoji shows them large.
+    pub jumbo_emoji: bool,
+}
+
+impl Prefs {
+    /// Takes a setting under Slack's name for it. Returns whether this client uses it.
+    pub fn set(&mut self, name: &str, on: bool) -> bool {
+        let field = match name {
+            "time24" => &mut self.hours_24,
+            "start_scroll_at_oldest" => &mut self.start_at_oldest,
+            "jumbomoji" => &mut self.jumbo_emoji,
+            "mark_msgs_read_immediately" => &mut self.read_at_once,
+            _ => return false,
+        };
+        *field = on;
+        true
+    }
 }
 
 /// Custom emoji: a picture URL, or `alias:other`.

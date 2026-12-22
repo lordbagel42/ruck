@@ -755,7 +755,7 @@ fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
     );
     add(
         world,
-        json!({"user": "UFARID", "text": ":blob-yay::party-ring::rocket:"}),
+        json!({"user": "UFARID", "text": ":blob-yay::party-ring::rocket:", "blocks": [{"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [{"type": "emoji", "name": "blob-yay"}, {"type": "emoji", "name": "party-ring"}, {"type": "emoji", "name": "rocket", "unicode": "1f680"}]}]}]}),
     );
     add(
         world,

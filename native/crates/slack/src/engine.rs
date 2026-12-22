@@ -17,8 +17,8 @@ use crate::canvas::{self, Canvas, Change};
 use crate::client::{Client, Error, Fetch, Fetched, Session};
 use crate::id::{Id, Ts};
 use crate::model::{
-    Boot, Channel, Command, Count, CustomEmoji, Message, SearchHit, Section, Team, ThreadPreview,
-    User, Usergroup, decode_each,
+    Boot, Channel, Command, Count, CustomEmoji, Message, Prefs, SearchHit, Section, Team,
+    ThreadPreview, User, Usergroup, decode_each,
 };
 
 pub const PAGE: usize = 60;
@@ -357,6 +357,11 @@ pub enum Event {
     Usergroups(Vec<Usergroup>),
     Commands(Vec<Command>),
     SkinTone(u8),
+    /// The user turned a setting of their account on or off.
+    Pref {
+        name: String,
+        on: bool,
+    },
     Upload {
         id: u64,
         progress: Progress,
@@ -628,6 +633,12 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
     let prefs = &boot["prefs"];
     let mut muted = muted_list(&prefs["muted_channels"]);
     muted.extend(muted_prefs(&prefs["all_notifications_prefs"]).unwrap_or_default());
+    let mut switches = Prefs::default();
+    for (name, value) in prefs.as_object().into_iter().flatten() {
+        if let Some(on) = value.as_bool() {
+            switches.set(name, on);
+        }
+    }
     let emoji_use = json_text(&prefs["emoji_use"]);
     let emoji_use = emoji_use
         .as_object()
@@ -655,6 +666,7 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
         loud: loud_prefs(&prefs["all_notifications_prefs"]),
         emoji_use,
         skin_tone: skin_tone(&prefs["preferred_skin_tone"]),
+        prefs: switches,
         threads_unread: counts["threads"]["has_unreads"] == true,
         thread_mentions: counts["threads"]["mention_count"].as_u64().unwrap_or(0) as u32,
         counts: self::counts(counts),
@@ -1871,7 +1883,10 @@ pub fn live_event(value: &Value) -> Option<Event> {
             "muted_channels" => Event::Muted(muted_list(&value["value"])),
             "all_notifications_prefs" => Event::Muted(muted_prefs(&value["value"])?),
             "preferred_skin_tone" => Event::SkinTone(skin_tone(&value["value"])),
-            _ => return None,
+            name => Event::Pref {
+                name: name.to_owned(),
+                on: value["value"].as_bool()?,
+            },
         },
         "file_change" | "file_public" => Event::FileChanged(id("file_id")?),
         "file_deleted" => Event::FileGone(id("file_id")?),

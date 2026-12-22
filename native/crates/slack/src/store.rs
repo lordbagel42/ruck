@@ -14,8 +14,8 @@ use crate::client::Error;
 use crate::engine::{Cmd, Event, Outgoing};
 use crate::id::{Id, Ts};
 use crate::model::{
-    Boot, Channel, ChannelKind, Command, CustomEmoji, Delivery, Message, Reaction, Section, Team,
-    ThreadPreview, User, Usergroup,
+    Boot, Channel, ChannelKind, Command, CustomEmoji, Delivery, Message, Prefs, Reaction, Section,
+    Team, ThreadPreview, User, Usergroup,
 };
 
 /// How many conversations stay in memory after the user leaves them.
@@ -168,6 +168,7 @@ pub struct Store {
     pub emoji_use: FxHashMap<String, u32>,
     /// 0 for the yellow skin, or Slack's 2 to 6.
     pub skin_tone: u8,
+    pub prefs: Prefs,
     users: FxHashMap<Id, Arc<User>>,
     /// The lowercase names of each user, for suggestions while the user types.
     directory: Vec<(Id, Box<str>)>,
@@ -1220,6 +1221,11 @@ impl Store {
             }
             Event::Commands(commands) => self.commands = commands,
             Event::SkinTone(tone) => self.skin_tone = tone,
+            Event::Pref { name, on } => {
+                if self.prefs.set(&name, on) {
+                    self.names_version += 1;
+                }
+            }
             Event::SignedOut(_)
             | Event::AllChannels(_)
             | Event::Upload { .. }
@@ -1247,6 +1253,7 @@ impl Store {
         self.loud = boot.loud.into_iter().collect();
         self.emoji_use = boot.emoji_use;
         self.skin_tone = boot.skin_tone;
+        self.prefs = boot.prefs;
         self.threads_unread = boot.threads_unread;
         self.thread_mentions = boot.thread_mentions;
         self.booted = true;

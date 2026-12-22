@@ -655,7 +655,17 @@ impl World {
                 info["size"] = json!(width * height * 4);
                 info["original_w"] = json!(width);
                 info["original_h"] = json!(height);
-                info["thumb_720"] = json!(url);
+                info["thumb_tiny"] = json!("AwAwADA=");
+                for side in [64, 80, 360, 480, 720, 960, 1024] {
+                    let name = format!("thumb_{side}");
+                    if side > 80 && side >= *(width.max(height)) && side > 360 {
+                        break;
+                    }
+                    let scale = (f64::from(side) / f64::from(*width.max(height))).min(1.0);
+                    info[format!("{name}_w")] = json!((f64::from(*width) * scale).round());
+                    info[format!("{name}_h")] = json!((f64::from(*height) * scale).round());
+                    info[name] = json!(url);
+                }
             }
         }
         self.files.insert(id.clone(), content);

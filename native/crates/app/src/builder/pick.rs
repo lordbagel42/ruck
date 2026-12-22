@@ -52,9 +52,7 @@ pub fn open(s: &mut State, anchor: impl Into<String>, want: Want, then: Then, tx
     match &*want.kind {
         "list_id" => load_files(s, "lists"),
         "canvas_id" => load_files(s, "canvases"),
-        "usergroup_id" | "collection" | "member" => s.send(Cmd::FindGroups {
-            query: String::new(),
-        }),
+        "usergroup_id" | "collection" | "member" => find(s, &want.kind, ""),
         _ => {}
     }
     s.builder.pick = Some(Pick {
@@ -72,6 +70,20 @@ pub fn open(s: &mut State, anchor: impl Into<String>, want: Want, then: Then, tx
     tx.instant();
     overlay::push(s, Overlay::Builder(Window::Pick));
     tx.focus_when_shown("builder-pick", false);
+}
+
+/// Asks the network for people and groups that this app did not read yet.
+fn find(s: &State, kind: &str, query: &str) {
+    let query = query.trim().to_owned();
+    if matches!(kind, "usergroup_id" | "collection" | "member") {
+        s.send(Cmd::FindGroups {
+            query: query.clone(),
+        });
+    }
+    let people = matches!(kind, "user_id" | "user_context" | "member" | "entity");
+    if people && !query.is_empty() {
+        s.send(Cmd::FindUsers { query });
+    }
 }
 
 /// The type of a value. An entity is a person or a channel.
@@ -421,9 +433,12 @@ pub fn view(s: &State) -> El {
                 .align_y(Align::Center)
                 .on_edit_opt(|s: &mut State| Some(&mut s.builder.pick.as_mut()?.query))
                 .on_input_change(|s: &mut State, _: &mut Tx| {
-                    if let Some(pick) = &mut s.builder.pick {
-                        pick.at = 0;
-                    }
+                    let Some(pick) = &mut s.builder.pick else {
+                        return;
+                    };
+                    pick.at = 0;
+                    let (kind, query) = (pick.kind.clone(), pick.query.text.clone());
+                    find(s, &kind, &query);
                 })
                 .on_input_key(on_key),
         );

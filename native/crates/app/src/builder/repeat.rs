@@ -251,7 +251,7 @@ fn count(s: &State) -> usize {
     let store = s.store();
     let of = |(_, edit): &(String, TextEdit)| {
         let value = words(edit);
-        let group = store.usergroup(value);
+        let group = store.usergroup(&value);
         match group.filter(|_| ui.kind == Some(0)) {
             Some(group) => (group.count as usize).max(1),
             None => usize::from(!value.is_empty()),

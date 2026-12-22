@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::{BinaryHeap, VecDeque, hash_map};
 use std::sync::Arc;
 use std::sync::atomic::{self, AtomicU64};
 use std::time::{Duration, Instant};
@@ -305,6 +305,9 @@ pub struct Moderates {
     pub hide: bool,
 }
 
+/// A message that a link names, or `None` where the user cannot see one.
+pub type Linked = Option<Arc<Message>>;
+
 #[derive(Default)]
 pub struct Store {
     /// None until someone asks Slack.
@@ -357,6 +360,10 @@ pub struct Store {
     previews: FxHashMap<Id, Arc<Message>>,
     /// Messages that a search found, so that the user can act on them without their conversation.
     found: FxHashMap<(Id, Ts), Arc<Message>>,
+    /// Messages that other messages link to. Slack does not show those without a message.
+    linked: FxHashMap<(Id, Ts), Linked>,
+    /// Those that views needed, and whether the request for one is on its way.
+    wanted_links: RefCell<FxHashMap<(Id, Ts), bool>>,
     sections: Vec<Section>,
     /// The conversations with new messages since the socket opened, and which of these name the
     /// user, while the counts are on their way.
@@ -638,6 +645,40 @@ impl Store {
             })
             .or_else(|| self.found.get(&(channel.clone(), ts)))
             .or_else(|| self.unread_threads.get(channel, ts)?.message.as_ref())
+    }
+
+    /// A message that another one links to, or `None` until Slack said what it is.
+    pub fn linked(&self, channel: &Id, ts: Ts) -> Option<Linked> {
+        if let Some(message) = self.message(channel, ts) {
+            return Some(Some(message.clone()));
+        }
+        let place = (channel.clone(), ts);
+        if let Some(linked) = self.linked.get(&place) {
+            return Some(linked.clone());
+        }
+        if let hash_map::Entry::Vacant(place) = self.wanted_links.borrow_mut().entry(place) {
+            place.insert(false);
+            if let Some(wake) = &self.on_want {
+                wake();
+            }
+        }
+        None
+    }
+
+    /// The linked messages that views needed since the last call and that must be loaded.
+    pub fn take_wanted_links(&mut self) -> Vec<(Id, Ts)> {
+        let wanted = self.wanted_links.get_mut().iter_mut();
+        let new = wanted
+            .filter_map(|(place, asked)| (!std::mem::replace(asked, true)).then(|| place.clone()));
+        new.collect()
+    }
+
+    pub fn keep_linked(&mut self, linked: impl Iterator<Item = ((Id, Ts), Linked)>) {
+        for (place, message) in linked {
+            self.wanted_links.get_mut().remove(&place);
+            self.linked.insert(place, message);
+        }
+        self.names_version += 1;
     }
 
     /// Keeps what a search found, in place of what the one before did.
@@ -1767,6 +1808,7 @@ impl Store {
                 self.chosen.0.clear();
                 self.uncounted = Some(FxHashMap::default());
                 if !first {
+                    self.linked.retain(|_, linked| linked.is_some());
                     for timeline in self.timelines.values_mut().chain(self.replies.values_mut()) {
                         timeline.stale = true;
                         timeline.version += u64::from(timeline.page_error.take().is_some());

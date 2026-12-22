@@ -9,16 +9,19 @@ use rune::{
 };
 use taut_plugins::rules::clean_link;
 use taut_slack::body::{self, Block, Body, Inline, Style};
-use taut_slack::{Id, emoji};
+use taut_slack::model::ChannelKind;
+use taut_slack::{Id, Ts, emoji};
 
 use super::{apps, files, look, when};
 use crate::blocks::{self, Host};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{images, links, menus, profile, search, theme, ui, workflows};
+use crate::{cards, images, links, menus, profile, search, theme, ui, workflows};
 
 /// More emoji than this in a message keep their usual size.
 const MAX_JUMBO: usize = 23;
+/// How much of a message its link shows while the pointer rests on it.
+const PREVIEW: usize = 300;
 const EMOJI: f32 = 22.0;
 const JUMBO: f32 = 32.0;
 /// How far each level of a list moves in.
@@ -65,6 +68,12 @@ pub fn name(s: &State, item: &Inline) -> String {
         Inline::Channel { id, name, .. } => format!("#{}", channel_label(s, id, name.as_deref())),
         Inline::Usergroup { id, handle } => group_label(s, id, handle.as_deref()),
         Inline::Token { id, .. } => crate::builder::label(s, id),
+        Inline::Message {
+            channel, ts, url, ..
+        } => match message_label(s, channel, *ts) {
+            Some(label) => label.words(s, channel),
+            None => url.clone(),
+        },
         _ => String::new(),
     }
 }
@@ -74,6 +83,65 @@ const LOCK: rune::Icon = rune::Icon {
     view: 20.0,
     body: r#"<path fill="none" stroke="currentColor" stroke-width="1.4" d="M4.800 8.800h10.400a.8.8 0 0 1 .8.8v6.600a.8.8 0 0 1-.8.8H4.800a.8.8 0 0 1-.8-.8V9.600a.8.8 0 0 1 .8-.8zM6.800 8.800V6.200a3.200 3.200 0 0 1 6.400 0v2.600"/>"#,
 };
+
+const LOCKED: rune::Icon = rune::Icon {
+    name: "lock-filled",
+    view: 20.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.6" d="M6.600 9V6.200a3.400 3.400 0 0 1 6.800 0V9"/><path fill="currentColor" d="M5 8.200h10A1.500 1.500 0 0 1 16.500 9.700v6.300A1.500 1.500 0 0 1 15 17.500H5A1.500 1.500 0 0 1 3.500 16V9.700A1.500 1.500 0 0 1 5 8.200z"/>"#,
+};
+
+pub const MESSAGE: rune::Icon = rune::Icon {
+    name: "message",
+    view: 20.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" d="M10 17.200a7.200 7.200 0 1 1 7.200-7.200c0 1.600-.400 2.900-1.200 4.100l1 3-3-.900c-1.200.600-2.500 1-4 1z"/>"#,
+};
+
+/// What a link to a message says.
+enum MessageLabel {
+    /// Slack does not show the message to the user.
+    Hidden,
+    /// In a direct message, only who wrote it.
+    By(String),
+    /// Who wrote it, `in` or `with`, and whether the channel is private.
+    At(String, &'static str, bool),
+}
+
+impl MessageLabel {
+    fn words(self, s: &State, channel: &Id) -> String {
+        match self {
+            Self::Hidden => "Private message".into(),
+            Self::By(author) => author,
+            Self::At(author, link, _) => {
+                let name = s.channel_name(channel);
+                let known = s.store().channel(channel).map(|channel| channel.kind);
+                let mark = match known {
+                    Some(ChannelKind::Public) => "#",
+                    _ => "",
+                };
+                format!("{author} {link} {mark}{name}")
+            }
+        }
+    }
+}
+
+/// The label of a link to a message, once the message is loaded.
+fn message_label(s: &State, channel: &Id, ts: Ts) -> Option<MessageLabel> {
+    let Some(message) = s.store().linked(channel, ts)? else {
+        return Some(MessageLabel::Hidden);
+    };
+    let author = match ui::author(s, &message) {
+        name if name.is_empty() => "Unknown author".into(),
+        name => name,
+    };
+    let store = s.store();
+    let mine = message.user.as_ref() == Some(&store.me);
+    let kind = store.channel(channel).map(|channel| channel.kind);
+    Some(match kind {
+        Some(ChannelKind::Im) if !mine => MessageLabel::By(author),
+        Some(ChannelKind::Im | ChannelKind::Mpim) => MessageLabel::At(author, "with", false),
+        _ => MessageLabel::At(author, "in", kind == Some(ChannelKind::Private)),
+    })
+}
 
 fn channel_label(s: &State, id: &Id, name: Option<&str>) -> String {
     match name {
@@ -527,7 +595,7 @@ struct Run<'a> {
     links: Vec<Link>,
     strikes: Vec<(usize, usize, Option<Color>)>,
     images: Vec<(Range<usize>, InlineImage)>,
-    locked: Vec<Range<usize>>,
+    pills: Vec<(Range<usize>, PillStyle)>,
     helps: Vec<(Range<usize>, String)>,
     boxes: Vec<(Range<usize>, SpanBox)>,
 }
@@ -542,7 +610,7 @@ impl<'a> Run<'a> {
             links: Vec::new(),
             strikes: Vec::new(),
             images: Vec::new(),
-            locked: Vec::new(),
+            pills: Vec::new(),
             helps: Vec::new(),
             boxes: Vec::new(),
         }
@@ -631,10 +699,69 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// A link to a message, as who wrote it and where.
+    fn message(&mut self, channel: &Id, ts: Ts, root: Option<Ts>, url: &str, style: Style) {
+        let label = message_label(self.s, channel, ts);
+        let active = matches!(label, Some(MessageLabel::By(_) | MessageLabel::At(..)));
+        let (color, bg) = match active {
+            true => (theme::link(), theme::link_wash()),
+            false => (theme::body(), theme::surface()),
+        };
+        let chip = PillStyle::new().bg(bg).fg(color);
+        let chip = chip.radius(2.0).pad_x(2.0).margin_x(0.0);
+        let start = self.text.len();
+        let split = match label {
+            // Room for the words that are on their way.
+            None => {
+                self.push(&"\u{2003}".repeat(8));
+                None
+            }
+            // The lock is in the middle, and a pill has its icon at the start. The room that both
+            // have makes a whole space of the thin one.
+            Some(MessageLabel::At(author, link, true)) => {
+                let at = self.push(&format!("{author} {link}\u{200a}")).end;
+                self.push(&self.s.channel_name(channel));
+                Some(at)
+            }
+            Some(label) => {
+                self.push(&label.words(self.s, channel));
+                None
+            }
+        };
+        let range = start..self.text.len();
+        let span = self.styled(&range, style);
+        self.spans.extend(span);
+        self.pills
+            .push((start..split.unwrap_or(range.end), chip.icon(&MESSAGE)));
+        if let Some(at) = split {
+            self.pills.push((at..range.end, chip.icon(&LOCKED)));
+        }
+        if !active {
+            return;
+        }
+        let linked = self.s.store().linked(channel, ts).flatten();
+        let root = root.or(linked.as_ref().and_then(|message| message.thread_ts));
+        let mut id = format!("slack://channel?id={channel}&message={ts}");
+        if let Some(root) = root {
+            id.push_str(&format!("&thread_ts={root}"));
+        }
+        let mut link = Link::new(range, id).hover(LinkPaint::new().bg(theme::link_wash_hover()));
+        if !url.is_empty() {
+            link = link.href(url.to_owned());
+        }
+        if let Some(message) = cards::said(linked.as_deref()) {
+            let words = cards::words(self.s, message);
+            link = link.help(words.chars().take(PREVIEW).collect::<String>());
+        }
+        self.links.push(link);
+    }
+
     /// Slack's grey label for a channel that the user cannot see.
     fn missing_channel(&mut self, label: &str) {
         let range = self.push(label);
-        self.locked.push(range.clone());
+        let grey = PillStyle::new().bg(theme::raised()).fg(theme::muted());
+        let grey = grey.icon(&LOCK).radius(2.0).pad_x(2.0).margin_x(0.0);
+        self.pills.push((range.clone(), grey));
         let help = "You don\u{2019}t have access to this channel (ex. it\u{2019}s private or in a workspace you\u{2019}re not a part of), so its name isn\u{2019}t shown";
         self.helps.push((range, help.into()));
     }
@@ -732,6 +859,13 @@ impl<'a> Run<'a> {
                 let label = format!("@{}", kind.name());
                 self.mention(&label, String::new(), Style::BOLD, true);
             }
+            Inline::Message {
+                channel,
+                ts,
+                root,
+                url,
+                style,
+            } => self.message(channel, *ts, *root, url, *style),
             Inline::Emoji(name) => self.emoji(name),
             Inline::Date {
                 secs,
@@ -839,10 +973,8 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
     for link in run.links {
         out = out.link(link);
     }
-    for range in run.locked {
-        let grey = PillStyle::new().bg(theme::raised()).fg(theme::muted());
-        let grey = grey.icon(&LOCK).radius(2.0).pad_x(2.0).margin_x(0.0);
-        out = out.pill(range, grey);
+    for (range, style) in run.pills {
+        out = out.pill(range, style);
     }
     for (range, image) in run.images {
         out = out.inline_image(range, image);

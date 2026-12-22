@@ -754,6 +754,7 @@ pub fn markdown(items: &[Inline]) -> String {
                 styled(&mut name, label.as_deref().unwrap_or(url), *style);
                 out.push_str(&format!("[{name}]({url})"));
             }
+            Inline::Message { url, .. } => out.push_str(&format!("[{url}]({url})")),
             Inline::User(id, _) => out.push_str(&format!("![](@{id})")),
             Inline::Channel { id, .. } => out.push_str(&format!("![](#{id})")),
             Inline::Usergroup { handle, .. } => {

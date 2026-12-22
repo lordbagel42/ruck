@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::emoji;
-use crate::id::Id;
+use crate::id::{Id, Ts};
 
 /// The addresses that a message links to, in its order.
 pub fn links(content: &[Block]) -> Vec<&str> {
@@ -16,7 +16,9 @@ pub fn links(content: &[Block]) -> Vec<&str> {
         _ => &[],
     });
     let links = paragraphs.flatten().filter_map(|item| match item {
-        Inline::Link { url, .. } if url.starts_with("http") => Some(url.as_str()),
+        Inline::Link { url, .. } | Inline::Message { url, .. } if url.starts_with("http") => {
+            Some(url.as_str())
+        }
         _ => None,
     });
     links.collect()
@@ -120,6 +122,15 @@ pub enum Inline {
     Token {
         id: String,
         kind: String,
+    },
+    /// A link to a message, which shows as who wrote it and where.
+    Message {
+        channel: Id,
+        ts: Ts,
+        root: Option<Ts>,
+        /// Slack leaves it out where the app that wrote the link did not say.
+        url: String,
+        style: Style,
     },
 }
 
@@ -715,6 +726,7 @@ fn rich_element(element: &Value, out: &mut Body) {
                 .map(|item| match item {
                     Inline::Text(text, _) => text,
                     Inline::Link { url, label, .. } => label.unwrap_or(url),
+                    Inline::Message { url, .. } => url,
                     _ => String::new(),
                 })
                 .collect();
@@ -783,10 +795,25 @@ fn rich_inline(value: &Value) -> Option<Inline> {
             id: opt(value, "id")?,
             kind: str_of(value, "data_type").to_owned(),
         },
+        "message_mention" if Ts::parse(str_of(value, "message_ts")).is_some() => Inline::Message {
+            channel: Id::new(str_of(value, "channel_id")),
+            ts: Ts::parse(str_of(value, "message_ts"))?,
+            root: Ts::parse(str_of(value, "thread_ts")),
+            url: opt(value, "url").unwrap_or_default(),
+            style,
+        },
         // Something new, or something wrong. Its words are better than a hole in the text.
         _ => {
-            let names = ["text", "fallback", "name", "title", "url", "value"];
-            Inline::Text(names.iter().find_map(|name| opt(value, name))?, style)
+            let first = |names: &[&str]| names.iter().find_map(|name| opt(value, name));
+            let words = first(&["text", "fallback", "name", "title", "value"]);
+            match opt(value, "url").filter(|url| url.starts_with("http")) {
+                Some(url) => Inline::Link {
+                    label: words.filter(|words| *words != url),
+                    url,
+                    style,
+                },
+                None => Inline::Text(words?, style),
+            }
         }
     })
 }
@@ -1195,6 +1222,9 @@ impl Writer {
                     self.put(&tag, *style);
                 }
                 Inline::Token { id, .. } => self.put(id, Style::default()),
+                Inline::Message { url, style, .. } => {
+                    self.put(&format!("<{}>", escape(url)), *style);
+                }
                 Inline::User(user, style) => self.put(&format!("<@{user}>"), *style),
                 Inline::Channel { id, style, .. } => self.put(&format!("<#{id}>"), *style),
                 Inline::Usergroup { id, .. } => {
@@ -1376,6 +1406,24 @@ fn write_inline(item: &Inline) -> Value {
             json!({"type": "usergroup", "usergroup_id": id}),
             Style::default(),
         ),
+        Inline::Message {
+            channel,
+            ts,
+            root,
+            url,
+            style,
+        } => {
+            let mut link = json!({
+                "type": "message_mention", "channel_id": channel, "message_ts": ts, "text": url,
+            });
+            if !url.is_empty() {
+                link["url"] = json!(url);
+            }
+            if let Some(root) = root {
+                link["thread_ts"] = json!(root);
+            }
+            (link, *style)
+        }
         Inline::Token { id, kind } => (
             json!({"type": "workflowtoken", "id": id, "data_type": kind}),
             Style::default(),
@@ -1617,6 +1665,13 @@ mod tests {
                 },
                 Inline::Broadcast(Broadcast::Channel),
                 Inline::Emoji("wave::skin-tone-2".into()),
+                Inline::Message {
+                    channel: "C1".into(),
+                    ts: Ts(1_700_000_000_000_100),
+                    root: Some(Ts(1_700_000_000_000_000)),
+                    url: "https://a.slack.com/archives/C1/p1700000000000100".into(),
+                    style: plain,
+                },
                 Inline::Link {
                     url: "https://a.b".into(),
                     label: None,

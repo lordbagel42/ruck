@@ -404,6 +404,12 @@ pub fn world(options: &Options, base: &str) -> World {
         };
         world.reads.insert((ME.into(), id), read);
     }
+    links(
+        &mut world,
+        &format!("C{design:04}DESIGN"),
+        options.now,
+        base,
+    );
     let mut controls = crate::apps::controls();
     controls["ts"] = json!(ts(options.now - 49 * MINUTE));
     controls["type"] = json!("message");
@@ -1216,6 +1222,40 @@ fn at_of(world: &World, channel: &str, words: &str) -> u64 {
                 .is_some_and(|text| text.contains(words))
         })
         .map_or(0, |(at, _)| *at)
+}
+
+/// Links to messages, as Slack's own message box writes them: in a public and a private channel, in
+/// a direct message, in a thread and in a place that the user cannot see.
+fn links(world: &mut World, channel: &str, now: u64, base: &str) {
+    let first = |channel: &str| {
+        let messages = &world.channels.get(channel)?.messages;
+        let mut plain = messages
+            .iter()
+            .filter(|(_, message)| message["subtype"].is_null() && message["thread_ts"].is_null());
+        plain.next().map(|(at, _)| *at)
+    };
+    let private = world
+        .channels
+        .iter()
+        .find_map(|(id, channel)| (channel.info["name"] == "team-1").then(|| id.clone()));
+    let private = private.expect("a seeded channel");
+    let link = |channel: &str, at: u64| {
+        json!({"type": "message_mention", "channel_id": channel, "message_ts": ts(at), "author_id": "UADA",
+            "url": format!("{base}/archives/{channel}/p{at}"), "text": format!("{base}/archives/{channel}/p{at}")})
+    };
+    let words = |text: &str| json!({"type": "text", "text": text});
+    let hidden = link("C0404HIDDEN", now - 9 * DAY);
+    let mut elements = vec![words("These say it better than I can: ")];
+    let public = at_of(world, "C0001GENERAL", "fits in one cache line");
+    elements.push(link("C0001GENERAL", public));
+    for other in [private.as_str(), "D0001DIRECT"] {
+        elements.push(words(", "));
+        elements.extend(first(other).map(|at| link(other, at)));
+    }
+    elements.extend([words(" and "), hidden]);
+    let message = json!({"type": "message", "user": "UTOMO", "ts": ts(now - 61 * MINUTE), "text": "These say it better than I can",
+        "blocks": [{"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": elements}]}]});
+    world.insert(channel, message).expect("a seeded channel");
 }
 
 /// Canvases that people can start from.

@@ -2,6 +2,7 @@
 //! or one that a second start of Taut hands over.
 
 use rune::Tx;
+use taut_slack::body::{Inline, Style};
 use taut_slack::model::File;
 use taut_slack::{Id, Ts};
 
@@ -168,6 +169,26 @@ fn team(s: &State, team: &Team) -> Option<Id> {
             found.map(|place| place.id)
         }
     }
+}
+
+/// The link to a message that an address is.
+pub fn message(url: &str, style: Style) -> Option<Inline> {
+    match Route::parse(url)?.goal {
+        Goal::Message { channel, ts, root } => Some(Inline::Message {
+            channel,
+            ts,
+            root,
+            url: url.to_owned(),
+            style,
+        }),
+        _ => None,
+    }
+}
+
+/// The same for a message of the open workspace. Slack shows only those by their author.
+pub fn own_message(s: &State, url: &str, style: Style) -> Option<Inline> {
+    let link = message(url, style)?;
+    (team(s, &Route::parse(url)?.team)? == s.link.account).then_some(link)
 }
 
 /// Goes where the address leads, if that is in a workspace of the user. Returns whether it is.

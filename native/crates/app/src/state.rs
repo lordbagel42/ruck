@@ -485,6 +485,7 @@ impl State {
             let quiet = Duration::from_millis(if self.store().booted { 150 } else { 3000 });
             self.store().want_everyone();
             workflows::tick(self, 0.0, tx);
+            messages::load_linked(self);
             let wanted = self.store_mut().take_wanted();
             self.send(wanted);
             let Some(event) = self.engine.as_ref().and_then(|engine| engine.wait(quiet)) else {

@@ -74,6 +74,12 @@ pub fn pill(s: &State, item: &Inline) -> Option<(String, String)> {
             let shown = glyph.unwrap_or_else(|| format!(":{name}:"));
             (format!(":{name}:"), shown)
         }
+        // The address alone says which message it is. It shows until Slack sent the message.
+        Inline::Message {
+            channel, ts, url, ..
+        } if !url.is_empty() && matches!(s.store().linked(channel, *ts), Some(Some(_))) => {
+            (url.clone(), crate::messages::body::name(s, item))
+        }
         _ => return None,
     })
 }
@@ -123,6 +129,9 @@ pub fn with_emoji(s: &State, mut content: Body) -> Body {
 
 /// What a pill stands for.
 pub fn pill_item(id: &str, style: Style) -> Option<Inline> {
+    if id.starts_with("http") {
+        return crate::routes::message(id, style);
+    }
     let (kind, rest) = id.split_at_checked(1)?;
     Some(match kind {
         "@" => Inline::User(Id::new(rest), style),
@@ -415,7 +424,9 @@ impl Parts {
         for item in items {
             if let Some((id, label)) = pill(s, item) {
                 let style = match item {
-                    Inline::User(_, style) | Inline::Channel { style, .. } => *style,
+                    Inline::User(_, style)
+                    | Inline::Channel { style, .. }
+                    | Inline::Message { style, .. } => *style,
                     _ => Style::default(),
                 };
                 self.styles(&label, style);
@@ -446,6 +457,10 @@ impl Parts {
                         self.mark(&label, Mark::Link(url.clone()));
                     }
                     self.text.push_str(&label);
+                }
+                Inline::Message { url, style, .. } => {
+                    self.styles(url, *style);
+                    self.text.push_str(url);
                 }
                 Inline::Date { fallback, .. } => self.text.push_str(fallback),
                 _ => {}

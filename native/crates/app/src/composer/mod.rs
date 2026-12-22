@@ -27,7 +27,7 @@ use rune::{
 };
 use rustc_hash::FxHashMap;
 use taut_plugins::{Entry, Hook, Open, Outcome, Outgoing, Place, Target};
-use taut_slack::body::{self, Block, Body, Inline};
+use taut_slack::body::{self, Block, Body, Inline, Style};
 use taut_slack::engine::{Cmd, Progress};
 use taut_slack::model::{Channel, Extras, Message};
 use taut_slack::{Id, Ts};
@@ -37,7 +37,8 @@ use crate::menus::{self, Item};
 use crate::overlay::{self, Confirm, Never, Overlay};
 use crate::state::{Page, Pane, State};
 use crate::{
-    blocks, emoji_picker, huddle, messages, sections, settings, spelling, theme, times, ui,
+    blocks, cards, emoji_picker, huddle, messages, routes, sections, settings, spelling, theme,
+    times, ui,
 };
 
 pub use complete::view as suggestions;
@@ -872,21 +873,71 @@ fn on_paste(s: &mut State, spot: &Spot, content: &rune::ClipboardContent, tx: &m
         edit.set_link(Some(address));
         return true;
     }
+    if !in_code(edit) && !markup::is_on(s) {
+        return paste_message(s, spot, address, tx);
+    }
+    false
+}
+
+/// Puts a link to a message in as who wrote it and where. The address shows until that is loaded.
+fn paste_message(s: &mut State, spot: &Spot, url: &str, tx: &mut Tx) -> bool {
+    let Some(link) = routes::own_message(s, url, Style::default()) else {
+        return false;
+    };
+    if let Some((id, label)) = draft::pill(s, &link) {
+        s.composer.text_mut(spot).insert_pill(id, &label);
+        edited(s, spot, tx);
+        return true;
+    }
+    let Inline::Message { channel, ts, .. } = &link else {
+        return false;
+    };
+    let (spot, url, place) = (spot.clone(), url.to_owned(), (channel.clone(), *ts));
+    cards::fetch(s, &[place.clone()], move |s, mut found, tx| {
+        let message = found.remove(&place);
+        s.store_mut().keep_linked(std::iter::once((place, message)));
+        let Some((id, label)) = draft::pill(s, &link) else {
+            return;
+        };
+        let edit = s.composer.text_mut(&spot);
+        let Some(at) = edit.text.find(&url) else {
+            return;
+        };
+        // The caret stays with the words that the user wrote in the meantime.
+        let (end, caret) = (at + url.len(), edit.focus);
+        if edit.text[end..].starts_with(|c: char| !c.is_whitespace()) {
+            return;
+        }
+        edit.undo_group(|edit| {
+            edit.replace_with_pill(at..end, id, &label);
+            match caret {
+                _ if caret >= end => edit.set_caret(caret - url.len() + label.len()),
+                _ if caret <= at => edit.set_caret(caret),
+                _ => {}
+            }
+        });
+        edited(s, &spot, tx);
+    });
     false
 }
 
 // ---- sending ----
 
-/// Applies the plugins' link rules to every link.
+/// Applies the plugins' link rules to every link, and finds the links to messages.
 fn clean(s: &State, mut content: Body) -> Body {
     let rules = s.plugins.link_rules();
-    if rules.is_empty() {
-        return content;
-    }
     let visit = |items: &mut Vec<Inline>| {
         for item in items {
-            if let Inline::Link { url, .. } = item {
+            let Inline::Link { url, label, style } = item else {
+                continue;
+            };
+            if !rules.is_empty() {
                 *url = taut_plugins::rules::clean_link(url, &rules).into_owned();
+            }
+            if label.is_none()
+                && let Some(link) = routes::own_message(s, url, *style)
+            {
+                *item = link;
             }
         }
     };
@@ -1647,12 +1698,17 @@ pub fn pill_style(id: &str, me: &str) -> PillStyle {
     } else {
         (theme::link(), theme::link_wash())
     };
-    PillStyle::new()
+    let style = PillStyle::new()
         .bg(bg)
         .fg(fg)
         .radius(3.0)
         .pad_x(2.0)
-        .margin_x(0.0)
+        .margin_x(0.0);
+    if id.starts_with("http") {
+        style.icon(&messages::body::MESSAGE)
+    } else {
+        style
+    }
 }
 
 /// A button in the box: 28 points, with Slack's small radius.

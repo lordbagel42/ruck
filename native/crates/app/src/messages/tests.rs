@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use taut_slack::body::{Block, Inline};
 use taut_slack::model::Message;
 use taut_slack::{Event, Id, Ts};
 
@@ -400,6 +401,70 @@ fn the_large_card_of_a_link_opens_after_a_rest_and_stays_under_the_pointer() {
         at(&mut reader, bare, 1.0).is_none(),
         "there is no more to say"
     );
+}
+
+#[test]
+fn links_to_messages_say_who_and_where() {
+    let mut reader = Reader::new("design");
+    let shows = |reader: &Reader, words: &str| {
+        let mut all = texts(&reader.window).into_iter();
+        all.any(|text| text.contains(words))
+    };
+    for _ in 0..200 {
+        if shows(&reader, "These say it better") {
+            break;
+        }
+        reader.scroll(60.0);
+        reader.rest();
+    }
+    let store = reader.window.rt.state.store();
+    let messages = &store.timeline("C0007DESIGN").unwrap().messages;
+    let parts = messages.iter().flat_map(|message| match &message.body[..] {
+        [Block::Text(parts)] => parts.as_slice(),
+        _ => &[],
+    });
+    let mut places = parts.filter_map(|part| match part {
+        Inline::Message { channel, ts, .. } => Some((channel.clone(), *ts)),
+        _ => None,
+    });
+    let place = places.find(|(channel, _)| channel.starts_with("C0404"));
+    let (channel, ts) = place.expect("a link to a hidden message");
+    drop(store);
+    reader.window.until("the messages load", |s| {
+        matches!(s.store().linked(&channel, ts), Some(None))
+    });
+    reader.rest();
+    for words in ["ada in #general", "grace in\u{200a}", "Private message"] {
+        assert!(
+            shows(&reader, words),
+            "{words}: {:?}",
+            texts(&reader.window)
+        );
+    }
+
+    // An address that the user writes goes out as such a link.
+    let url = {
+        let s = &reader.window.rt.state;
+        let store = s.store();
+        let general = store.channels().find(|channel| channel.name == "general");
+        let general = general.unwrap().id.clone();
+        let ts = store.newest(&general).unwrap().ts;
+        let base = &s.engine.as_ref().unwrap().client().session().base_url;
+        format!("{base}/archives/{general}/p{}", ts.0)
+    };
+    reader.window.click("composer");
+    reader.window.write(&format!("see {url} "));
+    reader.window.press(rune::Key::Enter);
+    reader.window.until("it is sent", |s| {
+        let store = s.store();
+        let sent = store
+            .timeline("C0007DESIGN")
+            .unwrap()
+            .messages
+            .last()
+            .unwrap();
+        sent.has(|part| matches!(part, Inline::Message { url: to, .. } if *to == url))
+    });
 }
 
 /// The memory of this process that is in use, in MB.

@@ -42,6 +42,7 @@ pub use list::view;
 pub use reactions::hint;
 pub use row::Spot;
 
+use crate::cards;
 use crate::state::{Page, Pane, State};
 
 /// How long a message that the user jumped to stays marked.
@@ -615,6 +616,21 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
 }
 
 /// Runs before each frame that follows a change. Returns whether something here changed.
+/// Loads the messages that links on the screen name.
+pub fn load_linked(s: &mut State) {
+    let places = s.store_mut().take_wanted_links();
+    if places.is_empty() {
+        return;
+    }
+    cards::fetch(s, &places.clone(), move |s, mut found, _| {
+        let linked = places.into_iter().map(|place| {
+            let message = found.remove(&place);
+            (place, message.filter(|message| !message.is_deleted()))
+        });
+        s.store_mut().keep_linked(linked);
+    });
+}
+
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     // Some times say how long ago they were.
     let secs = Ts::now().secs();
@@ -636,6 +652,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(hint) = &mut s.messages.hint {
         changed |= hint.tick(now, tx);
     }
+    load_linked(s);
     changed |= media::poll(s, tx);
     changed |= thread::read_visible(s);
     changed |= source::poll(s);

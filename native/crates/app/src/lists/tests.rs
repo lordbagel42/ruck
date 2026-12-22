@@ -422,11 +422,11 @@ fn an_assignment_becomes_news() {
         serde_json::json!([{"row_id": stickers, "column_id": "Col0OWNER", "user": [me]}]);
     page.window
         .until("the activity loads", |s| s.activity.is_unread());
-    let before = page.window.rt.state.activity.count(false);
+    let before = crate::activity::count(&page.window.rt.state);
     let mock = page.window.rt.state.mock.as_ref().unwrap();
     mock.set_cells("UADA", &page.id, &cells);
     page.window.until("the news counts", move |s| {
-        s.activity.count(false) == before + 1
+        crate::activity::count(s) == before + 1
     });
 }
 

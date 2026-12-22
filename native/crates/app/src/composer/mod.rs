@@ -1900,15 +1900,6 @@ fn broadcast(s: &State, spot: &Spot, on: bool) -> El {
         "Also send as direct message"
     };
     let spot = spot.clone();
-    // Slack leaves this box to the browser, so its colours do not follow the theme.
-    let mut mark = el().size(13.0, 13.0).center().radius(2.5);
-    mark = if on {
-        mark.fill(theme::check_fill())
-            .child(Icon::Check.el(11.0, theme::check_mark()))
-    } else {
-        mark.fill(theme::check_empty())
-            .border(1.0, theme::check_edge())
-    };
     row()
         .key("broadcast")
         .role("checkbox")
@@ -1922,7 +1913,7 @@ fn broadcast(s: &State, spot: &Spot, on: bool) -> El {
         .pt(5.0)
         .px(13.5)
         .center_y()
-        .child(mark)
+        .child(ui::check_mark(13.0, Some(on)))
         .child(
             text(words)
                 .ml(12.0)

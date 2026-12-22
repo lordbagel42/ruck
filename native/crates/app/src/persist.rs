@@ -38,6 +38,8 @@ pub struct Prefs {
     pub pane_width: Option<f32>,
     /// The width of the split card, or none for one that follows the window.
     pub split_width: Option<f32>,
+    /// How much of the Activity page the conversation beside the list takes, from 0 to 1.
+    pub beside_list: f32,
     pub mode: Mode,
     /// The name of one of `looks::LOOKS`, or an own theme as Slack saves it.
     pub sidebar_theme: String,
@@ -105,6 +107,7 @@ impl Default for Prefs {
             list_width: 457.0,
             pane_width: None,
             split_width: None,
+            beside_list: 0.5,
             mode: Mode::default(),
             sidebar_theme: String::new(),
             font: String::new(),

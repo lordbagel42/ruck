@@ -7,7 +7,7 @@ use crate::icons::Icon;
 use crate::overlay::{self, Overlay};
 use crate::state::{Pane, State, Tab};
 use crate::ui::{self, Look};
-use crate::{chrome, settings, sidebar, theme};
+use crate::{activity, chrome, settings, sidebar, theme};
 
 /// The zoom levels that Slack offers, from -3 to 5.
 pub const ZOOMS: [(i8, f32); 9] = [
@@ -245,7 +245,7 @@ fn crumbs(s: &State) -> El {
     let arrow = || Icon::Right.el(14.0, chrome.on_window);
     let level = s.simple.level;
     let team = s.store().team.name.clone();
-    let count = waiting.direct + s.activity.count(false);
+    let count = waiting.direct + activity::count(s);
     let mut line = row()
         .key("breadcrumbs")
         .role("navigation")
@@ -324,9 +324,6 @@ fn tabs(s: &State) -> El {
     let chrome = s.prefs.chrome();
     let counts = sidebar::waiting(s);
     let team = s.store().team.clone();
-    let threads = s
-        .store()
-        .pref_on("activity_include_threads_in_badge_count", false);
     let face = |key: &'static str, label: &'static str, icon: Icon, count: u32, dot: bool| {
         let mark = if count > 0 {
             Some(
@@ -441,7 +438,7 @@ fn tabs(s: &State) -> El {
                     let (count, dot) = match one.tab {
                         Tab::Home => (0, counts.channels),
                         Tab::Dms => (counts.direct, false),
-                        Tab::Activity => (s.activity.count(threads), active),
+                        Tab::Activity => (activity::count(s), active),
                         Tab::Files | Tab::Later | Tab::Tools => (0, false),
                     };
                     tab(one.key, one.label, one.tab, one.icons[0], count, dot)

@@ -49,7 +49,8 @@ fn header(s: &State, channel: &Id, root: Ts) -> El {
     };
     let id = channel.clone();
     // Beside its conversation, a thread needs no name.
-    let alone = s.is_split() || s.pane_alone.get() || ui::fills_window(s);
+    let alone =
+        s.is_split() || s.pane_alone.get() || crate::view::is_wide(s) || ui::fills_window(s);
     let place = alone.then(|| place(s, channel)).flatten();
     row()
         .w_full()

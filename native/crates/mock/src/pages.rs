@@ -1,21 +1,20 @@
 //! What the pages around the conversations load: activity, saved messages, links and the
 //! sections of the sidebar.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 
 use crate::world::{Audience, Channel, World, micros, now, ts};
 
-type Params = HashMap<String, String>;
+pub type Params = HashMap<String, String>;
 
 #[derive(Default)]
 pub struct Pages {
     /// The state and the reminder of saved messages: `(state, date_due, date_created)`.
     pub later: BTreeMap<(String, u64), (String, i64, i64)>,
     pub bookmarks: BTreeMap<String, Vec<Value>>,
-    /// Activity that the user has read one by one, by key.
-    pub seen: BTreeSet<String>,
+    pub activity: crate::activity::Activity,
     /// When the pause of notifications ends.
     pub paused: i64,
     next: u32,
@@ -74,6 +73,7 @@ impl World {
             | "conversations.ignoreInvite"
             | "conversations.revokeSharedInvite"
             | "team.info" => self.connect_call(me, method, params),
+            _ if method.starts_with("activity.") => self.activity_call(me, method, params),
             "channels.prefs.get"
             | "channels.prefs.set"
             | "conversations.setProperties"
@@ -433,20 +433,6 @@ impl World {
                 let items: Vec<Value> = mine.into_iter().take(count).map(|(_, one)| one).collect();
                 Ok(json!({"items": items, "pagination": {"next_cursor": ""}}))
             }
-            "activity.feed" => Ok(self.activity(me, params)),
-            "activity.markRead" | "activity.markAllRead" | "activity.mark" => {
-                if method == "activity.markRead" {
-                    need("type")?;
-                    need("feed_ts")?;
-                    self.pages.seen.insert(need("key")?);
-                } else {
-                    let all = self.activity(me, &Params::new());
-                    let items = all["items"].as_array().into_iter().flatten();
-                    let keys = items.filter_map(|item| Some(item["key"].as_str()?.to_owned()));
-                    self.pages.seen.extend(keys.collect::<Vec<_>>());
-                }
-                Ok(json!({}))
-            }
             "saved.list" => {
                 let filter = match text("filter") {
                     "" | "saved" => "in_progress",
@@ -519,118 +505,5 @@ impl World {
             }
             _ => Err("unknown_method"),
         }
-    }
-
-    fn activity(&self, me: &str, params: &Params) -> Value {
-        let unread_only = params
-            .get("mode")
-            .is_some_and(|mode| mode.ends_with("unreads") && !mode.contains("reads_and"))
-            || params.get("unread_only").is_some_and(|only| only == "true");
-        let types = params.get("types").map_or("", String::as_str);
-        let places = params.get("channel_ids").map_or("", String::as_str);
-        let is_asked = |id: &str| places.is_empty() || places.split(',').any(|place| place == id);
-        let mention = format!("<@{me}>");
-        let mut out: Vec<(u64, Value)> = Vec::new();
-        for (id, channel) in &self.channels {
-            if !channel.members.contains(me) || !is_asked(id) {
-                continue;
-            }
-            let read = self.last_read(me, id);
-            // What an app wrote to the user comes as one line.
-            if let Some((at, _)) = channel.messages.last_key_value()
-                && channel.info["is_im"] == true
-                && channel
-                    .members
-                    .iter()
-                    .any(|user| self.person(user).is_some_and(|user| user["is_bot"] == true))
-            {
-                let unread = channel.messages.range(read + 1..).count();
-                out.push((*at, json!({"key": format!("bot_dm_bundle-{id}"), "feed_ts": ts(*at), "is_unread": unread > 0,
-                    "item": {"type": "bot_dm_bundle", "bundle_info": {"unread_count": unread, "payload": {"message": {"channel": id, "ts": ts(*at)}}}}})));
-            }
-            for (at, message) in &channel.messages {
-                let text = message["text"].as_str().unwrap_or_default();
-                let mine = message["user"] == me;
-                let place = json!({"ts": ts(*at), "channel": id, "thread_ts": message["thread_ts"], "author_user_id": message["user"]});
-                if mine && message["subtype"] == "channel_join" && message["inviter"].is_string() {
-                    out.push((*at, json!({"key": format!("invite-{id}-{at}"), "feed_ts": ts(*at), "is_unread": *at > read,
-                        "item": {"type": "internal_channel_invite", "message": place.clone()}})));
-                }
-                if !mine && !self.is_dm(id) {
-                    let kind = if text.contains(&mention) {
-                        "at_user"
-                    } else if text.contains("<!here>") || text.contains("<!channel>") {
-                        "at_channel"
-                    } else {
-                        ""
-                    };
-                    if !kind.is_empty() {
-                        let item = json!({"key": format!("{kind}-{id}-{at}"), "feed_ts": ts(*at), "is_unread": *at > read, "item": {"type": kind, "message": place}});
-                        out.push((*at, item));
-                    }
-                }
-                if mine {
-                    for (nth, reaction) in message["reactions"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .enumerate()
-                    {
-                        let users = reaction["users"].as_array().into_iter().flatten();
-                        let Some(user) = users.filter_map(Value::as_str).find(|user| *user != me)
-                        else {
-                            continue;
-                        };
-                        let when = at + 60_000_000 * (nth as u64 + 1);
-                        let name = &reaction["name"];
-                        out.push((when, json!({"key": format!("reaction-{id}-{at}-{name}"), "feed_ts": ts(when), "is_unread": when > read,
-                            "item": {"type": "message_reaction", "message": place, "reaction": {"user": user, "name": name}}})));
-                    }
-                }
-            }
-        }
-        for ((user, id, root), subscription) in &self.subscriptions {
-            let Some(channel) = self.channels.get(id).filter(|_| user == me && is_asked(id)) else {
-                continue;
-            };
-            let root_ts = ts(*root);
-            let replies = channel
-                .messages
-                .range(root + 1..)
-                .filter(|(_, message)| message["thread_ts"] == root_ts && message["user"] != me);
-            let Some((latest, _)) = replies.clone().next_back() else {
-                continue;
-            };
-            let unread = replies
-                .filter(|(at, _)| **at > subscription.last_read)
-                .count();
-            out.push((*latest, json!({"key": format!("thread-{id}-{root}"), "feed_ts": ts(*latest), "is_unread": unread > 0,
-                "item": {"type": "thread_v2", "bundle_info": {"payload": {"thread_entry": {"channel_id": id, "thread_ts": root_ts, "latest_ts": ts(*latest), "unread_msg_count": unread}}}}})));
-        }
-        for one in self.assigned(me) {
-            let item = json!({"key": one.key(), "feed_ts": ts(one.at), "is_unread": true, "item": one.item});
-            out.push((one.at, item));
-        }
-        out.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-        let items: Vec<Value> = out
-            .into_iter()
-            .map(|(_, mut item)| {
-                if self
-                    .pages
-                    .seen
-                    .contains(item["key"].as_str().unwrap_or_default())
-                {
-                    item["is_unread"] = json!(false);
-                }
-                item
-            })
-            .filter(|item| !unread_only || item["is_unread"] == true)
-            .filter(|item| {
-                let kind = item["item"]["type"].as_str().unwrap_or_default();
-                types.is_empty() || types.split(',').any(|one| one == kind)
-            })
-            .take(50)
-            .collect();
-        json!({"items": items, "response_metadata": {"next_cursor": ""}})
     }
 }

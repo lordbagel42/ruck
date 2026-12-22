@@ -12,7 +12,7 @@ use crate::menus::{self, Item, Row};
 use crate::messages::body;
 use crate::overlay::{self, Overlay};
 use crate::state::State;
-use crate::{keys, search, settings, sidebar, switcher, theme, ui};
+use crate::{activity, keys, search, settings, sidebar, switcher, theme, ui};
 
 /// The buttons that have room in the header. The menu has the others.
 #[derive(Clone, Copy)]
@@ -47,6 +47,8 @@ pub fn view(s: &State, id: &Id) -> El {
     let Some(channel) = s.store().channel(id).cloned() else {
         return head.child(bar);
     };
+    // It stands beside the list that opened it.
+    let beside = activity::is_page(s) && !s.is_split();
     let direct = channel.is_dm();
     let tools = tools(s);
     let with_app = s.store().is_with_app(&channel);
@@ -93,10 +95,17 @@ pub fn view(s: &State, id: &Id) -> El {
                 menus::header(s, &id, "details", tx);
             }
         }))
+        .children(beside.then(|| {
+            tool("close-beside", "Close", Icon::Close)
+                .on_press(|s: &mut State, tx: &mut Tx| activity::home(s, tx))
+        }))
         .children(s.is_split().then(|| {
             tool("close-split", "Close split view", Icon::Close)
                 .on_press(|s: &mut State, tx: &mut Tx| s.close_split(tx))
         }));
+    if beside {
+        return head.child(bar);
+    }
     head.child(bar)
         .child(crate::channel_tabs::view(s, &channel))
 }

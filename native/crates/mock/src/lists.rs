@@ -512,7 +512,7 @@ pub fn seed(world: &mut World, now: u64) {
             let is_first = !told.contains(&one.user);
             told.push(one.user.clone());
             one.at = now - 300 * 60_000_000;
-            world.pages.seen.insert(one.key());
+            world.pages.activity.read.insert(one.key());
             is_first
         });
     }

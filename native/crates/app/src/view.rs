@@ -767,11 +767,13 @@ fn draw(s: &State, cx: &mut Cx<State>) -> El {
         });
     }
     s.pane_alone.set(pane_alone);
+    let wide = is_wide(s).then(|| wide_page(s, page_width, cx));
     let split_card = split.map(|width| split_card(s, (!split_alone).then_some(width), cx));
-    let pane = (!split_alone)
+    let pane = (wide.is_none() && !split_alone)
         .then(|| side(s, pane_width, pane_alone, cx))
         .flatten();
-    let page = (!pane_alone && !split_alone).then(|| s.draw(false, || page(s, cx)));
+    let page =
+        (wide.is_none() && !pane_alone && !split_alone).then(|| s.draw(false, || page(s, cx)));
     let panes = row().key("panes");
     let panes = if split_alone {
         panes
@@ -788,6 +790,7 @@ fn draw(s: &State, cx: &mut Cx<State>) -> El {
         .children(sidebar::docked(s))
         .children(page)
         .children(pane)
+        .children(wide)
         .on_focus_within_change(|s: &mut State, on, _: &mut Tx| {
             if on {
                 s.enter_card(false);
@@ -820,6 +823,69 @@ fn draw(s: &State, cx: &mut Cx<State>) -> El {
     let root = over(s, root, cx);
     s.started.drawn(s);
     root
+}
+
+/// Whether the list of the tab fills the page, in place of the sidebar.
+pub fn is_wide(s: &State) -> bool {
+    activity::is_page(s)
+}
+
+/// A list with a title over the whole card. What the user opened in it stands at its right.
+fn wide_page(s: &State, room: f32, cx: &mut Cx<State>) -> El {
+    let open = s.pane.is_some() || s.page != Page::Blank;
+    let share = s.prefs.beside_list.clamp(0.25, 0.75);
+    let right = (room * share).round();
+    let alone = open && (room - right).min(right) < MIN_CARD;
+    let right = if alone { room } else { right };
+    s.card_width[0].set(right);
+    s.card_width[2].set(right);
+    // A thread that the user opened in the channel leads back to it.
+    s.pane_alone.set(s.pane.is_some() && s.page != Page::Blank);
+    s.activity.width.set(if open { room - right } else { room });
+    let content = open.then(|| {
+        s.draw(false, || match &s.pane {
+            Some(pane) => self::pane(s, pane, cx),
+            None => page(s, cx),
+        })
+    });
+    let edge = chrome::edge(
+        "wide-edge",
+        "Width of the conversation",
+        -1.0,
+        |s| s.card_width[0].get(),
+        |s, width| {
+            let room = s.card_width[0].get() + s.activity.width.get();
+            s.prefs.beside_list = (width / room.max(1.0)).clamp(0.25, 0.75);
+        },
+    );
+    let place = content.map(|content| {
+        let place = el()
+            .key("pane")
+            .h_full()
+            .min_h(0.0)
+            .w(right)
+            .child(content.w_full());
+        if alone {
+            return place;
+        }
+        place
+            .border_sides([0.0, 0.0, 0.0, 1.0], theme::border())
+            .child(edge.pin(Some(-4.0), Some(0.0), None, Some(0.0)))
+    });
+    col()
+        .grow(1.0)
+        .shrink()
+        .h_full()
+        .min_h(0.0)
+        .children((!alone).then(|| activity::top(s)))
+        .child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .children((!alone).then(|| activity::side(s).flex_basis(0.0).min_w(0.0).h_full()))
+                .children(place),
+        )
 }
 
 /// The pane at the right of the page. Alone, it takes the place of the page.

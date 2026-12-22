@@ -255,6 +255,13 @@ fn count(s: &mut State, teams: &[String]) {
     });
 }
 
+impl Ui {
+    /// Whether nobody asked for the invitations yet.
+    pub fn is_new(&self) -> bool {
+        self.load == Load::Never
+    }
+}
+
 pub fn load_invites(s: &mut State) {
     let ui = &mut s.directory.connect;
     ui.error = None;
@@ -815,7 +822,6 @@ pub fn invitations(s: &State, body: El) -> El {
 /// The invitations that wait for an answer of the user, for the top of Activity.
 pub fn to_review(s: &State) -> Option<El> {
     let ui = &s.directory.connect;
-    let chrome = s.prefs.chrome();
     let open = |one: &&Rc<Invite>| one.incoming && one.stage == Stage::Open;
     let cards = ui
         .invites
@@ -825,7 +831,7 @@ pub fn to_review(s: &State) -> Option<El> {
         .map(|(at, invite)| {
             let user = invite.from.as_ref();
             let name = user.map_or("Somebody", |user| user.name());
-            let say = |words: String| text(words).font(theme::BODY).color(chrome.text);
+            let say = |words: String| text(words).font(theme::BODY).color(theme::muted());
             let what = if invite.direct {
                 "invited you to direct message".to_owned()
             } else {
@@ -837,22 +843,18 @@ pub fn to_review(s: &State) -> Option<El> {
                     .w_full()
                     .pt(6.0)
                     .gap(12.0)
-                    .child(el().w(4.0).h_full().radius(2.0).fill(chrome.text))
+                    .child(el().w(4.0).h_full().radius(2.0).fill(theme::muted()))
                     .child(
                         text(invite.message.clone())
                             .font(theme::LABEL)
-                            .color(chrome.text)
+                            .color(theme::muted())
                             .shrink()
                             .wrap(),
                     )
             });
             let error = ui.error.as_ref().filter(|(id, _)| *id == invite.id);
             let team = org_icon(s, invite.team_icon.as_deref(), 16.0);
-            let team = el()
-                .padding(2.0)
-                .radius(5.0)
-                .fill(chrome.sidebar)
-                .child(team);
+            let team = el().padding(2.0).radius(5.0).fill(theme::bg()).child(team);
             let face = el()
                 .size(FACE, FACE)
                 .child(ui::avatar(&s.pictures, user, FACE))
@@ -869,7 +871,7 @@ pub fn to_review(s: &State) -> Option<El> {
                 .items_start()
                 .border_sides(
                     [if at == 0 { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0],
-                    chrome.edge(),
+                    theme::border(),
                 )
                 .child(face)
                 .child(
@@ -902,16 +904,16 @@ pub fn to_review(s: &State) -> Option<El> {
                 .label("Invitations to review")
                 .w_full()
                 .radius(8.0)
-                .border(1.0, chrome.edge())
+                .border(1.0, theme::border())
                 .fill(if theme::is_page_light() {
-                    chrome.plate(0.08)
+                    theme::surface()
                 } else {
                     theme::alpha(theme::BLACK, 0.3)
                 })
                 .child(
                     text("Invitations to review")
                         .font(theme::LABEL_BOLD)
-                        .color(chrome.text)
+                        .color(theme::muted())
                         .px(16.0)
                         .py(14.0),
                 )

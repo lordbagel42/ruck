@@ -166,6 +166,11 @@ pub enum Icon {
     Section,
     Directory,
     CheckBox,
+    /// A list with some lines for each item.
+    Rows,
+    /// Takes an item off the page.
+    Eraser,
+    MarkRead,
     FilesFilled,
     ArrowUp,
     Calendar,
@@ -214,7 +219,6 @@ pub enum Icon {
     Outsider,
     Connect,
     Sun,
-    MarkRead,
     Moon,
     MoonFilled,
     /// Three dots and a star.
@@ -481,6 +485,15 @@ impl Icon {
             Self::CheckBox => {
                 "M17 9.500v5.200a2.300 2.300 0 0 1-2.300 2.300H5.300A2.300 2.300 0 0 1 3 14.700V5.300A2.300 2.300 0 0 1 5.300 3h7.200M7 9.500l3 3 7-8"
             }
+            Self::Rows => {
+                "M3 5.500a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 8h14M3 12h14"
+            }
+            Self::Eraser => {
+                "M11.200 3.700L3.700 11.200a1.500 1.500 0 0 0 0 2.100l3 3a1.500 1.500 0 0 0 2.100 0L16.300 8.800a1.500 1.500 0 0 0 0-2.100l-3-3a1.500 1.500 0 0 0-2.100 0zM7.300 7.600l5.100 5.100M13.500 14v.1M16 16.300v.1M13.500 17v.1"
+            }
+            Self::MarkRead => {
+                "M16 10v4.500a1.500 1.500 0 0 1-1.500 1.500h-9A1.500 1.500 0 0 1 4 14.500v-9A1.500 1.500 0 0 1 5.500 4H11M8 9l2.500 2.500L17 4.500"
+            }
             Self::ArrowUp => "M10 16V4M5 9l5-5 5 5",
             Self::Sort => "M7 13V3.500M4 6.500l3-3 3 3M13 7v9.500M10 13.500l3 3 3-3",
             Self::Offline => {
@@ -668,9 +681,6 @@ impl Icon {
             }
             Self::Sun => {
                 "M10 13.500a3.500 3.500 0 1 0 0-7 3.500 3.500 0 0 0 0 7zM10 2v1.500M10 16.500V18M2 10h1.500M16.500 10H18M4.300 4.300l1.100 1.100M14.600 14.600l1.100 1.100M4.300 15.700l1.100-1.100M14.600 5.400l1.100-1.100"
-            }
-            Self::MarkRead => {
-                "M16.500 10v5A1.500 1.500 0 0 1 15 16.500H5A1.500 1.500 0 0 1 3.500 15V5A1.500 1.500 0 0 1 5 3.500h6.500M7.500 9.500l2.700 2.700L16.800 4.500"
             }
             Self::Moon => "M16.500 11.800A7 7 0 0 1 8.200 3.500a7 7 0 1 0 8.300 8.300z",
             Self::MicFilled => {

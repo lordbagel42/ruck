@@ -669,23 +669,16 @@ fn the_activity_tab_asks_about_invitations_and_names_the_people_of_threads() {
     for _ in 0..200 {
         window.rt.invalidate();
         window.frame();
-        if shown(&window, "replied to:") {
+        if shown(&window, "+") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(shown(&window, "Invitations to review"));
-    assert!(shown(&window, "replied to:"));
+    // A thread names one of its people and counts the others.
+    assert!(shown(&window, "+"));
     window.click("review-I0ROBOTARM/accept");
     window.until("the channel", |s| s.directory.connect.waiting() == [""]);
-    // The last tab holds the kinds that come rarely.
-    window.click("activity-more");
-    window.press(Key::Down);
-    window.press(Key::Down);
-    window.press(Key::Enter);
-    window.frame();
-    assert!(!shown(&window, "Invitations to review"));
-    assert!(shown(&window, "The weekly release is ready"));
 }
 
 #[test]

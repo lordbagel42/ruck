@@ -881,6 +881,8 @@ impl State {
         tx.instant();
         self.enter_card(false);
         let beside = self.in_window();
+        // As in Slack, only what the list opened stands beside it.
+        let leaves = page != Page::Blank && crate::view::is_wide(self) && !self.activity.opens;
         if !beside {
             self.sidebar.drawer = false;
             crate::simple::page_opened(self, page != self.page);
@@ -899,7 +901,7 @@ impl State {
             // This window has no sidebar and no tabs.
         } else if self.prefs.simple {
             self.pane = None;
-        } else if of_home && self.tab != Tab::Home {
+        } else if (of_home || leaves) && page != Page::Search && self.tab != Tab::Home {
             let left = (self.page.clone(), self.pane.take());
             self.tab_pages.insert(self.tab, left);
             self.tab = Tab::Home;
@@ -971,21 +973,26 @@ impl State {
             None if matches!(tab, Tab::Dms | Tab::Activity | Tab::Later) => Page::Blank,
             None => return false,
         };
+        self.activity.opens = true;
         match page {
             Page::Channel(channel) => self.open_channel(&channel, tx),
             page => self.go(page, tx),
         }
+        self.activity.opens = false;
         true
     }
 
     pub fn open_tab(&mut self, tab: Tab, tx: &mut Tx) {
+        if tab == Tab::Activity && activity::is_page(self) {
+            return activity::home(self, tx);
+        }
         let back = self.turn(tab, tx);
         match tab {
             Tab::Files if back && self.page != Page::Files => file_sections::load(self),
             Tab::Tools if back => {}
             Tab::Home => {}
             Tab::Dms => self.send(Cmd::Previews),
-            Tab::Activity => activity::open(self),
+            Tab::Activity => activity::visit(self),
             Tab::Files => files::open(self, tx),
             Tab::Later => later::open(self),
             Tab::Tools => workflows::open(self, tx),
@@ -998,7 +1005,7 @@ impl State {
             self.open_channel(&channel, tx);
         }
         // In a narrow window the tab's list has no other place.
-        self.sidebar.drawer = sidebar::is_narrow(self);
+        self.sidebar.drawer = sidebar::is_narrow(self) && !crate::view::is_wide(self);
         if self.prefs.simple {
             tx.instant();
             crate::simple::tab_opened(self);

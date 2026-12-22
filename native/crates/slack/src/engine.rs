@@ -575,7 +575,7 @@ pub enum Event {
         id: u64,
         result: Result<Fetched, Error>,
     },
-    /// A socket event for lists, app dialogs and plugins, as Slack sent it.
+    /// A socket event for lists, app dialogs, plugins and Activity, as Slack sent it.
     Other {
         kind: String,
         value: Value,
@@ -3123,7 +3123,10 @@ pub fn live_event(value: &Value) -> Option<Event> {
         | "list_record_removed"
         | "list_records_archived"
         | "list_cells_updated"
-        | "list_contents_merged" => Event::Other {
+        | "list_contents_merged"
+        | "activity"
+        | "activity_clear_all_completed"
+        | "activity_views_updated" => Event::Other {
             kind: kind.to_owned(),
             value: value.clone(),
         },

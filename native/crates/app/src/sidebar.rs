@@ -400,15 +400,20 @@ pub fn width(s: &State) -> f32 {
     width.clamp(MIN_WIDTH, most)
 }
 
+/// Whether the page leaves room for it. A list that fills the page has none.
+fn stands(s: &State) -> bool {
+    is_docked(s) && !crate::view::is_wide(s)
+}
+
 /// How much of the window the sidebar beside the page takes.
 pub fn docked_width(s: &State) -> f32 {
-    if is_docked(s) { width(s) } else { 0.0 }
+    if stands(s) { width(s) } else { 0.0 }
 }
 
 /// The sidebar beside the page.
 pub fn docked(s: &State) -> Option<El> {
     // As in Slack, the results of a search take its place.
-    (is_docked(s) && s.page != Page::Search).then(|| {
+    (stands(s) && s.page != Page::Search).then(|| {
         let edge = chrome::edge("sidebar-edge", "Sidebar width", 1.0, width, |s, width| {
             let width = width.clamp(MIN_WIDTH, 600.0).round();
             if matches!(s.tab, Tab::Home | Tab::Files | Tab::Tools) {
@@ -470,7 +475,7 @@ pub fn of_tab(s: &State, tab: Tab) -> El {
             .child(conversations(s))
             .children(edit_bar(s)),
         Tab::Dms => s.prefs.chrome().draw(|| crate::dms::view(s)),
-        Tab::Activity => s.prefs.chrome().draw(|| crate::activity::view(s)),
+        Tab::Activity => crate::activity::view(s),
         Tab::Files => crate::files::sidebar(s),
         Tab::Tools => crate::workflows::sidebar(s),
         Tab::Later => s.prefs.chrome().draw(|| crate::later::view(s)),

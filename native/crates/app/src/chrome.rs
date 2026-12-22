@@ -209,11 +209,10 @@ pub fn rail(s: &State) -> El {
     let creates = menus::is_open(s, "create");
     let chrome = s.prefs.chrome();
     let counts = sidebar::waiting(s);
-    let (compact, home_dot, threads) = {
+    let (compact, home_dot) = {
         let store = s.store();
         let compact = store.pref_on("ia4_compact_mode", false);
-        let threads = store.pref_on("activity_include_threads_in_badge_count", false);
-        (compact, store.pref_on("home_unread_dot", true), threads)
+        (compact, store.pref_on("home_unread_dot", true))
     };
     let tab = |key: &'static str,
                label: &'static str,
@@ -315,7 +314,7 @@ pub fn rail(s: &State) -> El {
             let (count, dot) = match one.tab {
                 Tab::Home => (0, counts.channels && home_dot),
                 Tab::Dms => (counts.direct, false),
-                Tab::Activity => (s.activity.count(threads), s.activity.is_unread()),
+                Tab::Activity => (crate::activity::count(s), s.activity.is_unread()),
                 Tab::Files | Tab::Later | Tab::Tools => (0, false),
             };
             tab(one.key, one.label, one.tab, one.icons, count, dot)

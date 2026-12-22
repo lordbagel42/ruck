@@ -79,17 +79,6 @@ pub fn pinned(channel: &Id, found: &Value) -> Vec<Card> {
         .collect()
 }
 
-/// The first line of a message, with a mark where more follows.
-pub fn first_line(s: &State, message: &Message) -> String {
-    let all = body::plain(s, &message.body);
-    let mut lines = all.lines().map(str::trim).filter(|line| !line.is_empty());
-    match (lines.next(), lines.next()) {
-        (Some(first), Some(_)) => format!("{first}…"),
-        (Some(first), None) => first.to_owned(),
-        _ => words(s, message),
-    }
-}
-
 pub fn view(s: &State, list: &List, icon: Icon, title: &str, detail: &str) -> El {
     if let Some(notice) = list.load.view(list.cards.is_empty(), icon, title, detail) {
         return notice;

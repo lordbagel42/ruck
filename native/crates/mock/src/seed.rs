@@ -1165,14 +1165,15 @@ fn keep(world: &mut World, now: u64) {
         within("Bk00005", "Release text", "https://example.com/text"),
     ];
     world.pages.bookmarks.insert(ship.clone(), links);
-    // One for each list of the Later page, and one that is due.
+    // One for each list of the Later page, one that is due soon and one that is late.
     let states = [
         ("in_progress", 0),
         ("in_progress", 45),
         ("completed", 0),
         ("archived", 0),
+        ("in_progress", -95),
     ];
-    let mut names = ["general", "code", "hardware", "infra"].into_iter();
+    let mut names = ["general", "code", "hardware", "infra", "music"].into_iter();
     for (state, due) in states {
         let id = named(world, names.next().unwrap_or("general"));
         let Some((at, _)) = world.channels[&id]
@@ -1187,11 +1188,7 @@ fn keep(world: &mut World, now: u64) {
         let at = *at;
         world.saved.insert((ME.into(), id.clone(), at));
         let seconds = |micros: u64| (micros / 1_000_000) as i64;
-        let due = if due == 0 {
-            0
-        } else {
-            seconds(now + due * MINUTE)
-        };
+        let due = if due == 0 { 0 } else { seconds(now) + due * 60 };
         let entry = (state.to_owned(), due, seconds(at));
         world.pages.later.insert((id, at), entry);
     }

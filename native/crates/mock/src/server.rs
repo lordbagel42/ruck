@@ -141,6 +141,8 @@ impl State {
     pub(crate) fn change<T>(&self, change: impl FnOnce(&mut World) -> T) -> T {
         let mut world = self.lock();
         let out = change(&mut world);
+        let news = world.activity_news();
+        world.outbox.extend(news);
         for event in world.outbox.drain(..) {
             // No one is listening until a client connects.
             self.events.send(event).ok();
@@ -518,6 +520,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             let unread: u32 = by_channel.values().sum();
             out["threads"] = json!({"has_unreads": unread > 0, "mention_count": 0, "unread_count": unread,
                 "unread_count_by_channel": by_channel, "mention_count_by_channel": {}});
+            out["activity_v2"] = world.activity_counts(me);
             Ok(out)
         }
         "client.dms" => {
@@ -1358,9 +1361,12 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                                 .is_some_and(|m| m.starts_with("image/")),
                             _ => false,
                         });
-                    kind && file["title"]
-                        .as_str()
-                        .is_some_and(|title| title.to_lowercase().contains(&query))
+                    let ids = text("files");
+                    let named = ids.is_empty() || ids.split(',').any(|id| file["id"] == id);
+                    kind && named
+                        && file["title"]
+                            .as_str()
+                            .is_some_and(|title| title.to_lowercase().contains(&query))
                         && (text("user").is_empty() || file["user"] == text("user"))
                         && (text("channel").is_empty()
                             || file["channels"].as_array().is_some_and(|channels| {

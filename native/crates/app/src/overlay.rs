@@ -136,6 +136,8 @@ pub enum Overlay {
     Huddle(huddle::Panel),
     /// A window of the page with all huddles.
     Huddles(crate::huddles_page::Window),
+    /// The filters of the Activity page, or the window for a view of them.
+    Activity(crate::activity::Window),
     /// A picture over the whole window.
     Viewer,
     /// The words of a recording.
@@ -409,6 +411,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::ListKeep => lists::keep::view(s),
         Overlay::Huddle(panel) => huddle::panel_view(s, *panel, cx),
         Overlay::Huddles(window) => crate::huddles_page::window(s, window),
+        Overlay::Activity(window) => crate::activity::window(s, *window),
         Overlay::Viewer => messages::viewer::view(s),
         Overlay::Words => messages::media::words(s),
         Overlay::Source => messages::source::view(s),

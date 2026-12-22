@@ -668,7 +668,8 @@ pub fn modal_about(
         .w(width)
         .shrink()
         .min_h(0.0)
-        .max_h(640.0)
+        // As in Slack, up to 80 % of the window, whose edges the backdrop keeps free.
+        .max_h_frac(0.87)
         .radius(8.0)
         .fill(theme::bg())
         .shadow(18.0, 48.0, Color::BLACK.alpha(0.35))
@@ -1102,6 +1103,22 @@ pub fn switch(s: &State, key: impl IntoMemoKey, label: &str, on: bool) -> El {
         .center_y()
         .child(text(label).font(theme::LABEL).color(s.prefs.chrome().text))
         .child(track)
+}
+
+/// The box of a list or a reply, which Slack leaves to the browser. `None` stands for some of them.
+pub fn check_mark(size: f32, on: Option<bool>) -> El {
+    let mark = el().size(size, size).center().radius(2.5);
+    let icon = match on {
+        Some(false) => {
+            return mark
+                .fill(theme::check_empty())
+                .border(1.0, theme::check_edge());
+        }
+        Some(true) => Icon::Check,
+        None => Icon::Minus,
+    };
+    mark.fill(theme::check_fill())
+        .child(icon.el(size - 2.0, theme::check_mark()))
 }
 
 /// A green switch with a mark. The row or button around it takes the press.

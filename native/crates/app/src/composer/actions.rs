@@ -13,8 +13,8 @@ use crate::details::{self, Tab};
 use crate::state::{Pane, State};
 use crate::theme::{self, Mode};
 use crate::{
-    activity, builder, compose, create, directory, downloads, drafts, files, invite, later, menus,
-    messages, notify, settings, switcher, times, workflows,
+    builder, compose, create, directory, downloads, drafts, files, invite, menus, messages, notify,
+    settings, state, switcher, times, workflows,
 };
 
 /// What the app runs by itself. Slack answers for the rest.
@@ -343,11 +343,11 @@ pub(super) fn shortcuts(s: &State, spot: &Spot, query: &str) -> Vec<(u8, Shortcu
     });
     add(true, "Update your status", "set", |s, _, tx| s.edit_status(tx));
     add(status, "Clear your status", "remove", |s, _, _| s.send(Cmd::SetStatus { emoji: String::new(), text: String::new(), until: 0 }));
-    add(true, "View all your DMs", "direct messages", |s, _, tx| s.open_tab(crate::state::Tab::Dms, tx));
+    add(true, "View all your DMs", "direct messages", |s, _, tx| s.open_tab(state::Tab::Dms, tx));
     add(true, "View all your downloads", "files", |s, _, tx| downloads::open(s, tx));
     add(true, "View all your drafts", "scheduled\nsent", |s, _, tx| drafts::open(s, tx));
-    add(true, "View all your mentions & reactions", "activity", |s, _, _| activity::open(s));
-    add(true, "View all your saved items", "later\nbookmarks", |s, _, _| later::open(s));
+    add(true, "View all your mentions & reactions", "activity", |s, _, tx| s.open_tab(state::Tab::Activity, tx));
+    add(true, "View all your saved items", "later\nbookmarks", |s, _, tx| s.open_tab(state::Tab::Later, tx));
     add(true, "View keyboard shortcuts", "keys", |s, _, tx| s.open_pane(Some(Pane::Shortcuts), tx));
     add(true, "View your preferences", "settings\noptions", |s, _, _| settings::open(s, ""));
     out

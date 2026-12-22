@@ -713,6 +713,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let view = draw(s, cx);
     log::drew(s, start.elapsed());
     view.on_any_press(log::press)
+        .on_button(crate::keys::on_button)
         .motion(Spring::NONE)
         .hover_motion_within(Spring::NONE, Spring::NONE)
         .instant_changes()

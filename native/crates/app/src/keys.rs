@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use rune::{Key, KeyEvent, Tx};
+use rune::{Key, KeyEvent, PointerButton, Tx};
 use taut_plugins::Shortcut;
 use taut_slack::Id;
 
@@ -283,6 +283,16 @@ fn step(s: &mut State, down: bool, unread: bool, tx: &mut Tx) -> bool {
         .cloned();
     if let Some(next) = next {
         s.open_channel(&next, tx);
+    }
+    true
+}
+/// The side buttons of a mouse go through the history.
+pub fn on_button(s: &mut State, button: PointerButton, tx: &mut Tx) -> bool {
+    match button {
+        PointerButton::Back if s.prefs.simple => simple::back(s, tx),
+        PointerButton::Back => s.travel(false, tx),
+        PointerButton::Forward => s.travel(true, tx),
+        _ => return false,
     }
     true
 }

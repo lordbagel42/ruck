@@ -936,7 +936,7 @@ impl State {
         if let Some(page) = from.pop() {
             to.push(self.page.clone());
             match page {
-                Page::Channel(channel) => self.open_channel(&channel, tx),
+                Page::Channel(channel) => self.jump_to(&channel, tx),
                 Page::Thread { channel, root } => self.open_thread_page(&channel, root, tx),
                 page => self.go(page, tx),
             }

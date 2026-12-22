@@ -876,6 +876,15 @@ fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
             submit(s, spot, tx);
             true
         }
+        Key::Enter
+            if command
+                && !mods.alt
+                && !mods.shift
+                && matches!(s.overlay, Some(Overlay::Forward)) =>
+        {
+            forward::send(s, tx);
+            true
+        }
         Key::Up
             if !mods.shift && spot.is_new() && edit.text.is_empty() && (command || up_edits) =>
         {

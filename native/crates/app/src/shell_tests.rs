@@ -71,6 +71,9 @@ fn the_switcher_opens_a_channel_in_home() {
 fn the_search_takes_filters_as_the_user_types_them() {
     let mut window = Window::new();
     let place = here(&window.rt.state);
+    window.until("the names are here", |s| {
+        s.store().users().any(|user| user.handle == "ada")
+    });
     let general = window.rt.state.page.clone();
     window.press_with(key('g'), CTRL);
     window.click("search-filters");

@@ -659,7 +659,7 @@ fn natural_order() {
 }
 
 #[test]
-fn people_are_found_by_the_start_of_a_word() {
+fn people_are_found_by_a_part_of_a_name() {
     let mut store = store();
     let user = |id: &str, display: &str, real: &str, handle: &str| User {
         id: id.into(),
@@ -684,10 +684,12 @@ fn people_are_found_by_the_start_of_a_word() {
         let ids = store.find_users(query, 10, &near);
         ids.iter().map(ToString::to_string).collect::<Vec<_>>()
     };
-    assert_eq!(find("SAM"), ["U2", "U1", "U3"]);
+    // The start of a word comes before a part inside one.
+    assert_eq!(find("SAM"), ["U2", "U1", "U3", "U4"]);
     assert_eq!(find("ray"), ["U3", "U1"]);
     assert_eq!(find("sam o"), ["U2"]);
-    assert_eq!(find("mund"), Vec::<String>::new());
+    assert_eq!(find("mund"), ["U4"]);
+    assert_eq!(find("gone"), Vec::<String>::new());
 }
 
 #[test]

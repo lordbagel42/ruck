@@ -171,26 +171,11 @@ fn tab(s: &State, view: &View) -> El {
 /// The title of the list that shows while the pointer rests on the tab of the rail.
 pub fn peek_title(s: &State) -> El {
     let count = super::count(s);
-    row()
-        .w_full()
-        .h(50.0)
-        .pl(16.0)
-        .pr(12.0)
-        .gap(8.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .child(text("Activity").font(theme::TITLE).color(theme::text()))
-        .children((count > 0).then(|| ui::badge(s, count)))
-        .child(spacer())
-        .child(
-            ui::switch(
-                s,
-                "activity-peek-unreads",
-                "Unreads",
-                s.activity.view().now.unread,
-            )
-            .on_press(|s: &mut State| change_filter(s, |filter| filter.unread ^= true)),
-        )
+    let count = (count > 0).then(|| ui::badge(s, count));
+    let on = s.activity.view().now.unread;
+    let switch = ui::unreads_switch("activity-peek-unreads", "Unreads", on, theme::muted());
+    crate::peek::head("Activity", count)
+        .child(switch.on_press(|s: &mut State| change_filter(s, |filter| filter.unread ^= true)))
 }
 
 fn settings_menu(s: &mut State, tx: &mut Tx) {

@@ -1944,7 +1944,10 @@ impl Store {
             Event::ChannelNews(id, news) => {
                 if let Some(channel) = self.channels.get_mut(&id) {
                     match news {
-                        ChannelNews::Renamed(name) => channel.name = name,
+                        ChannelNews::Renamed(name) => {
+                            channel.name = name;
+                            channel.is_named = channel.kind == ChannelKind::Mpim;
+                        }
                         ChannelNews::Archived => channel.is_archived = true,
                         ChannelNews::Unarchived { by } => {
                             channel.is_archived = false;

@@ -453,12 +453,9 @@ fn entries(s: &State) -> Rc<[Entry]> {
                 (None, ChannelKind::Mpim) => {
                     let people = channel.people.iter().filter(|id| **id != store.me);
                     let people = people.filter_map(|id| store.user(id));
-                    vec![
-                        people
-                            .map(|user| user.name().to_lowercase())
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    ]
+                    let people: Vec<_> = people.map(|user| user.name().to_lowercase()).collect();
+                    let name = channel.is_named.then(|| channel.name.to_lowercase());
+                    name.into_iter().chain([people.join(", ")]).collect()
                 }
                 _ => vec![channel.name.to_lowercase()],
             };

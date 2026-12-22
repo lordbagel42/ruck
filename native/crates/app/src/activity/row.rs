@@ -3,7 +3,6 @@
 use std::rc::Rc;
 
 use rune::{Align, Cursor, El, PointerPress, ScrollSpec, Side, Tx, col, el, memo, row, text};
-use taut_slack::Ts;
 use taut_slack::model::ChannelKind;
 
 use super::item::{Item, Place, What};
@@ -211,19 +210,6 @@ fn empty(s: &State, load: &Load) -> El {
         .children(again.map(|again| again.mt(12.0)))
 }
 
-/// As Slack says it: minutes in the last hour, and then the time.
-fn ago(ts: Ts) -> String {
-    match Ts::now().secs() - ts.secs() {
-        ..60 => "Just now".to_owned(),
-        // 59 and a half are an hour.
-        seconds @ 60..3570 => match (seconds + 30) / 60 {
-            1 => "1 min".to_owned(),
-            minutes => format!("{minutes} mins"),
-        },
-        _ => ui::when(ts),
-    }
-}
-
 /// How a row looks now, beside what it says.
 #[derive(Clone, Hash)]
 struct Look {
@@ -256,7 +242,7 @@ fn draw(s: &State, item: &Item, first: bool) -> El {
             .map(|picked| everything || picked.keys.contains(&item.key)),
         first,
         count: item.count(s),
-        when: ago(item.at),
+        when: ui::ago(item.at),
     };
     let seen = |message: &Option<std::sync::Arc<taut_slack::model::Message>>| {
         message.as_ref().map(|message| message.revision)

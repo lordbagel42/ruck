@@ -82,6 +82,9 @@ pub struct User {
     pub tz_offset: i32,
     pub color: String,
     pub is_bot: bool,
+    /// An app that people talk to as to a person.
+    #[serde(default)]
+    pub is_agent: bool,
     pub is_admin: bool,
     pub is_guest: bool,
     /// Has no account, and came with the link of a huddle.
@@ -202,6 +205,7 @@ impl User {
             tz_offset: value["tz_offset"].as_i64().unwrap_or(0) as i32,
             color: text(value, "color"),
             is_bot: flag("is_bot") || value["id"] == "USLACKBOT",
+            is_agent: value["agent_status"] == "consistently_an_agent",
             is_admin: flag("is_admin") || flag("is_owner"),
             is_guest: flag("is_restricted") || flag("is_ultra_restricted"),
             is_outsider: flag("is_restricted") && value["restricted_user_type"] == "external_guest",
@@ -228,6 +232,9 @@ pub struct Channel {
     pub kind: ChannelKind,
     /// Empty for a direct message, which takes its name from `user`.
     pub name: String,
+    /// Somebody gave this group direct message its name. Slack makes up the others.
+    #[serde(default)]
+    pub is_named: bool,
     pub user: Option<Id>,
     /// The people in a group direct message, where Slack lists them.
     pub people: Vec<Id>,
@@ -384,6 +391,7 @@ impl Channel {
             } else {
                 value["name"].as_str().unwrap_or_default().to_owned()
             },
+            is_named: value["properties"]["has_custom_mpdm_name"] == true,
             user: value["user"].as_str().map(Id::new),
             people: if kind == ChannelKind::Mpim {
                 decode_each(value["members"].clone())
@@ -466,7 +474,7 @@ impl Channel {
         keep!(unsaid.shares => is_external, is_shared, teams);
         keep!(unsaid.is_read_only => is_read_only);
         keep!(unsaid.is_thread_only => is_thread_only);
-        keep!(unsaid.properties => canvas, tabs, workflows, managed_tabs, posting, replying, is_huddle);
+        keep!(unsaid.properties => canvas, tabs, workflows, managed_tabs, posting, replying, is_huddle, is_named);
         keep!(self.user.is_none() => user);
         keep!(self.people.is_empty() => people);
         keep!(self.creator.is_none() => creator);

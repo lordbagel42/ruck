@@ -1319,6 +1319,15 @@ impl State {
         name
     }
 
+    /// The other people of a group direct message, in the order of their names.
+    pub fn people_names(&self, channel: &taut_slack::model::Channel) -> Vec<Rc<str>> {
+        let me = self.store().me.clone();
+        let others = channel.people.iter().filter(|user| **user != me);
+        let mut names: Vec<_> = others.map(|user| self.user_name(user)).collect();
+        names.sort_by_cached_key(|name| name.to_lowercase());
+        names
+    }
+
     /// The name to show for a conversation, without `#`.
     pub fn channel_name(&self, id: &str) -> Rc<str> {
         let (version, order) = (self.look(), self.store().channels_version());
@@ -1341,17 +1350,14 @@ impl State {
             let name = self.plugins.missing_channel(id);
             return name.map_or_else(|| Rc::from("Private channel"), Rc::from);
         };
-        let me = self.store().me.clone();
         let name = if let Some(name) = self.plugins.channel_name(&channel) {
             Rc::from(name)
         } else if let Some(user) = &channel.user {
             self.user_name(user)
-        } else if channel.people.is_empty() {
+        } else if channel.people.is_empty() || channel.is_named {
             Rc::from(channel.name.as_str())
         } else {
-            let others = channel.people.iter().filter(|user| **user != me);
-            let names: Vec<_> = others.map(|user| self.user_name(user)).collect();
-            Rc::from(names.join(", "))
+            Rc::from(self.people_names(&channel).join(", "))
         };
         let mut names = self.names.borrow_mut();
         names.channels.insert(channel.id.clone(), name.clone());

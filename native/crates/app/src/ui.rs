@@ -755,7 +755,11 @@ pub fn modal_about(
 
 /// The mark behind the name of an app or of a workflow.
 pub fn app_mark(workflow: bool) -> El {
-    let label = if workflow { "WORKFLOW" } else { "APP" };
+    mark(if workflow { "WORKFLOW" } else { "APP" })
+}
+
+/// A small mark behind a name.
+pub fn mark(label: &str) -> El {
     el().h(14.0)
         .px(3.0)
         .center()
@@ -1083,6 +1087,47 @@ pub fn when(ts: Ts) -> String {
     }
 }
 
+/// As Slack says it: minutes in the last hour, and then the time.
+pub fn ago(ts: Ts) -> String {
+    match Ts::now().secs() - ts.secs() {
+        ..60 => "Just now".to_owned(),
+        // 59 and a half are an hour.
+        seconds @ 60..3570 => match (seconds + 30) / 60 {
+            1 => "1 min".to_owned(),
+            minutes => format!("{minutes} mins"),
+        },
+        _ => when(ts),
+    }
+}
+
+/// The switch over a list that leaves only what is unread. `ink` is for both of its parts.
+pub fn unreads_switch(key: impl IntoMemoKey, label: &str, on: bool, ink: Color) -> El {
+    let track = row().w(28.0).h(18.0).px(3.0).center_y().radius(9.0);
+    let track = if on {
+        track.fill(theme::active())
+    } else {
+        track.border(1.0, ink)
+    };
+    let handle = el().size(12.0, 12.0).radius(6.0);
+    row()
+        .key(key)
+        .role("switch")
+        .label("Show only unread messages")
+        .checked(on)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(28.0)
+        .gap(8.0)
+        .center_y()
+        .child(text(label).font(theme::SMALL_BOLD).color(ink))
+        .child(track.child(if on {
+            handle.ml(10.0).fill(theme::on_color())
+        } else {
+            handle.fill(ink)
+        }))
+}
+
 /// A switch with its label.
 pub fn switch(s: &State, key: impl IntoMemoKey, label: &str, on: bool) -> El {
     let track = row()
@@ -1175,9 +1220,9 @@ pub fn faces(s: &State, people: &[Id], size: f32) -> El {
     };
     let (first, second) = (others.next(), others.next());
     el().size(size, size)
-        .child(face(first).pin(Some(0.0), Some(0.0), None, None))
+        .child(face(second).pin(Some(0.0), Some(0.0), None, None))
         .child(
-            face(second)
+            face(first)
                 .border(1.5, theme::white(0.25))
                 .pin(None, None, Some(0.0), Some(0.0)),
         )

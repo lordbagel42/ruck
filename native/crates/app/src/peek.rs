@@ -1,10 +1,10 @@
 //! The list of a tab, which shows beside the rail while the pointer rests on the tab.
 
-use rune::{Align, Cursor, El, Side, Tx, col};
+use rune::{Align, Cursor, El, Side, Tx, col, el, row, spacer, text};
 use taut_slack::engine::Cmd;
 
 use crate::state::{Page, State, Tab};
-use crate::{activity, later, sidebar, theme, ui};
+use crate::{activity, dms, later, sidebar, theme, ui};
 
 /// How many seconds the pointer rests before the list opens.
 const REST: f64 = 0.4;
@@ -13,7 +13,6 @@ const LEAVE: f64 = 0.25;
 
 pub struct Peek {
     tab: Tab,
-    key: &'static str,
     page: Page,
     opens: f64,
     open: bool,
@@ -22,12 +21,13 @@ pub struct Peek {
 }
 
 /// The pointer came to a tab, or left it.
-pub fn hover(s: &mut State, tab: Tab, key: &'static str, on: bool, tx: &mut Tx) {
+pub fn hover(s: &mut State, tab: Tab, on: bool, tx: &mut Tx) {
     if !on {
         return leave(s, tx);
     }
     let wanted = s.store().pref_on("a11y_peeks_enabled_on_mouse_enter", true);
-    if s.tab == tab || !wanted || s.overlay.is_some() {
+    // As in Slack, Home has none.
+    if tab == Tab::Home || s.tab == tab || !wanted || s.overlay.is_some() {
         s.peek = None;
         return;
     }
@@ -40,7 +40,6 @@ pub fn hover(s: &mut State, tab: Tab, key: &'static str, on: bool, tx: &mut Tx) 
     let opens = tx.clock() + if open { 0.0 } else { REST };
     s.peek = Some(Peek {
         tab,
-        key,
         page: s.page.clone(),
         opens,
         open: false,
@@ -86,28 +85,58 @@ pub fn tick(s: &mut State, now: f64) -> bool {
     true
 }
 
+/// What the list hangs on, inside the button of its tab. The list starts above the button.
+pub fn anchor(s: &State, tab: Tab) -> Option<El> {
+    s.peek
+        .as_ref()
+        .filter(|peek| peek.open && peek.tab == tab)?;
+    let place = el().key("peek-anchor").w_full().h(1.0);
+    Some(place.pin(Some(0.0), Some(-52.0), None, None))
+}
+
+/// The line over the list. `beside` stands at the title, and what it offers goes to the end.
+pub fn head(title: &str, beside: Option<El>) -> El {
+    row()
+        .w_full()
+        .h(44.0)
+        .pl(16.0)
+        .pr(12.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .child(text(title).font(theme::NAME).color(theme::body()))
+        .children(beside)
+        .child(spacer())
+}
+
 pub fn view(s: &State) -> Option<El> {
     let peek = s.peek.as_ref().filter(|peek| peek.open)?;
     let list = col()
         .w_full()
         .h_full()
         .min_h(0.0)
-        .radius(8.0)
-        .clip_rounded(8.0)
-        .fill(s.prefs.chrome().sidebar)
-        .child(match peek.tab {
-            Tab::Activity => activity::peek(s),
-            tab => sidebar::of_tab(s, tab),
-        });
+        .radius(11.0)
+        .clip_rounded(11.0);
+    let list = match peek.tab {
+        Tab::Activity => list.child(activity::peek(s)),
+        Tab::Dms => list.child(dms::peek(s)),
+        tab => list
+            .fill(s.prefs.chrome().sidebar)
+            .child(sidebar::of_tab(s, tab)),
+    };
     let out = ui::surface(col())
         .key("peek")
         .role("dialog")
         .label("Preview")
-        .w(352.0)
-        .h(510.0)
-        .radius(8.0)
+        .w(362.0)
+        .h_frac(0.65)
+        // For the outline.
+        .px(1.0)
+        .py(1.0)
+        .radius(12.0)
         .fill(theme::raised())
-        .shadow(4.0, 24.0, theme::shadow())
+        .border(1.0, theme::border())
+        .shadow(18.0, 48.0, theme::shadow())
         .on_hover_change(|s: &mut State, on, tx| {
             if let Some(peek) = &mut s.peek {
                 peek.inside = on;
@@ -117,7 +146,8 @@ pub fn view(s: &State) -> Option<El> {
             }
         })
         .child(list)
-        .anchored(peek.key, Side::Right, Align::Start, 0.0);
+        .anchored("peek-anchor", Side::Right, Align::Start, 5.0)
+        .anchored_margin(10.0);
     // Keeps presses on the list away from what is under it.
     Some(out.cursor(Cursor::Default).on_press(|_: &mut State| {}))
 }

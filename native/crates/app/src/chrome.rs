@@ -266,7 +266,8 @@ pub fn rail(s: &State) -> El {
         };
         button
             .children(mark)
-            .on_hover_change(move |s: &mut State, on, tx| crate::peek::hover(s, tab, key, on, tx))
+            .children(crate::peek::anchor(s, tab))
+            .on_hover_change(move |s: &mut State, on, tx| crate::peek::hover(s, tab, on, tx))
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_tab(tab, tx))
     };
     let name = team.name.clone();

@@ -44,8 +44,8 @@ pub use list::view;
 pub use reactions::hint;
 pub use row::Spot;
 
-use crate::cards;
 use crate::state::{Page, Pane, State, Tab};
+use crate::{cards, documents};
 
 /// How long a message that the user jumped to stays marked.
 const MARK_SECS: f64 = 2.5;
@@ -687,6 +687,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= hint.tick(now, tx);
     }
     load_linked(s);
+    documents::load_titles(s);
     changed |= media::poll(s, tx);
     changed |= thread::read_visible(s);
     changed |= source::poll(s);

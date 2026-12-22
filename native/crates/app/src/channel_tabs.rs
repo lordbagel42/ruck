@@ -772,6 +772,18 @@ fn new_canvas() -> Vec<Row> {
     ]
 }
 
+/// Shows the tab of the open channel that has this canvas. Returns whether there is one.
+pub fn show_canvas(s: &mut State, canvas: &Id, tx: &mut Tx) -> bool {
+    let at = s.tabs().channel.clone();
+    let tab = Tab::Canvas(canvas.clone());
+    let has = |channel: &Channel| known(channel).iter().any(|(known, ..)| *known == tab);
+    let found = s.shows_channel(&at) && s.store().channel(&at).is_some_and(has);
+    if found {
+        show(s, tab, tx);
+    }
+    found
+}
+
 /// Whether the open tab of the open channel is this canvas.
 pub fn shows(s: &State, canvas: &Id) -> bool {
     let tabs = s.tabs();

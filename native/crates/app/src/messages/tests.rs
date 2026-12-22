@@ -549,6 +549,33 @@ fn a_mention_of_a_group_shows_its_handle() {
     assert!(shows(&reader, "Good morning @design"));
 }
 
+/// Slackbot names the canvas only by its ID when somebody changes it.
+#[test]
+fn a_notice_about_a_canvas_leads_to_its_tab() {
+    let mut reader = Reader::new("code");
+    let canvas = {
+        let store = reader.window.rt.state.store();
+        let channel = store.channel(&reader.spot.channel).unwrap();
+        channel.canvas.clone().expect("#code has a canvas")
+    };
+    reader.post(json!({
+        "user": "USLACKBOT", "subtype": "tabbed_canvas_updated", "text": "",
+        "blocks": [{"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [
+            {"type": "text", "text": "Ada made updates to a canvas tab: "},
+            {"type": "canvas", "file_id": canvas},
+        ]}]}],
+    }));
+    reader.window.until("the title loads", |s| {
+        crate::documents::title(s, &canvas).is_some()
+    });
+    reader.rest();
+    // Rune keeps the direction of a chip's text apart with 2 marks.
+    let words = "Ada made updates to a canvas tab: \u{2068}How we work\u{2069}";
+    assert!(texts(&reader.window).iter().any(|text| text == words));
+    reader.window.click(&format!("f:{canvas}"));
+    assert!(crate::channel_tabs::shows(&reader.window.rt.state, &canvas));
+}
+
 #[test]
 fn messages_of_a_hidden_person_wait_for_a_press() {
     let mut reader = Reader::new("general");

@@ -16,7 +16,9 @@ use super::{apps, files, find, look, when};
 use crate::blocks::{self, Host};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{cards, images, links, menus, profile, routes, search, theme, ui, workflows};
+use crate::{
+    cards, documents, images, links, menus, profile, routes, search, theme, ui, workflows,
+};
 
 /// More emoji than this in a message keep their usual size.
 const MAX_JUMBO: usize = 23;
@@ -69,6 +71,7 @@ pub fn name(s: &State, item: &Inline) -> String {
         Inline::Channel { id, name, .. } => format!("#{}", channel_label(s, id, name.as_deref())),
         Inline::Usergroup { id, handle } => group_label(s, id, handle.as_deref()),
         Inline::Token { id, .. } => crate::builder::label(s, id),
+        Inline::Canvas(id, _) => documents::name(s, id).to_owned(),
         Inline::Message {
             channel, ts, url, ..
         } => match message_label(s, channel, *ts) {
@@ -95,6 +98,12 @@ pub const MESSAGE: rune::Icon = rune::Icon {
     name: "message",
     view: 20.0,
     body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" d="M10 17.200a7.200 7.200 0 1 1 7.200-7.200c0 1.600-.400 2.900-1.200 4.100l1 3-3-.900c-1.200.600-2.500 1-4 1z"/>"#,
+};
+
+const CANVAS: rune::Icon = rune::Icon {
+    name: "canvas",
+    view: 20.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M5 2.700h10a2.300 2.300 0 0 1 2.300 2.300v7.300l-5 5H5A2.300 2.300 0 0 1 2.700 15V5A2.300 2.300 0 0 1 5 2.700zM12.300 17v-3.200a1.500 1.500 0 0 1 1.500-1.500h3.200M6 6.800h8M6 10h5"/>"#,
 };
 
 /// What a link to a message says.
@@ -765,6 +774,19 @@ impl<'a> Run<'a> {
         self.links.push(link);
     }
 
+    /// A link to a canvas, as its title.
+    fn canvas(&mut self, id: &Id, style: Style) {
+        let range = self.push(documents::name(self.s, id));
+        let span = self.styled(&range, style);
+        self.spans.extend(span);
+        let chip = PillStyle::new().bg(theme::link_wash()).fg(theme::link());
+        let chip = chip.icon(&CANVAS).radius(2.0).pad_x(2.0).margin_x(0.0);
+        self.pills.push((range.clone(), chip));
+        let hover = LinkPaint::new().bg(theme::link_wash_hover());
+        self.links
+            .push(Link::new(range, format!("f:{id}")).hover(hover));
+    }
+
     /// Slack's grey label for a channel that the user cannot see.
     fn missing_channel(&mut self, label: &str) {
         let range = self.push(label);
@@ -877,6 +899,7 @@ impl<'a> Run<'a> {
                 url,
                 style,
             } => self.message(channel, *ts, *root, url, *style),
+            Inline::Canvas(id, style) => self.canvas(id, *style),
             Inline::Emoji(name) => self.emoji(name),
             Inline::Date {
                 secs,
@@ -1101,6 +1124,7 @@ pub fn follow(s: &mut State, id: &str, tx: &mut Tx) {
         Some(("u:", user)) => s.open_profile(&Id::new(user), tx),
         Some(("c:", channel)) => s.open_channel(&Id::new(channel), tx),
         Some(("g:", group)) => profile::group::open(s, &Id::new(group), tx),
+        Some(("f:", canvas)) => documents::open_canvas(s, &Id::new(canvas), tx),
         _ => s.open_url(id, tx),
     }
 }

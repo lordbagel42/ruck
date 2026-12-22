@@ -490,6 +490,7 @@ impl State {
             self.store().want_everyone();
             workflows::tick(self, 0.0, tx);
             messages::load_linked(self);
+            documents::load_titles(self);
             let wanted = self.store_mut().take_wanted();
             self.send(wanted);
             let Some(event) = self.engine.as_ref().and_then(|engine| engine.wait(quiet)) else {

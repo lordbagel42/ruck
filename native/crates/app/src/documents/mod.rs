@@ -6,19 +6,24 @@ pub mod history;
 pub mod share;
 pub mod templates;
 
+use std::cell::RefCell;
+
 use rune::{El, Tx};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::state::{Pane, State};
-use crate::{canvas, file_sections, lists, theme, ui};
+use crate::{canvas, channel_tabs, file_sections, lists, theme, ui};
 
 #[derive(Default)]
 pub struct Ui {
     about: FxHashMap<Id, About>,
+    /// Canvases that a message named and whose title is not known yet.
+    wanted: RefCell<Vec<Id>>,
+    asked: FxHashSet<Id>,
     share: share::Ui,
     history: history::Ui,
     templates: templates::Ui,
@@ -120,7 +125,21 @@ impl About {
 pub fn learn(s: &mut State, file: &Value) {
     if let Some(id) = file["id"].as_str() {
         let about = About::from_json(file);
-        s.documents.about.insert(Id::new(id), about);
+        let title = about.title.clone();
+        let old = s.documents.about.insert(Id::new(id), about);
+        // Messages name canvases by their titles.
+        if old.is_none_or(|old| old.title != title) {
+            s.store_mut().names_version += 1;
+        }
+    }
+}
+
+/// Asks for the titles that messages on the screen need.
+pub fn load_titles(s: &mut State) {
+    for id in s.documents.wanted.take() {
+        if s.documents.asked.insert(id.clone()) {
+            refresh(s, &id);
+        }
     }
 }
 
@@ -147,6 +166,18 @@ pub fn is_owner(s: &State, id: &Id) -> bool {
 pub fn title<'a>(s: &'a State, id: &Id) -> Option<&'a str> {
     let title = about(s, id).map(|about| about.title.as_str());
     title.filter(|title| !title.is_empty())
+}
+
+/// The title of a canvas in a message, which loads when it is not known.
+pub fn name<'a>(s: &'a State, id: &Id) -> &'a str {
+    if about(s, id).is_none() && !s.documents.asked.contains(id) {
+        s.documents.wanted.borrow_mut().push(id.clone());
+        // A window that rests does not ask on its own.
+        if let Some(waker) = &s.waker {
+            waker();
+        }
+    }
+    title(s, id).unwrap_or("Canvas")
 }
 
 /// Who made it.
@@ -188,6 +219,13 @@ pub fn edited(s: &State, id: &Id) -> Option<El> {
             .mr(8.0)
             .on_press(move |s: &mut State, tx: &mut Tx| history::open(s, &id, tx))
     })
+}
+
+/// Opens a canvas that a message names: in its tab, where the open channel has one.
+pub fn open_canvas(s: &mut State, id: &Id, tx: &mut Tx) {
+    if !channel_tabs::show_canvas(s, id, tx) {
+        canvas::open_page(s, id, tx);
+    }
 }
 
 /// Opens a canvas or list whose address the user pressed. Returns whether it was one.

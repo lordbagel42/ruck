@@ -132,6 +132,8 @@ pub enum Inline {
         url: String,
         style: Style,
     },
+    /// A canvas by its title, which Slack leaves to the client.
+    Canvas(Id, Style),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -784,6 +786,7 @@ fn rich_inline(value: &Value) -> Option<Inline> {
                 None => name.to_owned(),
             })
         }
+        "canvas" => Inline::Canvas(Id::new(&opt(value, "file_id")?), style),
         "color" => Inline::Text(opt(value, "value")?, style),
         "date" => Inline::Date {
             secs: whole(&value["timestamp"]).unwrap_or(0),
@@ -1222,6 +1225,8 @@ impl Writer {
                     self.put(&tag, *style);
                 }
                 Inline::Token { id, .. } => self.put(id, Style::default()),
+                // mrkdwn has nothing for a canvas without its address.
+                Inline::Canvas(id, style) => self.put(id, *style),
                 Inline::Message { url, style, .. } => {
                     self.put(&format!("<{}>", escape(url)), *style);
                 }
@@ -1401,6 +1406,7 @@ fn write_inline(item: &Inline) -> Value {
             (link, *style)
         }
         Inline::User(user, style) => (json!({"type": "user", "user_id": user}), *style),
+        Inline::Canvas(id, style) => (json!({"type": "canvas", "file_id": id}), *style),
         Inline::Channel { id, style, .. } => (json!({"type": "channel", "channel_id": id}), *style),
         Inline::Usergroup { id, .. } => (
             json!({"type": "usergroup", "usergroup_id": id}),
@@ -1664,6 +1670,7 @@ mod tests {
                     handle: None,
                 },
                 Inline::Broadcast(Broadcast::Channel),
+                Inline::Canvas("F1".into(), plain),
                 Inline::Emoji("wave::skin-tone-2".into()),
                 Inline::Message {
                     channel: "C1".into(),

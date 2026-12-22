@@ -86,6 +86,8 @@ pub struct Prefs {
     pub links_borrowed: Option<String>,
     /// What Taut does goes to Taut's server. See `taut_slack::trace` for what that is.
     pub shares_log: bool,
+    /// The plugin settings of the older Taut came over, or there were none to wait for.
+    pub older_taken: bool,
     /// The secret of this device for bug reports, from `trace::key`. Empty until the first one.
     pub report_key: String,
 }
@@ -126,6 +128,7 @@ impl Default for Prefs {
             downloads: Vec::new(),
             links_borrowed: None,
             shares_log: true,
+            older_taken: false,
             report_key: String::new(),
         }
     }

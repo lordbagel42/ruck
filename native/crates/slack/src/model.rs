@@ -313,7 +313,7 @@ pub struct Limit {
 }
 
 impl Limit {
-    fn from_json(value: &Value) -> Option<Self> {
+    pub fn from_json(value: &Value) -> Option<Self> {
         value.is_object().then(|| {
             let roles = decode_each(value["role"].clone());
             Self {

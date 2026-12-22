@@ -7,7 +7,7 @@ use rune::{Cursor, Cx, El, TextEdit, Tx, col, row, spacer, text};
 use serde_json::Value;
 use taut_plugins::{Opt, OptKind, Origin, Plugin};
 
-use super::{add_plugin, field, heading, line, option, select, small, words};
+use super::{add_plugin, field, heading, line, old_taut, option, select, small, words};
 use crate::icons::Icon;
 use crate::overlay::{self, Confirm};
 use crate::state::State;
@@ -43,6 +43,8 @@ pub struct Ui {
     open: Option<Rc<str>>,
     /// The page that adds a plugin.
     pub(super) adding: Option<add_plugin::Ui>,
+    /// The folder of the older Taut, once somebody looked for it.
+    older: Option<Option<PathBuf>>,
 }
 
 impl Ui {
@@ -56,6 +58,25 @@ impl Ui {
         self.close();
         self.open = Some(id);
     }
+}
+
+/// Takes the plugins of the older Taut over at the first start with a workspace.
+pub(super) fn tick(s: &mut State, tx: &mut Tx) -> bool {
+    if s.settings.plugins.older.is_none() {
+        let folder = old_taut::find(s);
+        // Who chose plugins here already can ask for it on this page.
+        s.prefs.older_taken |= s.plugins.settings != taut_plugins::Settings::default();
+        s.settings.plugins.older = Some(folder);
+    }
+    if s.prefs.older_taken || s.overlay.is_some() || !s.store().booted {
+        return false;
+    }
+    let Some(Some(folder)) = s.settings.plugins.older.clone() else {
+        return false;
+    };
+    s.prefs.older_taken = true;
+    old_taut::take(s, &folder, false, tx);
+    true
 }
 
 pub fn view(s: &State, _: &mut Cx<State>) -> Vec<El> {
@@ -93,6 +114,8 @@ fn list(s: &State) -> Vec<El> {
         )
         .pb(12.0),
         row()
+            .w_full()
+            .flex_wrap()
             .gap(8.0)
             .pb(14.0)
             .child(
@@ -107,7 +130,13 @@ fn list(s: &State) -> Vec<El> {
             .child(
                 ui::small_button("plugin-reload", "Reload", Look::Plain)
                     .on_press(|s: &mut State| s.plugins.load_folder()),
-            ),
+            )
+            .children(ui.older.clone().flatten().map(|folder| {
+                ui::small_button("plugin-older", "Import from Older Taut", Look::Plain)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        old_taut::take(s, &folder, true, tx);
+                    })
+            })),
         ui::field(&ui.query, "plugin-search", "Search plugins", "Search plugins")
             .border(1.0, theme::input_edge())
             .on_edit(|s: &mut State| &mut s.settings.plugins.query),

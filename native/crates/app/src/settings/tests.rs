@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 
+use serde_json::json;
+
 use super::add_plugin::EXAMPLE;
 use super::*;
 use crate::launch::Launch;
@@ -365,4 +367,118 @@ fn an_account_of_a_workflow_goes_away() {
     // Its window had nothing left to show.
     let shown = texts(&mut window);
     assert!(!shown.contains("Tickets") && shown.contains("3 connected accounts"));
+}
+
+#[test]
+fn the_plugins_of_the_older_taut_come_over() {
+    use base64::Engine as _;
+    use base64::prelude::BASE64_URL_SAFE_NO_PAD as BASE64;
+    let folder = std::env::temp_dir().join(format!("taut-older-{}", std::process::id()));
+    std::fs::remove_dir_all(&folder).ok();
+    let config = r##"{
+      // What the user chose
+      "plugins": {
+        "WhoReacted": {"enabled": true, "maxAvatars": 5, "gone": 1},
+        "Nicknames": {"enabled": false},
+        "Oneko": {"enabled": false, "speed": 5000},
+        "ThreadJump": {"enabled": true, "step": 100},
+        "LastSeen": {"enabled": true, "showLastMessage": false},
+        "PrivateChannel": {"enabled": true},
+        "AdminBackend": {"enabled": true, "tools": ["fireEngine", "HCB https://a.test/,}",],},
+        "OfficeHours": {"status": {"text": "Lunch", "emoji": ":pizza:"}},
+        "Experiments": {"enabled": true},
+        "NoTrack": {"enabled": true}, /* the last one */
+      },
+    }"##;
+    let save = |plugin: &str, key: &str, text: &str| {
+        let space = BASE64.encode(format!("plugin:{plugin}:storage"));
+        let space = folder.join("store").join(space);
+        std::fs::create_dir_all(&space).unwrap();
+        std::fs::write(space.join(format!("{}.txt", BASE64.encode(key))), text).unwrap();
+    };
+    save("Nicknames", "nicknames", r#"{"U1": "Boss", "U2": "Cat"}"#);
+    save("LastSeen", "observed", r#"{"U1": 2000, "U2": 1000}"#);
+    let channels = r#"{"ts": 1, "index": {"C1": {"name": "den", "previousNames": ["pit"]}},
+        "confirmed": {"C2": {"name": "lair", "ts": 5}, "C3": {"name": "C3"}}}"#;
+    save("PrivateChannel", "channels", channels);
+    let rules = r#"{"C1": "[{\"type\":[\"admin\"],\"user\":[\"U1\"]},null]"}"#;
+    save("RestrictedChannelWarning", "ignoredChannels", rules);
+    std::fs::write(folder.join("config.jsonc"), config).unwrap();
+    std::fs::write(folder.join("secrets.dat"), "encrypted").unwrap();
+
+    let start = || {
+        let mock = taut_mock::Options::default();
+        let mut window = Window::open((1280.0, 800.0), Some(mock), Some(folder.clone()));
+        window.loaded();
+        window
+    };
+    let mut window = start();
+    window.until("the plugins come", |s| s.prefs.older_taken);
+    let shown = texts(&mut window);
+    for text in [
+        "Turned on: Admin Backend, Last Seen, Private Channel, Who Reacted.",
+        "Turned off: Nicknames.",
+        "With your settings: Admin Backend, Last Seen, Who Reacted.",
+        "enter it again in: Private Channel.",
+        "Not in this Taut: Experiments.",
+    ] {
+        assert!(shown.contains(text), "{text}\n{shown}");
+    }
+    let state = &window.rt.state;
+    let options = json!({
+        "WhoReacted": {"maxAvatars": 5},
+        "LastSeen": {"searchMessages": false},
+        "AdminBackend": {"tools": ["fireEngine", "HCB https://a.test/,}"]},
+    });
+    assert_eq!(json!(state.plugins.settings.options), options);
+    let data =
+        |s: &State, plugin: &str, key: &str| s.shared.storage.borrow().data[plugin][key].clone();
+    assert_eq!(
+        data(state, "Nicknames", "nicknames"),
+        json!({"U1": "Boss", "U2": "Cat"})
+    );
+    let index = json!([
+        ["C1", {"name": "den", "before": ["pit"]}],
+        ["C2", {"name": "lair", "before": []}],
+    ]);
+    assert_eq!(data(state, "PrivateChannel", "index"), index);
+    let seen = json!([["U2", [1000.0, 1000.0]], ["U1", [2000.0, 2000.0]]]);
+    assert_eq!(data(state, "LastSeen", "cache.seen"), seen);
+    let rules = json!({"C1": r#"[{"roles":["admin"],"users":["U1"]},null]"#});
+    assert_eq!(data(state, "RestrictedChannelWarning", "ignored"), rules);
+    let status = json!({"text": "Lunch", "emoji": "pizza"});
+    assert_eq!(data(state, "OfficeHours", "status"), status);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("config.jsonc")).unwrap(),
+        config
+    );
+
+    // The user changes things here, and the next start leaves them alone.
+    window.click("confirm-ok");
+    window.run(|s, _| {
+        s.plugins.set_enabled("WhoReacted", false);
+        let mut storage = s.shared.storage.borrow_mut();
+        storage.data["Nicknames"]["nicknames"] = json!({"U1": "Chief"});
+        storage.dirty = true;
+    });
+    window.frame();
+    window.run(|s, _| s.quit());
+    drop(window);
+    let mut window = start();
+    let state = &window.rt.state;
+    assert!(state.overlay.is_none() && !state.plugins.get("WhoReacted").unwrap().enabled);
+
+    // The button does it again, and what the user saved here stays.
+    window.run(|s, _| open(s, "Taut"));
+    window.click("plugin-older");
+    let state = &window.rt.state;
+    assert!(state.plugins.get("WhoReacted").unwrap().is_running());
+    assert_eq!(
+        data(state, "Nicknames", "nicknames"),
+        json!({"U1": "Chief", "U2": "Cat"})
+    );
+    window.click("confirm-cancel");
+    window.click("plugin-older");
+    assert!(overlay::news(&window.rt.state).contains("already has all of it"));
+    std::fs::remove_dir_all(folder).ok();
 }

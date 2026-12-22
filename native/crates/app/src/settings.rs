@@ -10,6 +10,7 @@ mod custom_theme;
 mod devices;
 mod effects;
 mod email;
+mod old_taut;
 mod pages;
 mod plugins;
 pub mod report;
@@ -103,7 +104,7 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
 
 /// Takes the answers that other threads gave. Returns whether something visible changed.
 pub fn tick(s: &mut State, tx: &mut Tx) -> bool {
-    devices::tick(s) | add_plugin::tick(s, tx)
+    devices::tick(s) | add_plugin::tick(s, tx) | plugins::tick(s, tx)
 }
 
 /// Another workspace is open now, which can have another theme.

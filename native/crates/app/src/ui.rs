@@ -901,7 +901,7 @@ pub fn pill(key: impl IntoMemoKey, label: &str, on: bool) -> El {
         .center_y()
         .radius(8.0);
     let (pill, color) = if on {
-        (pill.fill(theme::selected()), theme::text())
+        (pill.fill(theme::selected()), theme::white(1.0))
     } else {
         (
             pill.border(1.0, theme::border()).hover_fill(theme::hover()),

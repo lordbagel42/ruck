@@ -11,7 +11,7 @@ use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
     activity, builder, canvas, channel_tabs, chrome, compose, composer, details, directory,
-    documents, drafts, file_sections, files, header, huddle, huddles_page, lists, messages,
+    documents, drafts, file_sections, files, header, huddle, huddles_page, icons, lists, messages,
     overlay, own_theme, peek, plugin_ui, profile, search, settings, shortcuts, sidebar, sign_in,
     simple, switcher, theme, ui, unreads, workflows,
 };
@@ -979,10 +979,16 @@ fn offline(s: &State) -> Option<El> {
 }
 
 /// The page beside a list from which nothing is picked yet.
-fn blank(_: &State) -> El {
+fn blank(s: &State) -> El {
+    let drawing = match s.tab {
+        crate::state::Tab::Later => icons::Solid::Bookmark,
+        crate::state::Tab::Activity => icons::Solid::At,
+        _ => icons::Solid::Bubble,
+    };
     col()
+        .key("blank")
         .w_full()
         .grow(1.0)
         .center()
-        .child(Icon::Dms.el(72.0, theme::border()))
+        .child(drawing.el())
 }

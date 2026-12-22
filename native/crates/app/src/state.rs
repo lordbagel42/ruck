@@ -23,9 +23,9 @@ use crate::persist::{self, Files, Prefs, Workspaces};
 use crate::sides::Side;
 use crate::{
     activity, blocks, builder, canvas, channel_tabs, compose, composer, create, details, directory,
-    dms, documents, drafts, emoji_add, emoji_picker, files, gifs, huddle, invite, later, lists,
-    menus, messages, notify, overlay, plugin_ui, profile, search, section_share, sections,
-    settings, sidebar, sign_in, sweep, switcher, times, unreads, workflows,
+    dms, documents, drafts, emoji_add, emoji_picker, file_sections, files, gifs, huddle, invite,
+    later, lists, menus, messages, notify, overlay, plugin_ui, profile, search, section_share,
+    sections, settings, sidebar, sign_in, sweep, switcher, times, unreads, workflows,
 };
 
 /// What the middle of the window shows.
@@ -59,7 +59,7 @@ pub enum Page {
 }
 
 /// A tab of the rail. It picks what the sidebar shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tab {
     #[default]
     Home,
@@ -113,6 +113,8 @@ pub struct State {
     pub plugin_ui: plugin_ui::Ui,
 
     pub tab: Tab,
+    /// The page that each other tab showed last.
+    pub tab_pages: FxHashMap<Tab, Page>,
     pub page: Page,
     pub pane: Option<Pane>,
     /// What the split card shows, after what it showed before. Empty while it is closed.
@@ -259,6 +261,7 @@ impl State {
             pictures,
             plugin_ui: plugin_ui::Ui::default(),
             tab: Tab::default(),
+            tab_pages: FxHashMap::default(),
             page: Page::default(),
             pane: None,
             split: Vec::new(),
@@ -812,12 +815,20 @@ impl State {
         self.enter_card(false);
         self.sidebar.drawer = false;
         crate::simple::page_opened(self, page != self.page);
+        // Only the sidebar of Home has a line for these.
+        let of_home = matches!(
+            page,
+            Page::Threads | Page::Browse | Page::Drafts | Page::Unreads | Page::Huddles
+        );
         if self.prefs.simple {
             self.pane = None;
+        } else if of_home && self.tab != Tab::Home {
+            self.tab_pages.insert(self.tab, self.page.clone());
+            self.tab = Tab::Home;
         }
         if page != self.page {
             let left = std::mem::replace(&mut self.page, page);
-            if left != Page::Empty {
+            if !matches!(left, Page::Empty | Page::Blank) {
                 self.trail.back.push(left);
                 self.trail.forward.clear();
                 if self.trail.back.len() > MAX_TRAIL {
@@ -858,9 +869,34 @@ impl State {
         !pages.is_empty()
     }
 
+    /// Changes the tab. Answers whether it shows the page that it showed last.
+    fn turn(&mut self, tab: Tab, tx: &mut Tx) -> bool {
+        let left = std::mem::replace(&mut self.tab, tab);
+        if left == tab || self.prefs.simple {
+            return false;
+        }
+        // The results of a search have no list beside them.
+        if self.page != Page::Search {
+            self.tab_pages.insert(left, self.page.clone());
+        }
+        let page = match self.tab_pages.remove(&tab) {
+            Some(page) => page,
+            // Nothing is picked yet in the list.
+            None if matches!(tab, Tab::Dms | Tab::Activity | Tab::Later) => Page::Blank,
+            None => return false,
+        };
+        match page {
+            Page::Channel(channel) => self.open_channel(&channel, tx),
+            page => self.go(page, tx),
+        }
+        true
+    }
+
     pub fn open_tab(&mut self, tab: Tab, tx: &mut Tx) {
-        self.tab = tab;
+        let back = self.turn(tab, tx);
         match tab {
+            Tab::Files if back && self.page != Page::Files => file_sections::load(self),
+            Tab::Tools if back => {}
             Tab::Home => {}
             Tab::Dms => self.send(Cmd::Previews),
             Tab::Activity => activity::open(self),
@@ -869,7 +905,8 @@ impl State {
             Tab::Tools => workflows::open(self, tx),
         }
         // The results of a search have no list beside them.
-        if self.page == Page::Search
+        let empty = tab == Tab::Home && self.page == Page::Blank;
+        if (empty || self.page == Page::Search)
             && let Some(channel) = self.recent.first().cloned()
         {
             self.open_channel(&channel, tx);

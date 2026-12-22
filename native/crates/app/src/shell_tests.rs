@@ -863,6 +863,32 @@ fn an_invitation_names_channels_and_the_kind_of_guest() {
 }
 
 #[test]
+fn each_tab_comes_back_to_its_own_page() {
+    let mut window = Window::new();
+    let shift = Mods {
+        shift: true,
+        ..CTRL
+    };
+    let home = window.rt.state.page.clone();
+    window.press_with(key('2'), shift);
+    assert_eq!(window.rt.state.tab, crate::state::Tab::Dms);
+    // Nobody picked a conversation yet.
+    assert_eq!(window.rt.state.page, Page::Blank);
+    let direct = window.rt.state.direct_with(&["UCHIYO".into()]).unwrap();
+    window.run(|s, tx| s.open_channel(&direct, tx));
+    window.press_with(key('1'), shift);
+    assert_eq!(window.rt.state.page, home);
+    window.press_with(key('2'), shift);
+    assert_eq!(window.rt.state.page, Page::Channel(direct.clone()));
+    // The threads are in the list of the first tab.
+    window.press_with(key('t'), shift);
+    assert_eq!(window.rt.state.page, Page::Threads);
+    assert_eq!(window.rt.state.tab, crate::state::Tab::Home);
+    window.press_with(key('2'), shift);
+    assert_eq!(window.rt.state.page, Page::Channel(direct));
+}
+
+#[test]
 fn the_org_chart_moves_to_another_person() {
     let mut window = Window::new();
     let has = |window: &Window, key: &str| {

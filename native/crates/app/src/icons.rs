@@ -476,14 +476,14 @@ impl Icon {
             Self::Paperclip => {
                 "M14.8 9.2l-5.3 5.3a3.3 3.3 0 0 1-4.7-4.7l6-6a2.2 2.2 0 0 1 3.1 3.1l-5.8 5.8a1.1 1.1 0 0 1-1.6-1.6l5-5"
             }
+            Self::OrgChart => {
+                "M10 3.200a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM10 7.200v5.300M4.800 12.800v-1.300a1 1 0 0 1 1-1h8.400a1 1 0 0 1 1 1v1.300M4.800 12.800a1.900 1.900 0 1 0 0 3.800a1.900 1.900 0 1 0 0-3.800zM10 12.800a1.900 1.900 0 1 0 0 3.800a1.900 1.900 0 1 0 0-3.800zM15.200 12.800a1.900 1.900 0 1 0 0 3.800a1.900 1.900 0 1 0 0-3.800z"
+            }
             Self::Person => {
                 "M10 10a3.3 3.3 0 1 0 0-6.6A3.3 3.3 0 0 0 10 10zM3.8 17c.4-3.2 3-4.6 6.2-4.6s5.8 1.4 6.2 4.6"
             }
             Self::Letter => "M4.500 6.500V4h11v2.500M10 4v12M8 16h4",
             Self::PersonOff => {
-            Self::OrgChart => {
-                "M10 3.200a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM10 7.200v5.300M4.800 12.800v-1.300a1 1 0 0 1 1-1h8.400a1 1 0 0 1 1 1v1.300M4.800 12.800a1.900 1.900 0 1 0 0 3.800a1.900 1.900 0 1 0 0-3.800zM10 12.800a1.900 1.900 0 1 0 0 3.800a1.900 1.900 0 1 0 0-3.800zM15.200 12.800a1.900 1.900 0 1 0 0 3.800a1.900 1.900 0 1 0 0-3.800z"
-            }
                 "M11.500 9.200a3.400 3.400 0 1 0-3.300 0M2.500 16.200h5.700M2.500 16.200c.2-2.900 2.200-4.300 5.700-7M14 17.800a3.900 3.900 0 1 0 0-7.800 3.900 3.900 0 0 0 0 7.800zM11.300 16.600l5.400-5.400"
             }
             Self::Keyboard => {
@@ -847,6 +847,91 @@ impl Icon {
 }
 
 /// A filled outline, cut into triangles once and not at each frame.
+/// A drawing with a thickness, as on a table, for a page that shows nothing yet.
+#[derive(Clone, Copy)]
+pub enum Solid {
+    Bubble,
+    At,
+    Bookmark,
+}
+
+impl Solid {
+    const WIDE: f32 = 184.0;
+    const HIGH: f32 = 146.0;
+    const DEPTH: u8 = 30;
+
+    /// The top: where its line starts, how that goes on from there, and how thick it is. A top
+    /// without a line is full.
+    fn top(self) -> ([f32; 2], &'static str, f32) {
+        match self {
+            Self::Bubble => (
+                [13.500, 82.0],
+                "a90.500 52.500 0 1 1 50 24l-37 6.500q-19 1.500-17-9.500z",
+                0.0,
+            ),
+            Self::At => (
+                [66.0, 99.0],
+                "a82 45 0 1 1 94-18c-18 14-48 14-46-4l18-32m-14 10a32 19.500 0 1 1-64 0a32 19.500 0 1 1 64 0",
+                18.0,
+            ),
+            Self::Bookmark => ([53.0, 15.0], "l80-10q10-1 11 7l9 85l-55-18l-39 30z", 0.0),
+        }
+    }
+
+    pub fn el(self) -> El {
+        const TOP: Color = crate::theme::hex(0xd8_b9_e0);
+        const WALL: Color = crate::theme::hex(0x5f_25_65);
+        const FRONT: Color = crate::theme::hex(0x7f_38_85);
+        let ([x, y], path, line) = self.top();
+        let shape = Shape::new().view_box(Self::WIDE, Self::HIGH);
+        let mut shape = (0..=Self::DEPTH).rev().fold(shape, |shape, down| {
+            let color = if down == 0 { TOP } else { WALL };
+            let path = format!("M{x} {}{path}", y + f32::from(down));
+            let area = if line > 0.0 {
+                band(&path, line)
+            } else {
+                area(&path)
+            };
+            shape.fill_area(&area, color)
+        });
+        if matches!(self, Self::Bubble) {
+            // The side of the tail looks to the light.
+            let side = "M9.500 107Q9.500 113.500 26.500 112.500L63.500 106V136L26.500 142.500Q9.500 143.500 9.500 134z";
+            shape = shape.fill_area(&area(side), FRONT);
+            for x in [55.500, 91.500, 127.500] {
+                let dot = format!(
+                    "M{} 54.500a10 5.700 0 1 0 20 0a10 5.700 0 1 0 -20 0z",
+                    x - 10.0
+                );
+                shape = shape.fill_area(&area(&dot), FRONT);
+            }
+        }
+        canvas(shape).size(Self::WIDE, Self::HIGH)
+    }
+}
+
 fn area(path: &str) -> Area {
     Area::new(&Path::from_svg(path), FillRule::NonZero)
+}
+
+/// A line as one area. A stroke is made of pieces, and thin gaps show between them in a bend.
+fn band(path: &str, wide: f32) -> Area {
+    let edge = |points: &[[f32; 2]], side: f32| -> Vec<[f32; 2]> {
+        let lines = points.windows(2);
+        let moved = lines.flat_map(|line| {
+            let (a, b) = (line[0], line[1]);
+            let run = [b[0] - a[0], b[1] - a[1]];
+            let long = run[0].hypot(run[1]).max(f32::EPSILON);
+            let [x, y] = [-run[1] / long * side, run[0] / long * side];
+            [[a[0] + x, a[1] + y], [b[0] + x, b[1] + y]]
+        });
+        moved.collect()
+    };
+    let parts = Path::from_svg(path).subpaths;
+    let bands = parts.iter().fold(Path::new(), |bands, part| {
+        let mut points = edge(&part.points, wide / 2.0);
+        points.extend(edge(&part.points, wide / -2.0).into_iter().rev());
+        bands.polygon(points)
+    });
+    Area::new(&bands, FillRule::NonZero)
 }

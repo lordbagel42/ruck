@@ -449,6 +449,7 @@ impl State {
         self.unreads = Default::default();
         self.workflows = Default::default();
         self.tab = Tab::Home;
+        self.tab_pages.clear();
         self.switcher = Default::default();
         self.moved();
     }

@@ -7,7 +7,7 @@ use taut_slack::model::File;
 use taut_slack::{Id, Ts};
 
 use crate::state::{State, Tab};
-use crate::{documents, files, huddle, later, settings, sign_in, workflows};
+use crate::{documents, files, huddle, settings, sign_in, workflows};
 
 /// How long a conversation may take to load before the user hears that it is not there.
 const PATIENCE: f64 = 6.0;
@@ -319,7 +319,6 @@ fn go(s: &mut State, goal: &Goal, url: &str, tx: &mut Tx) -> bool {
         }
         Goal::Later => {
             s.open_tab(Tab::Later, tx);
-            later::open(s);
         }
         Goal::Preferences => {
             s.first_page(tx);

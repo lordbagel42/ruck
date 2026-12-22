@@ -59,6 +59,8 @@ pub enum Page {
     /// The activity log of a workflow.
     Runs(String),
     Apps,
+    /// What the user keeps for later.
+    Saved,
     /// Nothing is picked yet in a tab's list.
     Blank,
 }
@@ -108,6 +110,8 @@ pub enum Pane {
         list: Id,
         record: String,
     },
+    /// A to-do that the user wrote, by its ID, or a new one.
+    Todo(Option<String>),
 }
 
 pub struct State {
@@ -614,6 +618,7 @@ impl State {
         huddle::landed(self, &notice, tx);
         notify::landed(self, &notice);
         activity::landed(self, &notice, tx);
+        later::landed(self, &notice);
         crate::side_threads::landed(self, &notice);
         self.plugins.notice(&notice);
     }
@@ -908,6 +913,7 @@ impl State {
                 | Page::Drafts
                 | Page::Unreads
                 | Page::Huddles
+                | Page::Saved
                 | Page::Thread { .. }
         );
         if beside {
@@ -996,7 +1002,7 @@ impl State {
     }
 
     pub fn open_tab(&mut self, tab: Tab, tx: &mut Tx) {
-        if tab == Tab::Activity && activity::is_page(self) {
+        if tab == self.tab && crate::view::is_wide(self) {
             return activity::home(self, tx);
         }
         let back = self.turn(tab, tx);
@@ -1007,7 +1013,7 @@ impl State {
             Tab::Dms => self.send(Cmd::Previews),
             Tab::Activity => activity::visit(self),
             Tab::Files => files::open(self, tx),
-            Tab::Later => later::open(self),
+            Tab::Later => later::visit(self),
             Tab::Tools => workflows::open(self, tx),
         }
         // The results of a search have no list beside them.

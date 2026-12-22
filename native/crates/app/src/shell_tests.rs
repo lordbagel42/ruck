@@ -433,11 +433,8 @@ fn a_narrow_window_shows_a_tabs_list_over_the_page() {
     assert!(texts(&window).iter().any(|text| text == "Channels"));
     window.press(Key::Escape);
     window.click("tab-later");
-    assert!(
-        texts(&window)
-            .iter()
-            .any(|text| text.starts_with("In progress"))
-    );
+    window.until("the to-dos load", |s| !crate::later::is_loading(s));
+    assert!(texts(&window).iter().any(|text| text == "In progress"));
 }
 
 #[test]

@@ -315,7 +315,8 @@ pub fn rail(s: &State) -> El {
                 Tab::Home => (0, counts.channels && home_dot),
                 Tab::Dms => (counts.direct, false),
                 Tab::Activity => (crate::activity::count(s), s.activity.is_unread()),
-                Tab::Files | Tab::Later | Tab::Tools => (0, false),
+                Tab::Later => (crate::later::count(s), false),
+                Tab::Files | Tab::Tools => (0, false),
             };
             tab(one.key, one.label, one.tab, one.icons, count, dot)
         }))

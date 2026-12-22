@@ -186,21 +186,33 @@ pub fn reminders(s: &State) -> Vec<Row> {
             .replacen("Tomorrow", "tomorrow", 1);
         s.toast(format!("Taut Native reminds you {when}"), tx);
     };
-    let later = [("In 30 mins", 30), ("In 1 hour", 60), ("In 3 hours", 180)];
+    let mut rows = reminder_rows(s, true, Rc::new(remind));
+    if let Some(Row::Item(custom)) = rows.pop() {
+        rows.push(custom.keys("M").into());
+    }
+    rows
+}
+
+/// The times to remind the user at. `first` is false after a heading that reads on, as "Snooze…".
+pub fn reminder_rows(s: &State, first: bool, then: Then) -> Vec<Row> {
+    let later = if first {
+        ["In 30 mins", "In 1 hour", "In 3 hours"]
+    } else {
+        ["30 mins", "1 hour", "3 hours"]
+    };
+    let later = later.into_iter().zip([30, 60, 180]);
     let later = later.map(|(label, minutes)| (label.to_owned(), now() + minutes * 60));
     let mut rows: Vec<Row> = later
-        .into_iter()
         .chain(mornings(s, false))
         .map(|(label, at)| {
-            let remind = remind.clone();
-            Item::plain(label, move |s, tx| remind(s, at, tx)).into()
+            let then = then.clone();
+            Item::plain(label, move |s, tx| then(s, at, tx)).into()
         })
         .collect();
     rows.push(
         Item::plain("Custom…", move |s, tx| {
-            ask(s, "Reminder", "Save", Rc::new(remind.clone()), tx);
+            ask(s, "Reminder", "Save", then.clone(), tx);
         })
-        .keys("M")
         .into(),
     );
     rows

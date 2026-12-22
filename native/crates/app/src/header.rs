@@ -54,7 +54,7 @@ pub fn view(s: &State, id: &Id) -> El {
         return head.child(bar);
     };
     // It stands beside the list that opened it.
-    let beside = activity::is_page(s) && !s.is_split();
+    let beside = crate::view::is_wide(s) && !s.is_split();
     let direct = channel.is_dm();
     let tools = tools(s);
     let with_app = s.store().is_with_app(&channel);
@@ -619,6 +619,16 @@ fn recent(s: &State, channel: &Channel) -> Vec<Id> {
         }
     }
     out
+}
+
+/// What stands before the name of a conversation where it is small.
+pub fn channel_icon(s: &State, id: &Id) -> Icon {
+    let store = s.store();
+    match store.channel(id).map(|channel| channel.kind) {
+        Some(ChannelKind::Private) => Icon::Lock,
+        Some(ChannelKind::Public) | None => Icon::Hash,
+        Some(_) => Icon::Dms,
+    }
 }
 
 #[cfg(test)]

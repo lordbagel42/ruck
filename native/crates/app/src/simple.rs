@@ -300,6 +300,7 @@ fn crumbs(s: &State) -> El {
             Pane::Versions(_) | Pane::Edits { .. } => "History",
             Pane::Item { .. } => "Item",
             Pane::List(_) => "List",
+            Pane::Todo(_) => "To-do",
         };
         line = line
             .child(arrow())
@@ -315,7 +316,7 @@ fn tab_name(tab: Tab) -> &'static str {
         Tab::Activity => "Activity",
         Tab::Files => "Files",
         Tab::Tools => "Tools",
-        Tab::Later => "Later",
+        Tab::Later => "To-dos",
     }
 }
 
@@ -439,7 +440,8 @@ fn tabs(s: &State) -> El {
                         Tab::Home => (0, counts.channels),
                         Tab::Dms => (counts.direct, false),
                         Tab::Activity => (activity::count(s), active),
-                        Tab::Files | Tab::Later | Tab::Tools => (0, false),
+                        Tab::Later => (crate::later::count(s), false),
+                        Tab::Files | Tab::Tools => (0, false),
                     };
                     tab(one.key, one.label, one.tab, one.icons[0], count, dot)
                 }))

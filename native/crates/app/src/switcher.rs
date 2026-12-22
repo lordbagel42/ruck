@@ -182,7 +182,7 @@ const HAS: [(&str, &str, Icon); 6] = [
 ];
 
 const IS: [(&str, &str, Icon); 3] = [
-    ("saved", "Saved", Icon::Later),
+    ("saved", "Saved", Icon::Bookmark),
     ("thread", "Thread", Icon::Thread),
     ("dm", "DM", Icon::Dms),
 ];

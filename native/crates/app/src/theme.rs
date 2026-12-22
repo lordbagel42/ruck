@@ -157,6 +157,10 @@ palette! {
     /// `base-hgl-1` and `base-hgl-3`: the backgrounds of coloured text.
     blue_wash: hex(0x00_1a_2d), hex(0xe3_f8_ff);
     yellow_wash: hex(0x2f_1e_00), hex(0xff_fa_e0);
+    /// Behind the icon of an item of a list.
+    list_plate: hex(0xc4_83_05), hex(0xc4_83_05);
+    /// `surf-hgl-3`: the mark on what is late.
+    late: hex(0x4d_2c_00), hex(0xff_f0_c2);
     /// `otl-hgl-3`: the edge of a warning.
     warning_edge: hex(0xd2_9c_00), hex(0xc7_96_00);
     /// `plt-horchata-0` in light mode: the introduction to work with other companies.

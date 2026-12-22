@@ -3,13 +3,12 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use taut_slack::body::{Block, Inline, Style};
+use taut_slack::body::{Inline, Style};
 use taut_slack::lists::number;
 use taut_slack::model::Message;
 use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
-use crate::messages::body;
 use crate::state::State;
 use crate::{lists, times, ui};
 
@@ -431,7 +430,7 @@ impl Item {
         if message.body.is_empty() {
             out.push(plain(crate::cards::words(s, message)));
         } else {
-            out.extend(first_lines(s, message, lines));
+            out.extend(crate::cards::first_lines(s, &message.body, lines));
         }
         out
     }
@@ -443,47 +442,4 @@ fn or(words: String, other: &str) -> String {
     } else {
         words
     }
-}
-
-/// The first lines of a message, with a mark where more follows.
-fn first_lines(s: &State, message: &Message, lines: usize) -> Vec<Inline> {
-    let plain = |words: &str| Inline::Text(words.to_owned(), Style::default());
-    let mut left = lines;
-    let mut out: Vec<Inline> = Vec::new();
-    for block in &message.body {
-        let words;
-        let items = match block {
-            Block::Text(items) | Block::Quote(items) => items.as_slice(),
-            other => {
-                words = [plain(&body::plain(s, &vec![other.clone()]))];
-                &words
-            }
-        };
-        if !out.is_empty() && !items.is_empty() {
-            left -= 1;
-            if left == 0 {
-                out.push(plain("…"));
-                return out;
-            }
-            out.push(plain("\n"));
-        }
-        for item in items {
-            let Inline::Text(text, style) = item else {
-                out.push(item.clone());
-                continue;
-            };
-            let mut parts = text.split('\n');
-            let first = parts.next().unwrap_or_default();
-            out.push(Inline::Text(first.to_owned(), *style));
-            for part in parts {
-                left -= 1;
-                if left == 0 {
-                    out.push(plain("…"));
-                    return out;
-                }
-                out.push(Inline::Text(format!("\n{part}"), *style));
-            }
-        }
-    }
-    out
 }

@@ -246,6 +246,7 @@ fn view(page: &Page) -> &'static str {
         Page::Workflow(_) => "workflow",
         Page::Runs(_) => "workflow_runs",
         Page::Apps => "apps",
+        Page::Saved => "saved",
         Page::Blank => "blank",
     }
 }
@@ -264,5 +265,6 @@ fn pane(pane: &Pane) -> &'static str {
         Pane::List(_) => "list",
         Pane::Item { .. } => "list_item",
         Pane::Edits { .. } => "list_edits",
+        Pane::Todo(_) => "todo",
     }
 }

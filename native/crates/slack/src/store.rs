@@ -1771,6 +1771,20 @@ impl Store {
         }
     }
 
+    /// Takes over what became of a message that the user keeps, which another place changed.
+    pub fn know_saved(&mut self, channel: &Id, ts: Ts, saved: bool, due: Option<i64>, kept: i64) {
+        let known = self.message(channel, ts);
+        let same = |message: &Arc<Message>| message.saved == saved && message.due == due;
+        if known.is_none_or(same) {
+            return;
+        }
+        self.edit(channel, ts, |message| {
+            message.saved = saved;
+            message.due = due;
+            message.kept_at = Some(kept);
+        });
+    }
+
     /// Keeps a message for later and reminds the user at a time, in Unix seconds.
     pub fn remind(&mut self, channel: &Id, ts: Ts, at: i64) -> Cmd {
         let known = self

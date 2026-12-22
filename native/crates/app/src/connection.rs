@@ -300,6 +300,7 @@ impl State {
                 self.keep_active(&account);
                 self.first_page(tx);
                 crate::activity::open(self);
+                crate::later::open(self);
                 crate::notify::load(self);
                 // Only now, so that the open workspace has the network for itself.
                 self.start_sides();
@@ -308,6 +309,7 @@ impl State {
             Event::BootAgain(_) => {
                 self.first_page(tx);
                 crate::activity::open(self);
+                crate::later::open(self);
                 crate::notify::load(self);
                 crate::composer::sync::resume(self, tx);
                 if self.page == Page::Threads {
@@ -444,7 +446,7 @@ impl State {
             self.link.offline = true;
             changed = true;
         }
-        changed |= crate::activity::tick(self, now, tx);
+        changed |= crate::activity::tick(self, now, tx) | crate::later::tick(self, now, tx);
         crate::directory::tick(self, now, tx);
         crate::files::tick(self, now, tx);
         crate::documents::existing::tick(self, now, tx);
@@ -668,6 +670,7 @@ impl State {
             Page::Workflow(_) | Page::Runs(_) => "Workflow Builder".to_owned(),
             Page::Apps => "Apps".to_owned(),
             Page::Huddles => "Huddles".to_owned(),
+            Page::Saved => "Saved".to_owned(),
             Page::Blank => String::new(),
             Page::Empty => String::new(),
         }

@@ -1075,13 +1075,24 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             Ok(json!({"prefs": found}))
         }
         "users.prefs.set" => {
-            let (name, value) = (need("name")?.to_owned(), typed(need("value")?));
+            // One preference by name, or many as JSON.
+            let many = serde_json::from_str::<Value>(text("prefs")).ok();
+            let many = many.as_ref().and_then(Value::as_object);
+            let all = match many {
+                Some(many) => many
+                    .iter()
+                    .map(|(name, one)| (name.clone(), one.clone()))
+                    .collect(),
+                None => vec![(need("name")?.to_owned(), typed(need("value")?))],
+            };
             state.change(|world| {
-                world.outbox.push(Broadcast {
-                    audience: Audience::User(me.into()),
-                    event: json!({"type": "pref_change", "name": name, "value": value}),
-                });
-                world.prefs.insert(name, value);
+                for (name, value) in all {
+                    world.outbox.push(Broadcast {
+                        audience: Audience::User(me.into()),
+                        event: json!({"type": "pref_change", "name": name, "value": value}),
+                    });
+                    world.prefs.insert(name, value);
+                }
             });
             Ok(json!({}))
         }

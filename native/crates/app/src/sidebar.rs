@@ -114,6 +114,7 @@ impl List {
 }
 
 enum Row {
+    Saved,
     Unreads,
     Threads,
     Huddles,
@@ -162,6 +163,7 @@ const ADDS: [Add; 3] = [
 impl Row {
     fn key(&self, sections: &[SidebarSection]) -> String {
         match self {
+            Self::Saved => "saved".into(),
             Self::Unreads => "unreads".into(),
             Self::Threads => "threads".into(),
             Self::Huddles => "huddles".into(),
@@ -198,6 +200,10 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
         cache.seen = Some(seen);
         let on = |name: &str, default| store.pref_on(name, default);
         let mut rows = Vec::new();
+        // Slack turns this on when the user keeps something for the first time.
+        if on("has_starred_item", false) || s.page == Page::Saved {
+            rows.push(Row::Saved);
+        }
         if on("enable_unread_view", false) || s.page == Page::Unreads {
             rows.push(Row::Unreads);
         }
@@ -534,7 +540,7 @@ pub fn of_tab(s: &State, tab: Tab) -> El {
         Tab::Activity => crate::activity::view(s),
         Tab::Files => crate::files::sidebar(s),
         Tab::Tools => crate::workflows::sidebar(s),
-        Tab::Later => s.prefs.chrome().draw(|| crate::later::view(s)),
+        Tab::Later => crate::later::view(s),
     }
 }
 
@@ -973,6 +979,11 @@ fn skeleton(s: &State) -> El {
 
 fn draw(s: &State, line: &Row, sections: &[SidebarSection]) -> El {
     match line {
+        Row::Saved => {
+            let selected = s.page == Page::Saved;
+            entry(s, "saved", "Saved", Icon::Bookmark, selected, false)
+                .on_press(|s: &mut State, tx: &mut Tx| crate::later::open_saved(s, tx))
+        }
         Row::Unreads => {
             let unread = s.sidebar.cache.borrow().waiting.channels;
             let selected = s.page == Page::Unreads;

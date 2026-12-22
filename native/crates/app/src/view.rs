@@ -11,9 +11,9 @@ use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
     activity, builder, canvas, channel_tabs, chrome, compose, composer, details, directory,
-    documents, drafts, feedback, file_sections, files, header, huddle, huddles_page, icons, lists,
-    log, messages, overlay, own_theme, peek, plugin_ui, profile, search, settings, shortcuts,
-    sidebar, sign_in, simple, switcher, theme, ui, unreads, windows, workflows,
+    documents, drafts, feedback, file_sections, files, header, huddle, huddles_page, icons, later,
+    lists, log, messages, overlay, own_theme, peek, plugin_ui, profile, search, settings,
+    shortcuts, sidebar, sign_in, simple, switcher, theme, ui, unreads, windows, workflows,
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -186,6 +186,7 @@ pub const SCENES: &[Scene] = &[
     ("later", |s| {
         s.scene = Some(|s, tx| s.open_tab(Tab::Later, tx));
     }),
+    ("saved", |s| s.scene = Some(later::open_saved)),
     ("workflows", |s| {
         s.scene = Some(workflows::open);
     }),
@@ -711,6 +712,7 @@ pub fn pane(s: &State, pane: &Pane, cx: &mut Cx<State>) -> El {
         Pane::List(id) => lists::list_pane(s, id, cx),
         Pane::Item { list, record } => lists::pane(s, list, record, cx),
         Pane::Edits { list, record } => lists::item_history(s, list, record),
+        Pane::Todo(id) => later::pane(s, id.as_deref()),
     }
 }
 
@@ -848,7 +850,8 @@ fn draw(s: &State, cx: &mut Cx<State>) -> El {
 
 /// Whether the list of the tab fills the page, in place of the sidebar.
 pub fn is_wide(s: &State) -> bool {
-    activity::is_page(s)
+    let listed = matches!(s.tab, Tab::Activity | Tab::Later);
+    listed && !s.prefs.simple && !s.in_window() && s.page != Page::Search
 }
 
 /// A list with a title over the whole card. What the user opened in it stands at its right.
@@ -898,13 +901,22 @@ fn wide_page(s: &State, room: f32, cx: &mut Cx<State>) -> El {
         .shrink()
         .h_full()
         .min_h(0.0)
-        .children((!alone).then(|| activity::top(s)))
+        .children((!alone).then(|| match s.tab {
+            Tab::Later => later::top(s),
+            _ => activity::top(s),
+        }))
         .child(
             row()
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .children((!alone).then(|| activity::side(s).flex_basis(0.0).min_w(0.0).h_full()))
+                .children((!alone).then(|| {
+                    let side = match s.tab {
+                        Tab::Later => later::side(s),
+                        _ => activity::side(s),
+                    };
+                    side.flex_basis(0.0).min_w(0.0).h_full()
+                }))
                 .children(place),
         )
 }
@@ -1161,6 +1173,7 @@ pub fn page(s: &State, cx: &mut Cx<State>) -> El {
         Page::Apps => page.child(workflows::apps_view(s)),
         Page::Unreads => page.child(unreads::view(s, cx)),
         Page::Huddles => page.child(huddles_page::view(s, cx)),
+        Page::Saved => page.child(later::saved_page(s)),
         Page::Blank => page.child(blank(s)),
     }
 }

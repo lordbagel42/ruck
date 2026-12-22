@@ -80,7 +80,7 @@ pub fn tick(s: &mut State, now: f64) -> bool {
     match peek.tab {
         Tab::Dms => s.send(Cmd::Previews),
         Tab::Activity => activity::visit(s),
-        Tab::Later => later::open(s),
+        Tab::Later => later::visit(s),
         Tab::Home | Tab::Files | Tab::Tools => {}
     }
     true
@@ -97,6 +97,7 @@ pub fn view(s: &State) -> Option<El> {
         .fill(s.prefs.chrome().sidebar)
         .child(match peek.tab {
             Tab::Activity => activity::peek(s),
+            Tab::Later => later::peek(s),
             tab => sidebar::of_tab(s, tab),
         });
     let out = ui::surface(col())

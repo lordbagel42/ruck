@@ -532,6 +532,9 @@ pub struct File {
     pub size: u64,
     #[serde(deserialize_with = "lenient")]
     pub mode: String,
+    /// Who shared it first.
+    #[serde(deserialize_with = "lenient")]
+    pub user: Id,
     /// Why the user cannot see it, in Slack's words.
     #[serde(deserialize_with = "lenient")]
     pub file_access: String,

@@ -194,9 +194,21 @@ pub struct Ui {
     note: Option<Spot>,
     /// What the empty box of a note says, where it is part of something else than a message.
     note_hint: Option<&'static str>,
+    /// The buttons at the end of the box of a note, where it stands on a page.
+    note_end: Option<fn(&State) -> El>,
+    /// The note of the page, while a dialog has the box.
+    held: Option<Held>,
     preview: preview::Ui,
     upload: upload::Ui,
     sync: sync::Ui,
+}
+
+/// A note that waits until the user is done with another one.
+struct Held {
+    spot: Spot,
+    draft: Draft,
+    hint: Option<&'static str>,
+    end: Option<fn(&State) -> El>,
 }
 
 impl Default for Ui {
@@ -217,6 +229,8 @@ impl Default for Ui {
             snippet: snippet::Ui::default(),
             note: None,
             note_hint: None,
+            note_end: None,
+            held: None,
             preview: preview::Ui::default(),
             upload: upload::Ui::default(),
             sync: sync::Ui::default(),
@@ -324,7 +338,16 @@ pub(crate) fn current(s: &State) -> Option<Spot> {
 
 /// Empties the box of [`note_view`]. `channel` says whose members the suggestions show first.
 pub fn start_note(s: &mut State, channel: &Id) {
-    take_note(s);
+    let ui = &mut s.composer;
+    if let (Some(spot), Some(_)) = (ui.note.clone(), ui.note_end) {
+        ui.held = Some(Held {
+            draft: ui.drafts.remove(&spot).unwrap_or_default(),
+            hint: ui.note_hint.take(),
+            end: ui.note_end.take(),
+            spot,
+        });
+    }
+    end_note(s);
     s.composer.note = Some(Spot::note(channel));
     s.composer.note_hint = None;
 }
@@ -359,8 +382,46 @@ pub fn insert_pill(s: &mut State, item: &Inline, tx: &mut Tx) {
     tx.focus(key(&spot), false);
 }
 
+/// The same for a page, with buttons at the end of the box.
+pub fn start_page_note(
+    s: &mut State,
+    hint: &'static str,
+    words: &Body,
+    end: fn(&State) -> El,
+    tx: &mut Tx,
+) {
+    s.composer.note_end = None;
+    start_words(s, hint, words);
+    s.composer.note_end = Some(end);
+    if let Some(note) = &s.composer.note {
+        tx.focus_when_shown(key(note), false);
+    }
+}
+
+/// Ends the note of a page, also while a dialog has the box.
+pub fn end_page_note(s: &mut State) {
+    s.composer.held = None;
+    if s.composer.note_end.take().is_some() {
+        end_note(s);
+    }
+}
+
 /// Ends the box of [`note_view`], and gives what the user wrote there.
 pub fn take_note(s: &mut State) -> Body {
+    // The note of a page stays until the page ends it.
+    if s.composer.note_end.is_some() {
+        return Body::new();
+    }
+    let out = end_note(s);
+    if let Some(held) = s.composer.held.take() {
+        let ui = &mut s.composer;
+        ui.drafts.insert(held.spot.clone(), held.draft);
+        (ui.note, ui.note_hint, ui.note_end) = (Some(held.spot), held.hint, held.end);
+    }
+    out
+}
+
+fn end_note(s: &mut State) -> Body {
     s.composer.complete.close();
     let Some(spot) = s.composer.note.take() else {
         return Body::new();
@@ -783,6 +844,7 @@ fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
             },
         )
     };
+    let on_page = spot.note && s.composer.note_end.is_some();
     let edit = s.composer.text_mut(spot);
     // Whether Return writes a line here. Shift with it then does the other thing.
     let in_code = in_code_block(edit) && (code_lines || spot.edit.is_some());
@@ -816,6 +878,10 @@ fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
             if !mods.shift && spot.is_new() && edit.text.is_empty() && (command || up_edits) =>
         {
             edit_last(s, spot, tx)
+        }
+        Key::Escape if on_page => {
+            crate::later::stop_writing(s, tx);
+            true
         }
         Key::Escape if spot.edit.is_some() => {
             stop_edit(s, tx);
@@ -2080,7 +2146,8 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
         line = line.children(shows("mention").then_some(mention));
     }
     if spot.note {
-        return line;
+        let end = s.composer.note_end.map(|end| end(s));
+        return line.child(rune::spacer()).children(end);
     }
     if spot.edit.is_none() {
         let slashed = spot.clone();

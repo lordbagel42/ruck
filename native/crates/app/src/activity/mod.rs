@@ -152,7 +152,7 @@ pub fn count(s: &State) -> u32 {
 
 /// Whether the page fills the card in place of the sidebar.
 pub fn is_page(s: &State) -> bool {
-    s.tab == Tab::Activity && !s.prefs.simple && !s.in_window() && s.page != Page::Search
+    s.tab == Tab::Activity && crate::view::is_wide(s)
 }
 
 // ---- what Slack sends ----
@@ -486,9 +486,10 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
 // ---- what the user does ----
 
-/// Shows only the list, as another press on the tab does.
+/// Shows only the list of the open tab, as another press on the tab does.
 pub fn home(s: &mut State, tx: &mut Tx) {
     s.activity.open = None;
+    s.later.open = None;
     s.pane = None;
     s.go(Page::Blank, tx);
 }
@@ -554,7 +555,6 @@ fn mark(s: &mut State, keys: &[String], read: bool) {
     });
 }
 
-/// Takes items off the page, or brings them back.
 /// Marks the mentions in a thread that the user read in another place.
 pub fn read_thread(s: &mut State, channel: &Id, root: Ts) {
     let items = s.activity.lists.iter().flat_map(|list| &list.items);
@@ -568,6 +568,7 @@ pub fn read_thread(s: &mut State, channel: &Id, root: Ts) {
     }
 }
 
+/// Takes items off the page, or brings them back.
 fn clear(s: &mut State, keys: &[String], cleared: bool) {
     let ui = &mut s.activity;
     let mut sent = Vec::new();

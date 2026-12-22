@@ -87,7 +87,6 @@ pub enum Icon {
     Dms,
     DmsFilled,
     BellFilled,
-    Later,
     LaterFilled,
     Dots,
     /// Nine dots, for apps.
@@ -177,6 +176,8 @@ pub enum Icon {
     Rows,
     /// Takes an item off the page.
     Eraser,
+    /// Tidies up a list.
+    Broom,
     MarkRead,
     FilesFilled,
     ArrowUp,
@@ -406,7 +407,7 @@ impl Icon {
             Self::Dms | Self::DmsFilled => {
                 "M7.300 5.400a4.900 4.900 0 0 1 9.700 1.100c0 1.100-.3 2.100-.9 2.900l.9 3.300h-3M7.500 7.200a5 5 0 0 1 0 10H2.700l.7-3a5 5 0 0 1 4.100-7z"
             }
-            Self::Later | Self::LaterFilled => {
+            Self::LaterFilled => {
                 "M5.500 3h9a.7.7 0 0 1 .7.7V17L10 13.200 4.800 17V3.700a.7.7 0 0 1 .7-.7z"
             }
             Self::Grip => {
@@ -510,6 +511,9 @@ impl Icon {
             }
             Self::Eraser => {
                 "M11.200 3.700L3.700 11.200a1.500 1.500 0 0 0 0 2.100l3 3a1.500 1.500 0 0 0 2.100 0L16.300 8.800a1.500 1.500 0 0 0 0-2.100l-3-3a1.500 1.500 0 0 0-2.100 0zM7.300 7.600l5.100 5.100M13.500 14v.1M16 16.300v.1M13.500 17v.1"
+            }
+            Self::Broom => {
+                "M15.500 2.500l-3.500 7M7.500 9l7 3.500M7.300 9c-1 2.600-2.600 4-5 4.800l1.200 3.200h10.200c.6-1.500.9-3 .9-4.500M7 13.500L6.200 17M10.500 14l-.3 3"
             }
             Self::MarkRead => {
                 "M16 10v4.500a1.500 1.500 0 0 1-1.500 1.500h-9A1.500 1.500 0 0 1 4 14.500v-9A1.500 1.500 0 0 1 5.500 4H11M8 9l2.500 2.500L17 4.500"

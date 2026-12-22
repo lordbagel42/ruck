@@ -1542,3 +1542,36 @@ fn a_click_on_more_unreads_acknowledges_them() {
     scroll_to(&mut window, middle);
     assert_eq!(pills(&window), [false, false]);
 }
+
+#[test]
+fn a_dragged_channel_goes_to_the_section_under_it() {
+    let mut window = Window::new();
+    let center = |window: &Window, key: &str| {
+        let all = window.rt.elements();
+        let found = all.iter().find(|it| it.key.as_deref() == Some(key));
+        let [x, y, w, h] = found.unwrap_or_else(|| panic!("no {key}")).rect;
+        [x + w / 2.0, y + h / 2.0]
+    };
+    let section = |window: &Window, channel: &str| {
+        let all = window.rt.state.store().sidebar();
+        let holds = |id: &Id| **id == *channel;
+        let at = all.iter().find(|one| one.channels.iter().any(holds));
+        at.expect("the channel is in the sidebar").name.clone()
+    };
+    let page = window.rt.state.page.clone();
+    assert_ne!(section(&window, "C0003SHIP"), section(&window, "C0004CODE"));
+    // Any line of the section takes it, not only the name.
+    let [from, to] = ["C0003SHIP", "C0004CODE"].map(|id| center(&window, &format!("channel-{id}")));
+    window.rt.pointer_move(from[0], from[1]);
+    window.rt.pointer_down(from[0], from[1]);
+    window.rt.pointer_move(from[0], from[1] + 12.0);
+    window.frame();
+    window.rt.pointer_move(to[0], to[1]);
+    window.frame();
+    assert_eq!(section(&window, "C0003SHIP"), "Starred");
+    window.rt.pointer_up(to[0], to[1]);
+    window.frame();
+    assert_eq!(section(&window, "C0003SHIP"), section(&window, "C0004CODE"));
+    assert_eq!(window.rt.state.page, page);
+    assert!(window.rt.state.sidebar.over.is_none());
+}

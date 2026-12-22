@@ -372,7 +372,9 @@ fn snooze_mark(active: bool, size: f32, [here, away]: [Color; 2]) -> El {
     };
     let ink = if active { here } else { away };
     let letter = "M8 1.700H11.700L8 5.600H11.700";
-    canvas(shape.stroke_svg(letter, 1.500, LineCap::Butt, ink)).size(size * 1.3, size * 1.3)
+    canvas(shape.stroke_svg(letter, 1.500, LineCap::Butt, ink))
+        .size(size * 1.3, size * 1.3)
+        .a11y_hidden()
 }
 
 /// A button without a look of its own.

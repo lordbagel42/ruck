@@ -853,7 +853,7 @@ fn elbow(tall: f32, turn: f32, last: bool) -> El {
         Shape::new()
             .view_box(INSET, tall)
             .stroke_svg(&path, 1.0, LineCap::Butt, theme::border());
-    canvas(shape).size(INSET, tall)
+    canvas(shape).size(INSET, tall).a11y_hidden()
 }
 
 fn switch(s: &State, flow: &Flow, step: &Step) -> Vec<El> {

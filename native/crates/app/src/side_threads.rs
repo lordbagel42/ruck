@@ -212,7 +212,9 @@ fn branch(last: bool, color: Color) -> El {
         "M12 0V28M12.500 14H17"
     };
     let shape = Shape::new().view_box(28.0, 28.0);
-    canvas(shape.stroke_svg(path, 1.0, LineCap::Round, color)).size(28.0, 28.0)
+    canvas(shape.stroke_svg(path, 1.0, LineCap::Round, color))
+        .size(28.0, 28.0)
+        .a11y_hidden()
 }
 
 fn shell(s: &State, key: String, last: bool, selected: bool) -> El {

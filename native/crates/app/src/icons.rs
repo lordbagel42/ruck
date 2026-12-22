@@ -396,7 +396,11 @@ impl Icon {
             Self::Sliders => {
                 "M3 5h7.400M13.600 5H17M10.400 5a1.600 1.600 0 1 0 3.200 0a1.600 1.600 0 1 0-3.200 0M3 10h2.400M8.600 10H17M5.400 10a1.600 1.600 0 1 0 3.200 0a1.600 1.600 0 1 0-3.200 0M3 15h7.400M13.600 15H17M10.400 15a1.600 1.600 0 1 0 3.200 0a1.600 1.600 0 1 0-3.200 0"
             }
-            Self::Home | Self::HomeFilled => {
+            // The walls start under the roof, so that no line shows between the two.
+            Self::HomeFilled => {
+                "M3.900 8.200L9.300 3.300a1 1 0 0 1 1.400 0l5.400 4.900 1.100 1M3.900 8.200l-1.100 1M4 7.800v7A2.200 2.200 0 0 0 6.200 17h7.600a2.200 2.200 0 0 0 2.200-2.200v-7M10.800 11.600a1.500 1.500 0 0 1 3 0a1.500 1.500 0 0 1-3 0z"
+            }
+            Self::Home => {
                 "M3.900 8.200L9.300 3.300a1 1 0 0 1 1.400 0l5.400 4.900 1.100 1M3.900 8.200l-1.100 1M4 8.500v6.300A2.200 2.200 0 0 0 6.200 17h7.600a2.200 2.200 0 0 0 2.200-2.200V8.500M12.300 11.600v.01"
             }
             Self::Dms | Self::DmsFilled => {
@@ -814,7 +818,8 @@ impl Icon {
             let shape = shapes.entry(key).or_insert_with(|| self.shape(color));
             shape.clone()
         });
-        canvas(shape).size(size, size)
+        // What it means is in the name of its button or line.
+        canvas(shape).size(size, size).a11y_hidden()
     }
 
     fn shape(self, color: Color) -> Shape {
@@ -1017,7 +1022,7 @@ impl Solid {
                 shape = shape.fill_area(&area(&dot), FRONT);
             }
         }
-        canvas(shape).size(Self::WIDE, Self::HIGH)
+        canvas(shape).size(Self::WIDE, Self::HIGH).a11y_hidden()
     }
 }
 

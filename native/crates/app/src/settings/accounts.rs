@@ -1,6 +1,6 @@
 //! The user's accounts at other services, which workflows and apps use.
 
-use rune::{Cx, El, Tx, col, row, text};
+use rune::{Cx, El, Tx, col, el, row, text};
 use serde_json::Value;
 
 use super::words;
@@ -95,10 +95,9 @@ fn close_empty(s: &mut State, tx: &mut Tx) {
 }
 
 fn check() -> El {
-    Icon::CheckCircle
-        .el(16.0, theme::good())
-        .role("img")
+    el().role("img")
         .label("Connected")
+        .child(Icon::CheckCircle.el(16.0, theme::good()))
 }
 
 fn icon(s: &State, app: &App) -> El {

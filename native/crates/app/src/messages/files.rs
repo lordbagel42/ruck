@@ -355,7 +355,9 @@ fn triangle(folded: bool) -> El {
         "M5.5 7.5h9L10 13.5z"
     };
     let shape = Shape::new().view_box(20.0, 20.0);
-    canvas(shape.fill_svg(path, theme::muted())).size(20.0, 20.0)
+    canvas(shape.fill_svg(path, theme::muted()))
+        .size(20.0, 20.0)
+        .a11y_hidden()
 }
 
 /// Makes the picture of a file open large.

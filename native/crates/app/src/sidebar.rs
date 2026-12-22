@@ -786,6 +786,7 @@ fn conversations(s: &State) -> El {
                     Row::Section(0) if at == 0 => FIRST,
                     Row::Section(_) => SECTION,
                     Row::Divider => 13.0,
+                    Row::Thread(..) => ROW,
                     _ if wide => WIDE_ROW,
                     _ => ROW,
                 })

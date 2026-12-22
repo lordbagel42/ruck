@@ -757,7 +757,7 @@ pub fn control(s: &State, host: Option<Host>, control: &Control, large: bool) ->
         "timepicker" | "datetimepicker" => clock(s, &owner, control, large),
         "checkboxes" | "radio_buttons" => marks(s, &owner, control),
         "file_input" => files::field(s, &owner, control),
-        kind if is_text(kind) => field(s, &owner, control),
+        kind if is_text(kind) => field(s, &owner, control, ""),
         _ => select(s, &owner, control, large),
     }
 }
@@ -1099,7 +1099,8 @@ fn check(on: bool) -> El {
     }
 }
 
-fn field(s: &State, owner: &Rc<Owner>, control: &Control) -> El {
+/// A text field. Without a title, its hint is its name.
+fn field(s: &State, owner: &Rc<Owner>, control: &Control, title: &str) -> El {
     let key = owner.key(control);
     let start = control.json["initial_value"].as_str().unwrap_or_default();
     let fresh;
@@ -1116,7 +1117,10 @@ fn field(s: &State, owner: &Rc<Owner>, control: &Control) -> El {
     let (owner, sent) = (owner.clone(), control.clone());
     let out = text_input(edit, theme::BODY)
         .key(key)
-        .label(hint.clone())
+        .label(match title {
+            "" => hint.clone(),
+            title => title.to_owned(),
+        })
         .color(theme::text())
         .placeholder(hint, theme::faint())
         .w_full()
@@ -1178,7 +1182,10 @@ pub fn input(
                 .wrap(),
         )
         .children(optional.then(|| text("(optional)").font(theme::BODY).color(theme::faint())));
-    let field = control(s, host, part, true);
+    let field = match host {
+        Some(host) if is_text(part.kind()) => field(s, &Rc::new(Owner::new(host)), part, title),
+        _ => control(s, host, part, true),
+    };
     col()
         .role("group")
         .label(title.to_owned())
@@ -1186,11 +1193,7 @@ pub fn input(
         .gap(6.0)
         .pb(8.0)
         .child(label)
-        .child(if is_text(part.kind()) {
-            field.label(title.to_owned())
-        } else {
-            field
-        })
+        .child(field)
         .children(error.map(|error| quiet(error, theme::danger()).role("alert")))
         .children((!hint.is_empty()).then(|| quiet(hint, theme::muted())))
 }

@@ -33,3 +33,13 @@ create table if not exists reports (
   until timestamptz not null,
   cut boolean not null
 );
+-- The SHA-256 of the key that the device sent, in hex, and when Amp was told of the report.
+alter table reports add column if not exists reporter text;
+alter table reports add column if not exists called timestamptz;
+
+-- The devices whose reports start an agent. To add the one that sent a report:
+--   insert into reporters select reporter from reports where id = '...' on conflict do nothing;
+create table if not exists reporters (
+  reporter text primary key,
+  added timestamptz not null default now()
+);

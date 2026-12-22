@@ -11,6 +11,8 @@ const KINDS = ['request', 'problem', 'page', 'error', 'measure']
 const MOST_JSON = 2 << 20
 const MOST_PICTURE = 10 << 20
 const MOST_ENTRIES = 2000
+/** The most agents that reports start in a day, so that a fault does not start hundreds. */
+const MOST_AGENTS = 20
 
 /** A request that the server does not take. */
 class Refused extends Error {
@@ -121,7 +123,50 @@ async function log(
   return new Response(null, { status: 204 })
 }
 
-async function report(request: Request, env: Env): Promise<Response> {
+const sha256 = (text: string) =>
+  crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+
+/**
+ * Tells Amp of a report, so that an agent looks into it. Anybody can send a report, and an agent
+ * has secrets, so this is only for devices in `reporters`. Amp gets the ID and nothing else.
+ */
+async function call(
+  id: string,
+  sql: NeonQueryFunction<false, false>,
+  env: Env
+) {
+  const [called] = await sql`update reports set called = now()
+    where id = ${id} and called is null and reporter in (select reporter from reporters)
+      and (select count(*) from reports where called > now() - interval '1 day') < ${MOST_AGENTS}
+    returning id`
+  if (!called) return
+  let failed = ''
+  for (const wait of [0, 1000, 4000]) {
+    await scheduler.wait(wait)
+    try {
+      const answer = await fetch(env.AMP_WEBHOOK, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': id },
+        body: JSON.stringify({ report: id }),
+        signal: AbortSignal.timeout(5000),
+      })
+      if (answer.ok) return
+      failed = String(answer.status)
+    } catch (error) {
+      // Its message can hold the address of the webhook, which is a secret.
+      failed = error instanceof Error ? error.name : 'unknown'
+    }
+  }
+  // The same report can come again and then has another chance.
+  await sql`update reports set called = null where id = ${id}`
+  console.error(JSON.stringify({ report: id, webhook: failed }))
+}
+
+async function report(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext
+): Promise<Response> {
   const body = await readJson(request)
   const { id, description, page, element, screenshot, context } = body
   check(typeof id === 'string' && UUID.test(id), 'id')
@@ -137,16 +182,20 @@ async function report(request: Request, env: Env): Promise<Response> {
   check(Number.isSafeInteger(from) && Number.isSafeInteger(to), 'time')
   check(typeof cut === 'boolean', 'context')
   const all = rows(body.source, entries)
+  const key = request.headers.get('Taut-Key')
+  const reporter = key && new Uint8Array(await sha256(key)).toHex()
   const sql = neon(env.DATABASE_URL)
   await sql.transaction([
     ...keep(sql, all),
     sql`insert into reports
-        (id, session, description, page, element, screenshot, since, until, cut)
+        (id, session, description, page, element, screenshot, since, until, cut, reporter)
       values (${id}, ${all.session}, ${description}, ${JSON.stringify(page)}::jsonb,
         ${element === null ? null : JSON.stringify(element)}::jsonb, ${screenshot},
-        to_timestamp(${from}::bigint / 1000.0), to_timestamp(${to}::bigint / 1000.0), ${cut})
+        to_timestamp(${from}::bigint / 1000.0), to_timestamp(${to}::bigint / 1000.0), ${cut},
+        ${reporter || null})
       on conflict do nothing`,
   ])
+  ctx.waitUntil(call(id, sql, env))
   return Response.json({ id }, { status: 202 })
 }
 
@@ -168,12 +217,10 @@ async function screenshot(id: string, request: Request, env: Env) {
 }
 
 async function isAdmin(request: Request, env: Env): Promise<boolean> {
-  const hash = (text: string) =>
-    crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
   const given = request.headers.get('Authorization') ?? ''
   const [a, b] = await Promise.all([
-    hash(given),
-    hash(`Bearer ${env.ADMIN_KEY}`),
+    sha256(given),
+    sha256(`Bearer ${env.ADMIN_KEY}`),
   ])
   return crypto.subtle.timingSafeEqual(a, b)
 }
@@ -249,7 +296,7 @@ async function answer(
   if (!success) throw new Refused(429, 'too many requests')
   if (request.method === 'POST' && !third) {
     if (second === 'log') return log(request, env, ctx)
-    if (second === 'reports') return report(request, env)
+    if (second === 'reports') return report(request, env, ctx)
   }
   if (
     request.method === 'PUT' &&

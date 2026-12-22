@@ -1,16 +1,19 @@
 //! Reports a bug from inside the app: the user points at what is wrong and says why. The report
 //! takes the last seconds of [`trace`] and a snapshot of the app with it, from the moment when the
-//! user clicked the part.
+//! user clicked the first part.
 
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use rune::{
-    Cursor, Cx, El, ElementInfo, FramePixels, Picked, Pixels, PointerEvent, SurfaceFit, TextEdit,
-    Tx, col, el, row, spacer, text, text_input,
+    ClipboardContent, Cursor, Cx, El, ElementInfo, FramePixels, ImageLimits, Picked, Pixels,
+    PointerEvent, SurfaceFit, TextEdit, Tx, col, el, row, spacer, text, text_input,
 };
+use taut_slack::engine::Source;
 use taut_slack::trace::{self, Element, Entry, Report, Snapshot, What};
 
+use crate::composer::upload::{self, Attached};
 use crate::state::State;
 use crate::ui::{self, Look};
 use crate::{icons::Icon, overlay, settings, spelling, theme, update};
@@ -22,22 +25,33 @@ const PATIENCE: f64 = 0.5;
 const WIDTH: f32 = 364.0;
 /// The height next to a part that is enough for the card. Its middle scrolls when it is taller.
 const ROOM: f32 = 400.0;
+/// So many pictures of their own the user can add.
+const MOST_PICTURES: usize = 5;
+/// The longest side of each picture when several become one. The next one is for when the whole is
+/// larger than the server takes.
+const SIDES: [u32; 3] = [2560, 1280, 640];
+/// The space between two pictures that became one, in pixels.
+const GAP: usize = 16;
 
 #[derive(Default)]
 pub struct Ui {
     form: Option<Form>,
     /// What the user wrote. It stays when they close the form before they send it.
     words: TextEdit,
+    /// Pictures that the user pasted. They stay as the words do.
+    pasted: Vec<Attached>,
 }
 
 struct Form {
-    /// Made again at each click on a part, so that it shows the app as it was at that moment.
+    /// Made again at the first click on a part, so that it shows the app as it was at that moment.
     report: Report,
     step: Step,
     /// Where the pointer was last.
     at: [f32; 2],
-    /// The part under the pointer, then the one that the user chose. `None` is the whole window.
-    part: Option<Part>,
+    /// The part under the pointer, while the user picks.
+    over: Option<Part>,
+    /// The parts that the user chose. None is the whole window.
+    parts: Vec<Part>,
     picture: Option<(FramePixels, Pixels)>,
     /// Whether the picture goes with the report. It can show messages, so the user decides.
     attach: bool,
@@ -73,7 +87,8 @@ pub fn open(s: &mut State, _: &mut Tx) {
         report: Report::new(),
         step: Step::Pick,
         at: [0.0; 2],
-        part: None,
+        over: None,
+        parts: Vec::new(),
         picture: None,
         attach: false,
         lists: false,
@@ -193,48 +208,78 @@ fn look(s: &mut State, at: PointerEvent, tx: &mut Tx) {
             if let Some(form) = &mut s.feedback.form
                 && form.step == Step::Pick
             {
-                form.part = nearest(&found);
+                form.over = nearest(&found);
             }
         });
     }
 }
 
+/// Chooses the part under the pointer. With Shift the user can go on and choose more.
 fn pick(s: &mut State, tx: &mut Tx) {
     let Some(form) = &s.feedback.form else { return };
     let [x, y] = form.at;
     // The clock of an answer such as this one stands at zero.
-    let now = tx.clock();
+    let (now, more) = (tx.clock(), tx.mods().shift);
     tx.elements_at(x, y, move |s: &mut State, found, tx| {
-        choose(s, nearest(&found), now, tx);
+        let part = nearest(&found);
+        let Some(form) = &mut s.feedback.form else {
+            return;
+        };
+        let known = |one: &Part| part.as_ref().is_some_and(|part| part.path == one.path);
+        let known = form.parts.iter().position(known);
+        if form.parts.is_empty() {
+            form.report = Report::new();
+        }
+        match (known, part) {
+            (Some(at), _) if more => drop(form.parts.remove(at)),
+            (None, Some(part)) => form.parts.push(part),
+            _ => {}
+        }
+        if !more {
+            finish(s, now, tx);
+        }
     });
 }
 
-/// Takes the state of the app at the click, then lets the user write.
-fn choose(s: &mut State, part: Option<Part>, now: f64, tx: &mut Tx) {
+fn whole(s: &mut State, tx: &mut Tx) {
+    if let Some(form) = &mut s.feedback.form {
+        form.report = Report::new();
+        form.parts.clear();
+    }
+    finish(s, tx.clock(), tx);
+}
+
+/// Takes the state of the app with the parts that the user chose, then lets them write.
+fn finish(s: &mut State, now: f64, tx: &mut Tx) {
     let Some(form) = &mut s.feedback.form else {
         return;
     };
-    form.report = Report::new();
     form.picture = None;
     form.error = None;
-    form.part.clone_from(&part);
+    form.over = None;
     tx.read_elements(move |s: &mut State, all, _| {
         let snapshot = snapshot(s, all);
         let Some(form) = &mut s.feedback.form else {
             return;
         };
         form.report.snapshot = Some(snapshot);
-        let Some(part) = part else { return };
         // Only this list knows the role and how large the window is.
-        let role = all.iter().find(|one| one.path == part.path);
         let window = all
             .first()
             .map_or([0.0; 2], |root| [root.rect[2], root.rect[3]]);
-        form.report.element = Some(Element {
-            role: role.map_or("", |one| one.role).to_owned(),
-            name: name(&part.path),
-            bounds: part.rect,
-            window,
+        let mut elements = form.parts.iter().map(|part| {
+            let role = all.iter().find(|one| one.path == part.path);
+            Element {
+                role: role.map_or("", |one| one.role).to_owned(),
+                name: name(&part.path),
+                bounds: part.rect,
+                window,
+                more: Vec::new(),
+            }
+        });
+        form.report.element = elements.next().map(|first| Element {
+            more: elements.collect(),
+            ..first
         });
     });
     shoot(s, now, tx);
@@ -264,11 +309,102 @@ fn snapshot(s: &State, all: &[ElementInfo]) -> Snapshot {
     }
 }
 
+// ---- pictures of the user ----
+
+/// Adds the pictures of the clipboard. Returns whether it had any.
+fn paste(s: &mut State, content: &ClipboardContent, tx: &mut Tx) -> bool {
+    let mut found: Vec<_> = content.files().iter().map(|p| upload::of_path(p)).collect();
+    // Programs that copy text can add a picture of it.
+    if let Some(image) = content.image()
+        && found.is_empty()
+        && content.text().trim().is_empty()
+    {
+        found.push(("image.png".into(), Source::Bytes(Arc::from(image.png()))));
+    }
+    let found = found.into_iter();
+    let found: Vec<_> = found
+        .map(|(name, source)| upload::made(s, name, source))
+        .filter(Attached::is_picture)
+        .collect();
+    if found.is_empty() {
+        return false;
+    }
+    let pasted = &mut s.feedback.pasted;
+    pasted.extend(found);
+    if pasted.len() > MOST_PICTURES {
+        pasted.truncate(MOST_PICTURES);
+        s.toast(format!("You can add up to {MOST_PICTURES} pictures"), tx);
+    }
+    true
+}
+
+/// Makes one PNG for the server, which keeps one picture of a report. Several lie below each other.
+fn pack(shot: Option<FramePixels>, pasted: Vec<Source>) -> Result<Option<Vec<u8>>, String> {
+    let mut all: Vec<Arc<[u8]>> = Vec::new();
+    all.extend(shot.and_then(|shot| shot.to_png()).map(Arc::from));
+    for source in pasted {
+        all.push(match source {
+            Source::Bytes(bytes) => bytes,
+            Source::Path(path) => std::fs::read(path)
+                .map_err(|error| format!("A picture cannot be read: {error}"))?
+                .into(),
+            // Only these two come from the clipboard.
+            _ => continue,
+        });
+    }
+    match &all[..] {
+        [] => return Ok(None),
+        [one] if one.starts_with(b"\x89PNG") && one.len() <= trace::LARGEST => {
+            return Ok(Some(one.to_vec()));
+        }
+        _ => {}
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    let runtime = runtime.map_err(|error| error.to_string())?;
+    for side in SIDES {
+        let mut pictures = Vec::new();
+        for bytes in &all {
+            let picture = rune::decode_rgba_scaled(bytes.clone(), side, ImageLimits::new());
+            let picture = runtime.block_on(picture);
+            pictures.push(picture.map_err(|error| format!("A picture cannot be read: {error}"))?);
+        }
+        let png = stack(&pictures).to_png();
+        if let Some(png) = png.filter(|png| png.len() <= trace::LARGEST) {
+            return Ok(Some(png));
+        }
+    }
+    Err("The pictures are too large".into())
+}
+
+/// Puts pictures of RGBA below each other, on grey.
+fn stack(pictures: &[(u32, u32, Vec<u8>)]) -> FramePixels {
+    let width = pictures.iter().map(|one| one.0).max().unwrap_or(0);
+    let line = width as usize * 4;
+    let mut rgba = Vec::new();
+    for (at, (own, _, pixels)) in pictures.iter().enumerate() {
+        if at > 0 {
+            rgba.resize(rgba.len() + GAP * line, 0x80);
+        }
+        for row in pixels.chunks_exact((*own as usize * 4).max(1)) {
+            let end = rgba.len() + line;
+            rgba.extend_from_slice(row);
+            rgba.resize(end, 0x80);
+        }
+    }
+    FramePixels {
+        width,
+        height: (rgba.len() / line.max(1)) as u32,
+        scale: 1.0,
+        rgba: rgba.into(),
+    }
+}
+
 // ---- sending ----
 
 fn send(s: &mut State, _: &mut Tx) {
     let server = trace::server(s.engine.as_ref().map(|engine| engine.client()));
     let words = s.feedback.words.text.trim().to_owned();
+    let pasted: Vec<_> = s.feedback.pasted.iter().map(|p| p.source.clone()).collect();
     let Some(form) = &mut s.feedback.form else {
         return;
     };
@@ -290,14 +426,17 @@ fn send(s: &mut State, _: &mut Tx) {
     let waker = s.waker.clone();
     // To pack a large picture takes longer than a frame.
     std::thread::spawn(move || {
-        let png = picture.and_then(|shot| shot.to_png());
-        report.send(server, key, png, move |answer| {
+        let done = move |answer| {
             // The user can close the form first.
             let _ = sender.send(answer);
             if let Some(waker) = waker {
                 waker();
             }
-        });
+        };
+        match pack(picture, pasted) {
+            Ok(png) => report.send(server, key, png, done),
+            Err(error) => done(Err(error)),
+        }
     });
 }
 
@@ -320,9 +459,10 @@ pub fn view(s: &State, cx: &Cx<State>) -> Option<El> {
         .label("Report a bug")
         .modal_tx(false, close)
         .hit();
-    let mark = form.part.as_ref().map(|part| {
+    let marks = form.parts.iter().chain(&form.over).enumerate();
+    let marks = marks.map(|(at, part)| {
         let [x, y, w, h] = part.rect;
-        el().key("feedback-mark")
+        el().key(format!("feedback-mark-{at}"))
             .inert()
             .pin(Some(x), Some(y), None, None)
             .size(w, h)
@@ -337,15 +477,18 @@ pub fn view(s: &State, cx: &Cx<State>) -> Option<El> {
                 .cursor(Cursor::Crosshair)
                 .on_pointer_move_local(look)
                 .on_press(pick)
-                .children(mark)
-                .child(guide()),
+                .children(marks)
+                .child(guide(form.parts.len())),
         ),
         Step::Write => {
             let card = card(s, form);
-            let part = form.part.as_ref().map(|part| part.rect);
+            let part = form.parts.last().map(|part| part.rect);
             Some(
                 layer
-                    .children(mark)
+                    .on_paste_content(|s: &mut State, content, tx: &mut Tx| {
+                        paste(s, content, tx);
+                    })
+                    .children(marks)
                     .child(placed(card, part, cx.window_size())),
             )
         }
@@ -373,7 +516,16 @@ fn placed(card: El, part: Option<[f32; 4]>, (width, height): (f32, f32)) -> El {
     }
 }
 
-fn guide() -> El {
+fn guide(chosen: usize) -> El {
+    let words = match chosen {
+        0 => "Click what is wrong, or Shift-click several parts".to_owned(),
+        _ => format!("{} chosen", ui::count(chosen, "part")),
+    };
+    let next = match chosen {
+        0 => ui::small_button("feedback-whole", "Whole window", Look::Plain).on_press(whole),
+        _ => ui::small_button("feedback-next", "Continue", Look::Primary)
+            .on_press(|s: &mut State, tx: &mut Tx| finish(s, tx.clock(), tx)),
+    };
     let bar = ui::surface(row())
         .key("feedback-guide")
         .cursor(Cursor::Default)
@@ -384,15 +536,12 @@ fn guide() -> El {
         .gap(8.0)
         .center_y()
         .child(
-            text("Click what is wrong")
+            text(words)
                 .font(theme::BODY_BOLD)
                 .color(theme::text())
                 .mr(8.0),
         )
-        .child(
-            ui::small_button("feedback-whole", "Whole window", Look::Plain)
-                .on_press(|s: &mut State, tx: &mut Tx| choose(s, None, tx.clock(), tx)),
-        )
+        .child(next)
         .child(ui::icon_button("feedback-close", "Close", Icon::Close).on_press(close));
     row()
         .pin(Some(0.0), None, Some(0.0), Some(24.0))
@@ -410,6 +559,7 @@ fn card(s: &State, form: &Form) -> El {
         .color(theme::text())
         .return_inserts_newline(true)
         .on_submit(send)
+        .on_input_paste(paste)
         .max_len(trace::LONGEST)
         .w_full()
         .min_h(90.0)
@@ -424,17 +574,21 @@ fn card(s: &State, form: &Form) -> El {
         .border(1.0, theme::input_edge())
         .focus_within_ring(2.0, 0.0, theme::link())
         .child(input);
-    let place = form.part.as_ref().map(|part| name(&part.path));
-    let place = place.filter(|name| !name.is_empty());
+    let mut places: Vec<_> = form.parts.iter().map(|part| name(&part.path)).collect();
+    places.retain(|name| !name.is_empty());
+    if places.is_empty() {
+        places.push("Whole window".into());
+    }
     let small = |words: String| text(words).font(theme::LABEL).color(theme::muted());
     let about = row()
         .w_full()
         .gap(8.0)
         .center_y()
         .child(
-            small(place.unwrap_or_else(|| "Whole window".into()))
+            col()
                 .shrink()
-                .truncate(),
+                .gap(2.0)
+                .children(places.into_iter().map(|place| small(place).truncate())),
         )
         .child(ui::link("feedback-again", "Change").on_press(again));
     let entries = &form.report.context.entries;
@@ -496,6 +650,25 @@ fn card(s: &State, form: &Form) -> El {
             }))
             .children(form.attach.then_some(preview))
     });
+    let pasted = &s.feedback.pasted;
+    let pasted = match pasted.is_empty() {
+        true => small("Paste here to add pictures of your own.".into()),
+        false => row()
+            .key("feedback-pasted")
+            .w_full()
+            // The crosses stand out over the pictures.
+            .pt(6.0)
+            .gap(12.0)
+            .flex_wrap()
+            .children(pasted.iter().map(|file| {
+                let id = file.id;
+                let gone = move |s: &mut State, _: &mut Tx| {
+                    s.feedback.pasted.retain(|file| file.id != id);
+                };
+                let card = upload::tile(s, file, 56.0);
+                upload::frame(format!("feedback-pasted-{id}"), &file.name, card, gone)
+            })),
+    };
     let label = match (sending, &form.error) {
         (true, _) => "Sending…",
         (_, Some(_)) => "Try again",
@@ -535,6 +708,7 @@ fn card(s: &State, form: &Form) -> El {
                 .min_h(0.0)
                 .gap(12.0)
                 .child(about)
+                .child(pasted)
                 .children(picture)
                 .child(sent)
                 .children(list),
@@ -551,7 +725,7 @@ fn again(s: &mut State) {
         .filter(|form| form.answer.is_none())
     {
         form.step = Step::Pick;
-        form.part = None;
+        form.parts.clear();
     }
 }
 
@@ -600,18 +774,38 @@ fn line(entry: &Entry, to: i64) -> String {
 pub fn scene(s: &mut State, tx: &mut Tx) {
     open(s, tx);
     s.feedback.words = TextEdit::new("The search field keeps my last search after I leave it.");
+    scene_with(s, &[("top-search", [359.0, 6.0, 592.0, 28.0])], tx);
+}
+
+/// The same with two parts and pictures of the user.
+pub fn scene_many(s: &mut State, tx: &mut Tx) {
+    open(s, tx);
+    s.feedback.words = TextEdit::new("These two have different heights.");
+    for color in [[224, 30, 90, 255], [46, 182, 125, 255]] {
+        let image = rune::ClipboardImage::from_rgba(80, 60, &color.repeat(80 * 60));
+        let content = ClipboardContent::new("").with_image(image.expect("it has a size"));
+        paste(s, &content, tx);
+    }
+    let search = ("top-search", [359.0, 6.0, 592.0, 28.0]);
+    scene_with(s, &[search, ("report-bug", [1212.0, 6.0, 30.0, 28.0])], tx);
+}
+
+fn scene_with(s: &mut State, parts: &[(&str, [f32; 4])], tx: &mut Tx) {
     // Nothing is drawn yet, so no part can be found.
-    let part = Part {
-        path: "root/shell/top-bar/top-search".into(),
-        rect: [359.0, 6.0, 592.0, 28.0],
-    };
-    choose(s, Some(part), tx.clock(), tx);
+    if let Some(form) = &mut s.feedback.form {
+        let parts = parts.iter().map(|(key, rect)| Part {
+            path: format!("root/shell/top-bar/{key}"),
+            rect: *rect,
+        });
+        form.parts = parts.collect();
+    }
+    finish(s, tx.clock(), tx);
     write(s, tx);
 }
 
 #[cfg(test)]
 mod tests {
-    use rune::Key;
+    use rune::{Key, Mods, PhysicalInput};
 
     use super::*;
     use crate::testing::Window;
@@ -723,6 +917,79 @@ mod tests {
             .collect();
         assert!(names.iter().any(|name| name.ends_with("top-search")));
         assert!(!names.iter().any(|name| name.contains("feedback")));
+    }
+
+    fn press(window: &mut Window, key: &str, shift: bool) {
+        let mods = |shift| {
+            PhysicalInput::Modifiers(Mods {
+                shift,
+                ..Mods::default()
+            })
+        };
+        let (x, y) = window.rt.find(key).expect("it shows");
+        window.rt.physical_input(mods(shift));
+        window.rt.pointer_move(x, y);
+        window.frame();
+        window.rt.pointer_down(x, y);
+        window.rt.pointer_up(x, y);
+        window.rt.physical_input(mods(false));
+        window.frame();
+        window.frame();
+    }
+
+    #[test]
+    fn several_parts_and_pasted_pictures_reach_the_server() {
+        let mut window = opened();
+        press(&mut window, "top-search", true);
+        press(&mut window, "report-bug", true);
+        press(&mut window, "tab-home", true);
+        // Again takes it out.
+        press(&mut window, "report-bug", true);
+        let form = window.rt.state.feedback.form.as_ref();
+        assert!(form.is_some_and(|form| form.step == Step::Pick && form.parts.len() == 2));
+        // A click without Shift is the last one.
+        press(&mut window, "report-bug", false);
+        window.until("the user can write", |s| {
+            let form = s.feedback.form.as_ref();
+            form.is_some_and(|form| form.report.element.is_some() && form.step == Step::Write)
+        });
+        window.frame();
+        window.write("They overlap");
+        for (width, height, color) in [(4, 2, [255, 0, 0, 255]), (2, 3, [0, 0, 255, 255])] {
+            let pixels = color.repeat((width * height) as usize);
+            let image = rune::ClipboardImage::from_rgba(width, height, &pixels).expect("a PNG");
+            let content = ClipboardContent::new("").with_image(image);
+            window.rt.paste_content(content);
+            window.frame();
+        }
+        window.rt.paste(" a lot");
+        window.frame();
+        assert_eq!(window.rt.state.feedback.words.text, "They overlap a lot");
+        window.click("feedback-send");
+        window.until("the report is out", |s| !is_open(s));
+        let reports = window.rt.state.mock.as_ref().expect("a mock").reports();
+        let [(report, picture)] = &reports[..] else {
+            panic!("{} reports", reports.len());
+        };
+        let element = &report["element"];
+        let more = element["more"].as_array().expect("a list");
+        let all = std::iter::once(element).chain(more);
+        let names: Vec<_> = all.filter_map(|one| one["name"].as_str()).collect();
+        let ends = ["top-search", "tab-home", "report-bug"];
+        assert_eq!(names.len(), ends.len(), "{names:?}");
+        for (name, end) in names.iter().zip(ends) {
+            assert!(name.ends_with(end), "{name}");
+        }
+        assert_eq!(report["screenshot"], true);
+        let limits = ImageLimits::new();
+        let picture = rune::decode_rgba_scaled(picture.clone(), 100, limits);
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        let (width, height, rgba) = runtime.unwrap().block_on(picture).expect("a PNG");
+        assert_eq!((width, height), (4, 2 + GAP as u32 + 3));
+        let pixel = |x: usize, y: usize| &rgba[(y * 4 + x) * 4..][..4];
+        assert_eq!(pixel(3, 1), [255, 0, 0, 255]);
+        assert_eq!(pixel(1, 2 + GAP), [0, 0, 255, 255]);
+        assert!(window.rt.state.feedback.pasted.is_empty());
     }
 
     #[test]

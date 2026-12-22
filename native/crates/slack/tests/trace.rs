@@ -56,6 +56,7 @@ fn a_report_brings_what_just_happened_and_no_message() {
         name: "Send".into(),
         bounds: [1.0, 2.0, 3.0, 4.0],
         window: [800.0, 600.0],
+        more: Vec::new(),
     });
     let server = trace::server(Some(&client));
     assert_eq!(

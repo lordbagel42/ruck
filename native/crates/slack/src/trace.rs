@@ -128,6 +128,9 @@ pub struct Element {
     pub bounds: [f32; 4],
     /// Width and height.
     pub window: [f32; 2],
+    /// The other parts, when the user points at several.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<Element>,
 }
 
 /// The app at one moment, without anything that people wrote.

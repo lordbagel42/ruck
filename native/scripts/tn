@@ -429,8 +429,11 @@ def report(args, db):
         print(json.dumps({**one, "spans": [plain(row) for row in rows]}, ensure_ascii=False))
         return
     print(f"report {id_}\n{one['description']}\n")
+    more = (one["element"] or {}).pop("more", [])
     for key in ("received", "until", "session", "version", "platform", "page", "element"):
         print(f"{key:9} {short(one[key], 300)}")
+    for element in more:
+        print(f"{'and':9} {short(element, 300)}")
     print(f"snapshot  {short(sorted(one['snapshot'] or {}), 300)} (--json shows it)")
     if one["screenshot"] and not args.screenshot:
         print("picture   --screenshot FILE.png saves it")

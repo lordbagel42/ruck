@@ -70,6 +70,17 @@ pub fn replies(open: &Open, record: &Record) -> usize {
     talk.map_or(0, |talk| talk.count)
 }
 
+/// Makes the channel for comments on a list or canvas known. Slack does not name it anywhere else,
+/// and the message box needs it.
+pub fn know_comments(s: &mut State, channel: &Id, title: &str) {
+    let known = json!({"id": channel, "name": title, "is_channel": true, "is_private": true,
+        "is_member": true, "is_file": true});
+    if let Some(known) = Channel::from_json(&known) {
+        let news = Event::Channel(Box::new(known));
+        s.store_mut().apply(news, Instant::now());
+    }
+}
+
 /// Opens the comments on an item, ready to write.
 pub fn talk(s: &mut State, id: &Id, record: &str, tx: &mut Tx) {
     finish(s, tx);
@@ -81,13 +92,8 @@ pub fn talk(s: &mut State, id: &Id, record: &str, tx: &mut Tx) {
         return;
     };
     let channel = open.list.comments();
-    // Slack does not name this channel anywhere else, and the message box needs it.
-    let known = json!({"id": channel, "name": open.list.title, "is_channel": true, "is_private": true,
-        "is_member": true, "is_file": true});
-    if let Some(known) = Channel::from_json(&known) {
-        let news = Event::Channel(Box::new(known));
-        s.store_mut().apply(news, Instant::now());
-    }
+    let title = open.list.title.clone();
+    know_comments(s, &channel, &title);
     s.open_thread(&channel, root, tx);
     let spot = composer::Spot::new(&channel, Some(root));
     tx.focus_when_shown(composer::key(&spot), false);

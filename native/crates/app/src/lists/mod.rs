@@ -10,7 +10,7 @@ mod table;
 mod tests;
 mod views;
 
-pub use item::{pane, talk_head};
+pub use item::{know_comments, open as open_item, pane, talk_head};
 use std::cell::RefCell;
 
 use rune::{Cursor, Cx, El, TextEdit, Tx, col, el, row, text, text_input};
@@ -22,7 +22,7 @@ use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::state::{Page, Pane, State};
-use crate::{theme, times, ui};
+use crate::{documents, theme, times, ui};
 
 pub use pick::view as pick_view;
 pub use views::{field_view, menu_view};
@@ -195,13 +195,16 @@ pub fn load(s: &mut State, id: &Id) {
     let since = s.lists.changes.get(id).copied().unwrap_or(0);
     let params = vec![("file", id.to_string())];
     s.ask("files.info", params, move |s, result, _| match result {
-        Ok(found) => match List::from_json(&found["file"]) {
-            Some(about) => load_records(s, about, Vec::new(), String::new(), since),
-            None => {
-                let error = "Slack sent something else".to_owned();
-                s.lists.failed.insert(list, error);
+        Ok(found) => {
+            documents::learn(s, &found["file"]);
+            match List::from_json(&found["file"]) {
+                Some(about) => load_records(s, about, Vec::new(), String::new(), since),
+                None => {
+                    let error = "Slack sent something else".to_owned();
+                    s.lists.failed.insert(list, error);
+                }
             }
-        },
+        }
         Err(error) => {
             s.lists.failed.insert(list, error);
         }
@@ -831,6 +834,7 @@ fn top(s: &State, open: &Open) -> El {
                     theme::text(),
                 )),
         )
+        .child(documents::share::button(s, &id).h(36.0).mx(0.0))
         .child(
             ui::plain_button("list-more", "More actions")
                 .size(36.0, 36.0)

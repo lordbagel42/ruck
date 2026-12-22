@@ -1,9 +1,10 @@
 //! Files that wait to be sent with a message, and files that are on their way.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rune::{Cursor, El, FileDialogOptions, SurfaceFit, TextEdit, Tx, col, el, row, text};
+use rustc_hash::FxHashMap;
 use taut_slack::engine::{Cmd, Outgoing, Progress, Source};
 use taut_slack::{Id, Ts, body, store};
 
@@ -55,9 +56,14 @@ pub struct Upload {
     error: Option<String>,
 }
 
+/// What runs once files are uploaded, with their IDs.
+type Then = Box<dyn FnOnce(&mut State, Result<Vec<Id>, String>, &mut Tx)>;
+
 #[derive(Default)]
 pub struct Ui {
     uploads: Vec<Upload>,
+    /// Uploads that go somewhere else than into a message.
+    alone: FxHashMap<u64, Then>,
     count: u64,
     /// The message box that files are over now.
     over: Option<Spot>,
@@ -101,14 +107,40 @@ pub fn attach(s: &mut State, spot: &Spot, sources: Vec<(String, Source)>, tx: &m
 }
 
 pub fn attach_paths(s: &mut State, spot: &Spot, paths: &[PathBuf], tx: &mut Tx) {
-    let sources = paths.iter().map(|path| {
-        let name = path.file_name().unwrap_or(path.as_os_str());
-        (
-            name.to_string_lossy().into_owned(),
-            Source::Path(path.clone()),
-        )
-    });
+    let sources = paths.iter().map(|path| of_path(path));
     attach(s, spot, sources.collect(), tx);
+}
+
+/// A file on the disk with its name.
+pub fn of_path(path: &Path) -> (String, Source) {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    (
+        name.to_string_lossy().into_owned(),
+        Source::Path(path.to_owned()),
+    )
+}
+
+/// Uploads files without a message. Only the user sees them until something names them.
+pub fn alone(
+    s: &mut State,
+    files: Vec<(String, Source)>,
+    then: impl FnOnce(&mut State, Result<Vec<Id>, String>, &mut Tx) + 'static,
+) {
+    let id = s.composer.upload.next();
+    s.composer.upload.alone.insert(id, Box::new(then));
+    let files = files.into_iter().map(|(name, source)| {
+        let name = s.plugins.upload_name(&name);
+        (name, String::new(), source)
+    });
+    let cmd = Cmd::Upload {
+        id,
+        channel: Id::default(),
+        thread: None,
+        broadcast: false,
+        comment: String::new(),
+        files: files.collect(),
+    };
+    s.send(cmd);
 }
 
 /// Adds a picture from the clipboard.
@@ -181,10 +213,20 @@ fn start(s: &mut State, id: u64) {
     s.send(cmd);
 }
 
-pub fn progressed(s: &mut State, id: u64, progress: &Progress) {
+pub fn progressed(s: &mut State, id: u64, progress: &Progress, tx: &mut Tx) {
+    let end = match progress {
+        Progress::Sent(_) => None,
+        Progress::Done(files) => Some(Ok(files.clone())),
+        Progress::Failed(error) => Some(Err(error.to_string())),
+    };
+    if let Some(end) = end
+        && let Some(then) = s.composer.upload.alone.remove(&id)
+    {
+        return then(s, end, tx);
+    }
     let uploads = &mut s.composer.upload.uploads;
     match progress {
-        Progress::Done => uploads.retain(|upload| upload.id != id),
+        Progress::Done(_) => uploads.retain(|upload| upload.id != id),
         Progress::Sent(sent) => {
             if let Some(upload) = uploads.iter_mut().find(|upload| upload.id == id) {
                 upload.sent = *sent;

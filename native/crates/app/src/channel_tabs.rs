@@ -8,12 +8,12 @@ use taut_slack::engine::Cmd;
 use taut_slack::model::Channel;
 
 use crate::icons::Icon;
-use crate::menus::{self, Item};
+use crate::menus::{self, Item, Row};
 use crate::messages::body;
 use crate::overlay::{self, Overlay};
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{blocks, canvas, cards, details, lists, theme, workflows};
+use crate::{blocks, canvas, cards, details, documents, lists, theme, workflows};
 
 /// What Slack calls a folder of links.
 const FOLDER: &str = "local_folder";
@@ -369,17 +369,39 @@ pub fn view(s: &State, channel: &Channel) -> El {
         )
 }
 
+fn new_canvas() -> Vec<Row> {
+    vec![
+        Item::new("New blank canvas", Icon::Canvas, |s, _| {
+            s.send(Cmd::NewCanvas {
+                channel: Some(s.tabs.channel.clone()),
+                title: String::new(),
+            });
+        })
+        .into(),
+        Item::new("Start with a template", Icon::Group, |s, tx| {
+            let to = documents::templates::To::Channel(s.tabs.channel.clone());
+            documents::templates::open(s, to, tx);
+        })
+        .into(),
+    ]
+}
+
+/// Whether the open tab of the open channel is this canvas.
+pub fn shows(s: &State, canvas: &Id) -> bool {
+    let open = matches!(s.page, crate::state::Page::Channel(_));
+    open && s.tabs.open.get(&s.tabs.channel) == Some(&Tab::Canvas(canvas.clone()))
+}
+
 pub fn add_menu(s: &mut State, tx: &mut Tx) {
     let known = s.store().channel(&s.tabs.channel).cloned();
     let known = known.and_then(|channel| channel.canvas);
     let rows = vec![
-        Item::new("Canvas", Icon::Canvas, move |s, tx| match &known {
-            Some(canvas) => show(s, Tab::Canvas(canvas.clone()), tx),
-            None => s.send(Cmd::NewCanvas {
-                channel: Some(s.tabs.channel.clone()),
-                title: String::new(),
+        match known {
+            Some(canvas) => Item::new("Canvas", Icon::Canvas, move |s, tx| {
+                show(s, Tab::Canvas(canvas.clone()), tx);
             }),
-        })
+            None => Item::more("Canvas", |_| new_canvas()).icon(Icon::Canvas),
+        }
         .into(),
         Item::new("List", Icon::CheckList, |s, _| {
             lists::create(s, Some(s.tabs.channel.clone()));
@@ -655,7 +677,7 @@ pub fn page(s: &State, channel: &Id, cx: &mut Cx<State>) -> Option<El> {
         Tab::Messages => return None,
         Tab::Home => blocks::home(s, s.tabs.home.as_deref().unwrap_or_default()),
         Tab::About => about(s, &app(s, channel)?),
-        Tab::Canvas(id) => return Some(canvas::view(s, &id, cx)),
+        Tab::Canvas(id) => return Some(canvas::tab(s, &id, cx)),
         Tab::List(id) => return Some(lists::view(s, &id, cx)),
         Tab::Folder(id) => folder_page(s, &id),
         Tab::Files => s.tabs.files.view(

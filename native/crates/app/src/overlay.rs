@@ -9,8 +9,8 @@ use taut_slack::Ts;
 use crate::state::State;
 use crate::ui::{self, Look};
 use crate::{
-    blocks, chrome, composer, details, emoji_add, emoji_picker, huddle, lists, menus, messages,
-    profile, settings, switcher, theme, times,
+    blocks, chrome, composer, details, documents, emoji_add, emoji_picker, huddle, lists, menus,
+    messages, profile, settings, switcher, theme, times,
 };
 
 /// How many seconds a toast stays.
@@ -79,6 +79,10 @@ pub enum Overlay {
     Dates(Ts),
     /// Chooses labels, people or channels for a list.
     ListPick,
+    /// Shares a canvas or list.
+    Share,
+    /// The canvases that a new one can start from.
+    Templates,
     /// The views, filters and sorts of a list.
     ListMenu,
     /// Makes or changes a field of a list.
@@ -291,6 +295,8 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Calendar => times::calendar_view(s),
         Overlay::Dates(ts) => messages::dates::view(s, *ts),
         Overlay::ListPick => lists::pick_view(s, cx),
+        Overlay::Share => documents::share::view(s),
+        Overlay::Templates => documents::templates::view(s, cx),
         Overlay::ListMenu => lists::menu_view(s, cx),
         Overlay::ListField => lists::field_view(s),
         Overlay::Huddle(panel) => huddle::panel_view(s, *panel, cx),

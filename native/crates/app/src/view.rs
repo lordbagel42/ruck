@@ -9,9 +9,9 @@ use crate::state::{Page, Pane, State, Tab};
 use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
-    canvas, channel_tabs, chrome, compose, composer, details, directory, drafts, files, header,
-    huddle, lists, messages, overlay, own_theme, peek, plugin_ui, profile, search, settings,
-    shortcuts, sidebar, sign_in, simple, switcher, theme, ui, unreads, workflows,
+    canvas, channel_tabs, chrome, compose, composer, details, directory, documents, drafts, files,
+    header, huddle, lists, messages, overlay, own_theme, peek, plugin_ui, profile, search,
+    settings, shortcuts, sidebar, sign_in, simple, switcher, theme, ui, unreads, workflows,
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -198,6 +198,20 @@ pub const SCENES: &[Scene] = &[
             channel_tabs::show(s, channel_tabs::Tab::Canvas(id), tx);
         });
     }),
+    ("canvas-comments", |s| {
+        s.scene = Some(canvas::scenes::threads);
+    }),
+    ("canvas-thread", |s| s.scene = Some(canvas::scenes::thread)),
+    ("canvas-versions", |s| {
+        s.scene = Some(canvas::scenes::versions);
+    }),
+    ("canvas-share", |s| s.scene = Some(canvas::scenes::share)),
+    ("canvas-templates", |s| {
+        s.scene = Some(canvas::scenes::templates);
+    }),
+    ("canvas-selection", |s| {
+        s.scene = Some(canvas::scenes::selection);
+    }),
     ("canvas-pane", |s| {
         s.scene = Some(|s, tx| canvas::open(s, &canvas::first(s), tx));
     }),
@@ -365,6 +379,8 @@ pub fn pane(s: &State, pane: &Pane, cx: &mut Cx<State>) -> El {
         Pane::Profile(user) => profile::view(s, user, cx),
         Pane::Canvas(id) => canvas::pane(s, id, cx),
         Pane::Shortcuts => shortcuts::view(),
+        Pane::Comments(id) => canvas::comments::pane(s, id),
+        Pane::Versions(id) => documents::history::pane(s, id),
         Pane::Item { list, record } => lists::pane(s, list, record, cx),
     }
 }

@@ -1,7 +1,7 @@
 //! The message box.
 
 mod clip;
-mod complete;
+pub mod complete;
 pub mod draft;
 pub mod forward;
 pub mod link;
@@ -9,7 +9,7 @@ pub mod preview;
 pub mod rules;
 pub mod snippet;
 pub mod sync;
-mod upload;
+pub mod upload;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -169,6 +169,12 @@ impl Default for Ui {
 }
 
 impl Ui {
+    /// How many suggestions show.
+    #[cfg(test)]
+    pub fn complete_choices(&self) -> usize {
+        self.complete.count()
+    }
+
     fn text(&self, spot: &Spot) -> Option<&TextEdit> {
         self.drafts.get(spot).map(|draft| &draft.text)
     }
@@ -489,8 +495,8 @@ fn last_own(s: &State, spot: &Spot) -> Option<Arc<Message>> {
 }
 
 /// An upload got further, ended or failed.
-pub fn uploaded(s: &mut State, id: u64, progress: &Progress, _: &mut Tx) {
-    upload::progressed(s, id, progress);
+pub fn uploaded(s: &mut State, id: u64, progress: &Progress, tx: &mut Tx) {
+    upload::progressed(s, id, progress, tx);
 }
 
 /// Runs what waits for a time. Returns whether something visible changed.
@@ -586,7 +592,7 @@ fn changed(s: &mut State, spot: &Spot, tx: &mut Tx) {
     if s.composer.last.as_ref() != Some(spot) {
         s.composer.last = Some(spot.clone());
     }
-    complete::update(s, spot, tx);
+    complete::update(s, &complete::Field::Box(spot.clone()), tx);
 }
 
 fn notify(s: &mut State, spot: &Spot, now: f64) {
@@ -652,7 +658,7 @@ fn shortcut(event: &KeyEvent) -> Option<Format> {
 }
 
 fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if complete::on_key(s, spot, event, tx) {
+    if complete::on_key(s, &complete::Field::Box(spot.clone()), event, tx) {
         return true;
     }
     let mods = &event.mods;

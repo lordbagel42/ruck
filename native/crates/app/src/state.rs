@@ -23,9 +23,9 @@ use crate::persist::{self, Files, Prefs, Workspaces};
 use crate::sides::Side;
 use crate::{
     activity, blocks, canvas, channel_tabs, compose, composer, create, details, directory, dms,
-    drafts, emoji_add, emoji_picker, files, huddle, invite, later, lists, menus, messages, notify,
-    overlay, plugin_ui, profile, search, sections, settings, sidebar, sign_in, switcher, times,
-    unreads, workflows,
+    documents, drafts, emoji_add, emoji_picker, files, huddle, invite, later, lists, menus,
+    messages, notify, overlay, plugin_ui, profile, search, sections, settings, sidebar, sign_in,
+    switcher, times, unreads, workflows,
 };
 
 /// What the middle of the window shows.
@@ -76,6 +76,10 @@ pub enum Pane {
     Canvas(Id),
     /// Every keyboard shortcut.
     Shortcuts,
+    /// The comments on a canvas.
+    Comments(Id),
+    /// The old versions of a canvas.
+    Versions(Id),
     /// An item of a list.
     Item {
         list: Id,
@@ -119,6 +123,7 @@ pub struct State {
     pub compose: compose::Ui,
     pub create: create::Ui,
     pub canvas: canvas::Ui,
+    pub documents: documents::Ui,
     pub composer: composer::Ui,
     pub drafts: drafts::Ui,
     pub files_page: files::Ui,
@@ -234,6 +239,7 @@ impl State {
             compose: compose::Ui::default(),
             create: create::Ui::default(),
             canvas: canvas::Ui::default(),
+            documents: documents::Ui::default(),
             composer: composer::Ui::default(),
             drafts: drafts::Ui::default(),
             files_page: files::Ui::default(),
@@ -714,7 +720,7 @@ impl State {
     }
 
     pub fn open_url(&mut self, url: &str, tx: &mut Tx) {
-        if workflows::open_link(self, url, None, tx) {
+        if workflows::open_link(self, url, None, tx) || documents::open_link(self, url, tx) {
             return;
         }
         if tx.open_url(url).is_err() {

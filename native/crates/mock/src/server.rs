@@ -653,10 +653,23 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             Ok(json!({"messages": page, "has_more": more}))
         }
         "conversations.replies" => {
-            let world = state.lock();
             let channel = need("channel")?;
+            // The thread of a section in a canvas, which may not have started yet.
+            let root = match need("ts")?.strip_prefix("Qpc:") {
+                Some(section) => {
+                    let words: Value =
+                        serde_json::from_str(text("content_snippet")).unwrap_or_default();
+                    let words = words["mrkdwn"].as_str().unwrap_or_default();
+                    state.change(|world| {
+                        visible(world, channel)?;
+                        let now = world.next_ts();
+                        world.section_thread(channel, section, words, now)
+                    })?
+                }
+                None => at("ts")?,
+            };
+            let world = state.lock();
             visible(&world, channel)?;
-            let root = at("ts")?;
             let messages = &world.channels[channel].messages;
             let first = messages.get(&root).ok_or("thread_not_found")?;
             let name = ts(root);
@@ -1121,8 +1134,11 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 return Err("invalid_arguments");
             };
             let id = need("canvas_id")?;
-            state.change(|world| world.edit_canvas(id, change))?;
-            Ok(json!({}))
+            state.change(|world| {
+                world.edit_canvas(id, change)?;
+                world.keep_version(id, me, crate::world::now());
+                Ok(json!({}))
+            })
         }
         "files.getUploadURLExternal" => {
             let name = need("filename")?;
@@ -1180,6 +1196,9 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             || method.starts_with("huddles.") =>
         {
             state.change(|world| world.huddle_call(me, method, params, &state.base))
+        }
+        _ if crate::documents::takes(method) => {
+            state.change(|world| world.document_call(me, method, params))
         }
         _ => state.change(|world| world.page(me, method, params)),
     }

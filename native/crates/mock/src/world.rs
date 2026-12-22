@@ -81,6 +81,7 @@ pub struct World {
     pub lists: BTreeMap<String, crate::lists::Records>,
     pub uploads: HashMap<String, (String, String)>,
     pub huddles: crate::huddles::Huddles,
+    pub documents: crate::documents::Documents,
     pub next_file: u32,
     pub last_ts: u64,
     pub outbox: Vec<Broadcast>,
@@ -657,6 +658,8 @@ impl World {
                 json!([{"id": "canvas", "type": "canvas", "label": "", "data": {"file_id": id}}]);
         }
         self.canvases.insert(id.clone(), canvas);
+        self.add_comments(&id, user);
+        self.keep_version(&id, user, now());
         id
     }
 

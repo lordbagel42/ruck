@@ -295,6 +295,8 @@ fn crumbs(s: &State) -> El {
             Pane::Profile(_) => "Profile",
             Pane::Canvas(_) => "Canvas",
             Pane::Shortcuts => "Keyboard shortcuts",
+            Pane::Comments(_) => "Comments",
+            Pane::Versions(_) => "Version history",
             Pane::Item { .. } => "Item",
         };
         line = line

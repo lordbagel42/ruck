@@ -30,6 +30,7 @@ enum Kind {
     Code,
     Divider,
     Card,
+    File,
     Table(Vec<Vec<(String, String)>>),
 }
 
@@ -44,6 +45,13 @@ impl Canvas {
         let parts = canvas.read(markdown);
         canvas.parts.extend(parts);
         canvas
+    }
+
+    pub fn rename(&mut self, title: &str) {
+        title.clone_into(&mut self.title);
+        if let Some(heading) = self.parts.first_mut() {
+            heading.html = escape(title);
+        }
     }
 
     fn part(&mut self, kind: Kind, html: String) -> Part {
@@ -101,7 +109,25 @@ impl Canvas {
                 let at = at?;
                 self.parts.splice(at..at, new);
             }
-            ("delete", Some(at), _) => drop(self.parts.remove(at?)),
+            ("delete", Some(Ok(at)), _) => drop(self.parts.remove(at)),
+            // The last cell takes its row and its table along.
+            ("delete", Some(Err(_)), _) => {
+                let section = section.unwrap_or_default();
+                let mut found = false;
+                for part in &mut self.parts {
+                    if let Kind::Table(rows) = &mut part.kind {
+                        for row in rows.iter_mut() {
+                            let count = row.len();
+                            row.retain(|(id, _)| id != section);
+                            found |= row.len() < count;
+                        }
+                        rows.retain(|row| !row.is_empty());
+                    }
+                }
+                self.parts
+                    .retain(|part| !matches!(&part.kind, Kind::Table(rows) if rows.is_empty()));
+                found.then_some(()).ok_or("canvas_editing_failed")?;
+            }
             ("replace", None, Some(new)) => {
                 self.parts.truncate(1);
                 self.parts.extend(new);
@@ -189,6 +215,8 @@ impl Canvas {
                         Kind::Quote
                     } else if html.starts_with("Link URL:") {
                         Kind::Card
+                    } else if html.starts_with("File ID:") {
+                        Kind::File
                     } else {
                         Kind::Text
                     };
@@ -246,6 +274,8 @@ impl Canvas {
                     picture = true;
                     html.push_str(&if dest_url.starts_with(['@', '#']) {
                         format!("<control data-remapped=\"true\"><a>{dest_url}</a></control>")
+                    } else if let Some(file) = file_of(&dest_url) {
+                        format!("File ID: {file} File URL: {}", escape(&dest_url))
                     } else {
                         format!("Link URL: {}", escape(&dest_url))
                     });
@@ -311,6 +341,7 @@ impl Canvas {
                 }
                 Kind::Code => format!("<p id=\"{id}\" class=\"prettyprint line\">{html}</p>"),
                 Kind::Divider => format!("<hr id=\"{id}\" style='width:100%'>"),
+                Kind::File => format!("<p id=\"{id}\" class='embedded-file'>{html}</p>"),
                 Kind::Card => format!("<p id=\"{id}\" class='embedded-link'>{html}</p>"),
                 Kind::Table(rows) => {
                     let mut table = String::from("<table>");
@@ -333,6 +364,19 @@ impl Canvas {
         }
         out + "</div>"
     }
+}
+
+/// The file behind a link to it, or its bare ID.
+fn file_of(url: &str) -> Option<&str> {
+    let id = |part: &&str| {
+        part.len() > 8
+            && part.starts_with('F')
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    };
+    let is_plain = !url.contains(':') || url.contains("/files/") || url.contains("/mock/");
+    url.split(['/', '-', '?']).find(id).filter(|_| is_plain)
 }
 
 fn escape(text: &str) -> String {

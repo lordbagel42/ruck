@@ -8,6 +8,7 @@ pub mod art;
 mod canvas;
 mod chime;
 mod connect;
+mod documents;
 mod huddles;
 mod lists;
 mod pages;

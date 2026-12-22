@@ -6,14 +6,18 @@ use taut_slack::body::Inline;
 use taut_slack::canvas::Kind;
 
 use super::doc::{Doc, Item};
-use super::{Menu, Spot, found, touched};
-use crate::composer::draft;
+use super::{Menu, Spot, files, found, range, touched};
+use crate::composer::{complete, draft};
 use crate::state::State;
 
 const MAX_DEPTH: u8 = 5;
 
 /// Runs a change on a canvas that also needs the state.
-fn with<T>(s: &mut State, id: &Id, change: impl FnOnce(&State, &mut Doc) -> T) -> Option<T> {
+pub(super) fn with<T>(
+    s: &mut State,
+    id: &Id,
+    change: impl FnOnce(&State, &mut Doc) -> T,
+) -> Option<T> {
     let mut doc = s.canvas.docs.remove(id)?;
     let out = change(s, &mut doc);
     s.canvas.docs.insert(id.clone(), doc);
@@ -21,12 +25,15 @@ fn with<T>(s: &mut State, id: &Id, change: impl FnOnce(&State, &mut Doc) -> T) -
 }
 
 /// Puts the caret into a part, at a place in its text.
-fn go(s: &mut State, spot: &Spot, caret: usize, tx: &mut Tx) {
+pub(super) fn go(s: &mut State, spot: &Spot, caret: usize, tx: &mut Tx) {
     if let Some(edit) = s.canvas.edit_mut(spot) {
         edit.set_caret(caret.min(edit.text.len()));
     }
     s.canvas.last = Some(spot.clone());
     s.canvas.menu = None;
+    if let Some(doc) = s.canvas.docs.get_mut(&spot.canvas) {
+        doc.watch((spot.part, spot.cell));
+    }
     tx.focus_when_shown(spot.key(), false);
 }
 
@@ -52,6 +59,21 @@ pub fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool
         && let Some(done) = on_menu_key(s, spot, active, event, tx)
     {
         return done;
+    }
+    let place = complete::Field::Canvas(spot.clone());
+    if complete::on_key(s, &place, event, tx) {
+        return true;
+    }
+    let redo = event.is_command('y') || (event.is_command('z') && event.mods.shift);
+    if redo || event.is_command('z') {
+        undo(s, &spot.canvas, redo, tx);
+        return true;
+    }
+    if let Some(done) = range::on_key(s, spot, event, tx) {
+        return done;
+    }
+    if range::start(s, spot, event, tx) {
+        return true;
     }
     let mods = &event.mods;
     let command = mods.cmd || mods.ctrl;
@@ -127,6 +149,9 @@ pub fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool
             }
         }
         Key::Tab if kind.depth().is_some() => {
+            if let Some(doc) = s.canvas.docs.get_mut(&spot.canvas) {
+                doc.remember();
+            }
             nest(s, spot, mods.shift, tx);
             true
         }
@@ -139,6 +164,21 @@ pub fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool
         Key::Right if at_end && from == to && !mods.shift => step(s, spot, false, tx),
         _ => false,
     }
+}
+
+fn undo(s: &mut State, id: &Id, forth: bool, tx: &mut Tx) {
+    s.canvas.range = None;
+    let doc = s.canvas.docs.get_mut(id);
+    let Some((part, cell)) = doc.and_then(|doc| doc.undo(forth)) else {
+        return;
+    };
+    let spot = Spot {
+        cell,
+        ..Spot::new(id, part)
+    };
+    let caret = s.canvas.edit_mut(&spot).map_or(0, |edit| edit.focus);
+    go(s, &spot, caret, tx);
+    touched(s, id, tx);
 }
 
 fn on_menu_key(
@@ -171,6 +211,7 @@ pub fn on_block_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -
         Key::Backspace | Key::Delete => {
             step(s, spot, true, tx);
             with(s, &spot.canvas, |_, doc| {
+                doc.remember();
                 if let Some(at) = doc.at(spot.part) {
                     doc.remove(at);
                 }
@@ -188,7 +229,7 @@ pub fn on_block_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -
     }
 }
 
-fn shortcut(event: &KeyEvent) -> Option<Mark> {
+pub(super) fn shortcut(event: &KeyEvent) -> Option<Mark> {
     let Key::Command(typed) = event.key else {
         return None;
     };
@@ -300,6 +341,7 @@ fn step_cell(s: &mut State, spot: &Spot, back: bool, tx: &mut Tx) -> bool {
 
 fn add_below(s: &mut State, spot: &Spot, kind: Kind, tx: &mut Tx) {
     let new = with(s, &spot.canvas, |s, doc| {
+        doc.remember();
         let at = doc.at(spot.part)?;
         Some(doc.insert(s, at + 1, kind, Vec::new()))
     });
@@ -310,8 +352,9 @@ fn add_below(s: &mut State, spot: &Spot, kind: Kind, tx: &mut Tx) {
 }
 
 /// Return: the text behind the caret goes to a new part.
-fn split(s: &mut State, spot: &Spot, tx: &mut Tx) {
+pub(super) fn split(s: &mut State, spot: &Spot, tx: &mut Tx) {
     let new = with(s, &spot.canvas, |s, doc| {
+        doc.remember();
         let at = doc.at(spot.part)?;
         let part = &mut doc.parts[at];
         if part.edit.text.is_empty() && part.kind != Kind::Text {
@@ -363,6 +406,9 @@ fn back(s: &mut State, spot: &Spot, kind: &Kind, tx: &mut Tx) {
         }
         kind if kind.depth().is_some_and(|depth| depth > 0) => nest(s, spot, true, tx),
         _ => {
+            if let Some(doc) = s.canvas.docs.get_mut(&spot.canvas) {
+                doc.remember();
+            }
             if let Some(part) = s.canvas.part_mut(spot).filter(|part| !part.is_title) {
                 part.kind = Kind::Text;
                 touched(s, &spot.canvas, tx);
@@ -382,6 +428,7 @@ fn merge_up(s: &mut State, spot: &Spot, tx: &mut Tx) -> bool {
         let Some(at) = doc.at(spot.part).filter(|at| *at > 0) else {
             return To::Nothing;
         };
+        doc.remember();
         let above = &doc.parts[at - 1];
         if !above.has_text() {
             // A divider goes at once. A table or file stays, and an empty line below it goes.
@@ -415,7 +462,7 @@ fn merge_up(s: &mut State, spot: &Spot, tx: &mut Tx) -> bool {
     true
 }
 
-fn nest(s: &mut State, spot: &Spot, out: bool, tx: &mut Tx) {
+pub(super) fn nest(s: &mut State, spot: &Spot, out: bool, tx: &mut Tx) {
     let changed = with(s, &spot.canvas, |_, doc| {
         let at = doc.at(spot.part)?;
         // An item goes at most one step deeper than the one above it.
@@ -442,6 +489,7 @@ fn nest(s: &mut State, spot: &Spot, out: bool, tx: &mut Tx) {
 pub fn pick(s: &mut State, id: &Id, item: Item, tx: &mut Tx) {
     s.canvas.menu = None;
     let last = s.canvas.last.clone().filter(|spot| spot.canvas == *id);
+    let alone = matches!(item, Item::Divider | Item::Table);
     let Some(spot) = last else {
         write_at_end(s, id, tx);
         if s.canvas.last.is_some() {
@@ -449,8 +497,15 @@ pub fn pick(s: &mut State, id: &Id, item: Item, tx: &mut Tx) {
         }
         return;
     };
-    let alone = matches!(item, Item::Divider | Item::Table);
+    if item == Item::File {
+        return files::pick(&spot, tx);
+    }
+    if !alone && range::of(s, id).is_some() {
+        range::pick_all(s, id, item, tx);
+        return tx.focus(spot.key(), false);
+    }
     let next = with(s, id, |s, doc| {
+        doc.remember();
         let at = doc.at(spot.part)?;
         let part = &mut doc.parts[at];
         if alone || !part.has_text() || part.is_title {
@@ -470,15 +525,7 @@ pub fn pick(s: &mut State, id: &Id, item: Item, tx: &mut Tx) {
         } else {
             item.kind(depth)
         };
-        if (kind == Kind::Code) != (part.kind == Kind::Code) {
-            // Code holds no formats, so the field starts over with the plain text.
-            let text = part.text();
-            let key = doc.insert(s, at + 1, kind, text);
-            doc.remove(at);
-            return Some(key);
-        }
-        part.kind = kind;
-        Some(part.key)
+        Some(doc.turn(s, at, kind))
     });
     if let Some(key) = next.flatten() {
         let next = Spot {
@@ -495,12 +542,19 @@ pub fn pick(s: &mut State, id: &Id, item: Item, tx: &mut Tx) {
 pub fn mark(s: &mut State, id: &Id, mark: Mark, tx: &mut Tx) {
     let last = s.canvas.last.clone().filter(|spot| spot.canvas == *id);
     if let Some(spot) = last {
-        toggle(s, &spot, &mark, tx);
+        if range::of(s, id).is_some() {
+            range::mark_all(s, id, &mark, tx);
+        } else {
+            toggle(s, &spot, &mark, tx);
+        }
         tx.focus(spot.key(), false);
     }
 }
 
 fn toggle(s: &mut State, spot: &Spot, mark: &Mark, tx: &mut Tx) {
+    if let Some(doc) = s.canvas.docs.get_mut(&spot.canvas) {
+        doc.remember();
+    }
     if let Some(edit) = s.canvas.edit_mut(spot) {
         edit.toggle_mark(mark.clone());
         touched(s, &spot.canvas, tx);
@@ -526,6 +580,12 @@ pub fn shape(s: &mut State, spot: &Spot, tx: &mut Tx) -> bool {
         (Kind::Text, "```") => Item::Code,
         (Kind::Text, "---") => Item::Divider,
         _ => return false,
+    };
+    if let Some(doc) = s.canvas.docs.get_mut(&spot.canvas) {
+        doc.remember();
+    }
+    let Some(part) = s.canvas.part_mut(spot) else {
+        return false;
     };
     cut(&mut part.edit, 0..caret);
     part.edit.set_block(Line::Paragraph);

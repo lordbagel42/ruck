@@ -1,7 +1,12 @@
 //! Canvases: Slack's documents, as a page, beside a conversation or in a tab of a channel.
 
+mod blocks;
+pub mod comments;
 mod doc;
+mod files;
 mod keys;
+mod range;
+pub mod scenes;
 #[cfg(test)]
 mod tests;
 
@@ -9,8 +14,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use rune::{
-    Align, Cursor, Cx, El, InputCause, KeyEvent, RichStyle, ScrollSpec, Side, TextEdit, TextStyle,
-    Tx, col, el, row, spacer, text, text_input,
+    Align, ClipboardContent, Cursor, Cx, El, InputCause, InputPress, KeyEvent, RichStyle,
+    ScrollSpec, Side, TextEdit, TextHighlight, TextStyle, Tx, col, el, row, spacer, text,
+    text_input,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use taut_slack::Id;
@@ -18,13 +24,15 @@ use taut_slack::body::Inline;
 use taut_slack::canvas::Kind;
 use taut_slack::engine::{Cmd, Event};
 
-use crate::composer::{self, rules};
+use crate::composer::{self, complete, rules};
 use crate::icons::Icon;
-use crate::messages::{body, files};
+use crate::menus::{self, Row};
+use crate::messages::{self, body};
 use crate::overlay::{self, Confirm};
 use crate::state::{Page, Pane, State};
-use crate::{theme, ui};
+use crate::{documents, theme, ui};
 
+pub use comments::look_at;
 use doc::{Cell, Doc, Item, Part};
 
 /// How long the user must rest before the canvas saves, in seconds.
@@ -55,11 +63,21 @@ pub struct Ui {
     last: Option<Spot>,
     /// The open menu for what to put in, and the line that is picked.
     menu: Option<Menu>,
+    /// A selection over more than one part.
+    range: Option<range::Range>,
+    /// Where the pointer went down in a field.
+    pressed: Option<(Spot, usize)>,
+    carry: Option<blocks::Carry>,
+    /// What the user copied here, as text and as blocks.
+    copied: Option<(String, Vec<taut_slack::canvas::Block>)>,
+    comments: comments::Ui,
+    /// The canvas that files are over now.
+    over: Option<Id>,
 }
 
 /// One text field of a canvas.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Spot {
+pub struct Spot {
     canvas: Id,
     part: u64,
     /// The row and column in a table.
@@ -83,7 +101,8 @@ impl Spot {
         }
     }
 
-    fn key(&self) -> String {
+    /// The key of the text field.
+    pub fn key(&self) -> String {
         match self.cell {
             Some((row, column)) => {
                 format!("canvas-{}-{}-{row}-{column}", self.canvas, self.part)
@@ -98,7 +117,16 @@ impl Ui {
         self.docs.get_mut(&spot.canvas)?.part_mut(spot.part)
     }
 
-    fn edit_mut(&mut self, spot: &Spot) -> Option<&mut TextEdit> {
+    pub fn edit(&self, spot: &Spot) -> Option<&TextEdit> {
+        let doc = self.docs.get(&spot.canvas)?;
+        let part = &doc.parts[doc.at(spot.part)?];
+        match spot.cell {
+            Some((row, column)) => Some(&part.cells.get(row)?.get(column)?.edit),
+            None => Some(&part.edit),
+        }
+    }
+
+    pub fn edit_mut(&mut self, spot: &Spot) -> Option<&mut TextEdit> {
         let part = self.part_mut(spot)?;
         match spot.cell {
             Some((row, column)) => Some(&mut part.cells.get_mut(row)?.get_mut(column)?.edit),
@@ -147,6 +175,8 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
     match event {
         Event::Canvas(canvas) => {
             s.canvas.failed.remove(&canvas.id);
+            documents::learn(s, &canvas.info);
+            comments::want(s, &canvas.id);
             let mut doc = s.canvas.docs.remove(&canvas.id).unwrap_or_default();
             doc.merge(s, (**canvas).clone());
             s.canvas.docs.insert(canvas.id.clone(), doc);
@@ -170,6 +200,9 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
             s.canvas
                 .failed
                 .insert(id.clone(), "Somebody deleted this canvas".to_owned());
+        }
+        Event::Message { channel, .. } | Event::Deleted { channel, .. } => {
+            comments::landed(s, channel);
         }
         _ => {}
     }
@@ -216,8 +249,35 @@ fn touched(s: &mut State, canvas: &Id, tx: &mut Tx) {
     }
 }
 
+/// Call before something changes the text of a field.
+pub fn changes(s: &mut State, spot: &Spot) {
+    if let Some(doc) = s.canvas.docs.get_mut(&spot.canvas) {
+        doc.remember();
+    }
+}
+
+/// Call after something changed the text of a field.
+pub fn changed(s: &mut State, spot: &Spot, tx: &mut Tx) {
+    if let Some(doc) = s.canvas.docs.get_mut(&spot.canvas) {
+        doc.watch((spot.part, spot.cell));
+    }
+    touched(s, &spot.canvas, tx);
+}
+
 /// The text of a field changed.
 fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
+    let at = (spot.part, spot.cell);
+    let over = range::of(s, &spot.canvas).is_some();
+    if let Some(doc) = s.canvas.docs.get_mut(&spot.canvas) {
+        if over {
+            doc.remember_typed(at);
+        } else {
+            doc.typed(at, tx.clock());
+        }
+    }
+    if over && range::typed(s, spot, tx) {
+        return;
+    }
     // Many Linux desktops send every character through an input method.
     let by_hand = matches!(
         tx.input_cause(),
@@ -248,7 +308,8 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
     }
     let slash = spot.cell.is_none() && !found(s, spot).is_empty();
     s.canvas.menu = slash.then_some(Menu::Slash(0));
-    touched(s, &spot.canvas, tx);
+    changed(s, spot, tx);
+    complete::update(s, &complete::Field::Canvas(spot.clone()), tx);
 }
 
 /// What the user can put in, with the name and the icon.
@@ -264,6 +325,7 @@ const ITEMS: &[(Item, &str, Icon)] = &[
     (Item::Code, "Code block", Icon::CodeBlock),
     (Item::Divider, "Divider", Icon::Minus),
     (Item::Table, "Table", Icon::Table),
+    (Item::File, "Image or file", Icon::Files),
 ];
 
 /// The items that fit what the user typed after a slash.
@@ -286,7 +348,7 @@ fn found(s: &mut State, spot: &Spot) -> Vec<Item> {
 pub fn pane(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
     let title = s.canvas.title(id).unwrap_or("Canvas").to_owned();
     let page = id.clone();
-    let header = header(s, id, &title)
+    let header = header(s, id, &title, true)
         .child(
             ui::icon_button("canvas-expand", "Open in the main window", Icon::Expand)
                 .on_press(move |s: &mut State, tx: &mut Tx| open_page(s, &page, tx)),
@@ -308,16 +370,80 @@ pub fn pane(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
 /// The canvas with a header, as the page.
 pub fn page(s: &State, id: &Id, cx: &mut Cx<State>) -> Vec<El> {
     let title = s.canvas.title(id).unwrap_or("Canvas").to_owned();
-    vec![header(s, id, &title), view(s, id, cx)]
+    vec![header(s, id, &title, false), view(s, id, cx)]
 }
 
-fn header(s: &State, id: &Id, title: &str) -> El {
+/// The canvas in a tab of a channel, with its buttons over it.
+pub fn tab(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
+    let buttons = ui::surface(row())
+        .pin(None, Some(12.0), Some(20.0), None)
+        .padding(4.0)
+        .gap(2.0)
+        .center_y()
+        .radius(8.0)
+        .children(tools(s, id, true));
+    view(s, id, cx).child(buttons)
+}
+
+/// The buttons for all of a canvas.
+fn tools(s: &State, id: &Id, narrow: bool) -> Vec<El> {
+    let (talks, more) = (id.clone(), id.clone());
+    let count = comments::count(s, id);
+    let label = match count {
+        0 => "Comments".to_owned(),
+        count => format!("Comments: {}", ui::count(count, "thread")),
+    };
+    let dot = (count > 0).then(|| {
+        el().size(8.0, 8.0)
+            .radius(4.0)
+            .fill(theme::link())
+            .border(1.0, theme::bg())
+            .pin(None, Some(4.0), Some(4.0), None)
+    });
+    let comments = ui::icon_button("canvas-comments", &label, Icon::AddComment)
+        .children(dot)
+        .on_press(move |s: &mut State, tx: &mut Tx| comments::show_all(s, &talks, tx));
+    let edited = (!narrow).then(|| documents::edited(s, id)).flatten();
+    edited
+        .into_iter()
+        .chain([
+            comments,
+            documents::share::button(s, id),
+            ui::icon_button("canvas-more", "More options", Icon::More)
+                .on_press(move |s: &mut State, tx: &mut Tx| more_menu(s, &more, tx)),
+        ])
+        .collect()
+}
+
+fn more_menu(s: &mut State, id: &Id, tx: &mut Tx) {
+    let gone = id.clone();
+    let mut rows = documents::rows(s, id);
+    let owned = documents::is_owner(s, id);
+    if owned {
+        rows.push(Row::Line);
+        rows.push(
+            menus::Item::new("Delete canvas…", Icon::Trash, move |s, _| {
+                delete(s, &gone)
+            })
+            .danger()
+            .into(),
+        );
+    }
+    menus::show(s, rows, [0.0, 0.0], tx);
+    menus::beside(s, "canvas-more", Side::Bottom, Align::End);
+}
+
+/// The address of a canvas, which Slack's own clients open.
+pub fn link(s: &State, id: &Id) -> String {
+    documents::link(s, id)
+}
+
+fn header(s: &State, id: &Id, title: &str, narrow: bool) -> El {
     let saving = s
         .canvas
         .docs
         .get(id)
         .is_some_and(|doc| doc.saving || doc.due.is_some());
-    let gone = id.clone();
     row()
         .w_full()
         .h(50.0)
@@ -343,10 +469,7 @@ fn header(s: &State, id: &Id, title: &str) -> El {
                 .ml(8.0)
         }))
         .child(spacer())
-        .child(
-            ui::icon_button("canvas-delete", "Delete canvas", Icon::Trash)
-                .on_press(move |s: &mut State, _: &mut Tx| delete(s, &gone)),
-        )
+        .children(tools(s, id, narrow))
 }
 
 fn delete(s: &mut State, id: &Id) {
@@ -402,15 +525,31 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
     let side = if width < 560.0 { 24.0 } else { 48.0 };
     let mut page = col()
         .w_full()
-        .max_w(WIDTH + side * 2.0)
-        .px(side)
+        .max_w(WIDTH + side + 48.0)
+        .pl(side)
+        // The comments stand at the right.
+        .pr(48.0)
         .pt(32.0)
         .pb(16.0);
+    let edits = doc.editable && !documents::templates::shows(s, id);
     let mut before: Option<&Part> = None;
     for (at, part) in doc.parts.iter().enumerate() {
-        page = page.child(part_view(s, id, doc, at, before).mt(space(before, part)));
+        let block = part_view(s, id, doc, at, before, edits);
+        page = page.child(blocks::view(s, id, doc, at, block, edits).mt(space(before, part)));
         before = Some(part);
     }
+    // The rest of the canvas is the title and one line.
+    let is_new = edits && doc.parts.len() <= 2 && doc.parts.iter().skip(1).all(Part::is_blank);
+    let start = is_new.then(|| {
+        let id = id.clone();
+        ui::link("canvas-template", "Start with a template")
+            .mt(12.0)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                let to = documents::templates::To::Canvas(id.clone());
+                documents::templates::open(s, to, tx);
+            })
+    });
+    let page = page.children(start);
     let end = id.clone();
     let page = page.child(
         // The empty room below continues the text.
@@ -420,6 +559,11 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
             .cursor(Cursor::Text)
             .on_press(move |s: &mut State, tx: &mut Tx| keys::write_at_end(s, &end, tx)),
     );
+    let place = if edits {
+        files::drop_zone(s, place, id)
+    } else {
+        place
+    };
     place
         .child(
             col()
@@ -432,7 +576,7 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
                 })
                 .child(page),
         )
-        .children(doc.editable.then(|| buttons(s, id, width < 560.0)))
+        .children(edits.then(|| buttons(s, id, width < 560.0)))
         .children(menu(s, id))
 }
 
@@ -466,7 +610,7 @@ fn space(before: Option<&Part>, part: &Part) -> f32 {
     }
 }
 
-fn part_view(s: &State, id: &Id, doc: &Doc, at: usize, before: Option<&Part>) -> El {
+fn part_view(s: &State, id: &Id, doc: &Doc, at: usize, before: Option<&Part>, edits: bool) -> El {
     let part = &doc.parts[at];
     let spot = Spot::new(id, part.key);
     let (font, color) = match &part.kind {
@@ -479,7 +623,7 @@ fn part_view(s: &State, id: &Id, doc: &Doc, at: usize, before: Option<&Part>) ->
         _ => (theme::BODY, theme::text()),
     };
     let write = || {
-        let field = field(s, &spot, &part.edit, font, doc.editable)
+        let field = field(s, &spot, &part.edit, font, edits)
             .color(color)
             .label(doc::label(part).to_string());
         if matches!(part.kind, Kind::Check { done: true, .. }) {
@@ -551,6 +695,10 @@ fn part_view(s: &State, id: &Id, doc: &Doc, at: usize, before: Option<&Part>) ->
                 .center_y()
                 .child(square)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if !edits {
+                        return;
+                    }
+                    changes(s, &spot);
                     if let Some(part) = s.canvas.part_mut(&spot)
                         && let Kind::Check { done, .. } = &mut part.kind
                     {
@@ -587,7 +735,7 @@ fn part_view(s: &State, id: &Id, doc: &Doc, at: usize, before: Option<&Part>) ->
                 .key(spot.key())
                 .role("separator")
                 .label("Divider")
-                .focusable(doc.editable)
+                .focusable(edits)
                 .w_full()
                 .h(18.0)
                 .center_y()
@@ -597,10 +745,10 @@ fn part_view(s: &State, id: &Id, doc: &Doc, at: usize, before: Option<&Part>) ->
                     keys::on_block_key(s, &gone, event, tx)
                 })
         }
-        Kind::Table(_) => table(s, &spot, &part.cells, doc.editable),
+        Kind::Table(_) => table(s, &spot, &part.cells, edits),
         Kind::File(file) => match doc.file(file) {
-            Some(file) => files::single(s, file),
-            None => ui::notice(Icon::File, "This file did not load", ""),
+            Some(file) => messages::files::single(s, file),
+            None => files::waiting(part),
         },
         Kind::Card(url) => {
             let open = url.clone();
@@ -632,7 +780,16 @@ fn part_view(s: &State, id: &Id, doc: &Doc, at: usize, before: Option<&Part>) ->
 }
 
 fn table(s: &State, spot: &Spot, cells: &[Vec<Cell>], editable: bool) -> El {
-    let mut out = col()
+    let out = col().w_full().hover_group().children(
+        editable
+            .then(|| {
+                let columns = cells.first().map_or(1, Vec::len);
+                blocks::adders(spot, cells.len(), columns)
+            })
+            .into_iter()
+            .flatten(),
+    );
+    let mut grid = col()
         .key(spot.key())
         .role("table")
         .w_full()
@@ -659,21 +816,24 @@ fn table(s: &State, spot: &Spot, cells: &[Vec<Cell>], editable: bool) -> El {
                 place = place.border_sides([0.0, 0.0, 0.0, 1.0], theme::border());
             }
             shown = shown.child(
-                place.child(
-                    field(s, &spot, &cell.edit, font, editable)
-                        .label("Cell")
-                        .color(theme::text())
-                        .w_full(),
-                ),
+                place
+                    .child(
+                        field(s, &spot, &cell.edit, font, editable)
+                            .label("Cell")
+                            .color(theme::text())
+                            .w_full(),
+                    )
+                    .children(editable.then(|| blocks::cell_button(s, &spot)).flatten()),
             );
         }
-        out = out.child(shown);
+        grid = grid.child(shown);
     }
-    out
+    out.child(grid)
 }
 
 fn field(s: &State, spot: &Spot, edit: &TextEdit, font: TextStyle, editable: bool) -> El {
-    let (bound, changed, keyed, moved) = (spot.clone(), spot.clone(), spot.clone(), spot.clone());
+    let (bound, typed_at, keyed, moved) = (spot.clone(), spot.clone(), spot.clone(), spot.clone());
+    let (pressed, pasted) = (spot.clone(), spot.clone());
     let me = s.store().me.to_string();
     let pictures: FxHashMap<String, rune::InlineImage> = edit
         .pills()
@@ -698,20 +858,41 @@ fn field(s: &State, spot: &Spot, edit: &TextEdit, font: TextStyle, editable: boo
         .pill_style(move |id| composer::pill_style(id, &me))
         .pill_inline_image(move |id| pictures.get(id).cloned())
         .return_inserts_newline(true)
-        .spellcheck(true)
         .on_edit_opt(move |s: &mut State| s.canvas.edit_mut(&bound))
-        .on_input_selection(move |s: &mut State, _: &mut Tx| {
+        .on_input_selection(move |s: &mut State, tx: &mut Tx| {
             if s.canvas.last.as_ref() != Some(&moved) {
                 s.canvas.last = Some(moved.clone());
                 s.canvas.menu = None;
             }
+            range::selected(s, &moved);
+            if let Some(doc) = s.canvas.docs.get_mut(&moved.canvas) {
+                doc.watch((moved.part, moved.cell));
+            }
+            complete::update(s, &complete::Field::Canvas(moved.clone()), tx);
+        })
+        .on_input_press(move |s: &mut State, press: &InputPress, _: &mut Tx| {
+            range::pressed(s, &pressed, press)
         });
+    let field = match range::shade(s, spot) {
+        Some(range) => field.text_highlight(
+            TextHighlight::new(range, theme::selection())
+                .pad(0.0)
+                .radius(0.0)
+                .vpad(0.0),
+        ),
+        None => field,
+    };
     if editable {
         field
-            .on_input_change(move |s: &mut State, tx: &mut Tx| typed(s, &changed, tx))
+            .on_input_change(move |s: &mut State, tx: &mut Tx| typed(s, &typed_at, tx))
             .on_input_key(move |s: &mut State, event, tx: &mut Tx| {
                 keys::on_key(s, &keyed, event, tx)
             })
+            .on_input_paste(
+                move |s: &mut State, content: &ClipboardContent, tx: &mut Tx| {
+                    files::paste(s, &pasted, content, tx) || range::paste(s, &pasted, content, tx)
+                },
+            )
     } else {
         field.read_only(true)
     }
@@ -788,6 +969,7 @@ fn buttons(s: &State, id: &Id, narrow: bool) -> El {
             .child(item(Item::Code, "Code block", Icon::CodeBlock))
             .child(item(Item::Divider, "Divider", Icon::Minus))
             .child(item(Item::Table, "Table", Icon::Table))
+            .child(item(Item::File, "Image or file", Icon::Files))
     };
     row()
         .pin(Some(0.0), None, Some(0.0), Some(16.0))

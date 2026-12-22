@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use rune::{Align, Cx, El, Key, KeyEvent, Side, Tx, col, el, row, text};
+use rune::{Align, Cx, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, row, text};
 use rustc_hash::FxHashMap;
 use taut_slack::body::{Broadcast, Inline, Style};
 use taut_slack::engine::Cmd;
@@ -16,7 +16,7 @@ use super::{Spot, draft};
 use crate::icons::Icon;
 use crate::messages::body;
 use crate::state::State;
-use crate::{blocks, theme, ui};
+use crate::{blocks, canvas, theme, ui};
 
 const LIMIT: usize = 30;
 /// How long the user must rest before the network is asked, in seconds.
@@ -55,8 +55,74 @@ struct Place {
     settled: bool,
 }
 
+/// The field that the list belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Field {
+    /// A message box.
+    Box(Spot),
+    /// A paragraph or cell of a canvas.
+    Canvas(canvas::Spot),
+}
+
+impl Field {
+    /// The conversation whose people come first.
+    fn channel(&self) -> &str {
+        match self {
+            Self::Box(spot) => &spot.channel,
+            Self::Canvas(_) => "",
+        }
+    }
+
+    fn is_canvas(&self) -> bool {
+        matches!(self, Self::Canvas(_))
+    }
+
+    fn key(&self) -> String {
+        match self {
+            Self::Box(spot) => super::key(spot),
+            Self::Canvas(spot) => spot.key(),
+        }
+    }
+
+    /// What the list goes over where the caret has no place yet.
+    fn box_key(&self) -> String {
+        match self {
+            Self::Box(spot) => super::box_key(spot),
+            Self::Canvas(spot) => spot.key(),
+        }
+    }
+
+    fn text<'a>(&self, s: &'a State) -> Option<&'a TextEdit> {
+        match self {
+            Self::Box(spot) => s.composer.text(spot),
+            Self::Canvas(spot) => s.canvas.edit(spot),
+        }
+    }
+
+    fn text_mut<'a>(&self, s: &'a mut State) -> Option<&'a mut TextEdit> {
+        match self {
+            Self::Box(spot) => Some(s.composer.text_mut(spot)),
+            Self::Canvas(spot) => s.canvas.edit_mut(spot),
+        }
+    }
+
+    /// Call before and after a choice changes the text.
+    fn changes(&self, s: &mut State) {
+        if let Self::Canvas(spot) = self {
+            canvas::changes(s, spot);
+        }
+    }
+
+    fn changed(&self, s: &mut State, tx: &mut Tx) {
+        match self {
+            Self::Box(spot) => super::changed(s, spot, tx),
+            Self::Canvas(spot) => canvas::changed(s, spot, tx),
+        }
+    }
+}
+
 struct Menu {
-    spot: Spot,
+    field: Field,
     kind: Kind,
     /// Where the `@` is in the text.
     from: usize,
@@ -73,7 +139,7 @@ struct Menu {
 pub struct Ui {
     menu: Option<Menu>,
     /// A trigger that the user closed the list of.
-    closed: Option<(Spot, usize)>,
+    closed: Option<(Field, usize)>,
     /// When to ask the network, and what for.
     ask: Option<(f64, Kind, String)>,
     asked: String,
@@ -81,6 +147,11 @@ pub struct Ui {
 }
 
 impl Ui {
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.menu.as_ref().map_or(0, |menu| menu.choices.len())
+    }
+
     pub fn close(&mut self) {
         self.menu = None;
         self.ask = None;
@@ -124,14 +195,16 @@ fn trigger(text: &str, caret: usize) -> Option<(Kind, usize, &str)> {
 }
 
 /// The text or the caret changed: opens, updates or closes the list.
-pub fn update(s: &mut State, spot: &Spot, tx: &mut Tx) {
-    let Some(edit) = s.composer.text(spot) else {
+pub fn update(s: &mut State, field: &Field, tx: &mut Tx) {
+    let Some(edit) = field.text(s) else {
         return s.composer.complete.close();
     };
     let caret = edit.focus;
     let found = (edit.anchor == caret && !edit.is_composing() && !super::in_code(edit))
         .then(|| trigger(&edit.text, caret))
         .flatten()
+        // In a canvas a slash opens the list of blocks.
+        .filter(|(kind, ..)| *kind != Kind::Commands || !field.is_canvas())
         // The trigger must be typed text, not a part of a mention.
         .filter(|(_, at, _)| !edit.pills().any(|(range, _)| range.contains(at)));
     let Some((kind, from, query)) = found else {
@@ -144,7 +217,7 @@ pub fn update(s: &mut State, spot: &Spot, tx: &mut Tx) {
     if ui
         .closed
         .as_ref()
-        .is_some_and(|(at, trigger)| at == spot && *trigger == from)
+        .is_some_and(|(at, trigger)| at == field && *trigger == from)
     {
         return;
     }
@@ -153,15 +226,15 @@ pub fn update(s: &mut State, spot: &Spot, tx: &mut Tx) {
         s.send(Cmd::Commands);
     }
     let same = s.composer.complete.menu.as_ref();
-    let same = same.filter(|menu| menu.spot == *spot && menu.from == from && menu.kind == kind);
+    let same = same.filter(|menu| menu.field == *field && menu.from == from && menu.kind == kind);
     let place = Cell::new(same.and_then(|menu| menu.place.get()));
     // The people who are near stay the same while the user writes one name.
     let near = match same {
         Some(menu) => menu.near.clone(),
-        None if kind == Kind::People => Rc::new(near(s, spot)),
+        None if kind == Kind::People => Rc::new(near(s, field.channel())),
         None => Near::default(),
     };
-    let choices = find(s, spot, kind, &query, &near);
+    let choices = find(s, field, kind, &query, &near);
     let version = s.store().names_version;
     let ui = &mut s.composer.complete;
     let asks = matches!(kind, Kind::People | Kind::Channels) && query.chars().count() >= 2;
@@ -171,7 +244,7 @@ pub fn update(s: &mut State, spot: &Spot, tx: &mut Tx) {
         tx.wake_at(due);
     }
     let menu = Menu {
-        spot: spot.clone(),
+        field: field.clone(),
         kind,
         from,
         query,
@@ -202,7 +275,7 @@ pub fn tick(s: &mut State, now: f64) -> bool {
     if menu.version == version && !commands {
         return false;
     }
-    let choices = find(s, &menu.spot, menu.kind, &menu.query, &menu.near);
+    let choices = find(s, &menu.field, menu.kind, &menu.query, &menu.near);
     let Some(menu) = &mut s.composer.complete.menu else {
         return false;
     };
@@ -219,7 +292,7 @@ pub fn tick(s: &mut State, now: f64) -> bool {
 }
 
 /// People who talked here come first, then people the user talks to.
-fn near(s: &State, spot: &Spot) -> FxHashMap<Id, u8> {
+fn near(s: &State, channel: &str) -> FxHashMap<Id, u8> {
     let store = s.store();
     let mut near = FxHashMap::<Id, u8>::default();
     for channel in store.channels() {
@@ -227,10 +300,10 @@ fn near(s: &State, spot: &Spot) -> FxHashMap<Id, u8> {
             near.insert(user.clone(), 1);
         }
     }
-    for member in store.members(&spot.channel).into_iter().flatten() {
+    for member in store.members(channel).into_iter().flatten() {
         *near.entry(member.clone()).or_default() += 1;
     }
-    let recent = store.timeline(&spot.channel);
+    let recent = store.timeline(channel);
     let recent = recent
         .map(|timeline| &timeline.messages[..])
         .unwrap_or_default();
@@ -243,7 +316,13 @@ fn near(s: &State, spot: &Spot) -> FxHashMap<Id, u8> {
     near
 }
 
-fn find(s: &State, spot: &Spot, kind: Kind, query: &str, near: &FxHashMap<Id, u8>) -> Vec<Choice> {
+fn find(
+    s: &State,
+    field: &Field,
+    kind: Kind,
+    query: &str,
+    near: &FxHashMap<Id, u8>,
+) -> Vec<Choice> {
     let store = s.store();
     let query = query.to_lowercase();
     let style = Style::default();
@@ -256,6 +335,10 @@ fn find(s: &State, spot: &Spot, kind: Kind, query: &str, near: &FxHashMap<Id, u8
                     .into_iter()
                     .map(|id| Choice::Item(Inline::User(id, style))),
             );
+            // A canvas can name people, but it cannot call them.
+            if field.is_canvas() {
+                return out;
+            }
             let groups = store.usergroups.iter().filter(|group| {
                 let names = format!("{}\n{}", group.handle, group.name).to_lowercase();
                 rank(&names, &query).is_some()
@@ -273,7 +356,7 @@ fn find(s: &State, spot: &Spot, kind: Kind, query: &str, near: &FxHashMap<Id, u8
                 0
             };
             let dm = store
-                .channel(&spot.channel)
+                .channel(field.channel())
                 .is_some_and(|channel| channel.is_dm());
             let everyone = [Broadcast::Here, Broadcast::Channel, Broadcast::Everyone];
             let broadcasts = everyone
@@ -326,10 +409,11 @@ fn find(s: &State, spot: &Spot, kind: Kind, query: &str, near: &FxHashMap<Id, u8
                 .into_iter()
                 .map(|name| Choice::Command(name.to_owned()));
             // A thread has no place for them in Slack either.
+            let in_thread = matches!(field, Field::Box(spot) if spot.thread.is_some());
             let actions = store.app_actions.iter();
             let actions = actions.filter(|action| {
                 let name = format!("{}\n{}", action.name, action.app_name).to_lowercase();
-                !action.on_message && spot.thread.is_none() && rank(&name, &query).is_some()
+                !action.on_message && !in_thread && rank(&name, &query).is_some()
             });
             found
                 .chain(actions.map(|action| Choice::Action(action.clone())))
@@ -339,12 +423,12 @@ fn find(s: &State, spot: &Spot, kind: Kind, query: &str, near: &FxHashMap<Id, u8
 }
 
 /// Handles the keys that move in the list. Returns whether the list took the key.
-pub fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
+pub fn on_key(s: &mut State, field: &Field, event: &KeyEvent, tx: &mut Tx) -> bool {
     let ui = &mut s.composer.complete;
     let Some(menu) = ui
         .menu
         .as_mut()
-        .filter(|menu| menu.spot == *spot && !menu.choices.is_empty())
+        .filter(|menu| menu.field == *field && !menu.choices.is_empty())
     else {
         return false;
     };
@@ -367,7 +451,7 @@ pub fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool
             return true;
         }
         Key::Escape => {
-            ui.closed = Some((spot.clone(), menu.from));
+            ui.closed = Some((field.clone(), menu.from));
             ui.close();
             return true;
         }
@@ -401,18 +485,22 @@ fn accept(s: &mut State, at: usize, tx: &mut Tx) {
         return;
     };
     if let Choice::Action(action) = choice {
-        let edit = s.composer.text_mut(&menu.spot);
-        let end = edit.focus.max(menu.from);
-        edit.set_selection(menu.from, end);
-        edit.insert("");
-        super::changed(s, &menu.spot, tx);
+        if let Some(edit) = menu.field.text_mut(s) {
+            let end = edit.focus.max(menu.from);
+            edit.set_selection(menu.from, end);
+            edit.insert("");
+        }
+        menu.field.changed(s, tx);
         return blocks::run_action(s, action, None, tx);
     }
     let pill = match choice {
         Choice::Item(item) => draft::pill(s, item),
         Choice::Command(_) | Choice::Action(_) => None,
     };
-    let edit = s.composer.text_mut(&menu.spot);
+    menu.field.changes(s);
+    let Some(edit) = menu.field.text_mut(s) else {
+        return;
+    };
     let end = edit.focus.max(menu.from);
     let space = !edit.text[end..].starts_with(' ');
     edit.undo_group(|edit| {
@@ -428,19 +516,19 @@ fn accept(s: &mut State, at: usize, tx: &mut Tx) {
             edit.insert(" ");
         }
     });
-    super::changed(s, &menu.spot, tx);
-    tx.focus(super::key(&menu.spot), false);
+    menu.field.changed(s, tx);
+    tx.focus(menu.field.key(), false);
 }
 
 /// Where the text that the list completes begins, as `[x, y, w, h]` in window points.
 fn trigger_place(s: &State, menu: &Menu, cx: &mut Cx<State>) -> Option<[f32; 4]> {
-    let message_box = cx.layout(&super::box_key(&menu.spot))?;
+    let message_box = cx.layout(&menu.field.box_key())?;
     let last = menu.place.get().filter(|p| p.message_box == message_box);
     if let Some(place) = last.filter(|place| place.settled) {
         return Some(place.trigger);
     }
-    let [x, y, w, h] = cx.caret(&super::key(&menu.spot))?;
-    let edit = s.composer.text(&menu.spot)?;
+    let [x, y, w, h] = cx.caret(&menu.field.key())?;
+    let edit = menu.field.text(s)?;
     let typed = edit.text.get(menu.from..edit.focus)?;
     let (width, _) = rune::text::measure(typed, &[], theme::BODY, None);
     let trigger = [(x - width - 16.0).max(8.0), y, w, h];
@@ -491,7 +579,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
         .label("Suggestions");
     let list = match trigger_place(s, menu, cx) {
         Some(place) => list.anchored_rect_fit(place, Side::Top, Align::Start, 4.0),
-        None => list.anchored_fit(super::box_key(&menu.spot), Side::Top, Align::Start, 0.0),
+        None => list.anchored_fit(menu.field.box_key(), Side::Top, Align::Start, 0.0),
     };
     Some(
         list.min_w(420.0)
@@ -576,9 +664,9 @@ fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
                         status.push(soft(user.status_text.clone()));
                     }
                 }
-                let members = store.members(&menu.spot.channel);
+                let members = store.members(menu.field.channel());
                 let dm = store
-                    .channel(&menu.spot.channel)
+                    .channel(menu.field.channel())
                     .is_some_and(|channel| channel.is_dm());
                 if !dm && members.is_some_and(|members| !members.contains(id)) {
                     side = Some("Not in channel");

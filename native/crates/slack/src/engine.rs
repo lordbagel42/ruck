@@ -74,7 +74,8 @@ impl Source {
 pub enum Progress {
     /// From 0 to 1.
     Sent(f32),
-    Done,
+    /// The files that Slack made.
+    Done(Vec<Id>),
     Failed(Error),
 }
 
@@ -1668,7 +1669,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 )
                 .await;
             let progress = match result {
-                Ok(()) => Progress::Done,
+                Ok(files) => Progress::Done(files),
                 Err(error) => Progress::Failed(error),
             };
             out.send(Event::Upload { id, progress });
@@ -1930,6 +1931,7 @@ async fn load_canvas(client: &Client, id: Id, out: &Out) {
             editable: file["access"] != "read" && file["editable"] != false,
             blocks,
             files: files.into_iter().flatten().collect(),
+            info: file.clone(),
         })
     };
     match load.await {

@@ -569,12 +569,16 @@ fn turn(s: &mut State, panel: Panel) {
 /// The menu at the top right of a list.
 pub fn list_menu(s: &mut State, id: &Id, tx: &mut Tx) {
     finish(s, tx);
-    let (link, gone, saved) = (id.clone(), id.clone(), id.clone());
+    let (link, gone, saved, shared) = (id.clone(), id.clone(), id.clone(), id.clone());
     let editable = s.lists.lists.get(id).is_some_and(|open| open.list.editable);
     let mut rows: Vec<Row> = vec![
         Item::new("Copy link to list", Icon::Link, move |s, tx| {
             let link = item::link(s, &link, None);
             menus::copy(s, link, "the link", tx);
+        })
+        .into(),
+        Item::new("Share this list", Icon::Forward, move |s, tx| {
+            crate::documents::share::open(s, &shared, tx);
         })
         .into(),
         Item::new("Copy as CSV", Icon::Download, move |s, tx| {

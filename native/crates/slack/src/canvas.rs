@@ -16,6 +16,8 @@ pub struct Canvas {
     pub blocks: Vec<Block>,
     /// The files that `Kind::File` names.
     pub files: Vec<File>,
+    /// What Slack's list of files says about it.
+    pub info: serde_json::Value,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +267,7 @@ struct Reader {
     styles: Vec<(String, Style)>,
     link: Option<String>,
     table: Option<Vec<Vec<Block>>>,
+    table_id: String,
     /// Inside a mention, emoji or date.
     control: bool,
     hidden: bool,
@@ -360,6 +363,7 @@ impl Reader {
             "table" => {
                 self.flush();
                 self.table = Some(Vec::new());
+                self.table_id = id.unwrap_or_default();
             }
             "tr" => {
                 if let Some(rows) = &mut self.table {
@@ -423,7 +427,7 @@ impl Reader {
             "table" => {
                 if let Some(rows) = self.table.take() {
                     self.out.push(Block {
-                        id: String::new(),
+                        id: std::mem::take(&mut self.table_id),
                         kind: Kind::Table(rows),
                         text: Vec::new(),
                     });
@@ -705,6 +709,212 @@ fn styled(out: &mut String, text: &str, style: Style) {
         }
     }
     out.push_str(&text[start + words.len()..]);
+}
+
+// ---- the clipboard ----
+
+/// Blocks as plain text, with a mark before each list item. `name` resolves mentions.
+pub fn plain(blocks: &[Block], name: &dyn Fn(&Inline) -> String) -> String {
+    let text = |items: &[Inline]| body::plain_text(&[body::Block::Text(items.to_vec())], name);
+    let line = |block: &Block| {
+        let indent = "    ".repeat(usize::from(block.kind.depth().unwrap_or(0)));
+        match &block.kind {
+            Kind::Bullet { .. } => format!("{indent}• {}", text(&block.text)),
+            Kind::Number { number, .. } => format!("{indent}{number}. {}", text(&block.text)),
+            Kind::Check { done, .. } => {
+                let mark = if *done { "x" } else { " " };
+                format!("{indent}[{mark}] {}", text(&block.text))
+            }
+            Kind::Divider => "---".into(),
+            Kind::Table(rows) => {
+                let row = |row: &Vec<Block>| {
+                    let cells = row.iter().map(|cell| text(&cell.text).replace('\n', " "));
+                    cells.collect::<Vec<_>>().join("\t")
+                };
+                rows.iter().map(row).collect::<Vec<_>>().join("\n")
+            }
+            Kind::Card(url) => url.clone(),
+            _ => text(&block.text),
+        }
+    };
+    blocks.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// Blocks as HTML for other programs, which [`parse`] can read back.
+pub fn html(blocks: &[Block], name: &dyn Fn(&Inline) -> String) -> String {
+    let mut out = String::new();
+    // The style of the open list, and how many levels are open.
+    let mut list: Option<(u8, u8)> = None;
+    let end = |out: &mut String, list: &mut Option<(u8, u8)>| {
+        if let Some((style, levels)) = list.take() {
+            let tag = if style == NUMBERS { "</ol>" } else { "</ul>" };
+            out.push_str(&tag.repeat(usize::from(levels)));
+            out.push_str("</div>");
+        }
+    };
+    for block in blocks {
+        let text = inline_html(&block.text, name);
+        let style = match block.kind {
+            Kind::Bullet { .. } => Some(BULLETS),
+            Kind::Number { .. } => Some(NUMBERS),
+            Kind::Check { .. } => Some(CHECKS),
+            _ => None,
+        };
+        let (Some(style), Some(depth)) = (style, block.kind.depth()) else {
+            end(&mut out, &mut list);
+            out.push_str(&match &block.kind {
+                Kind::Heading(level) => format!("<h{level}>{text}</h{level}>"),
+                Kind::Quote => format!("<blockquote><p>{text}</p></blockquote>"),
+                Kind::Code => format!("<pre class=\"prettyprint\">{text}</pre>"),
+                Kind::Divider => "<hr>".into(),
+                Kind::Table(rows) => {
+                    let mut table = String::from("<table>");
+                    for row in rows {
+                        table.push_str("<tr>");
+                        for cell in row {
+                            let text = inline_html(&cell.text, name);
+                            table.push_str(&format!("<td><p>{text}</p></td>"));
+                        }
+                        table.push_str("</tr>");
+                    }
+                    table + "</table>"
+                }
+                Kind::Card(url) => {
+                    let url = encode(url);
+                    format!("<p><a href=\"{url}\">{url}</a></p>")
+                }
+                _ => format!("<p>{text}</p>"),
+            });
+            continue;
+        };
+        if list.is_some_and(|(open, _)| open != style) {
+            end(&mut out, &mut list);
+        }
+        let (open, close) = if style == NUMBERS {
+            ("<ol>", "</ol>")
+        } else {
+            ("<ul>", "</ul>")
+        };
+        let levels = match list {
+            Some((_, levels)) => levels,
+            None => {
+                out.push_str(&format!("<div data-section-style=\"{style}\">"));
+                0
+            }
+        };
+        out.push_str(&open.repeat(usize::from((depth + 1).saturating_sub(levels))));
+        out.push_str(&close.repeat(usize::from(levels.saturating_sub(depth + 1))));
+        list = Some((style, depth + 1));
+        out.push_str(&match block.kind {
+            Kind::Check { done: true, .. } => format!("<li class=\"checked\">{text}</li>"),
+            _ => format!("<li>{text}</li>"),
+        });
+    }
+    end(&mut out, &mut list);
+    out
+}
+
+fn inline_html(items: &[Inline], name: &dyn Fn(&Inline) -> String) -> String {
+    let styled = |text: String, style: Style| {
+        let marks = [
+            (Style::BOLD, "b"),
+            (Style::ITALIC, "i"),
+            (Style::UNDERLINE, "u"),
+            (Style::STRIKE, "s"),
+            (Style::CODE, "code"),
+        ];
+        let marks = marks.iter().filter(|(bit, _)| style.has(*bit));
+        marks.fold(text, |text, (_, tag)| format!("<{tag}>{text}</{tag}>"))
+    };
+    let item = |item: &Inline| match item {
+        Inline::Text(text, style) => styled(encode(text).replace('\n', "<br>"), *style),
+        Inline::Link { url, label, style } => {
+            let label = encode(label.as_deref().unwrap_or(url));
+            styled(format!("<a href=\"{}\">{label}</a>", encode(url)), *style)
+        }
+        item => encode(&body::plain_text(
+            &[body::Block::Text(vec![item.clone()])],
+            name,
+        )),
+    };
+    items.iter().map(item).collect()
+}
+
+fn encode(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Plain text as blocks, one for each line. The marks of Markdown make headings and lists.
+pub fn lines(text: &str) -> Vec<Block> {
+    let mut out: Vec<Block> = Vec::new();
+    let mut code = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            code = !code;
+            if code {
+                out.push(Block {
+                    kind: Kind::Code,
+                    ..Block::default()
+                });
+            }
+            continue;
+        }
+        if code && let Some(block) = out.last_mut() {
+            let text = match block.text.pop() {
+                Some(Inline::Text(text, _)) => format!("{text}\n{line}"),
+                _ => line.to_owned(),
+            };
+            block.text = vec![Inline::Text(text, Style::default())];
+            continue;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let words = line.trim_start();
+        let depth = ((line.len() - words.len()) / 2).min(5) as u8;
+        let depth = depth.min(match out.last() {
+            Some(before) => before.kind.depth().map_or(0, |depth| depth + 1),
+            None => 0,
+        });
+        let marks = [
+            ("### ", Kind::Heading(3)),
+            ("## ", Kind::Heading(2)),
+            ("# ", Kind::Heading(1)),
+            ("> ", Kind::Quote),
+            ("- [ ] ", Kind::Check { depth, done: false }),
+            ("[ ] ", Kind::Check { depth, done: false }),
+            ("- [x] ", Kind::Check { depth, done: true }),
+            ("[x] ", Kind::Check { depth, done: true }),
+            ("- ", Kind::Bullet { depth }),
+            ("* ", Kind::Bullet { depth }),
+            ("• ", Kind::Bullet { depth }),
+        ];
+        let marked = marks.into_iter().find_map(|(mark, kind)| {
+            let rest = words.strip_prefix(mark)?;
+            Some((kind, rest))
+        });
+        let digits = words.bytes().take_while(u8::is_ascii_digit).count();
+        let number = || {
+            let rest = words[digits..].strip_prefix(". ")?;
+            let number = words[..digits].parse().ok()?;
+            Some((Kind::Number { depth, number }, rest))
+        };
+        let (kind, text) = match marked.or_else(number) {
+            Some(found) => found,
+            None if matches!(words, "---" | "***") => (Kind::Divider, ""),
+            None => (Kind::Text, line.trim_end()),
+        };
+        let text = (!text.is_empty()).then(|| Inline::Text(text.to_owned(), Style::default()));
+        out.push(Block {
+            id: String::new(),
+            kind,
+            text: text.into_iter().collect(),
+        });
+    }
+    out
 }
 
 #[cfg(test)]

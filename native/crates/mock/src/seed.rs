@@ -552,7 +552,31 @@ fn canvases(world: &mut World, now: u64) {
         ```\nfn main() {\n    println!(\"hello\");\n}\n```\n\n\
         ## Who does what\n\n| Area | Person | State |\n|---|---|---|\n| Parser | ![](@UADA) | **done** |\n| Scroll | ![](@ULEO) | open |\n\n---\n\n\
         ![](https://example.com/blog/how-we-made-it-fast)\n";
-    world.add_canvas("UADA", Some("C0004CODE"), Canvas::new("How we work", guide));
+    let id = world.add_canvas("UADA", Some("C0004CODE"), Canvas::new("How we work", guide));
+    let section = world.canvases[&id]
+        .section("Ask in public")
+        .unwrap_or_default();
+    let place = crate::documents::comments(&id);
+    let root = world
+        .section_thread(
+            &place,
+            &section,
+            "Ask in public, answer in threads.",
+            now - 60 * MINUTE,
+        )
+        .expect("a seeded thread");
+    for (user, text, age) in [
+        ("ULEO", "Does this go for on-call questions too?", 50),
+        ("UADA", "Yes, but page somebody first.", 42),
+    ] {
+        let reply = json!({"type": "message", "user": user, "text": text, "thread_ts": ts(root), "ts": ts(now - age * MINUTE)});
+        world.insert(&place, reply).expect("a seeded thread");
+    }
+    world.documents.forget(&id);
+    for (user, days) in [("UWREN", 6), ("ULEO", 3), ("UADA", 1)] {
+        world.keep_version(&id, user, now - days * 24 * 60 * MINUTE);
+    }
+    templates(world);
     let plan = "Doors open at 19:00. Bring something that moves.\n\n## Talks\n\n- Ada: a compiler in a weekend\n- Leo: sorting, but wrong\n\n## To do\n\n- [ ] Order pizza\n- [ ] Test the projector\n";
     let id = world.add_canvas("UMINA", None, Canvas::new("Demo night", plan));
     let file = world.file_info[&id].clone();
@@ -1088,4 +1112,28 @@ fn at_of(world: &World, channel: &str, words: &str) -> u64 {
                 .is_some_and(|text| text.contains(words))
         })
         .map_or(0, |(at, _)| *at)
+}
+
+/// Canvases that people can start from.
+fn templates(world: &mut World) {
+    let weekly = "Fill this in before we meet.\n\n## Agenda\n\n- [ ] First topic\n- [ ] Second topic\n\n## Notes\n\n- \n\n## Next steps\n\n| What | Who | When |\n|---|---|---|\n|  |  |  |\n";
+    let project = "One sentence about what this is for.\n\n## Goals\n\n- \n\n## People\n\n| Role | Person |\n|---|---|\n| Lead |  |\n\n## Links\n\n- \n";
+    let onboarding = "Welcome! Work through this in your first week.\n\n## Day one\n\n- [ ] Say hello\n- [ ] Set up your computer\n\n## This week\n\n- [ ] Ship something small\n";
+    for (user, title, text, kind) in [
+        ("USLACKBOT", "Weekly meeting", weekly, "canned_templates"),
+        ("USLACKBOT", "Project overview", project, "canned_templates"),
+        ("USLACKBOT", "New here", onboarding, "canned_templates"),
+        (
+            "UADA",
+            "Release checklist",
+            "## Before\n\n- [ ] Tests pass\n- [ ] Notes written\n\n## After\n\n- [ ] Tell everyone\n",
+            "shared_with_user",
+        ),
+    ] {
+        let id = world.add_canvas(user, None, Canvas::new(title, text));
+        if let Some(info) = world.file_info.get_mut(&id) {
+            info["is_template"] = true.into();
+        }
+        world.documents.templates.push((id, kind));
+    }
 }

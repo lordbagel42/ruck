@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use rune::TextEdit;
 use rustc_hash::FxHashMap;
+use taut_slack::Id;
 use taut_slack::body::{Inline, Style};
 use taut_slack::canvas::{self, Block, Canvas, Change, Kind};
 use taut_slack::model::File;
@@ -25,9 +26,37 @@ pub struct Doc {
     /// Slack works on changes, and its answer will bring the new IDs.
     pub saving: bool,
     last_key: u64,
+    /// Parts that the user removed while they were on their way to Slack, without their IDs.
+    lost: Vec<Block>,
+    history: History,
 }
 
+/// A field of the canvas: its part, and the row and column in a table.
+pub type Address = (u64, Option<(usize, usize)>);
+
+/// What brings the canvas back to how it was.
+enum Step {
+    Field(Address, Box<TextEdit>),
+    All(Vec<Part>),
+}
+
+#[derive(Default)]
+struct History {
+    back: Vec<Step>,
+    forth: Vec<Step>,
+    /// The field with the caret, as it is after the last change.
+    field: Option<(Address, TextEdit)>,
+    /// Where the user types, and since when nothing changed there.
+    typing: Option<(Address, f64)>,
+}
+
+/// How many steps the user can take back.
+const STEPS: usize = 200;
+/// A rest of this many seconds ends a step.
+const PAUSE: f64 = 1.0;
+
 /// A block of the canvas.
+#[derive(Clone)]
 pub struct Part {
     pub key: u64,
     /// Slack's ID. New parts have none until Slack answers, and tables never have one.
@@ -40,12 +69,25 @@ pub struct Part {
     pub kind: Kind,
     pub edit: TextEdit,
     pub cells: Vec<Vec<Cell>>,
+    /// The name of the file that is on its way to this place.
+    pub uploads: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct Cell {
     id: String,
     base: Vec<Inline>,
     pub edit: TextEdit,
+}
+
+impl Cell {
+    pub fn blank(s: &State) -> Self {
+        Self {
+            id: String::new(),
+            base: Vec::new(),
+            edit: draft::paragraph(s, &[]),
+        }
+    }
 }
 
 fn read(edit: &TextEdit) -> Vec<Inline> {
@@ -102,6 +144,7 @@ impl Part {
             edit: field(s, &kind, &block.text),
             kind,
             cells,
+            uploads: None,
         }
     }
 
@@ -121,11 +164,23 @@ impl Part {
         }
     }
 
+    /// Gives the part another text. The caret goes to its start.
+    pub fn write(&mut self, s: &State, text: &[Inline]) {
+        let focused = self.edit.focused;
+        self.edit = field(s, &self.kind, text);
+        self.edit.focused = focused;
+    }
+
+    /// Whether its text can be bold and so on.
+    pub fn takes_marks(&self) -> bool {
+        self.has_text() && self.kind != Kind::Code
+    }
+
     fn content(&self) -> (Kind, Vec<Inline>) {
         (self.kind.clone(), self.text())
     }
 
-    fn block(&self) -> Block {
+    pub fn block(&self) -> Block {
         let (mut kind, text) = self.content();
         if let Kind::Table(rows) = &mut kind {
             let cell = |cell: &Cell| Block {
@@ -158,12 +213,18 @@ impl Part {
         self.kind == Kind::Text && self.edit.text.trim().is_empty()
     }
 
+    /// Whether Slack cannot take it yet: an empty line, or a file that is on its way.
+    fn waits(&self) -> bool {
+        let uploads = matches!(&self.kind, Kind::File(id) if id.is_empty());
+        uploads || self.is_blank()
+    }
+
     fn is_table(&self) -> bool {
         matches!(self.kind, Kind::Table(_))
     }
 
     /// What finds a part of Slack's canvas again: its ID, or that of a table's first cell.
-    fn name(&self) -> &str {
+    pub fn name(&self) -> &str {
         match self.cells.first().and_then(|row| row.first()) {
             Some(cell) => &cell.id,
             None => &self.id,
@@ -209,10 +270,196 @@ impl Doc {
 
     pub fn remove(&mut self, at: usize) -> Part {
         let part = self.parts.remove(at);
-        if !part.id.is_empty() {
+        self.forget(&part);
+        part
+    }
+
+    /// Lets Slack remove what it has of a part.
+    fn forget(&mut self, part: &Part) {
+        if part.name().is_empty() {
+            if part.base.is_some() {
+                self.lost.push(bare(&part.block()));
+            }
+        } else if part.id.is_empty() {
+            let cells = part.cells.iter().flatten();
+            self.gone.extend(cells.map(|cell| cell.id.clone()));
+        } else {
             self.gone.push(part.id.clone());
         }
-        part
+    }
+
+    /// Changes the rows and columns of a table. Slack can only change the text of a cell, so a new
+    /// table takes the place of the old one there.
+    pub fn reshape(&mut self, key: u64, change: impl FnOnce(&mut Vec<Vec<Cell>>)) {
+        let Some(at) = self.at(key) else { return };
+        let old = self.parts[at].clone();
+        self.forget(&old);
+        let part = &mut self.parts[at];
+        renew(part);
+        change(&mut part.cells);
+        if part.cells.first().is_none_or(Vec::is_empty) {
+            self.parts.remove(at);
+        }
+    }
+
+    /// Gives a part another kind. Returns its key, which can be a new one.
+    pub fn turn(&mut self, s: &State, at: usize, kind: Kind) -> u64 {
+        let part = &mut self.parts[at];
+        if (kind == Kind::Code) == (part.kind == Kind::Code) {
+            part.kind = kind;
+            return part.key;
+        }
+        // Code holds no formats, so the field starts over with the plain text.
+        let text = part.text();
+        let key = self.insert(s, at + 1, kind, text);
+        self.remove(at);
+        key
+    }
+
+    /// Moves parts to stand before the part `to`. Slack gets them as new ones.
+    pub fn shift(&mut self, from: std::ops::Range<usize>, to: usize) {
+        if from.contains(&to) || to == from.end {
+            return;
+        }
+        let count = from.len();
+        let mut moved: Vec<Part> = self.parts.drain(from.clone()).collect();
+        for part in &mut moved {
+            let old = part.clone();
+            self.forget(&old);
+            renew(part);
+        }
+        let to = if to > from.end { to - count } else { to };
+        self.parts.splice(to..to, moved);
+    }
+
+    // ---- steps back ----
+
+    fn field_mut(&mut self, (key, cell): Address) -> Option<&mut TextEdit> {
+        let part = self.part_mut(key)?;
+        match cell {
+            Some((row, column)) => Some(&mut part.cells.get_mut(row)?.get_mut(column)?.edit),
+            None => Some(&mut part.edit),
+        }
+    }
+
+    /// Keeps how a field is now, so that a change to it can go back.
+    pub fn watch(&mut self, at: Address) {
+        let edit = self.field_mut(at).map(|edit| edit.clone());
+        self.history.field = edit.map(|edit| (at, edit));
+    }
+
+    fn push(&mut self, step: Step) {
+        self.history.forth.clear();
+        self.history.back.push(step);
+        if self.history.back.len() > STEPS {
+            self.history.back.remove(0);
+        }
+    }
+
+    /// The user typed in a field. What comes without a rest is one step.
+    pub fn typed(&mut self, at: Address, now: f64) {
+        let goes_on =
+            matches!(self.history.typing, Some((place, until)) if place == at && now < until);
+        self.history.typing = Some((at, now + PAUSE));
+        if !goes_on && let Some((_, edit)) = self.history.field.take_if(|(place, _)| *place == at) {
+            self.push(Step::Field(at, Box::new(edit)));
+        }
+    }
+
+    /// Keeps how the canvas is now. Call it before each change of its parts.
+    pub fn remember(&mut self) {
+        self.history.typing = None;
+        self.push(Step::All(self.parts.clone()));
+    }
+
+    /// The same after the user typed over more than one part, which already changed the field.
+    pub fn remember_typed(&mut self, at: Address) {
+        self.history.typing = None;
+        let mut parts = self.parts.clone();
+        if let Some((place, edit)) = self.history.field.take()
+            && place == at
+            && let Some(part) = parts.iter_mut().find(|part| part.key == at.0)
+        {
+            part.edit = edit;
+        }
+        self.push(Step::All(parts));
+    }
+
+    /// Goes one step back, or forth again. Returns the field that changed.
+    pub fn undo(&mut self, forth: bool) -> Option<Address> {
+        self.history.typing = None;
+        let history = &mut self.history;
+        let steps = if forth {
+            &mut history.forth
+        } else {
+            &mut history.back
+        };
+        let (inverse, place) = match steps.pop()? {
+            Step::Field(at, old) => {
+                let edit = self.field_mut(at)?;
+                let focused = edit.focused;
+                let now = std::mem::replace(edit, *old);
+                edit.focused = focused;
+                (Step::Field(at, Box::new(now)), at)
+            }
+            Step::All(parts) => {
+                let now = self.parts.clone();
+                let changed = self.restore(parts);
+                (Step::All(now), (changed, None))
+            }
+        };
+        let history = &mut self.history;
+        let steps = if forth {
+            &mut history.back
+        } else {
+            &mut history.forth
+        };
+        steps.push(inverse);
+        Some(place)
+    }
+
+    /// Puts old parts back in place. Returns the key of the first one that differs.
+    fn restore(&mut self, parts: Vec<Part>) -> u64 {
+        let mut now: Vec<Part> = std::mem::take(&mut self.parts);
+        let mut changed = None;
+        for (at, mut part) in parts.into_iter().enumerate() {
+            let known = now.iter().position(|here| here.key == part.key);
+            let same = known.is_some_and(|known| {
+                now[known].kind == part.kind && now[known].edit.text == part.edit.text
+            });
+            if (!same || known != Some(0)) && changed.is_none() {
+                changed = Some((at, part.key));
+            }
+            let shape = |part: &Part| part.cells.iter().map(Vec::len).collect::<Vec<_>>();
+            match known.map(|known| now.remove(known)) {
+                Some(here) if shape(&here) == shape(&part) => {
+                    part.id = here.id;
+                    part.base = here.base;
+                    let cells = part.cells.iter_mut().flatten();
+                    for (cell, here) in cells.zip(here.cells.into_iter().flatten()) {
+                        cell.id = here.id;
+                        cell.base = here.base;
+                    }
+                }
+                Some(here) => {
+                    self.forget(&here);
+                    renew(&mut part);
+                }
+                // Slack still has what it did not hear about yet.
+                None if !part.id.is_empty() && self.gone.contains(&part.id) => {
+                    self.gone.retain(|id| *id != part.id);
+                }
+                None => renew(&mut part),
+            }
+            self.parts.push(part);
+        }
+        for part in &now {
+            self.forget(part);
+        }
+        changed.map_or_else(
+            || self.parts.first().map_or(0, |part| part.key),
+            |(_, key)| key,
+        )
     }
 
     /// The number that a list item shows.
@@ -260,14 +507,27 @@ impl Doc {
         let new: Vec<Block> = self.parts[from..next]
             .iter_mut()
             // Markdown has no empty paragraph, so one waits until it holds text.
-            .filter(|part| !part.is_blank())
+            .filter(|part| !part.waits())
             .map(|part| {
                 part.base = Some(part.content());
+                for cell in part.cells.iter_mut().flatten() {
+                    cell.base = read(&cell.edit);
+                }
                 part.block()
             })
             .collect();
         if new.is_empty() {
             return next;
+        }
+        // Markdown names a file by its address.
+        let mut new = new;
+        for block in &mut new {
+            if let Kind::File(id) = &block.kind
+                && let Some(file) = self.files.iter().find(|file| file.id == *id)
+                && !file.permalink.is_empty()
+            {
+                block.kind = Kind::Card(file.permalink.clone());
+            }
         }
         let markdown = canvas::join(&new);
         let id = |at: Option<usize>| {
@@ -359,7 +619,11 @@ impl Doc {
         self.saving = false;
         self.title = canvas.title;
         self.editable = canvas.editable;
-        self.files = canvas.files;
+        // A file that the user just put in is not in Slack's version yet.
+        let old = std::mem::replace(&mut self.files, canvas.files);
+        let new = |file: &File| self.files.iter().all(|known| known.id != file.id);
+        let kept: Vec<File> = old.into_iter().filter(new).collect();
+        self.files.extend(kept);
         let old = std::mem::take(&mut self.parts);
         let owner = owners(&old, &canvas.blocks);
 
@@ -390,6 +654,18 @@ impl Doc {
         for (at, (block, part)) in canvas.blocks.iter().zip(kept).enumerate() {
             let key = part.as_ref().map(|part| part.key);
             let fresh = Part::known(s, key.unwrap_or_else(|| self.key()), block);
+            let was_removed = part.is_none().then(|| {
+                let block = bare(&fresh.block());
+                self.lost.iter().position(|lost| *lost == block)
+            });
+            if let Some(lost) = was_removed.flatten() {
+                self.lost.remove(lost);
+                self.forget(&fresh);
+                self.due = Some(0.0);
+                self.parts
+                    .extend(waiting.remove(&Some(at)).unwrap_or_default());
+                continue;
+            }
             self.parts.push(match part {
                 Some(part) => join(part, fresh),
                 None => fresh,
@@ -397,6 +673,7 @@ impl Doc {
             self.parts
                 .extend(waiting.remove(&Some(at)).unwrap_or_default());
         }
+        self.lost.clear();
         for part in &mut self.parts {
             part.is_title = false;
         }
@@ -410,6 +687,31 @@ impl Doc {
 
     pub fn file(&self, id: &str) -> Option<&File> {
         self.files.iter().find(|file| *file.id == *id)
+    }
+}
+
+/// A block without what only Slack gives.
+fn bare(block: &Block) -> Block {
+    let mut kind = plain_kind(&block.kind);
+    if let (Kind::Table(rows), Kind::Table(old)) = (&mut kind, &block.kind) {
+        *rows = old
+            .iter()
+            .map(|row| row.iter().map(bare).collect())
+            .collect();
+    }
+    Block {
+        id: String::new(),
+        kind,
+        text: block.text.clone(),
+    }
+}
+
+/// Slack does not have this part any more, so it goes out as a new one.
+fn renew(part: &mut Part) {
+    part.id.clear();
+    part.base = None;
+    for cell in part.cells.iter_mut().flatten() {
+        cell.id.clear();
     }
 }
 
@@ -490,6 +792,8 @@ pub enum Item {
     Code,
     Divider,
     Table,
+    /// Opens the system's window for files.
+    File,
 }
 
 impl Item {
@@ -505,6 +809,7 @@ impl Item {
             Self::Quote => Kind::Quote,
             Self::Code => Kind::Code,
             Self::Divider => Kind::Divider,
+            Self::File => Kind::File(Id::default()),
             Self::Table => {
                 let row = || vec![Block::default(); 3];
                 Kind::Table(vec![row(), row(), row()])

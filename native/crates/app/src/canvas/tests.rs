@@ -170,3 +170,212 @@ fn the_slash_menu_and_arrows() {
     let saved = page.saved();
     assert!(saved.contains("|ac|b||"), "{saved}");
 }
+
+fn held(shift: bool, ctrl: bool) -> Mods {
+    Mods {
+        shift,
+        ctrl,
+        ..Mods::default()
+    }
+}
+
+impl Page {
+    fn ctrl(&mut self, key: char) {
+        self.window.press_with(Key::Command(key), held(false, true));
+    }
+
+    fn spot(&self, text: &str) -> Spot {
+        let doc = &self.window.rt.state.canvas.docs[&self.id];
+        let part = doc.parts.iter().find(|part| part.edit.text == text);
+        Spot::new(&self.id, part.expect(text).key)
+    }
+}
+
+#[test]
+fn a_selection_goes_over_paragraphs() {
+    let mut page = Page::new();
+    let before = page.texts();
+    let place = |text: &str| before.iter().position(|it| it == text).unwrap();
+    let (first, last) = (place("Clone the repository"), place("Measure the scroll"));
+    page.at("Clone the repository");
+    page.window.press(Key::Home);
+    while super::range::of(&page.window.rt.state, &page.id).is_none_or(|ends| ends.last < last) {
+        page.window.press_with(Key::Down, held(true, false));
+    }
+    page.ctrl('c');
+    let (copied, blocks) = page.window.rt.state.canvas.copied.clone().unwrap();
+    assert!(copied.starts_with("1. Clone the repository\n"), "{copied}");
+    assert_eq!(blocks.len(), last - first + 1);
+
+    page.window.press(Key::Backspace);
+    assert_eq!(page.texts().len(), before.len() - (last - first));
+    let saved = page.saved();
+    assert!(!saved.contains("Clone the repository"), "{saved}");
+    // One step brings everything back, also on the server.
+    page.ctrl('z');
+    assert_eq!(page.texts(), before);
+    let saved = page.saved();
+    assert!(saved.contains("Clone the repository"), "{saved}");
+    assert!(saved.contains("Measure the scroll"), "{saved}");
+}
+
+#[test]
+fn typing_and_formats_take_the_whole_selection() {
+    let mut page = Page::new();
+    let before = page.texts();
+    page.at("Clone the repository");
+    page.window.press(Key::Home);
+    let start = before.iter().position(|it| it == "Clone the repository");
+    let (start, next) = (start.unwrap(), before[start.unwrap() + 1].clone());
+    page.window.press_with(Key::Down, held(true, false));
+    page.window.press_with(Key::Down, held(true, false));
+    page.ctrl('b');
+    let saved = page.saved();
+    assert!(saved.contains("**Clone the repository**"), "{saved}");
+    page.window.write("x");
+    let now = page.texts();
+    assert_eq!(now.len(), before.len() - 1, "{now:?}");
+    assert!(now[start].starts_with('x'), "{:?}", now[start]);
+    assert!(!now.contains(&next), "{now:?}");
+    page.window.write("y");
+    assert!(page.texts()[start].starts_with("xy"));
+    page.ctrl('z');
+    page.ctrl('z');
+    assert_eq!(page.texts(), before);
+    page.saved();
+}
+
+#[test]
+fn a_paste_brings_blocks() {
+    let mut page = Page::new();
+    page.at("Ask in public, answer in threads.");
+    let spot = page.window.rt.state.canvas.last.clone().unwrap();
+    let html = "<h2>Plan</h2><ul><li>one</li><li>two</li></ul>";
+    let content = rune::ClipboardContent::new("Plan\none\ntwo").with_html(html);
+    page.window.run(move |s, tx| {
+        assert!(super::range::paste(s, &spot, &content, tx));
+    });
+    page.window.write("!");
+    let saved = page.saved();
+    assert!(saved.contains("## Plan\n\n- one\n- two!"), "{saved}");
+}
+
+#[test]
+fn a_table_gets_rows_and_columns_and_a_block_moves() {
+    use super::blocks::{Change, reshape, step};
+    let mut page = Page::new();
+    let doc = &page.window.rt.state.canvas.docs[&page.id];
+    let table = doc.parts.iter().find(|part| !part.cells.is_empty());
+    let table = Spot {
+        cell: Some((1, 1)),
+        ..Spot::new(&page.id, table.unwrap().key)
+    };
+    let at = table.clone();
+    page.window
+        .run(move |s, tx| reshape(s, &at, Change::AddRow(2), tx));
+    page.window.write("new");
+    let saved = page.saved();
+    assert!(saved.contains("||new||\n"), "{saved}");
+    let at = table.clone();
+    page.window
+        .run(move |s, tx| reshape(s, &at, Change::DeleteColumn(1), tx));
+    let saved = page.saved();
+    assert!(saved.contains("|Area|State|\n"), "{saved}");
+    assert_eq!(saved.matches("|Area|").count(), 1, "{saved}");
+
+    let heading = page.spot("Who does what");
+    page.window.run(move |s, tx| step(s, &heading, true, tx));
+    let texts = page.texts();
+    let at = texts.iter().position(|text| text == "Who does what");
+    assert!(texts[at.unwrap() + 1].starts_with("fn main"), "{texts:?}");
+    let saved = page.saved();
+    assert!(saved.contains("## Who does what\n\n```"), "{saved}");
+}
+
+#[test]
+fn names_complete() {
+    let mut page = Page::new();
+    page.at("Ask in public, answer in threads.");
+    page.window.write(" @ada");
+    page.window.until("people are suggested", |s| {
+        s.composer.complete_choices() > 0
+    });
+    page.window.press(Key::Enter);
+    let saved = page.saved();
+    assert!(saved.contains("threads. ![](@UADA)"), "{saved}");
+}
+
+#[test]
+fn a_file_goes_in() {
+    let mut page = Page::new();
+    page.at("Ask in public, answer in threads.");
+    let spot = page.window.rt.state.canvas.last.clone().unwrap();
+    let source = taut_slack::engine::Source::Bytes(b"hello".as_slice().into());
+    page.window.run(move |s, tx| {
+        super::files::insert(s, &spot, vec![("notes.txt".into(), source)], tx);
+    });
+    let id = page.id.clone();
+    page.window.until("the file is there", |s| {
+        let doc = &s.canvas.docs[&id];
+        doc.files.iter().any(|file| file.name == "notes.txt")
+    });
+    let saved = page.saved();
+    assert!(saved.contains("threads.\n\n![](F"), "{saved}");
+}
+
+#[test]
+fn comments_versions_and_templates() {
+    use super::comments;
+    use crate::state::{Page as Shown, Pane};
+    let mut page = Page::new();
+    let id = page.id.clone();
+    page.window
+        .until("comments load", |s| comments::count(s, &id) == 1);
+    let spot = page.spot("Clone the repository");
+    page.window.run(move |s, tx| comments::open(s, &spot, tx));
+    page.window.until("the thread opens", |s| {
+        matches!(s.pane, Some(Pane::Thread { .. }))
+    });
+    page.window.write("How?");
+    page.window.press(Key::Enter);
+    page.window
+        .until("it is counted", |s| comments::count(s, &id) == 2);
+
+    page.at("Measure the scroll");
+    page.window.write(" now");
+    page.saved();
+    let open = id.clone();
+    page.window
+        .run(move |s, tx| crate::documents::history::open(s, &open, tx));
+    page.window.until("versions load", |s| {
+        crate::documents::history::count(s, &id) > 1
+    });
+    page.window
+        .run(|s, _| crate::documents::history::choose(s, 1));
+    page.window.click("version-restore");
+    page.window.click("confirm-ok");
+    page.window.until("the old text is back", |s| {
+        let doc = &s.canvas.docs[&id];
+        doc.parts
+            .iter()
+            .any(|part| part.edit.text == "Measure the scroll")
+    });
+
+    page.window.run(|s, tx| {
+        use crate::documents::templates;
+        templates::open(s, templates::To::Me, tx);
+    });
+    page.window.until("templates load", |s| {
+        s.canvas
+            .docs
+            .values()
+            .any(|doc| doc.title == "Release checklist")
+    });
+    page.window.click("template-use");
+    page.window.until("the new canvas opens", |s| {
+        let Shown::Canvas(new) = &s.page else {
+            return false;
+        };
+        *new != id && s.canvas.title(new) == Some("Release checklist")
+    });
+}

@@ -31,6 +31,8 @@ pub enum Icon {
     Thread,
     Smile,
     More,
+    /// Six dots, on what can be dragged.
+    Grip,
     Down,
     Right,
     Left,
@@ -276,6 +278,9 @@ impl Icon {
             }
             Self::Later | Self::LaterFilled => {
                 "M5.500 3h9a.7.7 0 0 1 .7.7V17L10 13.200 4.800 17V3.700a.7.7 0 0 1 .7-.7z"
+            }
+            Self::Grip => {
+                "M7.500 5v.01M7.500 10v.01M7.500 15v.01M12.500 5v.01M12.500 10v.01M12.500 15v.01"
             }
             Self::Dots => "M4.500 10v.01M10 10v.01M15.500 10v.01",
             Self::Apps => {
@@ -566,7 +571,7 @@ impl Icon {
     }
 
     fn shape(self, color: Color) -> Shape {
-        let weight = if matches!(self, Self::Dots | Self::More) {
+        let weight = if matches!(self, Self::Dots | Self::More | Self::Grip) {
             2.8
         } else if matches!(self, Self::SearchSmall) {
             2.4

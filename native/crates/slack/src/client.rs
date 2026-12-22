@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 
+use crate::Id;
+
 /// Where to connect and how to prove who the user is. The mock server and real Slack only differ
 /// in `base_url`.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -363,7 +365,7 @@ impl Client {
         broadcast: bool,
         files: Vec<NewFile>,
         report: impl Fn(f32) + Send + Sync + 'static,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<Id>, Error> {
         let total = files.iter().map(|file| file.bytes.len()).sum::<usize>();
         let report = Arc::new(report);
         let mut before = 0;
@@ -421,8 +423,10 @@ impl Client {
         if broadcast {
             params.push(("broadcast", "true"));
         }
-        self.call("files.completeUploadExternal", &params).await?;
-        Ok(())
+        let answer = self.call("files.completeUploadExternal", &params).await?;
+        let files = answer["files"].as_array().into_iter().flatten();
+        let ids = files.filter_map(|file| file["id"].as_str());
+        Ok(ids.map(Id::new).collect())
     }
 
     /// A request a plugin makes to a host other than Slack. Never carries Slack credentials.

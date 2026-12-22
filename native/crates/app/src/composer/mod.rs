@@ -30,7 +30,7 @@ use taut_plugins::{Entry, Hook, Open, Outcome, Outgoing, Place, Target};
 use taut_slack::body::{self, Block, Body, Inline, Style};
 use taut_slack::engine::{Cmd, Progress};
 use taut_slack::model::{Channel, Extras, Message};
-use taut_slack::{Id, Ts};
+use taut_slack::{Id, Store, Ts};
 
 use crate::icons::Icon;
 use crate::menus::{self, Item};
@@ -820,6 +820,18 @@ fn shortcut(event: &KeyEvent) -> Option<Format> {
     })
 }
 
+/// What the Up key does here: 1 goes to the messages, 2 does so only from an empty box, and 3 edits
+/// the last message. Slack keeps what the user picked on the device and never sends it. Until the
+/// user picks, an older setting of the account decides.
+pub fn up_key(store: &Store) -> i64 {
+    let picked = match store.pref("composer_up_arrow_shortcut") {
+        serde_json::Value::String(text) => text.parse().ok(),
+        number => number.as_i64(),
+    };
+    let to_list = store.pref_on("up_to_browse_kb_shortcut", false);
+    picked.unwrap_or(if to_list { 1 } else { 3 })
+}
+
 fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
     if complete::on_key(s, &complete::Field::Box(spot.clone()), event, tx) {
         return true;
@@ -839,11 +851,7 @@ fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
         (
             store.pref_on("msg_input_send_btn", false),
             store.pref_on("enter_is_special_in_tbt", false),
-            // Slack sends a number, and the preferences save a text.
-            match store.pref("composer_up_arrow_shortcut") {
-                serde_json::Value::String(text) => text.parse().unwrap_or(3),
-                number => number.as_i64().unwrap_or(3),
-            },
+            up_key(&store),
         )
     };
     let on_page = spot.note && s.composer.note_end.is_some();

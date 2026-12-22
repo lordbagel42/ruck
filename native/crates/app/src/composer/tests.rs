@@ -437,6 +437,22 @@ fn an_older_app_hears_its_button() {
 
 #[test]
 fn the_up_key_can_go_to_the_message_list() {
+    up_goes_to_the_list("composer_up_arrow_shortcut", 2.into());
+}
+
+/// Slack's server never says what the user picked for this key, only what the account had before.
+#[test]
+fn the_up_key_does_what_the_account_says_until_the_user_picks() {
+    let mut window = up_goes_to_the_list("up_to_browse_kb_shortcut", true.into());
+    sends(&mut window, "hi");
+    window.run(|s, _| {
+        s.store_mut().set_pref("composer_up_arrow_shortcut", "3");
+    });
+    window.press(Key::Up);
+    assert!(window.rt.state.composer.editing.is_some());
+}
+
+fn up_goes_to_the_list(setting: &'static str, value: serde_json::Value) -> Window {
     let mut window = Window::new();
     window.until("the messages load", |s| {
         let open = s.shared.open.borrow().channel.clone().unwrap_or_default();
@@ -446,7 +462,7 @@ fn the_up_key_can_go_to_the_message_list() {
             .is_some_and(|timeline| !timeline.messages.is_empty())
     });
     window.run(|s, tx| {
-        let cmd = s.store_mut().set_pref("composer_up_arrow_shortcut", 2);
+        let cmd = s.store_mut().set_pref(setting, value);
         s.send(cmd);
         let crate::state::Page::Channel(open) = s.page.clone() else {
             panic!("no channel is open");
@@ -466,6 +482,7 @@ fn the_up_key_can_go_to_the_message_list() {
     window.write("hi");
     window.press(Key::Up);
     assert_eq!(at(&window), None);
+    window
 }
 
 #[test]

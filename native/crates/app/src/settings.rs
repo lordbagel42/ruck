@@ -402,18 +402,7 @@ fn draw(s: &State, cx: &mut Cx<State>, part: &'static Part) -> El {
                 Setting::App(_, change) => change(&mut s.prefs, !on),
             })
         }
-        Part::Radio(names, default, choices) => {
-            let now = chosen(&s.store(), names, default, choices).0;
-            col()
-                .w_full()
-                .role("radiogroup")
-                .children(choices.iter().map(|choice| {
-                    let on = choice.0 == now;
-                    let key = format!("{names}-{}", choice.0);
-                    option(&key, &filled(s, choice.1), &filled(s, choice.2), on, true)
-                        .on_press(move |s: &mut State, _: &mut Tx| choose(s, names, choice.0))
-                }))
-        }
+        Part::Radio(names, default, choices) => radio(s, names, default, choices),
         Part::Select(names, default, width, choices) => {
             let now = chosen(&s.store(), names, default, choices);
             let items = choices.iter().map(|choice| {
@@ -424,6 +413,19 @@ fn draw(s: &State, cx: &mut Cx<State>, part: &'static Part) -> El {
         }
         Part::Own(view) => view(s, cx),
     }
+}
+
+fn radio(s: &State, names: &'static str, default: &str, choices: &'static [Choice]) -> El {
+    let now = chosen(&s.store(), names, default, choices).0;
+    col()
+        .w_full()
+        .role("radiogroup")
+        .children(choices.iter().map(|choice| {
+            let on = choice.0 == now;
+            let key = format!("{names}-{}", choice.0);
+            option(&key, &filled(s, choice.1), &filled(s, choice.2), on, true)
+                .on_press(move |s: &mut State, _: &mut Tx| choose(s, names, choice.0))
+        }))
 }
 
 /// A text of a page with the user's own names.

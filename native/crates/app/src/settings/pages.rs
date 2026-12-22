@@ -4,14 +4,14 @@ use rune::{Cursor, Cx, El, Key, PayloadHoverPhase, Tx, col, el, row, text};
 
 use super::{
     Check, Choice, Part, Setting, accounts, appearance, check, devices, explained, field, holds,
-    inverse, option, parts, plugins, report, select, set, small, verbosity, words,
+    inverse, option, parts, plugins, radio, report, select, set, small, verbosity, words,
 };
 use crate::icons::Icon;
 use crate::messages::when;
 use crate::sounds::{self, Sound};
 use crate::state::{State, Tab};
 use crate::ui::{self, Look};
-use crate::{desktop, downloads, simple, theme};
+use crate::{composer, desktop, downloads, simple, theme};
 
 pub struct Page {
     pub title: &'static str,
@@ -1443,27 +1443,7 @@ const ACCESSIBILITY: &[Part] = &[
     ),
     Part::Gap(6.0),
     Part::Head("Press `↑` in the empty message field to:"),
-    Part::Radio(
-        "composer_up_arrow_shortcut",
-        "3",
-        &[
-            Choice(
-                "1",
-                "*Move focus to the message list*",
-                "The most recent message in the list will be selected",
-            ),
-            Choice(
-                "2",
-                "*Move focus to the message list, only if the message field is empty*",
-                "The most recent message in the list will be selected",
-            ),
-            Choice(
-                "3",
-                "*Edit your last message*",
-                "The last message you sent will be selected and in editing mode",
-            ),
-        ],
-    ),
+    Part::Own(up_key),
     Part::Text("Note: You can always press `Ctrl` + `↑` to edit your last message."),
     Part::Line,
     Part::Title("Screen reader"),
@@ -1497,6 +1477,36 @@ const ACCESSIBILITY: &[Part] = &[
         "Looking to change the font? Check out *Font* under [Appearance](Appearance) preferences.",
     ),
 ];
+
+fn up_key(s: &State, _: &mut Cx<State>) -> El {
+    // What the key does before the user picks.
+    let default = match composer::up_key(&s.store()) {
+        1 => "1",
+        _ => "3",
+    };
+    radio(
+        s,
+        "composer_up_arrow_shortcut",
+        default,
+        &[
+            Choice(
+                "1",
+                "*Move focus to the message list*",
+                "The most recent message in the list will be selected",
+            ),
+            Choice(
+                "2",
+                "*Move focus to the message list, only if the message field is empty*",
+                "The most recent message in the list will be selected",
+            ),
+            Choice(
+                "3",
+                "*Edit your last message*",
+                "The last message you sent will be selected and in editing mode",
+            ),
+        ],
+    )
+}
 
 fn simple_layout(s: &State, _: &mut Cx<State>) -> El {
     let on = s.prefs.simple;

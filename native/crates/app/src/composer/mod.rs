@@ -1499,8 +1499,8 @@ fn placeholder(s: &State, spot: &Spot, channel: &Channel) -> String {
 fn hint(s: &State, spot: &Spot, channel: &Channel) -> String {
     let words = placeholder(s, spot, channel);
     if has_lock(spot, channel) {
-        // The space is as wide as the lock.
-        words.replacen(" #", " \u{2003}", 1)
+        // The spaces are as wide as the lock.
+        words.replacen(" #", " \u{2003}\u{2009}", 1)
     } else {
         words
     }
@@ -1689,8 +1689,8 @@ fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, tallest: f3
         .child(input)
         .children((edit.text.is_empty() && has_lock(spot, channel)).then(|| {
             Icon::Lock
-                .el(14.0, theme::faint())
-                .pin(Some(74.5), Some(13.0), None, None)
+                .el(13.0, theme::faint())
+                .pin(Some(75.0), Some(13.5), None, None)
                 .inert()
         }))
 }

@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 taut-slack = { path = "crates/slack" }
+taut-enclave = { path = "crates/enclave" }
 taut-huddle = { path = "crates/huddle" }
 taut-mock = { path = "crates/mock" }
 taut-plugins = { path = "crates/plugins" }

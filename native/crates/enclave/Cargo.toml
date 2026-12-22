@@ -1,0 +1,10 @@
+[package]
+name = "taut-enclave"
+description = "A signing key in the Secure Enclave of a Mac"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The workspace forbids unsafe code. This crate is only the way to a few functions in Swift, so it
+# has no `[lints]`.

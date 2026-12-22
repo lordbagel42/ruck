@@ -79,6 +79,7 @@ pub fn written(s: &State) -> String {
     if let Some(session) = &s.link.session {
         out.push_str(match (&session.key, &session.cookies) {
             (Some(Kept::System(_)), _) => "Session: bound to a key in the key store\n",
+            (Some(Kept::Enclave(_)), _) => "Session: bound to a key of the Secure Enclave\n",
             (Some(Kept::Here(_)), _) => "Session: bound to a key in Taut's folder\n",
             (None, Some(_)) => "Session: from a link, not bound\n",
             (None, None) => "Session: from a cookie\n",

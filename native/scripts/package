@@ -12,6 +12,12 @@
 #
 #   xattr -dr com.apple.quarantine /Applications/Taut.app
 #
+# Taut's own certificate signs it, if a keychain of this Mac has it. macOS then sees that an update
+# is the same app, and does not ask again for the camera, the microphone and the screen. Without
+# it, macOS asks after each update. The certificate and its password are the Amp secrets
+# TAUT_MAC_P12_B64 and TAUT_MAC_P12_PASSWORD of the person who releases Taut. On a Mac satellite,
+# give both as files to `mac_sidecar signing`.
+#
 # STAMP sets the build number where the Git history is missing, as on a Mac satellite.
 #
 # slack:// links stay with Slack's own app until the user gives them to Taut. On macOS, Info.plist
@@ -89,8 +95,14 @@ if [ "$(uname)" = Darwin ]; then
 		</plist>
 	END
 	plutil -lint "$app/Info.plist" "$links/Info.plist"
-	codesign --force --sign - "$app/Resources/links"
-	codesign --force --sign - "$root/Taut.app"
+	# The fingerprint of the certificate. Another one is another app for macOS.
+	sign=C4386246CCF60C09725965E78A61CC8CF351ED6E
+	if ! security find-identity -p codesigning | grep -q "$sign"; then
+		echo "warning: Taut's certificate is not on this Mac, so macOS will ask for permissions again" >&2
+		sign=-
+	fi
+	codesign --force --timestamp=none --sign "$sign" "$app/Resources/links"
+	codesign --force --timestamp=none --sign "$sign" "$root/Taut.app"
 	ln -s /Applications "$root/Applications"
 	hdiutil create -quiet -volname Taut -srcfolder "$root" "$out/taut_${version}_$(uname -m).dmg"
 	rm "$root/Applications"

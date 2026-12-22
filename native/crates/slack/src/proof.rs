@@ -45,6 +45,8 @@ const SERVICE: &str = "Taut";
 pub enum Kept {
     /// In the key store of the system, under this name.
     System(String),
+    /// Here, but sealed by the Secure Enclave of this Mac.
+    Enclave(String),
     /// Here, because this system has no key store. Only the user can read Taut's files.
     Here(String),
 }
@@ -53,13 +55,20 @@ impl fmt::Debug for Kept {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::System(_) => "System(…)",
+            Self::Enclave(_) => "Enclave(…)",
             Self::Here(_) => "Here(…)",
         })
     }
 }
 
 #[derive(Clone)]
-pub struct Key(Arc<EcdsaKeyPair>);
+pub struct Key(Signer);
+
+#[derive(Clone)]
+enum Signer {
+    Own(Arc<EcdsaKeyPair>),
+    Enclave(taut_enclave::Key),
+}
 
 fn missing<E>(_: E) -> Error {
     Error::Slack(NO_KEY.into())
@@ -73,19 +82,29 @@ impl Key {
     fn read(bytes: &[u8]) -> Result<Self, Error> {
         let kind = &ECDSA_P256_SHA256_FIXED_SIGNING;
         let pair = EcdsaKeyPair::from_pkcs8(kind, bytes, &SystemRandom::new()).map_err(missing)?;
-        Ok(Self(Arc::new(pair)))
+        Ok(Self(Signer::Own(Arc::new(pair))))
     }
 
-    /// Makes a key and keeps it, best in the key store of the `system`. The user may have to unlock
-    /// that first.
+    fn sealed(sealed: taut_enclave::Key) -> Self {
+        Self(Signer::Enclave(sealed))
+    }
+
+    /// Makes a key and keeps it in the best place: the Secure Enclave of a Mac, or the key store of
+    /// the `system`. The user may have to unlock the key store first.
+    ///
+    /// Not in the Keychain of a Mac, which asks for the password after each update of Taut.
     pub(crate) async fn make(system: bool) -> Result<(Self, Kept), Error> {
         away(move || {
+            if let Some(sealed) = taut_enclave::Key::make() {
+                let kept = Kept::Enclave(BASE64.encode(sealed.sealed()));
+                return Ok((Self::sealed(sealed), kept));
+            }
             let random = SystemRandom::new();
             let bytes = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random)
                 .map_err(missing)?;
             let key = Self::read(bytes.as_ref())?;
             let text = BASE64.encode(bytes.as_ref());
-            if !system {
+            if !system || cfg!(target_os = "macos") {
                 return Ok((key, Kept::Here(text)));
             }
             let name = format!("session-{}", id()?);
@@ -111,6 +130,11 @@ impl Key {
                 Kept::System(name) => store(&name)
                     .and_then(|entry| entry.get_password())
                     .map_err(missing)?,
+                Kept::Enclave(text) => {
+                    let sealed = BASE64.decode(text).map_err(missing)?;
+                    let sealed = taut_enclave::Key::open(sealed).ok_or(()).map_err(missing)?;
+                    return Ok(Self::sealed(sealed));
+                }
                 Kept::Here(text) => text,
             };
             Self::read(&BASE64.decode(text).map_err(missing)?)
@@ -118,13 +142,30 @@ impl Key {
         .await
     }
 
+    /// The public key: 4, and then both halves of the point.
+    fn public(&self) -> Result<Vec<u8>, Error> {
+        match &self.0 {
+            Signer::Own(pair) => Ok(pair.public_key().as_ref().to_vec()),
+            Signer::Enclave(key) => key.public().map(Vec::from).ok_or(()).map_err(missing),
+        }
+    }
+
+    fn sign(&self, text: &[u8]) -> Result<Vec<u8>, Error> {
+        match &self.0 {
+            Signer::Own(pair) => {
+                let signed = pair.sign(&SystemRandom::new(), text).map_err(missing)?;
+                Ok(signed.as_ref().to_vec())
+            }
+            Signer::Enclave(key) => key.sign(text).map(Vec::from).ok_or(()).map_err(missing),
+        }
+    }
+
     /// The proof for one request. The exchange of a link also shows the public key.
     pub(crate) fn prove(&self, method: &str, url: &Url, show_key: bool) -> Result<String, Error> {
         let mut head = json!({"typ": "dpop+jwt", "alg": "ES256"});
         if show_key {
-            // 4, and then both halves of the point.
-            let point = &self.0.public_key().as_ref()[1..];
-            let (x, y) = point.split_at(32);
+            let point = self.public()?;
+            let (x, y) = point[1..].split_at(32);
             let (x, y) = (BASE64.encode(x), BASE64.encode(y));
             head["jwk"] = json!({"kty": "EC", "crv": "P-256", "x": x, "y": y});
         }
@@ -136,8 +177,7 @@ impl Key {
             "iat": now.map_or(0, |now| now.as_secs()),
         });
         let text = format!("{}.{}", encoded(&head), encoded(&body));
-        let signed = self.0.sign(&SystemRandom::new(), text.as_bytes());
-        let signed = BASE64.encode(signed.map_err(missing)?.as_ref());
+        let signed = BASE64.encode(self.sign(text.as_bytes())?);
         Ok(format!("{text}.{signed}"))
     }
 }
@@ -203,20 +243,27 @@ async fn away<T: Send + 'static>(
 
 #[cfg(test)]
 mod tests {
+    use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
+
     use super::*;
 
     #[tokio::test]
-    #[ignore = "uses the key store of this computer; run it after a change of `keyring`"]
-    async fn the_key_store_keeps_a_key_until_taut_forgets_it() {
+    #[ignore = "uses the key store of this computer; run it after a change of `keyring` or `enclave`"]
+    async fn the_system_keeps_a_key_until_taut_forgets_it() {
         let (key, kept) = Key::make(true).await.unwrap();
-        println!("{kept:?}");
-        let Kept::System(name) = kept.clone() else {
-            panic!("the system has no key store");
-        };
+        assert!(!matches!(kept, Kept::Here(_)), "this system can do more");
         let again = Key::load(kept.clone()).await.unwrap();
-        assert_eq!(key.0.public_key().as_ref(), again.0.public_key().as_ref());
-        forget(kept.clone()).unwrap().join().unwrap();
-        assert!(store(&name).unwrap().get_password().is_err());
-        assert!(Key::load(kept).await.is_err());
+        assert_eq!(key.public().unwrap(), again.public().unwrap());
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            let signed = again.sign(b"hello").unwrap();
+            let public = UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, key.public().unwrap());
+            public.verify(b"hello", &signed).unwrap();
+        }
+        println!("{kept:?}, 100 signatures in {:?}", start.elapsed());
+        if let Some(gone) = forget(kept.clone()) {
+            gone.join().unwrap();
+            assert!(Key::load(kept).await.is_err());
+        }
     }
 }

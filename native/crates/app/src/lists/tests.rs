@@ -52,20 +52,17 @@ impl Page {
 
     /// Loads the list again, so that only what the server knows is left.
     fn again(&mut self) {
+        self.window.until("the changes are at the server", |s| {
+            s.lists.waiting.values().all(|waiting| waiting.is_empty())
+        });
         let id = self.id.clone();
-        let done = std::rc::Rc::new(std::cell::Cell::new(false));
-        let seen = done.clone();
         self.window.run(move |s, _| {
-            // The answers come in order, so every change is there before this one.
-            s.ask("api.test", Vec::new(), move |s, _, _| {
-                s.lists.lists.remove(&id);
-                super::load(s, &id);
-                seen.set(true);
-            });
+            s.lists.lists.remove(&id);
+            super::load(s, &id);
         });
         let id = self.id.clone();
         self.window.until("the list loads again", move |s| {
-            done.get() && s.lists.lists.contains_key(&id)
+            s.lists.lists.contains_key(&id)
         });
     }
 
@@ -478,6 +475,21 @@ fn files_and_ranges_of_days_stay_in_their_fields() {
     assert!(matches!(files, taut_slack::lists::Cell::Files(files) if files.len() == 1));
     let days = page.cell(&stickers, "Col0WHEN");
     assert_eq!(days, "Dec 24, 2026 to Dec 28, 2026");
+}
+
+#[test]
+fn fast_changes_arrive_in_order() {
+    let mut page = Page::new();
+    let stickers = page.record("Order stickers");
+    let row = stickers.clone();
+    with(&mut page, |s, id, _| {
+        for cost in 1..=40 {
+            let cell = taut_slack::lists::Cell::Number(f64::from(cost));
+            super::set_cell(s, id, &row, "Col0COST", Some(cell));
+        }
+    });
+    page.again();
+    assert_eq!(page.cell(&stickers, "Col0COST"), "40");
 }
 
 #[test]

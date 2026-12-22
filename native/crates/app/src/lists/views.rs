@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use taut_slack::Id;
 use taut_slack::lists::{Column, Filter, Group, Kind, Layout, Shown, Sort, View};
 
-use super::{Open, about, cells, fields, finish, item, load, pick, refresh, send};
+use super::{Open, about, cells, fields, finish, item, load, pick, refresh, send, send_then};
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::overlay::{self, Confirm, Overlay};
@@ -1048,7 +1048,7 @@ fn make(s: &mut State, id: &Id, name: String, wanted: View, like: &str) {
         }
         Err(error) => s.toast(format!("Could not add the view. {error}"), tx),
     };
-    s.ask("lists.views.create", params, landed);
+    send_then(s, id, "lists.views.create", params, landed);
 }
 
 // ---- the window for a new view ----

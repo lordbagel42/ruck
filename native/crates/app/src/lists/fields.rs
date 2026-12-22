@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use taut_slack::lists::{Choice, Column, Kind};
 use taut_slack::{Id, Ts};
 
-use super::{Open, cells, finish, load, pick, refresh, send};
+use super::{Open, cells, finish, load, pick, refresh, send, send_then};
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body;
@@ -448,7 +448,7 @@ fn store(s: &mut State, turns: bool, makes_new: bool, tx: &mut Tx) {
                 params.push(("type", field.kind.to_owned()));
             }
             params.push(("backfill_missing_cells_with_default", "true".into()));
-            s.ask("lists.columns.update", params, landed);
+            send_then(s, &id, "lists.columns.update", params, landed);
         }
         None => {
             params.push(("type", field.kind.to_owned()));
@@ -466,7 +466,7 @@ fn store(s: &mut State, turns: bool, makes_new: bool, tx: &mut Tx) {
             };
             // Nothing goes before the first field.
             params.extend(place.map(|place| ("position", place.max(1).to_string())));
-            s.ask("lists.columns.create", params, landed);
+            send_then(s, &id, "lists.columns.create", params, landed);
         }
     }
 }

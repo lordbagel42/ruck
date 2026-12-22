@@ -18,6 +18,7 @@ mod views;
 
 pub use item::{know_comments, open as open_item, pane, talk_head};
 use std::cell::RefCell;
+use std::collections::VecDeque;
 
 use rune::{Cursor, Cx, El, TextEdit, Tx, col, el, row, text, text_input};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -47,6 +48,9 @@ pub struct Ui {
     /// Counts what this window sent and what came back, by list. A load that crossed a change
     /// is old when it lands.
     changes: FxHashMap<Id, u64>,
+    /// Changes on their way, by list. The first one is at Slack, and the others wait for its
+    /// answer: calls that run at the same time can arrive in another order.
+    waiting: FxHashMap<Id, VecDeque<Change>>,
     /// Lists that a view wanted to draw and did not have.
     wanted: RefCell<Vec<Id>>,
     edit: Option<Edit>,
@@ -70,6 +74,15 @@ pub struct Ui {
     /// The value that was copied last, with its kind of field.
     copied: Option<(Kind, Cell)>,
 }
+
+struct Change {
+    method: String,
+    params: Vec<(String, String)>,
+    /// What to do with the answer.
+    then: Option<Then>,
+}
+
+type Then = Box<dyn FnOnce(&mut State, Result<Value, String>, &mut Tx)>;
 
 /// A list with how this window shows it.
 struct Open {
@@ -479,12 +492,52 @@ fn name(s: &State, id: &str) -> String {
 /// Sends a change. When it fails, the list loads again and the user hears of it.
 fn send(s: &mut State, id: &Id, method: &str, params: Vec<(&str, String)>, what: &'static str) {
     let list = id.clone();
-    *s.lists.changes.entry(list.clone()).or_default() += 1;
-    s.ask(method, params, move |s, result, tx| {
-        *s.lists.changes.entry(list.clone()).or_default() += 1;
-        if let Err(error) = result {
+    send_then(s, id, method, params, move |s, answer, tx| {
+        if let Err(error) = answer {
             s.toast(format!("Could not {what}. {error}"), tx);
             load(s, &list);
+        }
+    });
+}
+
+/// Sends a change, after the ones before it, and gives its answer to `then`.
+fn send_then(
+    s: &mut State,
+    id: &Id,
+    method: &str,
+    params: Vec<(&str, String)>,
+    then: impl FnOnce(&mut State, Result<Value, String>, &mut Tx) + 'static,
+) {
+    *s.lists.changes.entry(id.clone()).or_default() += 1;
+    let waiting = s.lists.waiting.entry(id.clone()).or_default();
+    let params = params.into_iter();
+    waiting.push_back(Change {
+        method: method.to_owned(),
+        params: params.map(|(key, value)| (key.to_owned(), value)).collect(),
+        then: Some(Box::new(then)),
+    });
+    if waiting.len() == 1 {
+        send_first(s, id);
+    }
+}
+
+fn send_first(s: &mut State, id: &Id) {
+    let waiting = s.lists.waiting.get_mut(id);
+    let Some(change) = waiting.and_then(VecDeque::front_mut) else {
+        return;
+    };
+    let (method, params) = (change.method.clone(), std::mem::take(&mut change.params));
+    let then = change.then.take();
+    let params = params.iter().map(|(key, value)| (&**key, value.clone()));
+    let list = id.clone();
+    s.ask(&method, params.collect(), move |s, answer, tx| {
+        *s.lists.changes.entry(list.clone()).or_default() += 1;
+        if let Some(waiting) = s.lists.waiting.get_mut(&list) {
+            waiting.pop_front();
+        }
+        send_first(s, &list);
+        if let Some(then) = then {
+            then(s, answer, tx);
         }
     });
 }
@@ -618,7 +671,9 @@ fn add(s: &mut State, id: &Id, section: Option<Cell>, parent: Option<&str>, tx: 
         params.push(("parent_record_id", parent.to_owned()));
     }
     let (list, in_pane) = (id.clone(), parent.is_some());
-    s.ask(
+    send_then(
+        s,
+        id,
         "lists.records.create",
         params,
         move |s, result, tx| match result {

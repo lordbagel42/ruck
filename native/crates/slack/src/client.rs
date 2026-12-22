@@ -15,7 +15,7 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 use crate::model::AVATARS;
 use crate::proof::{self, Kept, Key};
-use crate::{Id, magic, report};
+use crate::{Id, magic, report, trace};
 
 /// Where to connect and how to prove who the user is. The mock server and real Slack only differ
 /// in `base_url`.
@@ -584,18 +584,28 @@ impl Client {
                 tokio::time::sleep(left).await;
             }
             let mut renewed = self.renewed.subscribe();
+            let start = Instant::now();
+            let fails = |code| trace::request(named(method, plugin), None, Some(code), start, 0);
             let sent = async {
                 match self.send(request(), true).await {
                     Ok(response) => {
                         let wait = retry_after(&response);
-                        (true, wait, answer(method, plugin, response).await)
+                        (true, wait, answer(method, plugin, start, response).await)
                     }
-                    Err((reached, error)) => (reached, None, Err(error)),
+                    Err((reached, error)) => {
+                        fails(if reached {
+                            "no_answer"
+                        } else {
+                            "no_connection"
+                        });
+                        (reached, None, Err(error))
+                    }
                 }
             };
             let (reached, wait, result) = tokio::select! {
                 end = sent => end,
                 _ = renewed.changed() => {
+                    fails("connection_lost");
                     (true, None, Err(Error::Network("the connection was lost".into())))
                 }
             };
@@ -841,9 +851,15 @@ impl Client {
         if self.owns(url) {
             request = request.bearer_auth(&self.session.token);
         }
+        let start = Instant::now();
         let sent = async { self.send(request, true).await.map_err(|(_, error)| error) };
-        let response = still(sent).await?;
+        let response = still(sent).await.inspect_err(|_| {
+            trace::request("file", None, Some("no_answer"), start, 0);
+        })?;
         let status = response.status();
+        // The time until the first bytes, with the size that the server tells.
+        let size = response.content_length().unwrap_or(0);
+        trace::request("file", Some(status.as_u16()), None, start, size);
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             let wait = retry_after(&response).unwrap_or_default();
             tokio::time::sleep(wait.min(LONGEST_PAUSE)).await;
@@ -1352,11 +1368,25 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
     Some(Duration::from_secs(seconds.max(1)))
 }
 
+/// The name of a method for a report. A plugin can ask for one with any name, such as a word of a
+/// message.
+fn named(method: &str, plugin: bool) -> &str {
+    if plugin { "plugin" } else { method }
+}
+
 /// Reads what a method answered.
-async fn answer(method: &str, plugin: bool, response: reqwest::Response) -> Result<Value, Error> {
+async fn answer(
+    method: &str,
+    plugin: bool,
+    start: Instant,
+    response: reqwest::Response,
+) -> Result<Value, Error> {
     let status = response.status();
     let body = response.bytes().await?;
     let value: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let what = named(method, plugin);
+    let (code, size) = (value["error"].as_str(), body.len() as u64);
+    trace::request(what, Some(status.as_u16()), code, start, size);
     // An app says which fields of its window are wrong, and a workflow what it needs first. The
     // caller needs all of that, not only the code.
     let explained = value["errors"].is_object() || value["pre_trip_info"].is_object();
@@ -1369,8 +1399,6 @@ async fn answer(method: &str, plugin: bool, response: reqwest::Response) -> Resu
         Some(code) => code,
         None => "",
     };
-    // A plugin can ask for a method with any name, such as a word of a message.
-    let what = if plugin { "plugin" } else { method };
     if code.is_empty() {
         report::note(what, &format!("http_{}", status.as_u16()));
         return Err(Error::Network(format!(

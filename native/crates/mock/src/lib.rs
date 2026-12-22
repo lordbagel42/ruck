@@ -243,6 +243,12 @@ impl Mock {
         self.state.record().take()
     }
 
+    /// The bug reports that came, each with its screenshot or no bytes.
+    pub fn reports(&self) -> Vec<(serde_json::Value, Vec<u8>)> {
+        let reports = self.state.reports.lock().unwrap_or_else(|p| p.into_inner());
+        reports.values().cloned().collect()
+    }
+
     /// The organization that the workspace belongs to, and the ID of the workspace.
     pub fn organization(&self) -> Option<(&'static str, String)> {
         let team = || self.state.lock().team["id"].as_str().map(str::to_owned);

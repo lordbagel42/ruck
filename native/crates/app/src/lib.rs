@@ -42,6 +42,7 @@ mod later;
 mod launch;
 mod links;
 mod lists;
+mod log;
 mod looks;
 mod menubar;
 mod menus;

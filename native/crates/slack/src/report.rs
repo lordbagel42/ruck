@@ -7,6 +7,8 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::trace::{self, What};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
     /// A method such as `chat.postMessage`, or the kind of thing that Taut could not read.
@@ -30,8 +32,11 @@ pub fn problems() -> Vec<Problem> {
 
 pub(crate) fn note(what: &str, code: &str) {
     // A server could put anything in these two places. Only what looks like a name stays.
-    let what = if is_method(what) { what } else { "?" };
-    let code = if is_code(code) { code } else { "?" };
+    let (what, code) = (method(what), self::code(code));
+    trace::note(What::Problem {
+        what: what.to_owned(),
+        code: code.to_owned(),
+    });
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let last = now.map_or(0, |now| now.as_secs() as i64);
     let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -55,6 +60,14 @@ pub(crate) fn unread<T>() {
         name.rsplit("::").next().unwrap_or_default(),
         "cannot_be_read",
     );
+}
+
+pub(crate) fn method(text: &str) -> &str {
+    if is_method(text) { text } else { "?" }
+}
+
+pub(crate) fn code(text: &str) -> &str {
+    if is_code(text) { text } else { "?" }
 }
 
 /// No token or cookie passes: each of them has a `-` or a `%`.

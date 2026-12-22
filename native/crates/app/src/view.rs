@@ -700,6 +700,7 @@ fn draw(s: &State, cx: &mut Cx<State>) -> El {
     if s.engine.is_none() || s.sign_in.open {
         return root.child(sign_in::view(s, cx));
     }
+    log::look(s);
     sidebar::measure(s, cx);
     if s.prefs.simple {
         let shell = simple::view(s, cx);

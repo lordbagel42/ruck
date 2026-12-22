@@ -1,6 +1,6 @@
 //! The HTTP and socket face of the workspace.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -11,7 +11,7 @@ use axum::extract::ws::{Message as Frame, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, State as Shared};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Json, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, get, post, put};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
@@ -60,7 +60,11 @@ pub struct State {
     org: Option<Arc<Org>>,
     links: Arc<Mutex<crate::sign_in::Links>>,
     bound: Arc<Mutex<crate::bound::Bound>>,
+    /// Bug reports with their pictures, by ID.
+    pub(crate) reports: Arc<Mutex<Reports>>,
 }
+
+type Reports = BTreeMap<String, (Value, Vec<u8>)>;
 
 impl State {
     pub fn trickle(&self, rate: u64) {
@@ -84,6 +88,7 @@ impl State {
             org: org.map(Arc::new),
             links: Arc::default(),
             bound: Arc::default(),
+            reports: Arc::default(),
         }
     }
 
@@ -154,6 +159,8 @@ pub async fn serve(listener: tokio::net::TcpListener, state: State) {
         .route("/upload/{id}", post(upload))
         .route("/files/{id}/{name}", get(file))
         .route("/public/{kind}/{name}", get(public))
+        .route("/v1/reports", post(report))
+        .route("/v1/reports/{id}/screenshot", put(screenshot))
         .route("/mock/{action}", post(control))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -2699,6 +2706,27 @@ fn drawn(kind: &str, name: &str) -> Vec<u8> {
 }
 
 /// Makes things happen, for tests and for agents that need a certain state.
+/// Takes a bug report, as Taut's own server does.
+async fn report(Shared(state): Shared<State>, Json(report): Json<Value>) -> Response {
+    let Some(id) = report["id"].as_str().filter(|_| report["v"] == 1) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let answer = json!({"id": id});
+    let mut reports = state.reports.lock().unwrap_or_else(|p| p.into_inner());
+    reports.entry(id.to_owned()).or_default().0 = report.clone();
+    (StatusCode::ACCEPTED, Json(answer)).into_response()
+}
+
+async fn screenshot(
+    Shared(state): Shared<State>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> StatusCode {
+    let mut reports = state.reports.lock().unwrap_or_else(|p| p.into_inner());
+    reports.entry(id).or_default().1 = body.to_vec();
+    StatusCode::NO_CONTENT
+}
+
 async fn control(
     Shared(state): Shared<State>,
     Path(action): Path<String>,

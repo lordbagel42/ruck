@@ -1,18 +1,19 @@
 //! Reports a bug from inside the app: the user points at what is wrong and says why. The report
-//! takes the last seconds of [`trace`] with it, from the moment when the user opened this.
+//! takes the last seconds of [`trace`] and a snapshot of the app with it, from the moment when the
+//! user clicked the part.
 
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use rune::{
-    Cursor, Cx, El, FramePixels, Picked, Pixels, PointerEvent, SurfaceFit, TextEdit, Tx, col, el,
-    row, spacer, text, text_input,
+    Cursor, Cx, El, ElementInfo, FramePixels, Picked, Pixels, PointerEvent, SurfaceFit, TextEdit,
+    Tx, col, el, row, spacer, text, text_input,
 };
-use taut_slack::trace::{self, Element, Entry, Report, What};
+use taut_slack::trace::{self, Element, Entry, Report, Snapshot, What};
 
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{icons::Icon, overlay, settings, spelling, theme};
+use crate::{icons::Icon, overlay, settings, spelling, theme, update};
 
 /// The layer over the app. Nothing under this key is ever picked.
 const LAYER: &str = "feedback";
@@ -30,7 +31,7 @@ pub struct Ui {
 }
 
 struct Form {
-    /// Made when the form opened, so that the time to write does not push the bug out of it.
+    /// Made again at each click on a part, so that it shows the app as it was at that moment.
     report: Report,
     step: Step,
     /// Where the pointer was last.
@@ -64,14 +65,13 @@ pub fn is_open(s: &State) -> bool {
     s.feedback.form.is_some()
 }
 
-pub fn open(s: &mut State, tx: &mut Tx) {
+pub fn open(s: &mut State, _: &mut Tx) {
     if is_open(s) {
         return;
     }
-    let until = tx.clock() + PATIENCE;
     s.feedback.form = Some(Form {
         report: Report::new(),
-        step: Step::Picture(until),
+        step: Step::Pick,
         at: [0.0; 2],
         part: None,
         picture: None,
@@ -80,13 +80,21 @@ pub fn open(s: &mut State, tx: &mut Tx) {
         answer: None,
         error: None,
     });
+}
+
+/// Takes the picture of the window, without this form in it. `now` is the time of the click.
+fn shoot(s: &mut State, now: f64, tx: &mut Tx) {
     // The sign-in form can hold a cookie.
     if s.engine.is_none() || s.sign_in.open {
-        start(s);
+        write(s, tx);
         return;
     }
+    let until = now + PATIENCE;
+    if let Some(form) = &mut s.feedback.form {
+        form.step = Step::Picture(until);
+    }
     tx.wake_at(until);
-    tx.capture_frame(|s: &mut State, shot, _| {
+    tx.capture_frame(|s: &mut State, shot, tx| {
         let Some(form) = &mut s.feedback.form else {
             return;
         };
@@ -94,16 +102,17 @@ pub fn open(s: &mut State, tx: &mut Tx) {
             let shown = Pixels::from_shared(shot.width, shot.height, shot.rgba.clone());
             form.picture = Some((shot, shown));
         }
-        start(s);
+        write(s, tx);
     });
 }
 
-/// Lets the user pick a part, once the picture is there or will not come.
-fn start(s: &mut State) {
+/// Lets the user write, once the picture is there or will not come.
+fn write(s: &mut State, tx: &mut Tx) {
     if let Some(form) = &mut s.feedback.form
-        && let Step::Picture(_) = form.step
+        && form.step != Step::Write
     {
-        form.step = Step::Pick;
+        form.step = Step::Write;
+        tx.focus_when_shown("feedback-words", false);
     }
 }
 
@@ -119,7 +128,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     };
     if let Step::Picture(until) = form.step {
         if now >= until {
-            start(s);
+            write(s, tx);
             return true;
         }
         return false;
@@ -193,27 +202,30 @@ fn look(s: &mut State, at: PointerEvent, tx: &mut Tx) {
 fn pick(s: &mut State, tx: &mut Tx) {
     let Some(form) = &s.feedback.form else { return };
     let [x, y] = form.at;
-    tx.elements_at(x, y, |s: &mut State, found, tx| {
-        choose(s, nearest(&found), tx);
+    // The clock of an answer such as this one stands at zero.
+    let now = tx.clock();
+    tx.elements_at(x, y, move |s: &mut State, found, tx| {
+        choose(s, nearest(&found), now, tx);
     });
 }
 
-fn choose(s: &mut State, part: Option<Part>, tx: &mut Tx) {
+/// Takes the state of the app at the click, then lets the user write.
+fn choose(s: &mut State, part: Option<Part>, now: f64, tx: &mut Tx) {
     let Some(form) = &mut s.feedback.form else {
         return;
     };
-    form.step = Step::Write;
-    form.report.element = None;
-    form.part = part;
-    tx.focus_when_shown("feedback-words", false);
-    let Some(part) = form.part.clone() else {
-        return;
-    };
-    // Only this list knows the role and how large the window is.
+    form.report = Report::new();
+    form.picture = None;
+    form.error = None;
+    form.part.clone_from(&part);
     tx.read_elements(move |s: &mut State, all, _| {
+        let snapshot = snapshot(s, all);
         let Some(form) = &mut s.feedback.form else {
             return;
         };
+        form.report.snapshot = Some(snapshot);
+        let Some(part) = part else { return };
+        // Only this list knows the role and how large the window is.
         let role = all.iter().find(|one| one.path == part.path);
         let window = all
             .first()
@@ -225,6 +237,31 @@ fn choose(s: &mut State, part: Option<Part>, tx: &mut Tx) {
             window,
         });
     });
+    shoot(s, now, tx);
+}
+
+fn snapshot(s: &State, all: &[ElementInfo]) -> Snapshot {
+    let shown = |one: &&ElementInfo| {
+        let own = one.path.split('/').any(|key| key == LAYER);
+        one.key.is_some() && !own && one.visible[2] > 0.0 && one.visible[3] > 0.0
+    };
+    let parts = all.iter().filter(shown).map(|one| trace::Part {
+        role: one.role,
+        name: name(&one.path),
+        bounds: one.rect,
+        focused: one.focused,
+        disabled: one.disabled,
+        cut: one.text_cut,
+    });
+    Snapshot {
+        build: update::version(),
+        window_focused: s.window_focused,
+        offline: s.link.offline,
+        light: theme::is_light(),
+        zoom: s.prefs.zoom,
+        simple: s.prefs.simple,
+        parts: parts.collect(),
+    }
 }
 
 // ---- sending ----
@@ -354,7 +391,7 @@ fn guide() -> El {
         )
         .child(
             ui::small_button("feedback-whole", "Whole window", Look::Plain)
-                .on_press(|s: &mut State, tx: &mut Tx| choose(s, None, tx)),
+                .on_press(|s: &mut State, tx: &mut Tx| choose(s, None, tx.clock(), tx)),
         )
         .child(ui::icon_button("feedback-close", "Close", Icon::Close).on_press(close));
     row()
@@ -521,7 +558,7 @@ fn summary(entries: &[Entry]) -> String {
     let requests = requests.count();
     let others = entries.len() - requests;
     format!(
-        "Sends the last {} seconds: {} and {}, without messages or names.",
+        "Sends the last {} seconds ({} and {}) and the layout at your click, without messages or names.",
         trace::RECENT.as_secs(),
         ui::count(requests, "request"),
         ui::count(others, "other event"),
@@ -558,19 +595,14 @@ fn line(entry: &Entry, to: i64) -> String {
 /// The form on the search field, for a snapshot.
 pub fn scene(s: &mut State, tx: &mut Tx) {
     open(s, tx);
-    start(s);
     s.feedback.words = TextEdit::new("The search field keeps my last search after I leave it.");
     // Nothing is drawn yet, so no part can be found.
     let part = Part {
         path: "root/shell/top-bar/top-search".into(),
         rect: [359.0, 6.0, 592.0, 28.0],
     };
-    choose(s, Some(part), tx);
-}
-
-pub fn scene_pick(s: &mut State, tx: &mut Tx) {
-    open(s, tx);
-    start(s);
+    choose(s, Some(part), tx.clock(), tx);
+    write(s, tx);
 }
 
 #[cfg(test)]
@@ -616,6 +648,9 @@ mod tests {
     #[test]
     fn a_picked_part_and_the_words_reach_the_server() {
         let mut window = opened();
+        // This happens after the form opened, but before the click.
+        let name = "before_the_click";
+        trace::note(What::Measure { name, value: 1.0 });
         let (x, y) = window.rt.find("top-search").expect("it shows");
         window.rt.pointer_move(x, y);
         window.frame();
@@ -623,7 +658,7 @@ mod tests {
         window.rt.pointer_up(x, y);
         window.until("the part is known", |s| {
             let form = s.feedback.form.as_ref();
-            form.is_some_and(|form| form.report.element.is_some())
+            form.is_some_and(|form| form.report.element.is_some() && form.step == Step::Write)
         });
         let form = window.rt.state.feedback.form.as_ref().expect("it is open");
         let element = form.report.element.as_ref().expect("a part");
@@ -672,12 +707,28 @@ mod tests {
         assert_eq!((&report["screenshot"], picture.len()), (&false.into(), 0));
         let entries = report["context"]["entries"].as_array().expect("a list");
         assert!(entries.iter().any(|entry| entry["kind"] == "request"));
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry["name"] == "before_the_click")
+        );
+        let parts = report["snapshot"]["parts"].as_array().expect("a list");
+        let names: Vec<_> = parts
+            .iter()
+            .filter_map(|one| one["name"].as_str())
+            .collect();
+        assert!(names.iter().any(|name| name.ends_with("top-search")));
+        assert!(!names.iter().any(|name| name.contains("feedback")));
     }
 
     #[test]
     fn escape_closes_the_form_and_keeps_the_words() {
         let mut window = opened();
         window.click("feedback-whole");
+        window.until("the user can write", |s| {
+            let form = s.feedback.form.as_ref();
+            form.is_some_and(|form| form.step == Step::Write)
+        });
         window.frame();
         window.write("Half a sentence");
         window.press(Key::Escape);

@@ -169,6 +169,7 @@ async function report(
 ): Promise<Response> {
   const body = await readJson(request)
   const { id, description, page, element, screenshot, context } = body
+  const snapshot = body.snapshot ?? null
   check(typeof id === 'string' && UUID.test(id), 'id')
   check(
     typeof description === 'string' && description.length <= 8000,
@@ -176,6 +177,7 @@ async function report(
   )
   check(isObject(page), 'page')
   check(element === null || isObject(element), 'element')
+  check(snapshot === null || isObject(snapshot), 'snapshot')
   check(typeof screenshot === 'boolean', 'screenshot')
   check(isObject(context), 'context')
   const { from, to, cut, entries } = context
@@ -188,11 +190,12 @@ async function report(
   await sql.transaction([
     ...keep(sql, all),
     sql`insert into reports
-        (id, session, description, page, element, screenshot, since, until, cut, reporter)
+        (id, session, description, page, element, screenshot, since, until, cut, reporter,
+          snapshot)
       values (${id}, ${all.session}, ${description}, ${JSON.stringify(page)}::jsonb,
         ${element === null ? null : JSON.stringify(element)}::jsonb, ${screenshot},
         to_timestamp(${from}::bigint / 1000.0), to_timestamp(${to}::bigint / 1000.0), ${cut},
-        ${reporter || null})
+        ${reporter || null}, ${snapshot && JSON.stringify(snapshot)}::jsonb)
       on conflict do nothing`,
   ])
   ctx.waitUntil(call(id, sql, env))

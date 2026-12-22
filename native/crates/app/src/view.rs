@@ -381,7 +381,7 @@ pub const SCENES: &[Scene] = &[
         s.prefs.mode = Mode::Light;
         s.scene = Some(feedback::scene);
     }),
-    ("feedback-pick", |s| s.scene = Some(feedback::scene_pick)),
+    ("feedback-pick", |s| s.scene = Some(feedback::open)),
     ("profile-edit", |s| s.scene = Some(profile::open_edit)),
     ("video-clip", |s| s.scene = Some(composer::film::open_here)),
     ("status", |s| s.scene = Some(profile::open_status)),

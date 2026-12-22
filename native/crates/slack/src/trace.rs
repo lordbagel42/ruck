@@ -130,6 +130,33 @@ pub struct Element {
     pub window: [f32; 2],
 }
 
+/// The app at one moment, without anything that people wrote.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Snapshot {
+    /// The version with the number of the build.
+    pub build: String,
+    pub window_focused: bool,
+    pub offline: bool,
+    pub light: bool,
+    pub zoom: i8,
+    /// Slack's simplified layout.
+    pub simple: bool,
+    /// The parts on the screen that have a name.
+    pub parts: Vec<Part>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Part {
+    pub role: &'static str,
+    /// Filtered as the one of an [`Element`].
+    pub name: String,
+    pub bounds: [f32; 4],
+    pub focused: bool,
+    pub disabled: bool,
+    /// Its text has no room.
+    pub cut: bool,
+}
+
 /// The body of `POST /v1/reports`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Report {
@@ -141,14 +168,15 @@ pub struct Report {
     pub description: String,
     pub page: Page,
     pub element: Option<Element>,
+    pub snapshot: Option<Snapshot>,
     /// Whether a picture came before, with `PUT /v1/reports/{id}/screenshot`.
     pub screenshot: bool,
     pub context: Context,
 }
 
 impl Report {
-    /// Takes what happened until now. Make it when the user opens the form, or the form itself
-    /// pushes the fault out of the time that it covers.
+    /// Takes what happened until now. Make it when the user points at the fault, or the time to
+    /// write pushes the fault out of what it covers.
     pub fn new() -> Self {
         let log = log();
         Self {
@@ -158,6 +186,7 @@ impl Report {
             description: String::new(),
             page: log.page,
             element: None,
+            snapshot: None,
             screenshot: false,
             context: log.recent(now()),
         }

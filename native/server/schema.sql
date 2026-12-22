@@ -36,6 +36,8 @@ create table if not exists reports (
 -- The SHA-256 of the key that the device sent, in hex, and when Amp was told of the report.
 alter table reports add column if not exists reporter text;
 alter table reports add column if not exists called timestamptz;
+-- The state of the app at the click, `Snapshot` in `trace.rs`. Older builds send none.
+alter table reports add column if not exists snapshot jsonb;
 
 -- The devices whose reports start an agent. To add the one that sent a report:
 --   insert into reporters select reporter from reports where id = '...' on conflict do nothing;

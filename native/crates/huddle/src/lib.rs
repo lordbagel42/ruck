@@ -17,6 +17,7 @@ mod fake;
 mod film;
 #[cfg(target_os = "linux")]
 mod linux;
+pub mod listen;
 mod mix;
 mod mp4;
 mod picture;

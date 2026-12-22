@@ -1,9 +1,13 @@
 //! How people say their names: the words, and a short recording.
 
-use rune::{Cursor, El, Key, KeyEvent, Tx, el, row, text};
+use std::path::PathBuf;
+use std::sync::mpsc;
+
+use rune::{Cursor, El, FileDialogOptions, Key, KeyEvent, Tx, el, row, text};
 use serde_json::{Value, json};
 use taut_huddle::audio::Voice;
-use taut_huddle::clip::Recorder;
+use taut_huddle::clip::{Clip, Recorder};
+use taut_huddle::listen;
 use taut_slack::engine::Source;
 use taut_slack::model::File;
 use taut_slack::{Id, Ts};
@@ -19,6 +23,8 @@ use crate::{huddle, theme, ui};
 /// Slack ends the recording of a name after 10 s, and warns 5 s before.
 const LIMIT: f32 = 10.0;
 const WARNING: f32 = 5.0;
+/// The most that a file of the user can have, in seconds. Slack itself has no limit.
+const LONGEST: u32 = 300;
 /// How often the waveform moves, in seconds.
 const STEP: f64 = 0.05;
 
@@ -168,6 +174,8 @@ pub fn button(s: &State, file: &File) -> El {
 #[derive(Default)]
 pub struct Take {
     pub(super) recorder: Option<Recorder>,
+    /// A file of the user that becomes a recording on another thread.
+    reading: Option<mpsc::Receiver<Result<Clip, String>>>,
     /// What the user recorded here.
     pub new: Option<clip::Info>,
     /// The upload that runs.
@@ -186,7 +194,7 @@ impl Take {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.upload.is_some()
+        self.upload.is_some() || self.reading.is_some()
     }
 }
 
@@ -214,7 +222,10 @@ fn finish(s: &mut State, tx: &mut Tx) {
     if recorder.problem().is_some() {
         return s.toast("Taut cannot use your microphone".to_owned(), tx);
     }
-    let clip = recorder.finish();
+    send(s, recorder.finish());
+}
+
+fn send(s: &mut State, clip: Clip) {
     s.profile.edit.take.new = Some(clip::Info {
         seconds: clip.length.as_secs() as u32,
         levels: clip.levels.into(),
@@ -242,8 +253,44 @@ fn finish(s: &mut State, tx: &mut Tx) {
     s.profile.edit.take.upload = Some(upload);
 }
 
-/// Moves the waveform. Returns whether something visible changed.
+fn pick(_: &mut State, tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "Choose an audio file".into(),
+        ..FileDialogOptions::default()
+    };
+    tx.open_files(options, |s: &mut State, answer, tx| match answer {
+        Ok(paths) => {
+            if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
+                read(s, path);
+            }
+        }
+        Err(error) => s.toast(format!("The file picker did not open: {error}"), tx),
+    });
+}
+
+pub(super) fn read(s: &mut State, path: PathBuf) {
+    let (give, take) = mpsc::channel();
+    let waker = s.waker.clone();
+    std::thread::spawn(move || {
+        give.send(listen::read(&path, LONGEST)).ok();
+        if let Some(waker) = waker {
+            waker();
+        }
+    });
+    s.profile.edit.take.reading = Some(take);
+}
+
+/// Moves the waveform, and takes a file that was read. Returns whether something visible changed.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let reading = s.profile.edit.take.reading.as_ref();
+    if let Some(result) = reading.and_then(|reading| reading.try_recv().ok()) {
+        s.profile.edit.take.reading = None;
+        match result {
+            Ok(clip) => send(s, clip),
+            Err(problem) => s.toast(problem, tx),
+        }
+        return true;
+    }
     let Some(recorder) = &s.profile.edit.take.recorder else {
         return false;
     };
@@ -279,10 +326,21 @@ pub fn field(s: &State) -> El {
         let said = s.profile.said.get(&s.store().me);
         said.and_then(|said| said.sound.clone())
     };
+    if take.reading.is_some() {
+        return text("Reading the file…")
+            .font(theme::BODY)
+            .color(theme::muted())
+            .h(36.0);
+    }
     if file.is_none() && take.new.is_none() {
-        return ui::icon_text_button("name-record", Icon::Mic, "Record Audio Clip")
-            .self_start()
-            .on_press(start);
+        return row()
+            .gap(8.0)
+            .child(
+                ui::icon_text_button("name-record", Icon::Mic, "Record Audio Clip").on_press(start),
+            )
+            .child(
+                ui::icon_text_button("name-upload", Icon::Upload, "Upload audio").on_press(pick),
+            );
     }
     let on = file
         .as_ref()

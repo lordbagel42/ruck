@@ -462,6 +462,14 @@ mod tests {
         window.until("the recording is there", |s| {
             s.profile.edit.take.file.is_some()
         });
+        // Or a file of the user.
+        window.click("name-remove");
+        let voice = concat!(env!("CARGO_MANIFEST_DIR"), "/../mock/assets/voice.m4a");
+        window.run(|s, _| super::said::read(s, voice.into()));
+        window.until("the file is there", |s| {
+            let take = &s.profile.edit.take;
+            take.file.is_some() && take.new.is_some() && !take.is_busy()
+        });
         window.click("profile-name_pronunciation");
         window.write("yoo");
         window.click("profile-save");

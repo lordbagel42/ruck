@@ -182,10 +182,25 @@ fn bell(at: usize) -> Option<f32> {
     (at < ms(900)).then(|| NOTES.into_iter().filter_map(note).sum())
 }
 
+pub(crate) fn encoder() -> Result<opus::Encoder, opus::Error> {
+    let mut encoder = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip)?;
+    encoder.set_bitrate(opus::Bitrate::Bits(40_000))?;
+    Ok(encoder)
+}
+
+/// Encodes 20 ms of sound, and tells its loudness.
+pub(crate) fn pack(
+    encoder: &mut opus::Encoder,
+    frame: &[f32],
+) -> Result<(Vec<u8>, i8), opus::Error> {
+    let power = frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32;
+    let level = (10.0 * power.max(1e-13).log10()).clamp(-127.0, 0.0) as i8;
+    Ok((encoder.encode_vec_float(frame, 1200)?, level))
+}
+
 impl Audio {
     pub fn new(devices: Devices, muted: bool) -> Result<Self, opus::Error> {
-        let mut encoder = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip)?;
-        encoder.set_bitrate(opus::Bitrate::Bits(40_000))?;
+        let mut encoder = encoder()?;
         encoder.set_inband_fec(true)?;
         encoder.set_packet_loss_perc(10)?;
         let format = StreamConfig::new(RATE, 1);
@@ -327,9 +342,7 @@ impl Audio {
     }
 
     fn encode(&mut self, frame: &[f32], now: Instant, send: &mut impl FnMut(Packet)) {
-        let power = frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32;
-        let level = (10.0 * power.max(1e-13).log10()).clamp(-127.0, 0.0) as i8;
-        if let Ok(data) = self.encoder.encode_vec_float(frame, 1200) {
+        if let Ok((data, level)) = pack(&mut self.encoder, frame) {
             send(Packet {
                 data,
                 time: self.sent,
@@ -604,7 +617,7 @@ impl Speaker {
 
 /// Changes the sample rate with a smooth curve through four samples. Almost every device runs at
 /// 48 kHz, where samples pass through unchanged.
-struct Rate {
+pub(crate) struct Rate {
     from: u32,
     to: u32,
     /// The position between the two middle samples, in steps of `1 / to`.
@@ -613,7 +626,7 @@ struct Rate {
 }
 
 impl Rate {
-    fn new(from: u32, to: u32) -> Self {
+    pub fn new(from: u32, to: u32) -> Self {
         Self {
             from,
             to,
@@ -627,7 +640,7 @@ impl Rate {
         (output as u64 * u64::from(self.from) / u64::from(self.to)) as usize
     }
 
-    fn convert(&mut self, samples: &[f32], mut put: impl FnMut(f32)) {
+    pub fn convert(&mut self, samples: &[f32], mut put: impl FnMut(f32)) {
         if self.from == self.to {
             samples.iter().for_each(|s| put(*s));
             return;

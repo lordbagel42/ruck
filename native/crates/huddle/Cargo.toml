@@ -18,6 +18,7 @@ rten-tensor = "0.28"
 rtrb = "0.4"
 sonora = "0.3"
 str0m.workspace = true
+symphonia = { version = "0.6", features = ["aac", "aiff", "alac", "isomp4", "mp3"] }
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 yuv = "0.8"

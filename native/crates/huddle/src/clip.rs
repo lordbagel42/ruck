@@ -166,6 +166,11 @@ impl Drop for Recorder {
     }
 }
 
+/// From 0 to 1. Speech is from about -50 dB to -10 dB.
+pub(crate) fn loudness(level: i8) -> f32 {
+    ((f32::from(level) + 50.0) / 40.0).clamp(0.0, 1.0)
+}
+
 fn record(shared: &Shared, studio: Option<&Studio>, devices: Devices) -> Result<(), String> {
     let mut audio = Audio::new(devices, false).map_err(|error| error.to_string())?;
     if !audio.has_mic() {
@@ -191,9 +196,7 @@ fn record(shared: &Shared, studio: Option<&Studio>, devices: Devices) -> Result<
             let before = tape.sound.len();
             for packet in new {
                 tape.sound.push(packet.data);
-                // Speech is from about -50 dB to -10 dB.
-                let level = (f32::from(packet.level) + 50.0) / 40.0;
-                tape.levels.push(level.clamp(0.0, 1.0));
+                tape.levels.push(loudness(packet.level));
             }
             if tape.from.is_none() {
                 tape.from = now.checked_sub(tape.length());

@@ -91,8 +91,8 @@ fn words(code: &str) -> Option<&'static str> {
         NOT_SLACK => "This is not the address of a Slack workspace",
         NO_WORKSPACE => "Slack has no workspace at this address",
         COOKIE_REFUSED => {
-            "Slack did not accept the cookie. Open the workspace in your browser, sign in, and copy \
-             the value of the “d” cookie again"
+            "Slack did not accept the cookie. Open the workspace in Safari or Firefox, sign in, and \
+             copy the value of the “d” cookie again"
         }
         NEEDS_SSO => {
             "This workspace uses single sign-on, and the cookie is not signed in there. Sign in to \
@@ -108,6 +108,10 @@ fn words(code: &str) -> Option<&'static str> {
         magic::HALF => {
             "Slack took the link, but did not open the workspace. Open the browser again, or use a \
              cookie"
+        }
+        magic::NEEDS_PROOF => {
+            "Slack wants to bind this session to your device, and Taut cannot do that yet. Taut did \
+             not use the link. Sign in with a cookie from Safari or Firefox"
         }
         "invalid_token" => {
             "This link does not work any longer. A link works one time only. Open the browser again"

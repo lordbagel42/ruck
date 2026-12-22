@@ -529,8 +529,8 @@ fn cookie_form(s: &State) -> El {
             .on_submit(submit),
     );
     let steps = [
-        "Open your workspace in a browser and sign in.",
-        "Open the developer tools. Go to Application, then Cookies, then app.slack.com.",
+        "Open your workspace in Safari or Firefox and sign in.",
+        "Open the web inspector. Go to Storage, then Cookies, then app.slack.com.",
         "Copy the value of the cookie with the name “d”.",
     ];
     let help = form.help.then(|| {
@@ -565,6 +565,26 @@ fn cookie_form(s: &State) -> El {
                     .wrap(),
             )
     });
+    let warning = row()
+        .key("cookie-warning")
+        .w_full()
+        .gap(10.0)
+        .px(14.0)
+        .py(14.0)
+        .items_start()
+        .radius(8.0)
+        .fill(theme::raised())
+        .child(Icon::Warning.el(18.0, theme::red()))
+        .child(
+            text(
+                "Use Safari or Firefox. A cookie from Chrome or Edge does not work, and Slack then \
+                 ends the session of that browser.",
+            )
+            .font(theme::LABEL)
+            .color(theme::text())
+            .shrink()
+            .wrap(),
+        );
     let (place, other) = if form.with_token {
         ("Workspace address (optional)", "Sign in without a token")
     } else {
@@ -573,6 +593,7 @@ fn cookie_form(s: &State) -> El {
     col()
         .w_full()
         .gap(16.0)
+        .child(warning)
         .child(address(s, place, submit))
         .children(token)
         .child(cookie)
@@ -625,7 +646,8 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             "Sign in to your workspace"
         };
         if ui.by_cookie {
-            let detail = "Taut uses the session of a browser where you are signed in to Slack.";
+            let detail =
+                "Taut uses the session of Safari or Firefox, where you are signed in to Slack.";
             (title, detail, cookie_form(s))
         } else {
             let detail = "Slack asks for your password in your browser. Taut never sees it.";

@@ -12,8 +12,8 @@
 //!    as `invalid_token`, or `auth_redir`, an address of Slack that the browser must open next.
 //!
 //! Not known: what the page of step 2 shows, and which of the two links it uses. The app adds a
-//! proof with a key of the device where a link says `dpop=1`, and goes on without it if it cannot
-//! make one. Taut never adds it.
+//! proof with a key of the device where a link says `dpop=1`. Taut cannot do that yet, so it does
+//! not use such a link.
 
 use std::fmt;
 use std::time::Duration;
@@ -27,6 +27,8 @@ use crate::report;
 const METHOD: &str = "auth.loginMagicBulk";
 /// Slack took the link, but its page does not know the user.
 pub(crate) const HALF: &str = "browser_sign_in_not_finished";
+/// Slack wants a proof that the session stays on this device.
+pub(crate) const NEEDS_PROOF: &str = "proof_of_device_needed";
 /// How long the app waits for the answer.
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -50,6 +52,8 @@ pub struct Link(Vec<Set>);
 struct Set {
     host: String,
     secrets: Vec<String>,
+    /// Slack binds the session to a key of this device, and every request must prove it.
+    bound: bool,
 }
 
 impl fmt::Debug for Link {
@@ -122,6 +126,7 @@ fn by_path(url: &Url) -> Option<Set> {
     (!secrets.is_empty()).then_some(Set {
         host: host(query(url, "host"))?,
         secrets,
+        bound: query(url, "dpop").is_some_and(|dpop| dpop == "1"),
     })
 }
 
@@ -134,6 +139,7 @@ fn by_query(url: &Url) -> Option<Vec<Set>> {
         fits.then_some(Set {
             host: host(Some(query(url, &format!("{at}.host"))?))?,
             secrets,
+            bound: query(url, &format!("{at}.dpop")).is_some_and(|dpop| dpop == "1"),
         })
     };
     // Slack has one domain for its usual customers. A link has no reason to name many.
@@ -153,6 +159,10 @@ pub async fn exchange(link: &Link, local: Option<&str>) -> Result<SignedIn, Erro
 async fn take(link: &Link, local: Option<&str>) -> Result<SignedIn, Error> {
     let mut out = SignedIn::default();
     let mut failed = None;
+    // Slack ends a session that is used without the proof that it asked for.
+    if local.is_none() && link.0.iter().any(|set| set.bound) {
+        return Err(Error::Slack(NEEDS_PROOF.into()));
+    }
     for set in &link.0 {
         let base = match local {
             Some(local) => client::origin(local)?,

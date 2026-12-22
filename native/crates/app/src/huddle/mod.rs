@@ -19,13 +19,15 @@ mod window;
 pub use video::{Place, own_film};
 pub use window::TOOLBAR;
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rune::{El, KeyEvent, SharedWindowSpec, TextEdit, Tx, WindowHandle};
 use rustc_hash::{FxHashMap, FxHashSet};
-use serde_json::json;
+use serde_json::{Value, json};
 use taut_huddle::{Call, Command, Credentials, Device, Devices, End, Fake, Voice};
 use taut_plugins::huddle_json;
 use taut_slack::engine::{Cmd, Event};
@@ -50,6 +52,8 @@ pub const LARGE: (f32, f32) = (1100.0, 760.0);
 const SPEAKS: f64 = 0.3;
 /// The loudness, from 0 to 1, from which somebody speaks.
 const LOUD: f32 = 0.05;
+/// How long news for the plugins waits for the names of its people.
+const NAMES: Duration = Duration::from_secs(3);
 /// How many seconds a reaction shows.
 const REACTION: f64 = 5.0;
 /// How often the others hear which sticker is on, and when a silent person's sticker goes, in
@@ -73,6 +77,8 @@ pub struct Ui {
     callers: FxHashMap<Id, Id>,
     window: Option<WindowHandle>,
     devices: Arc<Mutex<Known>>,
+    /// What the plugins do not know yet, and since when it waits.
+    news: RefCell<VecDeque<(Instant, Value)>>,
     /// The camera that the user looks at before the others see it.
     preview: Option<video::Preview>,
     /// What the user writes as the huddle's topic.
@@ -395,7 +401,7 @@ fn came_in(s: &mut State, entry: Entry, tx: &mut Tx) {
     // Slack can leave out the room.
     let known = Some(entry.huddle).filter(|huddle| huddle.started > 0);
     *s.shared.huddle.borrow_mut() = known;
-    s.plugins.emit_huddle(&json!({"type": "enter"}));
+    emit(s, json!({"type": "enter"}));
 }
 
 /// Tells the plugins what changed in the huddle that the user is in.
@@ -405,7 +411,7 @@ fn tell_plugins(s: &State, huddle: &Huddle, by: Option<&Id>, joined: Option<bool
     match (joined, before) {
         (Some(joined), _) => {
             let kind = if joined { "join" } else { "leave" };
-            s.plugins.emit_huddle(&json!({"type": kind, "user": by}));
+            emit(s, json!({"type": kind, "user": by}));
         }
         (None, Some(before)) if before != *huddle && huddle.is_open() => {
             let (before, now) = (huddle_json(&before), huddle_json(huddle));
@@ -413,10 +419,59 @@ fn tell_plugins(s: &State, huddle: &Huddle, by: Option<&Id>, joined: Option<bool
             if let Some(by) = by {
                 change["by"] = by.into();
             }
-            s.plugins.emit_huddle(&change);
+            emit(s, change);
         }
         _ => {}
     }
+}
+
+/// Tells the plugins, in order, and each time only once the people in the news have their names.
+/// A plugin that writes a line about somebody would else call them "Someone".
+fn emit(s: &State, change: Value) {
+    if s.plugins.listens("huddle") {
+        s.huddle
+            .news
+            .borrow_mut()
+            .push_back((Instant::now(), change));
+        flush(s);
+    }
+}
+
+/// Returns whether news still waits.
+fn flush(s: &State) -> bool {
+    loop {
+        let next = {
+            let mut news = s.huddle.news.borrow_mut();
+            let Some((at, change)) = news.front() else {
+                return false;
+            };
+            let store = s.store();
+            let people = people_in(change).into_iter();
+            let strangers: Vec<&str> = people.filter(|id| store.user(id).is_none()).collect();
+            if !strangers.is_empty() && at.elapsed() < NAMES {
+                strangers.iter().for_each(|id| store.want(id));
+                return true;
+            }
+            drop(strangers);
+            news.pop_front()
+        };
+        if let Some((_, change)) = next {
+            s.plugins.emit_huddle(&change);
+        }
+    }
+}
+
+/// The people that a plugin can write about.
+fn people_in(change: &Value) -> Vec<&str> {
+    let named = ["user", "by"]
+        .iter()
+        .filter_map(|key| change[*key].as_str());
+    let lists = ["invites", "knocks"].iter();
+    let lists = lists.filter_map(|key| change["now"][*key].as_object());
+    named
+        .chain(lists.flat_map(|list| list.keys().map(String::as_str)))
+        .filter(|id| !id.is_empty())
+        .collect()
 }
 
 pub fn devices(s: &State) -> Devices {
@@ -486,7 +541,9 @@ pub fn leave(s: &mut State, tx: &mut Tx) {
     live.send(Command::Leave);
     *s.shared.huddle.borrow_mut() = None;
     if !live.room.is_empty() {
-        s.plugins.emit_huddle(&json!({"type": "exit"}));
+        // What still waits is about a huddle that is over.
+        s.huddle.news.borrow_mut().clear();
+        emit(s, json!({"type": "exit"}));
     }
     if !live.room.is_empty() {
         let team = live.team.clone();
@@ -671,6 +728,9 @@ fn tick_at_home(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= !away && load_thread(s);
     changed |= video::tick(s, now, tx);
     health::tick(s, now, tx);
+    if flush(s) {
+        tx.wake_at(now + 0.1);
+    }
     let me = s.store().me.clone();
     let Some(live) = &mut s.huddle.live else {
         return true;
@@ -793,10 +853,13 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
             let events = news.into_iter().flat_map(|news| news.events);
             for status in events.filter_map(|event| event.status) {
                 if let Some(on) = status.runs() {
-                    s.plugins.emit_huddle(&json!({
-                        "type": "transcription", "on": on,
-                        "language": status.language(), "at": status.at_ms,
-                    }));
+                    emit(
+                        s,
+                        json!({
+                            "type": "transcription", "on": on,
+                            "language": status.language(), "at": status.at_ms,
+                        }),
+                    );
                 }
             }
             return false;
@@ -842,8 +905,10 @@ fn told(s: &mut State, from: &Id, peer: &Peer, now: f64) -> bool {
     {
         react_from(live, from, &reaction.emoji, now);
         let emoji = reaction.emoji.trim_matches(':');
-        s.plugins
-            .emit_huddle(&json!({"type": "reaction", "user": &**from, "emoji": emoji}));
+        emit(
+            s,
+            json!({"type": "reaction", "user": &**from, "emoji": emoji}),
+        );
         return true;
     }
     if let Some(state) = &peer.state
@@ -869,10 +934,10 @@ fn told(s: &mut State, from: &Id, peer: &Peer, now: f64) -> bool {
         live.tell_sticker(&me);
     }
     if let Some(kick) = &peer.kick {
-        s.plugins
-            .emit_huddle(&json!({"type": "kick", "by": &**from, "user": kick.user}));
+        emit(s, json!({"type": "kick", "by": &**from, "user": kick.user}));
     }
-    let Some(whom) = peer.mute.as_ref().map(|whom| &whom.peer) else {
+    let (Some(whom), Some(live)) = (peer.mute.as_ref().map(|whom| &whom.peer), &s.huddle.live)
+    else {
         return false;
     };
     let mutes_user = *whom == live.attendee;
@@ -896,13 +961,14 @@ fn told(s: &mut State, from: &Id, peer: &Peer, now: f64) -> bool {
 }
 
 fn tell_mute(s: &State, by: &Id, user: &Id) {
-    s.plugins
-        .emit_huddle(&json!({"type": "mute", "by": &**by, "user": &**user}));
+    emit(s, json!({"type": "mute", "by": &**by, "user": &**user}));
 }
 
 fn tell_sticker(s: &State, user: &Id, emoji: Option<&str>) {
-    s.plugins
-        .emit_huddle(&json!({"type": "sticker", "user": &**user, "emoji": emoji}));
+    emit(
+        s,
+        json!({"type": "sticker", "user": &**user, "emoji": emoji}),
+    );
 }
 
 fn react_from(live: &mut Live, user: &Id, emoji: &str, now: f64) {
@@ -974,8 +1040,7 @@ pub fn react(s: &mut State, emoji: &str, tx: &mut Tx) {
         live.tell(huddles::MOMENTS, &peer);
         react_from(live, &me, emoji, now);
         tx.wake_at(now + REACTION);
-        s.plugins
-            .emit_huddle(&json!({"type": "reaction", "user": &*me, "emoji": emoji}));
+        emit(s, json!({"type": "reaction", "user": &*me, "emoji": emoji}));
     }
 }
 

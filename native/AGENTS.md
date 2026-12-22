@@ -48,7 +48,7 @@ Cameras and shared screens are made up in snapshots and tests. `TAUT_FAKE_VIDEO=
 
 When Slack does something the mock does not, teach the mock first.
 
-`scripts/package` builds the optimized app and packs it for Linux into `target/package`: a `.deb`, and a `.tar.gz` for other systems. It publishes nothing. macOS needs `nasm` from Homebrew and no other step. Windows builds from Linux with `g++-mingw-w64-x86-64-posix`: `cargo build --target x86_64-pc-windows-gnu -p taut`.
+`scripts/package` builds the optimized app and packs it for Linux into `target/package`: a `.deb`, and a `.tar.gz` for other systems. On macOS it needs `nasm` from Homebrew and makes a `.dmg`; on a Mac satellite, set `STAMP` to the time of the commit. It publishes nothing. Windows builds from Linux with `g++-mingw-w64-x86-64-posix`: `cargo build --target x86_64-pc-windows-gnu -p taut`.
 
 ## Copy Slack's interface
 

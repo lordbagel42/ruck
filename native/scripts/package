@@ -1,24 +1,84 @@
 #!/bin/bash
-# Builds the release app and packs it for Linux into target/package: a .deb for Debian, Ubuntu and
-# their relatives, and a .tar.gz for every other system. Needs dpkg-deb. It publishes nothing.
+# Builds the release app and packs it into target/package. It publishes nothing.
+#
+# On Linux: a .deb for Debian, Ubuntu and their relatives, and a .tar.gz for every other Linux.
+# Needs dpkg-deb.
 #
 #   sudo apt install ./taut_VERSION_ARCH.deb
 #   tar -xzf taut_VERSION_ARCH.tar.gz -C ~/.local      # bin and share, when ~/.local/bin is in PATH
 #
-# The app does not take slack:// links: it signs in with an address and a cookie. So the package
-# leaves that scheme to Slack's own app.
+# On macOS: a .dmg with Taut.app, for the processor of this Mac. Needs nasm. No Apple developer
+# signs it, so macOS blocks a downloaded copy until this:
+#
+#   xattr -dr com.apple.quarantine /Applications/Taut.app
+#
+# STAMP sets the build number where the Git history is missing, as on a Mac satellite.
+#
+# slack:// links stay with Slack's own app until the user gives them to Taut in the preferences.
 set -e
 cd "$(dirname "$0")/.."
+# The oldest macOS that Rune runs on.
+export MACOSX_DEPLOYMENT_TARGET=13.0
 cargo build --release -p taut
 
 id=app.taut.native # As in crates/app/src/main.rs, so that the desktop finds the icon of the window.
-arch=$(dpkg --print-architecture)
+number=$(cargo pkgid -p taut | sed 's/.*[#@]//')
 # The time of the commit makes a later build replace an earlier one.
-version=$(cargo pkgid -p taut | sed 's/.*[#@]//')+$(TZ=UTC0 git log -1 --format=%cd --date=format-local:%Y%m%d%H%M)
-name=taut_${version}_$arch
+stamp=${STAMP:-$(TZ=UTC0 git log -1 --format=%cd --date=format-local:%Y%m%d%H%M)}
+version=$number+$stamp
 out=${CARGO_TARGET_DIR:-target}/package
-root=$out/$name
 rm -rf "$out"
+
+if [ "$(uname)" = Darwin ]; then
+	root=$out/Taut
+	app=$root/Taut.app/Contents
+	mkdir -p "$app/MacOS" "$app/Resources/selfie_segmentation"
+	cp "${CARGO_TARGET_DIR:-target}/release/taut" "$app/MacOS/taut"
+	cp ../assets/icons/mac/{taut.icns,Assets.car} ../LICENSE "$app/Resources"
+	cp crates/huddle/assets/{README.md,LICENSE-APACHE-2.0} "$app/Resources/selfie_segmentation"
+	cat >"$app/Info.plist" <<-END
+		<?xml version="1.0" encoding="UTF-8"?>
+		<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+		<plist version="1.0">
+		<dict>
+			<key>CFBundleName</key><string>Taut</string>
+			<key>CFBundleDisplayName</key><string>Taut</string>
+			<key>CFBundleIdentifier</key><string>$id</string>
+			<key>CFBundleExecutable</key><string>taut</string>
+			<key>CFBundlePackageType</key><string>APPL</string>
+			<key>CFBundleShortVersionString</key><string>$number</string>
+			<key>CFBundleVersion</key><string>$stamp</string>
+			<key>CFBundleIconFile</key><string>taut</string>
+			<key>CFBundleIconName</key><string>taut</string>
+			<key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
+			<key>LSApplicationCategoryType</key><string>public.app-category.business</string>
+			<key>NSHighResolutionCapable</key><true/>
+			<key>NSMicrophoneUsageDescription</key><string>Taut uses the microphone in huddles and clips.</string>
+			<key>NSCameraUsageDescription</key><string>Taut uses the camera in huddles and clips.</string>
+			<key>NSScreenCaptureUsageDescription</key><string>Taut shares your screen in huddles and clips.</string>
+			<key>CFBundleURLTypes</key>
+			<array>
+				<dict>
+					<key>CFBundleURLName</key><string>$id</string>
+					<key>CFBundleURLSchemes</key><array><string>slack</string></array>
+					<key>LSHandlerRank</key><string>Alternate</string>
+				</dict>
+			</array>
+		</dict>
+		</plist>
+	END
+	plutil -lint "$app/Info.plist"
+	codesign --force --sign - "$root/Taut.app"
+	ln -s /Applications "$root/Applications"
+	hdiutil create -quiet -volname Taut -srcfolder "$root" "$out/taut_${version}_$(uname -m).dmg"
+	rm "$root/Applications"
+	ls -lh "$out"
+	exit
+fi
+
+arch=$(dpkg --print-architecture)
+name=taut_${version}_$arch
+root=$out/$name
 
 install -Ds "${CARGO_TARGET_DIR:-target}/release/taut" "$root/usr/bin/taut"
 for size in 16 32 48 128; do

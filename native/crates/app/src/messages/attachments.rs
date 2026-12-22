@@ -1,0 +1,252 @@
+//! Link previews, quoted messages and what bots attach.
+
+use rune::{Cursor, El, Tx, col, el, row, text};
+use taut_slack::Id;
+use taut_slack::model::{Attachment, Message};
+
+use super::body::{self, Paint};
+use super::{files, when};
+use crate::icons::Icon;
+use crate::state::State;
+use crate::{theme, ui};
+
+const MAX_WIDTH: f32 = 600.0;
+
+pub fn view(s: &State, channel: &Id, message: &Message, held: Option<&str>) -> Vec<El> {
+    let key = (channel.clone(), message.ts);
+    if let Some(label) = held
+        && !message.attachments.is_empty()
+        && !s.messages.released.contains(&key)
+    {
+        return vec![
+            ui::button("show-previews", label, ui::Look::Plain)
+                .self_start()
+                .my(4.0)
+                .on_press(move |s: &mut State| {
+                    s.messages.released.insert(key.clone());
+                }),
+        ];
+    }
+    message
+        .attachments
+        .iter()
+        .map(|attachment| one(s, channel, message, attachment))
+        .collect()
+}
+
+fn one(s: &State, channel: &Id, message: &Message, attachment: &Attachment) -> El {
+    let bar = attachment
+        .color
+        .as_deref()
+        .and_then(theme::color)
+        .unwrap_or(theme::border());
+    let quoted = attachment.quoted_ts.is_some() && attachment.quoted_channel.is_some();
+    let mut content = col().grow(1.0).shrink().px(12.0).items_start();
+    content = content.children(author(s, attachment, quoted));
+    if let Some(title) = &attachment.title {
+        content = content.child(heading(title, attachment));
+    }
+    let paint = Paint {
+        jumbo: false,
+        ..Paint::default()
+    };
+    let text = body::draw(s, &attachment.body, paint);
+    content = match &attachment.thumb {
+        Some(thumb) if attachment.image.is_none() => content.child(
+            row()
+                .w_full()
+                .gap(16.0)
+                .items_start()
+                .child(col().grow(1.0).shrink().children(text))
+                .child(files::square(s, thumb, 80.0, 8.0).mt(5.0)),
+        ),
+        _ => content.children(text),
+    };
+    if !attachment.fields.is_empty() {
+        content = content.child(fields(s, attachment));
+    }
+    if let Some(image) = &attachment.image {
+        content = content.child(files::picture(s, image).mt(5.0));
+    }
+    content = content.children(files::of_attachment(s, channel, message.ts, attachment));
+    content = content.children(if quoted {
+        quoted_footer(s, attachment)
+    } else {
+        footer(attachment)
+    });
+    let mut out = row()
+        .w_full()
+        .max_w(MAX_WIDTH)
+        .mb(8.0)
+        .hover_group()
+        .child(el().w(4.0).self_stretch().radius(8.0).fill(bar))
+        .child(content);
+    // Slack lets authors take the preview of a link away again.
+    let mine = message.user.as_ref() == Some(&s.store().me);
+    if mine && attachment.from_url.is_some() {
+        let (channel, ts, id) = (channel.clone(), message.ts, attachment.id);
+        out = out.child(
+            el().key(format!("remove-preview-{id}"))
+                .role("button")
+                .label("Remove the preview")
+                .help("Remove the preview")
+                .cursor(Cursor::Pointer)
+                .pin(Some(-20.0), Some(2.0), None, None)
+                .size(18.0, 18.0)
+                .center()
+                .group_opacity(0.0, 1.0)
+                .child(Icon::Close.el(14.0, theme::faint()))
+                .on_press(move |s: &mut State| {
+                    let cmd = s.store_mut().remove_attachment(&channel, ts, id);
+                    s.send(cmd);
+                }),
+        );
+    }
+    out
+}
+
+fn author(s: &State, attachment: &Attachment, quoted: bool) -> Option<El> {
+    let user = attachment.quoted_user.clone().filter(|_| quoted);
+    let name = match &user {
+        Some(user) => s.user_name(user).to_string(),
+        None => attachment.author.clone()?,
+    };
+    let mut line = row().w_full().gap(8.0).items_center();
+    let known = user.as_ref().and_then(|user| s.store().user(user).cloned());
+    line = match (&attachment.author_icon, known) {
+        (_, Some(user)) => line.child(ui::avatar(&s.pictures, Some(&user), 20.0)),
+        (Some(icon), None) => line.child(files::square(s, icon, 16.0, 2.0)),
+        _ => line,
+    };
+    let name = text(name)
+        .font(if quoted {
+            theme::NAME
+        } else {
+            theme::BODY_BOLD
+        })
+        .color(theme::text())
+        .shrink()
+        .truncate();
+    Some(
+        line.child(match user {
+            Some(user) => name
+                .key("quoted-author")
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.open_profile(&user, tx)),
+            None => name,
+        }),
+    )
+}
+
+fn heading(title: &str, attachment: &Attachment) -> El {
+    let title = taut_slack::emoji::replace_shortcodes(title);
+    let link = attachment.title_link.clone();
+    let color = if link.is_some() {
+        theme::link()
+    } else {
+        theme::text()
+    };
+    let label = text(title)
+        .font(theme::BODY_BOLD)
+        .color(color)
+        .max_w_full()
+        .wrap_anywhere();
+    match link {
+        Some(url) => label
+            .key(format!("title-{}", attachment.id))
+            .role("link")
+            .help(url.clone())
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut State, tx: &mut Tx| body::follow(s, &url, tx)),
+        None => label.selectable(true),
+    }
+}
+
+fn fields(s: &State, attachment: &Attachment) -> El {
+    let mut grid = col().w_full().gap(8.0).my(4.0);
+    let paint = Paint {
+        jumbo: false,
+        ..Paint::default()
+    };
+    let field = |(title, content): &(String, _)| {
+        col()
+            .grow(1.0)
+            .shrink()
+            .child(
+                text(title.clone())
+                    .font(theme::BODY_BOLD)
+                    .color(theme::text())
+                    .w_full()
+                    .wrap()
+                    .selectable(true),
+            )
+            .children(body::draw(s, content, paint))
+    };
+    for pair in attachment.fields.chunks(2) {
+        let mut line = row().w_full().gap(12.0).items_start();
+        for one in pair {
+            line = line.child(field(one));
+        }
+        if pair.len() == 1 {
+            line = line.child(el().grow(1.0));
+        }
+        grid = grid.child(line);
+    }
+    grid
+}
+
+fn footer(attachment: &Attachment) -> Option<El> {
+    let footer = attachment.footer.clone()?;
+    Some(
+        text(footer)
+            .font(theme::SMALL)
+            .color(theme::faint())
+            .w_full()
+            .wrap()
+            .pt(4.0),
+    )
+}
+
+/// Where a quoted message is from, and the way there.
+fn quoted_footer(s: &State, attachment: &Attachment) -> Option<El> {
+    let (channel, ts) = (attachment.quoted_channel.clone()?, attachment.quoted_ts?);
+    let known = s.store().channel(&channel).cloned();
+    let place = match &known {
+        Some(known) if known.is_dm() => "Direct message".to_owned(),
+        Some(_) => format!("Posted in #{}", s.channel_name(&channel)),
+        None => attachment.footer.clone().unwrap_or_default(),
+    };
+    let part = |label: String| text(label).font(theme::LABEL).color(theme::muted());
+    let url = attachment.from_url.clone();
+    let target = channel.clone();
+    let line = row()
+        .w_full()
+        .pt(4.0)
+        .items_center()
+        .child(
+            part(place)
+                .shrink()
+                .truncate()
+                .key("quoted-channel")
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if s.store().channel(&target).is_some() {
+                        s.open_channel(&target, tx);
+                    }
+                }),
+        )
+        .child(part("|".into()).mx(6.0).color(theme::border()))
+        .child(part(when::month_day(ts.secs())))
+        .child(part("|".into()).mx(6.0).color(theme::border()))
+        .child(
+            part("View message".into())
+                .key("quoted-open")
+                .role("link")
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut State, tx: &mut Tx| match &url {
+                    Some(url) => body::follow(s, url, tx),
+                    None => s.open_message(&channel, ts, tx),
+                }),
+        );
+    Some(line)
+}

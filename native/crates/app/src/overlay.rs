@@ -4,10 +4,13 @@ use std::rc::Rc;
 
 use rune::{Cx, El, Tx, col, el, row, text};
 use taut_plugins::Modal;
+use taut_slack::Ts;
 
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{chrome, composer, details, emoji_picker, menus, profile, settings, switcher, theme};
+use crate::{
+    chrome, composer, details, emoji_picker, menus, messages, profile, settings, switcher, theme,
+};
 
 /// How many seconds a toast stays.
 const TOAST_LASTS: f64 = 5.0;
@@ -38,6 +41,10 @@ pub enum Overlay {
     Status,
     /// Changes the name of a file before it is sent.
     FileName,
+    /// The menu on a day line.
+    Dates(Ts),
+    /// A picture over the whole window.
+    Viewer,
     /// A window that a plugin opened.
     Plugin {
         plugin: Rc<str>,
@@ -148,6 +155,8 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Link => composer::link::view(s, cx),
         Overlay::Status => profile::status_view(s, cx),
         Overlay::FileName => composer::rename_view(s),
+        Overlay::Dates(ts) => messages::dates::view(s, *ts),
+        Overlay::Viewer => messages::viewer::view(s),
         Overlay::Plugin { plugin, modal } => plugin_view(s, plugin, modal),
     }
 }

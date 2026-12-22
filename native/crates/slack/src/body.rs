@@ -969,6 +969,11 @@ pub fn to_mrkdwn(content: &[Block]) -> String {
                     to.items(field, "");
                 }
             }
+            Block::Table(rows) => {
+                for cell in rows.iter().flatten() {
+                    to.items(cell, "");
+                }
+            }
             Block::Divider | Block::Image { .. } | Block::Buttons(_) | Block::Unsupported(_) => {}
         }
         to.end_line();

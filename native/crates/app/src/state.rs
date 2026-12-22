@@ -242,6 +242,7 @@ impl State {
         if let Some(at) = expiry {
             tx.wake_at(now + at.saturating_duration_since(Instant::now()).as_secs_f64());
         }
+        changed |= messages::poll(self, now, tx);
         // Views name the users they miss while they draw, so this asks once per batch.
         let wanted = self.store_mut().take_wanted();
         self.send(wanted);
@@ -261,6 +262,13 @@ impl State {
             }
             Event::Failed { what, error } => {
                 self.toast(format!("Could not {what}. {error}"), tx);
+            }
+            Event::Saved { path, open } => {
+                if *open && tx.open_path(path).is_ok() {
+                    // The other program shows it now.
+                } else {
+                    self.toast(format!("Saved to {}", path.display()), tx);
+                }
             }
             Event::SignedOut(reason) => {
                 self.signed_out(&reason.clone());
@@ -365,6 +373,7 @@ impl State {
         tx.instant();
         self.sidebar.drawer = false;
         if page != self.page {
+            messages::leaving(self, tx);
             let left = std::mem::replace(&mut self.page, page);
             if left != Page::Empty {
                 self.trail.back.push(left);
@@ -374,6 +383,7 @@ impl State {
                 }
             }
         }
+        messages::opened(self, tx);
         self.moved();
         sidebar::reveal(self, tx);
     }
@@ -480,15 +490,30 @@ impl State {
 
     /// Opens a channel at one message, loading the messages around it where needed.
     pub fn open_message(&mut self, channel: &Id, ts: Ts, tx: &mut Tx) {
-        let known = self.store().message(channel, ts).is_some();
-        self.open_channel(channel, tx);
-        if !known {
-            self.send(Cmd::HistoryAround {
-                channel: channel.clone(),
-                ts,
-            });
+        let root = {
+            let store = self.store();
+            store
+                .message(channel, ts)
+                .filter(|message| message.is_reply() && !message.is_broadcast())
+                .and_then(|message| message.thread_ts)
+        };
+        if let Some(root) = root {
+            return self.open_reply(channel, root, ts, tx);
         }
+        let cmd = self.store_mut().open_at(channel, ts);
+        self.send(cmd);
+        self.go(Page::Channel(channel.clone()), tx);
+        composer::opened(self, tx);
         messages::show(self, channel, ts, tx);
+    }
+
+    /// Opens a thread at one of its replies.
+    pub fn open_reply(&mut self, channel: &Id, root: Ts, ts: Ts, tx: &mut Tx) {
+        if self.page != Page::Channel(channel.clone()) {
+            self.open_channel(channel, tx);
+        }
+        self.open_thread(channel, root, tx);
+        messages::show_reply(self, channel, root, ts, tx);
     }
 
     pub fn open_profile(&mut self, user: &Id, tx: &mut Tx) {
@@ -498,6 +523,7 @@ impl State {
     pub fn open_pane(&mut self, pane: Option<Pane>, tx: &mut Tx) {
         tx.instant();
         self.pane = pane;
+        messages::opened(self, tx);
         self.moved();
     }
 
@@ -601,6 +627,10 @@ impl State {
     pub fn look(&self) -> (u64, u64) {
         let light = u64::from(crate::theme::is_light());
         (self.store().names_version, self.plugins.epoch() * 2 + light)
+    }
+
+    pub fn on_focus(&mut self, focused: bool, _: &mut Tx) {
+        self.window_focused = focused;
     }
 
     pub fn on_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {

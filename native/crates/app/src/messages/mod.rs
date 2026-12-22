@@ -1,82 +1,517 @@
-//! The messages of a conversation.
+//! The messages of a conversation, its threads and what they contain.
 
+mod attachments;
 pub mod body;
+pub mod dates;
+mod files;
+mod list;
+mod look;
+mod reactions;
+mod row;
 pub mod thread;
+pub mod viewer;
+mod when;
 
-use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
 
-use rune::{Cx, El, GrowthSpec, ScrollSpec, Tx, col, row, text};
-use taut_slack::engine::Event;
-use taut_slack::{Id, Ts};
+use rune::Tx;
+use rustc_hash::{FxHashMap, FxHashSet};
+use taut_slack::engine::{Cmd, Event};
+use taut_slack::model::{Delivery, Message};
+use taut_slack::store::{Load, Timeline};
+use taut_slack::{Id, Store, Ts};
 
-use crate::state::State;
-use crate::{theme, ui};
+pub use list::view;
+pub use row::Spot;
+
+use crate::state::{Page, Pane, State};
+
+/// How long a message that the user jumped to stays marked.
+const MARK_SECS: f64 = 2.5;
+/// How far below the top the first new message opens.
+const NEW_FROM_TOP: f32 = 80.0;
 
 #[derive(Default)]
-pub struct Ui {}
-
-/// Something arrived and is in the store now.
-pub fn landed(_: &mut State, _: &Event, _: &mut Tx) {}
-
-/// Scrolls to a message and marks it for a moment. It may still be loading.
-pub fn show(_: &mut State, _: &Id, _: Ts, _: &mut Tx) {}
-
-pub fn view(s: &State, channel: &Id, _: &mut Cx<State>) -> El {
-    let (count, version) = s.store().timeline(channel).map_or((0, 0), |timeline| {
-        (timeline.messages.len(), timeline.version)
-    });
-    let (keys, rows) = (channel.clone(), channel.clone());
-    col()
-        .key(format!("messages-{channel}"))
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: true })
-        .child(
-            col()
-                .key("list")
-                .w_full()
-                .growth(GrowthSpec::default())
-                .virtual_rows(
-                    count,
-                    64.0,
-                    move |s: &State, at| {
-                        let store = s.store();
-                        let ts = store
-                            .timeline(&keys)
-                            .map(|timeline| timeline.messages[at].ts);
-                        Cow::Owned(ts.unwrap_or_default().to_string())
-                    },
-                    move |s: &State, at| message(s, &rows, at),
-                )
-                .virtual_rows_version(version),
-        )
+pub struct Ui {
+    channel: Option<Reading>,
+    thread: Option<Reading>,
+    /// The reader's place in each channel they left before its end.
+    places: FxHashMap<Id, (String, f32)>,
+    hovered: Option<(Spot, Ts)>,
+    /// The pointer left the message for a menu that it opened.
+    hover_held: bool,
+    marked: Option<(Spot, Ts, f64)>,
+    looks: RefCell<look::Cache>,
+    rules: RefCell<Rc<look::Rules>>,
+    /// Files that the reader folded away.
+    folded: FxHashSet<Id>,
+    /// Snippets that show every line.
+    unfolded: FxHashSet<Id>,
+    /// Messages whose link previews the reader asked for.
+    released: FxHashSet<(Id, Ts)>,
+    hours_24: Cell<bool>,
+    pictures_seen: u64,
+    pub viewer: viewer::Ui,
 }
 
-fn message(s: &State, channel: &Id, at: usize) -> El {
-    let message = s
-        .store()
-        .timeline(channel)
-        .and_then(|timeline| timeline.messages.get(at).cloned());
-    let Some(message) = message else { return row() };
-    let id = message.user.clone().unwrap_or_default();
-    let user = s.store().user(&id).cloned();
-    row()
-        .w_full()
-        .px(20.0)
-        .py(8.0)
-        .gap(8.0)
-        .hover_fill(theme::raised())
-        .child(ui::avatar(&s.pictures, user.as_deref(), 36.0))
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .child(
-                    text(s.user_name(&id).to_string())
-                        .font(theme::NAME)
-                        .color(theme::text()),
-                )
-                .children(body::view(s, &message.body)),
-        )
+/// Where to scroll once the messages are there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Goal {
+    /// The last place, the first new message or the end.
+    Open,
+    Message {
+        ts: Ts,
+        mark: bool,
+    },
+    End,
+}
+
+/// The reader's place in one open list.
+struct Reading {
+    spot: Spot,
+    goal: Option<Goal>,
+    at_bottom: bool,
+    /// More than a screen above the end.
+    far: bool,
+    /// The newest message that was read before these. The "New" line comes after it.
+    new_line: Option<Ts>,
+    /// The "New" line is above what shows.
+    new_above: bool,
+    /// The newest message that this client marked as read.
+    read: Ts,
+    /// The newest own message, to notice the next one.
+    sent: Ts,
+}
+
+impl Reading {
+    fn new(spot: Spot, goal: Goal) -> Self {
+        Self {
+            spot,
+            goal: Some(goal),
+            at_bottom: false,
+            far: false,
+            new_line: None,
+            new_above: false,
+            read: Ts::ZERO,
+            sent: Ts::now(),
+        }
+    }
+}
+
+impl Ui {
+    fn reading(&self, spot: &Spot) -> Option<&Reading> {
+        let slot = if spot.thread.is_some() {
+            &self.thread
+        } else {
+            &self.channel
+        };
+        slot.as_ref().filter(|reading| reading.spot == *spot)
+    }
+
+    fn reading_mut(&mut self, spot: &Spot) -> Option<&mut Reading> {
+        let slot = if spot.thread.is_some() {
+            &mut self.thread
+        } else {
+            &mut self.channel
+        };
+        slot.as_mut().filter(|reading| reading.spot == *spot)
+    }
+
+    fn is_hovered(&self, spot: &Spot, ts: Ts) -> bool {
+        matches!(&self.hovered, Some((place, at)) if *at == ts && place == spot)
+    }
+
+    fn is_marked(&self, spot: &Spot, ts: Ts) -> bool {
+        matches!(&self.marked, Some((place, at, _)) if *at == ts && place == spot)
+    }
+
+    fn new_line(&self, spot: &Spot) -> Option<Ts> {
+        self.reading(spot)?.new_line
+    }
+
+    /// Changes whenever the reader folds something.
+    fn folds(&self) -> [usize; 3] {
+        [self.folded.len(), self.unfolded.len(), self.released.len()]
+    }
+}
+
+fn timeline<'a>(store: &'a Store, spot: &Spot) -> Option<&'a Timeline> {
+    match spot.thread {
+        Some(root) => store.thread(&spot.channel, root),
+        None => store.timeline(&spot.channel),
+    }
+}
+
+fn hover(s: &mut State, spot: &Spot, ts: Ts, on: bool) {
+    let ui = &mut s.messages;
+    if on {
+        ui.hovered = Some((spot.clone(), ts));
+        ui.hover_held = false;
+    } else if ui.is_hovered(spot, ts) {
+        // A menu hangs on the buttons, so they stay while it is open.
+        if s.overlay.is_some() {
+            ui.hover_held = true;
+        } else {
+            ui.hovered = None;
+        }
+    }
+}
+
+// ---- opening and leaving ----
+
+/// Another page is about to show. Remembers the reader's place in this one.
+pub fn leaving(s: &mut State, tx: &mut Tx) {
+    let Some(reading) = s.messages.channel.take() else {
+        return;
+    };
+    let channel = reading.spot.channel.clone();
+    if reading.at_bottom || reading.goal.is_some() {
+        s.messages.places.remove(&channel);
+        return;
+    }
+    let list = list::rows_key(&reading.spot);
+    tx.read_anchor(list, move |s: &mut State, place, _| {
+        if let Some(place) = place {
+            s.messages.places.insert(channel, place);
+        }
+    });
+}
+
+/// The window shows another page or pane now.
+pub fn opened(s: &mut State, tx: &mut Tx) {
+    let page = match &s.page {
+        Page::Channel(channel) => Some(Spot {
+            channel: channel.clone(),
+            thread: None,
+        }),
+        _ => None,
+    };
+    let pane = match &s.pane {
+        Some(Pane::Thread { channel, root }) => Some(Spot {
+            channel: channel.clone(),
+            thread: Some(*root),
+        }),
+        _ => None,
+    };
+    for (spot, thread) in [(page, false), (pane, true)] {
+        let ui = &mut s.messages;
+        let slot = if thread {
+            &mut ui.thread
+        } else {
+            &mut ui.channel
+        };
+        let Some(spot) = spot else {
+            *slot = None;
+            continue;
+        };
+        if slot.as_ref().is_some_and(|reading| reading.spot == spot) {
+            continue;
+        }
+        *slot = Some(Reading::new(spot.clone(), Goal::Open));
+        let line = last_read(s, &spot);
+        if let Some(reading) = s.messages.reading_mut(&spot) {
+            reading.new_line = line;
+        }
+        aim(s, &spot, tx);
+    }
+}
+
+/// The newest message that the user has read, where something came after it.
+fn last_read(s: &State, spot: &Spot) -> Option<Ts> {
+    let store = s.store();
+    let read = match spot.thread {
+        Some(root) => store.message(&spot.channel, root)?.last_read?,
+        None => {
+            let channel = store.channel(&spot.channel)?;
+            if !channel.has_unreads && channel.mentions == 0 {
+                return None;
+            }
+            channel.last_read
+        }
+    };
+    (!read.is_zero()).then_some(read)
+}
+
+/// Scrolls to the goal of a list once its messages are there.
+fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
+    let Some(reading) = s.messages.reading(spot) else {
+        return;
+    };
+    let (Some(goal), line) = (reading.goal, reading.new_line) else {
+        return;
+    };
+    let viewport = list::viewport_key(spot);
+    let mut mark = None;
+    {
+        let store = s.store();
+        let Some(timeline) = timeline(&store, spot) else {
+            return;
+        };
+        let messages = &timeline.messages;
+        if timeline.load != Load::Ready || messages.is_empty() {
+            return;
+        }
+        match goal {
+            Goal::End => tx.scroll_to_bottom_instant(viewport),
+            Goal::Message { ts, mark: marks } => {
+                let at = timeline
+                    .index_of(ts)
+                    .unwrap_or_else(|| messages.partition_point(|m| m.ts < ts))
+                    .min(messages.len() - 1);
+                tx.instant();
+                tx.scroll_center_in_instant(viewport, spot.key(messages[at].ts));
+                mark = marks.then_some(messages[at].ts);
+            }
+            Goal::Open => {
+                let place = s.messages.places.get(&spot.channel);
+                let first_new = line.and_then(|line| {
+                    let me = &store.me;
+                    messages
+                        .iter()
+                        .find(|m| m.ts > line && m.user.as_ref() != Some(me))
+                });
+                if let Some((key, at)) = place.filter(|_| spot.thread.is_none()) {
+                    tx.scroll_key_to(key.clone(), *at);
+                } else if let Some(first) = first_new {
+                    tx.scroll_key_to(spot.key(first.ts), NEW_FROM_TOP);
+                } else {
+                    tx.scroll_to_bottom_instant(viewport);
+                }
+            }
+        }
+    }
+    let until = tx.clock() + MARK_SECS;
+    if let Some(ts) = mark {
+        s.messages.marked = Some((spot.clone(), ts, until));
+        tx.wake_at(until);
+    }
+    if let Some(reading) = s.messages.reading_mut(spot) {
+        reading.goal = None;
+    }
+}
+
+fn seek(s: &mut State, spot: &Spot, goal: Goal, tx: &mut Tx) {
+    if let Some(reading) = s.messages.reading_mut(spot) {
+        reading.goal = Some(goal);
+        aim(s, spot, tx);
+    }
+}
+
+/// Scrolls to a message and marks it for a moment. It may still be loading.
+pub fn show(s: &mut State, channel: &Id, ts: Ts, tx: &mut Tx) {
+    let spot = Spot {
+        channel: channel.clone(),
+        thread: None,
+    };
+    seek(s, &spot, Goal::Message { ts, mark: true }, tx);
+}
+
+/// Scrolls to a reply in the open thread and marks it.
+pub fn show_reply(s: &mut State, channel: &Id, root: Ts, ts: Ts, tx: &mut Tx) {
+    let spot = Spot {
+        channel: channel.clone(),
+        thread: Some(root),
+    };
+    seek(s, &spot, Goal::Message { ts, mark: true }, tx);
+}
+
+/// Scrolls to the newest message, loading it first where the user had jumped back.
+fn to_end(s: &mut State, spot: &Spot, tx: &mut Tx) {
+    let detached = timeline(&s.store(), spot).is_some_and(|timeline| timeline.detached);
+    if !detached {
+        tx.scroll_to_bottom(list::viewport_key(spot));
+        return;
+    }
+    if let Some(reading) = s.messages.reading_mut(spot) {
+        reading.goal = Some(Goal::End);
+    }
+    s.send(Cmd::History {
+        channel: spot.channel.clone(),
+        before: None,
+    });
+}
+
+// ---- changes ----
+
+/// Something arrived and is in the store now.
+pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
+    match event {
+        Event::History { channel, .. } => {
+            let spot = Spot {
+                channel: channel.clone(),
+                thread: None,
+            };
+            aim(s, &spot, tx);
+        }
+        Event::Thread { channel, root, .. } => {
+            let spot = Spot {
+                channel: channel.clone(),
+                thread: Some(*root),
+            };
+            // The root says how far the user has read, and it may only be known now.
+            let line = last_read(s, &spot);
+            if let Some(reading) = s.messages.reading_mut(&spot)
+                && reading.new_line.is_none()
+                && reading.read.is_zero()
+            {
+                reading.new_line = line;
+            }
+            aim(s, &spot, tx);
+        }
+        Event::Message { channel, message } => {
+            if message.user.as_ref() == Some(&s.store().me) {
+                return;
+            }
+            let focused = s.window_focused;
+            for thread in [None, message.thread_ts] {
+                let spot = Spot {
+                    channel: channel.clone(),
+                    thread,
+                };
+                let read = {
+                    let store = s.store();
+                    match thread {
+                        None => store.channel(channel).map(|channel| channel.last_read),
+                        Some(root) => store.message(channel, root).and_then(|root| root.last_read),
+                    }
+                };
+                if let Some(reading) = s.messages.reading_mut(&spot)
+                    && !(focused && reading.at_bottom)
+                    && let Some(read) = read
+                    && reading.new_line.is_none_or(|line| read > line)
+                {
+                    reading.new_line = Some(read);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Runs before each frame that follows a change. Returns whether something here changed.
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    if let Some((_, _, until)) = &s.messages.marked {
+        if now >= *until {
+            s.messages.marked = None;
+            changed = true;
+        } else {
+            tx.wake_at(*until);
+        }
+    }
+    if s.messages.hover_held && s.overlay.is_none() {
+        s.messages.hover_held = false;
+        s.messages.hovered = None;
+        changed = true;
+    }
+    let pictures = s.pictures.changes();
+    if pictures != s.messages.pictures_seen {
+        s.messages.pictures_seen = pictures;
+        changed = true;
+    }
+    let spots: Vec<Spot> = [&s.messages.channel, &s.messages.thread]
+        .into_iter()
+        .flatten()
+        .map(|reading| reading.spot.clone())
+        .collect();
+    for spot in &spots {
+        changed |= follow_own(s, spot, tx);
+        changed |= read(s, spot);
+    }
+    changed
+}
+
+/// Goes to the end when the user sends something.
+fn follow_own(s: &mut State, spot: &Spot, tx: &mut Tx) -> bool {
+    let newest = {
+        let store = s.store();
+        timeline(&store, spot)
+            .and_then(|timeline| timeline.messages.last())
+            .filter(|message| message.delivery == Delivery::Sending)
+            .map(|message| message.ts)
+    };
+    let Some(newest) = newest else { return false };
+    let Some(reading) = s.messages.reading_mut(spot) else {
+        return false;
+    };
+    if newest <= reading.sent {
+        return false;
+    }
+    reading.sent = newest;
+    reading.new_line = None;
+    to_end(s, spot, tx);
+    true
+}
+
+/// Marks what the user sees as read.
+fn read(s: &mut State, spot: &Spot) -> bool {
+    let Some(reading) = s.messages.reading(spot) else {
+        return false;
+    };
+    let (known, line) = (reading.read, reading.new_line);
+    let seen = s.window_focused && reading.at_bottom && reading.goal.is_none();
+    if spot.thread.is_none() && !known.is_zero() {
+        let last_read = s
+            .store()
+            .channel(&spot.channel)
+            .map_or(known, |channel| channel.last_read);
+        // The user marked it as unread, so it stays that way until something new arrives.
+        if last_read < known {
+            if line == Some(last_read) {
+                return false;
+            }
+            if let Some(reading) = s.messages.reading_mut(spot) {
+                reading.new_line = Some(last_read);
+            }
+            return true;
+        }
+    }
+    let newest = {
+        let store = s.store();
+        timeline(&store, spot)
+            .filter(|timeline| timeline.load == Load::Ready && !timeline.detached)
+            .and_then(|timeline| {
+                let sent = |message: &&Arc<Message>| message.delivery == Delivery::Sent;
+                timeline.messages.iter().rev().find(sent)
+            })
+            .map(|message| message.ts)
+    };
+    let Some(newest) = newest.filter(|newest| seen && *newest > known) else {
+        return false;
+    };
+    let cmd = match spot.thread {
+        Some(root) => s.store_mut().mark_thread_read(&spot.channel, root),
+        None => s.store_mut().mark_read(&spot.channel),
+    };
+    if let Some(reading) = s.messages.reading_mut(spot) {
+        reading.read = newest;
+    }
+    let changed = cmd.is_some();
+    s.send(cmd);
+    changed
+}
+
+/// Marks the open channel as read and removes the "New" line.
+fn mark_read(s: &mut State, spot: &Spot) {
+    let cmd = s.store_mut().mark_read(&spot.channel);
+    s.send(cmd);
+    if let Some(reading) = s.messages.reading_mut(spot) {
+        reading.new_line = None;
+        reading.new_above = false;
+    }
+}
+
+/// Escape marks the open channel as read, as in Slack. Returns whether it did.
+pub fn on_escape(s: &mut State) -> bool {
+    let Some(reading) = &s.messages.channel else {
+        return false;
+    };
+    if reading.new_line.is_none() {
+        return false;
+    }
+    let spot = reading.spot.clone();
+    mark_read(s, &spot);
+    true
 }

@@ -4,6 +4,17 @@ use rune::{Color, El, LineCap, Shape, canvas};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
+    AddReaction,
+    Alert,
+    ArrowDown,
+    Audio,
+    Bookmark,
+    Document,
+    Download,
+    Image,
+    Minus,
+    Play,
+    Table,
     Close,
     Hash,
     Lock,
@@ -94,6 +105,19 @@ pub enum Icon {
 impl Icon {
     const fn path(self) -> &'static str {
         match self {
+            Self::AddReaction => {
+                "M16.2 9.2A6.8 6.8 0 1 1 10.8 3.8M7 11.5a3.5 3.5 0 0 0 6 0M7.5 8v.5M12 8v.5M15.5 2.5v5M13 5h5"
+            }
+            Self::Alert => "M10 3L2.5 16.5h15zM10 8.5v3.5M10 14.3v.1",
+            Self::ArrowDown => "M10 4v12M5 11l5 5 5-5",
+            Self::Audio => "M4 8.5v3M7 6v8M10 3.5v13M13 6v8M16 8.5v3",
+            Self::Bookmark => "M5.5 3.5h9v13L10 13l-4.5 3.5z",
+            Self::Document => "M5 2.5h6.5L15.5 6.5v11h-10.5zM11.5 2.5v4h4M7.5 10h5M7.5 13h5",
+            Self::Download => "M10 3v9.5M6 9l4 4 4-4M3.5 16.5h13",
+            Self::Image => "M3 4h14v12H3zM3 13l4-4 3.5 3.5L13 10l4 4M13 7.3v.1",
+            Self::Minus => "M4 10h12",
+            Self::Play => "M6.5 4l9 6-9 6z",
+            Self::Table => "M3.5 4h13v12h-13zM3.5 8h13M3.5 12h13M8.5 4v12",
             Self::Close => "M5 5l10 10M15 5L5 15",
             Self::Hash => "M8 3L6 17M14 3l-2 14M3.5 7.5h14M2.5 12.5h14",
             Self::Lock => "M5 9h10v8H5zM7 9V6a3 3 0 0 1 6 0v3",
@@ -273,6 +297,17 @@ impl Icon {
     /// The icon a plugin names, such as `lock`.
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
+            "add-reaction" => Self::AddReaction,
+            "alert" => Self::Alert,
+            "arrow-down" => Self::ArrowDown,
+            "audio" => Self::Audio,
+            "bookmark" => Self::Bookmark,
+            "document" => Self::Document,
+            "download" => Self::Download,
+            "image" => Self::Image,
+            "minus" => Self::Minus,
+            "play" => Self::Play,
+            "table" => Self::Table,
             "close" => Self::Close,
             "hash" => Self::Hash,
             "lock" => Self::Lock,

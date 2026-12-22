@@ -36,6 +36,8 @@ pub use launch::Launch;
 pub use notify::register;
 pub use state::State;
 
+use std::time::Duration;
+
 use rune::{App, AppSpec};
 
 /// The app, ready to run in a window or headless.
@@ -53,6 +55,7 @@ pub fn app(launch: Launch) -> App<State> {
     App::new_with(spec, move || State::new(launch))
         .on_key_capture(keys::capture)
         .app_id("app.taut.native")
-        .on_focus(|s, focused, _| s.window_focused = focused)
+        .on_focus(State::on_focus)
         .on_quit(|s, _| s.quit())
+        .settle_ready(Duration::from_secs(20), |s| s.pictures.is_idle())
 }

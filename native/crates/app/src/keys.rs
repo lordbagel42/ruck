@@ -6,7 +6,7 @@ use taut_slack::Id;
 
 use crate::overlay::Overlay;
 use crate::state::{Page, State, Tab};
-use crate::{directory, search, sidebar, switcher};
+use crate::{directory, messages, search, sidebar, switcher};
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -170,7 +170,9 @@ pub fn unhandled(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             let Page::Channel(channel) = s.page.clone() else {
                 return false;
             };
-            read(s, &channel);
+            if !messages::on_escape(s) {
+                read(s, &channel);
+            }
         }
         _ => return false,
     }

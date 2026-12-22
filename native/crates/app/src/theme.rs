@@ -141,6 +141,22 @@ palette! {
     selection: alpha(hex(0x2b_a5_ce), 0.35), alpha(hex(0x12_64_a3), 0.25);
     /// Inline code.
     code: hex(0xe8_91_2d), hex(0xc0_13_43);
+    /// `sk_primary_foreground`: the text of messages.
+    body: hex(0xd1_d2_d3), INK;
+    /// `sk_foreground_max`: times and small print in messages.
+    time: hex(0xab_ab_ad), hex(0x61_60_61);
+    /// `(edited)`.
+    edited: hex(0x81_83_85), hex(0x86_86_86);
+    /// Behind a mention of the user, whose text is `orange`.
+    mention_wash: alpha(hex(0xa0_73_00), 0.18), alpha(hex(0xf2_c7_44), 0.2);
+    /// Behind a mention of somebody else, whose text is `link`.
+    link_wash: alpha(hex(0x03_66_96), 0.25), alpha(hex(0x1d_9b_d1), 0.1);
+    link_wash_hover: alpha(hex(0x1d_9b_d1), 0.2), alpha(hex(0x1d_9b_d1), 0.2);
+    /// The row of a pinned or saved message.
+    pinned: alpha(hex(0xf2_c7_44), 0.1), alpha(hex(0xf2_c7_44), 0.2);
+    /// The line above new messages.
+    new_line: hex(0xe0_1e_5a), hex(0xe0_1e_5a);
+    code_wash: alpha(hex(0xe8_e8_e8), 0.04), alpha(INK, 0.04);
     /// What lies under a dialog.
     scrim: alpha(hex(0x00_00_00), 0.6), alpha(hex(0x00_00_00), 0.4);
     shadow: alpha(hex(0x00_00_00), 0.5), alpha(hex(0x00_00_00), 0.15);
@@ -193,6 +209,9 @@ pub const ON_CHROME: Color = hex(0xf8_f8_f8);
 pub const CHROME_HOVER: Color = white(0.1);
 pub const CHROME_EDGE: Color = white(0.13);
 
+/// Behind a picture that fills the window.
+pub const VIEWER: Color = alpha(hex(0x101214), 0.97);
+
 /// Message text.
 pub const BODY: TextStyle = style(15.0, 400.0, 22.0);
 pub const BODY_BOLD: TextStyle = style(15.0, 700.0, 22.0);
@@ -204,10 +223,15 @@ pub const HEADING: TextStyle = style(22.0, 900.0, 28.0);
 /// The label under a tab of the rail.
 pub const TINY: TextStyle = style(11.0, 400.0, 16.0);
 pub const TINY_BOLD: TextStyle = style(11.0, 700.0, 12.0);
+pub const HEADER: TextStyle = style(18.0, 900.0, 22.0);
+/// The name of a conversation where it begins.
+pub const INTRO: TextStyle = style(28.0, 900.0, 34.0);
 pub const LABEL: TextStyle = style(13.0, 400.0, 18.0);
 pub const LABEL_BOLD: TextStyle = style(13.0, 700.0, 18.0);
 pub const SMALL: TextStyle = style(12.0, 400.0, 16.0);
 pub const SMALL_BOLD: TextStyle = style(12.0, 700.0, 16.0);
+/// The `APP` mark.
+pub const BADGE: TextStyle = style(10.0, 700.0, 12.0);
 pub const CODE: TextStyle = TextStyle {
     family: Family::Mono,
     ..style(12.0, 400.0, 18.0)

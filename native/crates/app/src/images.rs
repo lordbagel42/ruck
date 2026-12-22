@@ -7,6 +7,7 @@ use std::sync::Arc;
 use rune::{Image, ImageCache, ImageError, Waker};
 use rustc_hash::{FxHashMap, FxHasher};
 use taut_slack::Engine;
+use taut_slack::engine::Source;
 
 /// How many pictures stay decoded when no view shows them.
 const KEEP: usize = 600;
@@ -30,6 +31,27 @@ impl Pictures {
         *self.network.borrow_mut() = engine
             .spawner()
             .map(|handle| (engine.client().clone(), handle));
+    }
+
+    /// A picture that the user is about to upload. `id` names it in this run of the app.
+    pub fn local(&self, id: u64, source: &Source) -> Option<Image> {
+        let name = format!("local:{id}");
+        if let Some(image) = self.loaded.borrow().get(&name) {
+            return Some(image.clone());
+        }
+        let source = source.clone();
+        let image = self
+            .cache
+            .borrow()
+            .as_ref()?
+            .fetch_keyed(key(&name), move |_| match source {
+                Source::Bytes(bytes) => Ok(bytes),
+                Source::Path(path) => std::fs::read(path)
+                    .map(Arc::from)
+                    .map_err(|error| ImageError(error.to_string())),
+            });
+        self.loaded.borrow_mut().insert(name, image.clone());
+        Some(image)
     }
 
     /// The picture at an address. It starts to load on the first call.

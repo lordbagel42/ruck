@@ -57,6 +57,36 @@ pub enum Icon {
     ArrowRight,
     CaretDown,
     CaretRight,
+    Bold,
+    BulletList,
+    Code,
+    CodeBlock,
+    Edit,
+    File,
+    Italic,
+    Link,
+    Mute,
+    NumberList,
+    Paperclip,
+    Person,
+    Quote,
+    Retry,
+    Strike,
+    Text,
+    Unread,
+    Underline,
+    Bolt,
+    Megaphone,
+    Leaf,
+    Cup,
+    Plane,
+    Ball,
+    Bulb,
+    Heart,
+    Flag,
+    Slack,
+    Mail,
+    Phone,
 }
 
 impl Icon {
@@ -138,6 +168,70 @@ impl Icon {
             Self::Offline => {
                 "M3 3l14 14M5 10.500a7 7 0 0 1 3-1.800M10 15.500v.01M2.5 7.500a11 11 0 0 1 4-2.300M13 9.200a7 7 0 0 1 2 1.300M10 4.500c2.8 0 5.5 1 7.5 3M7.5 13a3.5 3.5 0 0 1 5 0"
             }
+            Self::Bold => "M6 3.5h4.6a3.1 3.1 0 0 1 0 6.3H6zM6 9.8h5.4a3.3 3.3 0 0 1 0 6.7H6z",
+            Self::BulletList => "M8 5h9M8 10h9M8 15h9M3.7 5v.01M3.7 10v.01M3.7 15v.01",
+            Self::Code => "M7 5.5L2.5 10 7 14.5M13 5.5l4.5 4.5-4.5 4.5",
+            Self::CodeBlock => {
+                "M7.5 7L5 10l2.5 3M12.5 7l2.5 3-2.5 3M4 3h12a1.5 1.5 0 0 1 1.5 1.5v11A1.5 1.5 0 0 1 16 17H4a1.5 1.5 0 0 1-1.5-1.5v-11A1.5 1.5 0 0 1 4 3z"
+            }
+            Self::Edit => {
+                "M3.5 16.5l.9-3.7L13.6 3.6a1.7 1.7 0 0 1 2.4 0l.4.4a1.7 1.7 0 0 1 0 2.4L7.2 15.6zM12 5.2L14.8 8"
+            }
+            Self::File => {
+                "M5.5 2.5h6l3.5 3.5v10a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 4 16V4a1.5 1.5 0 0 1 1.5-1.5zM11.5 2.5V6H15"
+            }
+            Self::Italic => "M8.5 3.5h6M5.5 16.5h6M11.8 3.5l-3.6 13",
+            Self::Link => {
+                "M8.5 11.5a3.2 3.2 0 0 0 4.6 0l2.7-2.7a3.25 3.25 0 0 0-4.6-4.6L10 5.4M11.5 8.5a3.2 3.2 0 0 0-4.6 0l-2.7 2.7a3.25 3.25 0 0 0 4.6 4.6L10 14.6"
+            }
+            Self::Mute => {
+                "M10 3.2a4.6 4.6 0 0 0-4.6 4.6c0 3.4-1.7 5-1.7 5h12.6s-1.7-1.6-1.7-5A4.6 4.6 0 0 0 10 3.2zM8.5 15.8a1.7 1.7 0 0 0 3 0M3 3l14 14"
+            }
+            Self::NumberList => {
+                "M9 5h8M9 10h8M9 15h8M3.2 3.8l1.3-.8v4.2M3 12.4c.3-1 2.4-1 2.4.3 0 .8-2.4 2.6-2.4 2.6h2.5"
+            }
+            Self::Paperclip => {
+                "M14.8 9.2l-5.3 5.3a3.3 3.3 0 0 1-4.7-4.7l6-6a2.2 2.2 0 0 1 3.1 3.1l-5.8 5.8a1.1 1.1 0 0 1-1.6-1.6l5-5"
+            }
+            Self::Person => {
+                "M10 10a3.3 3.3 0 1 0 0-6.6A3.3 3.3 0 0 0 10 10zM3.8 17c.4-3.2 3-4.6 6.2-4.6s5.8 1.4 6.2 4.6"
+            }
+            Self::Quote => "M4 4v12M8 6h9M8 10h9M8 14h6",
+            Self::Retry => "M15.8 8A6.2 6.2 0 1 0 16.2 11M16.3 3.8V8h-4.2",
+            Self::Strike => {
+                "M3 10h14M14 6.3C13.6 4.6 12 3.5 10 3.5c-2.3 0-4 1.2-4 3 0 1.5 1 2.3 2.6 2.9M6 13.5c.3 1.9 1.9 3 4.1 3 2.4 0 4.2-1.2 4.2-3.2 0-.7-.2-1.3-.6-1.8"
+            }
+            Self::Text => {
+                "M2.5 15.5L6.5 5l4 10.5M3.9 12h5.2M17 9v6.5M17 12.2a2.7 2.7 0 1 1-5.4 0 2.7 2.7 0 0 1 5.4 0z"
+            }
+            Self::Underline => "M6 3.5v6a4 4 0 0 0 8 0v-6M5 17h10",
+            Self::Bolt => "M11.5 2.5L4.5 11.5h5l-1 6 7-9h-5z",
+            Self::Megaphone => "M3 8v4h3l8 4V4L6 8zM16.8 8.2a3 3 0 0 1 0 3.6M6 12l1.2 4.5h2",
+            Self::Leaf => "M4 16C3 8 8 3.5 16.5 3.5c.3 8.5-4 13-11 11.5M4 17c1.5-4 4-6.5 7.5-8.5",
+            Self::Cup => {
+                "M4 6h10v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4zM14 7.5h1.2a2 2 0 0 1 0 4.5H14M7 3.8V2.6M11 3.8V2.6"
+            }
+            Self::Plane => {
+                "M10 2.5c.9 0 1.4 1 1.4 2.2v3.1l5.6 3.5v1.6l-5.6-1.7v3.3l1.9 1.4v1.3L10 16.4l-3.3.8v-1.3l1.9-1.4v-3.3L3 12.9v-1.6l5.6-3.5V4.7C8.6 3.5 9.100 2.5 10 2.5z"
+            }
+            Self::Ball => {
+                "M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM10 3v14M3 10h14M5 5.200c2.600 2.600 2.600 7 0 9.600M15 5.200c-2.600 2.600-2.600 7 0 9.600"
+            }
+            Self::Bulb => {
+                "M7.500 14.500c0-2-2.500-3-2.500-6a5 5 0 0 1 10 0c0 3-2.500 4-2.500 6zM8 17.300h4"
+            }
+            Self::Heart => {
+                "M10 16.500S3 12.500 3 7.700a3.700 3.700 0 0 1 7-1.700 3.700 3.700 0 0 1 7 1.700c0 4.800-7 8.800-7 8.800z"
+            }
+            Self::Flag => "M4.500 17.500v-14M4.500 4c4-2 6.500 2 11 0v7.500c-4.500 2-7-2-11 0",
+            Self::Mail => {
+                "M4 4.5h12A1.500 1.500 0 0 1 17.500 6v8a1.500 1.500 0 0 1-1.500 1.500H4A1.500 1.500 0 0 1 2.500 14V6A1.500 1.500 0 0 1 4 4.500zM3 5.500l7 5.500 7-5.500"
+            }
+            Self::Phone => {
+                "M4 3.500h3l1.500 4-2 1.500a10 10 0 0 0 4.500 4.500l1.500-2 4 1.500v3c0 .600-.500 1-1 1A12.500 12.500 0 0 1 3 4.500c0-.500.400-1 1-1z"
+            }
+            Self::Slack => "M8 3v9M12 8v9M3 8h9M8 12h9",
+            Self::Unread => "M10 17a7 7 0 1 1 5.2-11.7M10 10v.01M16 10.5v.01",
         }
     }
 
@@ -183,7 +277,8 @@ impl Icon {
             "right" => Self::Right,
             "left" => Self::Left,
             "plus" => Self::Plus,
-            "edit" => Self::Compose,
+            "edit" => Self::Edit,
+            "compose" => Self::Compose,
             "star" => Self::Star,
             "bell" => Self::Bell,
             "bell-off" => Self::BellOff,
@@ -192,6 +287,23 @@ impl Icon {
             "check" => Self::Check,
             "info" => Self::Info,
             "settings" => Self::Sliders,
+            "at" => Self::Mention,
+            "bold" => Self::Bold,
+            "clock" => Self::Clock,
+            "code" => Self::Code,
+            "copy" => Self::Copy,
+            "external" => Self::External,
+            "file" => Self::File,
+            "italic" => Self::Italic,
+            "link" => Self::Link,
+            "mute" => Self::Mute,
+            "paperclip" => Self::Paperclip,
+            "person" => Self::Person,
+            "quote" => Self::Quote,
+            "retry" => Self::Retry,
+            "text" => Self::Text,
+            "trash" => Self::Trash,
+            "bolt" => Self::Bolt,
             _ => return None,
         })
     }

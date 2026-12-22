@@ -2,11 +2,19 @@
 
 use std::rc::Rc;
 
-use rune::{Cx, El, Tx, el, text};
+use rune::{Cx, El, Tx, col, el, row, text};
 use taut_plugins::Modal;
 
 use crate::state::State;
-use crate::{chrome, details, emoji_picker, menus, settings, switcher, theme};
+use crate::ui::{self, Look};
+use crate::{chrome, composer, details, emoji_picker, menus, profile, settings, switcher, theme};
+
+/// How many seconds a toast stays.
+const TOAST_LASTS: f64 = 5.0;
+const MAX_TOASTS: usize = 3;
+
+/// Something to do later, such as a menu item's action.
+pub type Run = Rc<dyn Fn(&mut State, &mut Tx)>;
 
 pub enum Overlay {
     Switcher,
@@ -22,6 +30,14 @@ pub enum Overlay {
     History,
     Shortcuts,
     Details,
+    /// Asks before something happens.
+    Confirm(Confirm),
+    /// Adds a link to the message, or changes one.
+    Link,
+    /// Sets the user's own status.
+    Status,
+    /// Changes the name of a file before it is sent.
+    FileName,
     /// A window that a plugin opened.
     Plugin {
         plugin: Rc<str>,
@@ -29,46 +45,218 @@ pub enum Overlay {
     },
 }
 
-#[derive(Default)]
-pub struct Ui {
-    pub toast: Option<String>,
+pub struct Confirm {
+    pub title: String,
+    pub text: String,
+    /// The label of the button that runs it.
+    pub ok: String,
+    pub danger: bool,
+    pub run: Run,
 }
 
-pub fn toast(s: &mut State, text: String, _: &mut Tx) {
-    s.overlays.toast = Some(text);
+struct Toast {
+    id: u64,
+    text: String,
+    until: f64,
+}
+
+#[derive(Default)]
+pub struct Ui {
+    /// The windows that stay open under the current one, such as a dialog under its menu.
+    below: Vec<Overlay>,
+    toasts: Vec<Toast>,
+    count: u64,
+}
+
+pub fn toast(s: &mut State, text: String, tx: &mut Tx) {
+    let ui = &mut s.overlays;
+    // The same news twice is one toast that stays longer.
+    ui.toasts.retain(|toast| toast.text != text);
+    if ui.toasts.len() >= MAX_TOASTS {
+        ui.toasts.remove(0);
+    }
+    ui.count += 1;
+    let until = tx.clock() + TOAST_LASTS;
+    ui.toasts.push(Toast {
+        id: ui.count,
+        text,
+        until,
+    });
+    tx.wake_at(until);
+}
+
+/// Removes old toasts. Returns whether one went away.
+pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.overlay.is_none() {
+        s.overlays.below.clear();
+    }
+    let toasts = &mut s.overlays.toasts;
+    let before = toasts.len();
+    toasts.retain(|toast| toast.until > now);
+    if let Some(next) = toasts.iter().map(|toast| toast.until).reduce(f64::min) {
+        tx.wake_at(next);
+    }
+    toasts.len() != before
+}
+
+pub fn confirm(s: &mut State, confirm: Confirm) {
+    push(s, Overlay::Confirm(confirm));
+}
+
+/// Opens a window over the one that is open. [`close`] goes back to it.
+pub fn push(s: &mut State, overlay: Overlay) {
+    match s.overlay.replace(overlay) {
+        // A menu never stays under what it opens.
+        None | Some(Overlay::Menu) => {}
+        Some(below) => s.overlays.below.push(below),
+    }
+}
+
+/// Closes the window on top.
+pub fn close(s: &mut State, tx: &mut Tx) {
+    tx.instant();
+    s.overlay = s.overlays.below.pop();
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
-    let mut out = Vec::new();
-    out.extend(s.overlay.as_ref().map(|overlay| {
-        match overlay {
-            Overlay::Switcher => switcher::view(s, cx),
-            Overlay::Settings => settings::view(s, cx),
-            Overlay::EmojiPicker => emoji_picker::view(s, cx),
-            Overlay::Menu => menus::view(s, cx),
-            Overlay::Switch => chrome::switch_menu(s),
-            Overlay::Workspace => chrome::workspace_menu(s),
-            Overlay::Account => chrome::account_menu(s),
-            Overlay::More => chrome::more_menu(s),
-            Overlay::Create => chrome::create_menu(s),
-            Overlay::History => chrome::history_menu(s),
-            Overlay::Details => details::view(s, cx),
-            Overlay::Shortcuts => chrome::shortcuts(s),
-            Overlay::Plugin { plugin, modal } => el()
-                .key("plugin-modal")
-                .children(s.plugins.render_modal::<State>(plugin, &modal.render)),
-        }
-    }));
-    out.extend(s.overlays.toast.as_ref().map(|toast| {
-        el().key("toast")
-            .role("status")
-            .pin(None, None, Some(24.0), Some(24.0))
-            .px(14.0)
-            .py(10.0)
-            .radius(8.0)
-            .fill(theme::raised())
-            .border(1.0, theme::border())
-            .child(text(toast.clone()).font(theme::LABEL).color(theme::text()))
-    }));
+    let mut out: Vec<El> = composer::suggestions(s, cx).into_iter().collect();
+    if let Some(top) = &s.overlay {
+        let below = s.overlays.below.iter().chain([top]);
+        out.extend(below.map(|overlay| window(s, overlay, cx)));
+    }
+    if !s.overlays.toasts.is_empty() {
+        out.push(toasts(s));
+    }
     out
+}
+
+fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
+    match overlay {
+        Overlay::Switcher => switcher::view(s, cx),
+        Overlay::Settings => settings::view(s, cx),
+        Overlay::EmojiPicker => emoji_picker::view(s, cx),
+        Overlay::Menu => menus::view(s, cx),
+        Overlay::Switch => chrome::switch_menu(s),
+        Overlay::Workspace => chrome::workspace_menu(s),
+        Overlay::Account => chrome::account_menu(s),
+        Overlay::More => chrome::more_menu(s),
+        Overlay::Create => chrome::create_menu(s),
+        Overlay::History => chrome::history_menu(s),
+        Overlay::Details => details::view(s, cx),
+        Overlay::Shortcuts => chrome::shortcuts(s),
+        Overlay::Confirm(confirm) => confirm_view(confirm),
+        Overlay::Link => composer::link::view(s, cx),
+        Overlay::Status => profile::status_view(s, cx),
+        Overlay::FileName => composer::rename_view(s),
+        Overlay::Plugin { plugin, modal } => plugin_view(s, plugin, modal),
+    }
+}
+
+fn toasts(s: &State) -> El {
+    col()
+        .key("toasts")
+        .pin(None, None, Some(24.0), Some(24.0))
+        .gap(8.0)
+        .items_end()
+        .children(s.overlays.toasts.iter().map(|toast| {
+            let id = toast.id;
+            ui::surface(row())
+                .key(format!("toast-{id}"))
+                .role("status")
+                .max_w(380.0)
+                .pl(14.0)
+                .pr(6.0)
+                .py(6.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(toast.text.clone())
+                        .font(theme::LABEL)
+                        .color(theme::text())
+                        .shrink()
+                        .wrap(),
+                )
+                .child(
+                    ui::icon_button("toast-close", "Dismiss", crate::icons::Icon::Close).on_press(
+                        move |s: &mut State, _: &mut Tx| {
+                            s.overlays.toasts.retain(|toast| toast.id != id);
+                        },
+                    ),
+                )
+        }))
+}
+
+fn confirm_view(confirm: &Confirm) -> El {
+    let run = confirm.run.clone();
+    let look = if confirm.danger {
+        Look::Danger
+    } else {
+        Look::Primary
+    };
+    let body = (!confirm.text.is_empty()).then(|| {
+        text(confirm.text.clone())
+            .font(theme::BODY)
+            .color(theme::text())
+            .w_full()
+            .wrap()
+    });
+    ui::modal(
+        "confirm",
+        &confirm.title,
+        480.0,
+        body.into_iter().collect(),
+        vec![
+            ui::button("confirm-cancel", "Cancel", Look::Plain).on_press(close),
+            ui::button("confirm-ok", &confirm.ok, look)
+                .autofocus()
+                .default_button()
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    close(s, tx);
+                    run(s, tx);
+                }),
+        ],
+        close,
+    )
+}
+
+fn plugin_view(s: &State, plugin: &Rc<str>, modal: &Modal) -> El {
+    let buttons = match &modal.submit {
+        None => Vec::new(),
+        Some(label) => {
+            let look = if modal.danger {
+                Look::Danger
+            } else {
+                Look::Primary
+            };
+            vec![
+                ui::button("plugin-cancel", "Cancel", Look::Plain).on_press(close),
+                ui::button("plugin-submit", label, look)
+                    .default_button()
+                    .on_press(submit),
+            ]
+        }
+    };
+    ui::modal(
+        "plugin-modal",
+        &modal.title,
+        520.0,
+        vec![
+            el().w_full()
+                .children(s.plugins.render_modal::<State>(plugin, &modal.render)),
+        ],
+        buttons,
+        close,
+    )
+}
+
+/// Closes the plugin's window and gives the plugin what its fields hold.
+fn submit(s: &mut State, tx: &mut Tx) {
+    let below = s.overlays.below.pop();
+    let Some(Overlay::Plugin { plugin, modal }) = std::mem::replace(&mut s.overlay, below) else {
+        return;
+    };
+    tx.instant();
+    if let Some(submit) = &modal.on_submit {
+        s.plugins.submit(&plugin, submit, tx);
+    }
 }

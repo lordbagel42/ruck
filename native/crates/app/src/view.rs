@@ -75,7 +75,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let pane_alone = s.pane.is_some() && room - pane_width < MIN_PAGE;
     let pane = s.pane.as_ref().map(|pane| {
         let content = match pane {
-            Pane::Thread { channel, root } => messages::thread::view(s, channel, *root, cx),
+            Pane::Thread { channel, root } => {
+                let thread = messages::thread::view(s, channel, *root, cx);
+                composer::drop_zone(s, thread, channel, Some(*root))
+            }
             Pane::Profile(user) => profile::view(s, user, cx),
         };
         let edge = chrome::edge(
@@ -165,10 +168,13 @@ fn page(s: &State, cx: &mut Cx<State>) -> El {
             ),
             None => page.child(ui::loading("Loading the workspace")),
         },
-        Page::Channel(channel) => page
-            .child(header::view(s, channel, cx))
-            .child(messages::view(s, channel, cx))
-            .child(composer::view(s, channel, None, cx)),
+        Page::Channel(channel) => {
+            let page = page
+                .child(header::view(s, channel, cx))
+                .child(messages::view(s, channel, cx))
+                .child(composer::view(s, channel, None, cx));
+            composer::drop_zone(s, page, channel, None)
+        }
         Page::Threads => page
             .child(ui::page_header("Threads"))
             .child(messages::thread::all(s, cx)),

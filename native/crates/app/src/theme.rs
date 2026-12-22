@@ -135,10 +135,30 @@ palette! {
     /// `content-hgl-2`: the dot of a person who is there.
     active: hex(0x3d_aa_7c), hex(0x00_7a_5a);
     yellow: hex(0xec_b2_2e), hex(0xec_b2_2e);
+    /// The edge of the message box.
+    box_edge: hex(0x56_58_56), alpha(hex(0x5e_5d_60), 0.45);
+    /// Selected text in a field.
+    selection: alpha(hex(0x2b_a5_ce), 0.35), alpha(hex(0x12_64_a3), 0.25);
+    /// Inline code.
+    code: hex(0xe8_91_2d), hex(0xc0_13_43);
     /// What lies under a dialog.
     scrim: alpha(hex(0x00_00_00), 0.6), alpha(hex(0x00_00_00), 0.4);
     shadow: alpha(hex(0x00_00_00), 0.5), alpha(hex(0x00_00_00), 0.15);
 }
+
+/// The send button.
+pub const SEND: Color = hex(0x00_7a_5a);
+pub const SEND_HOVER: Color = hex(0x14_85_67);
+pub const CLEAR: Color = alpha(hex(0x00_00_00), 0.0);
+/// Behind the emoji that the pointer is on, in turn.
+pub const PASTELS: [Color; 6] = [
+    alpha(hex(0x9b_df_58), 0.7),
+    alpha(hex(0x95_d3_fe), 0.7),
+    alpha(hex(0xf7_e9_22), 0.7),
+    alpha(hex(0xee_a6_fc), 0.7),
+    alpha(hex(0xff_d5_8f), 0.7),
+    alpha(hex(0xd3_d1_ff), 0.7),
+];
 
 /// The colours around the pages: the tab rail, the top bar and the sidebar. The user picks them.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -182,6 +202,7 @@ pub const TITLE: TextStyle = style(18.0, 900.0, 24.0);
 pub const DISPLAY: TextStyle = style(32.0, 900.0, 40.0);
 pub const HEADING: TextStyle = style(22.0, 900.0, 28.0);
 /// The label under a tab of the rail.
+pub const TINY: TextStyle = style(11.0, 400.0, 16.0);
 pub const TINY_BOLD: TextStyle = style(11.0, 700.0, 12.0);
 pub const LABEL: TextStyle = style(13.0, 400.0, 18.0);
 pub const LABEL_BOLD: TextStyle = style(13.0, 700.0, 18.0);

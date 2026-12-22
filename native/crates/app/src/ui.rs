@@ -1,8 +1,8 @@
 //! Small parts that every view uses.
 
 use rune::{
-    Align, Cursor, El, IntoMemoKey, LocalTime, ScrollSpec, Side, SurfaceFit, TextEdit, col, el,
-    row, text, text_input,
+    Align, Color, Cursor, El, IntoMemoKey, LocalTime, ScrollSpec, Side, SurfaceFit, TextEdit, Tx,
+    col, el, row, spacer, text, text_input,
 };
 use taut_plugins::Tag;
 use taut_slack::model::{Message, User};
@@ -84,6 +84,17 @@ pub fn tag(tag: &Tag) -> El {
         Some(help) => label.help(help.clone()),
         None => label,
     }
+}
+
+/// A small grey label beside a name, such as `Guest`.
+pub fn label_tag(label: &str) -> El {
+    text(label)
+        .font(theme::TINY_BOLD)
+        .color(theme::muted())
+        .px(4.0)
+        .py(2.0)
+        .radius(3.0)
+        .fill(theme::surface())
 }
 
 /// A one-line text field. Add `on_edit` to it.
@@ -290,6 +301,22 @@ pub enum Look {
 }
 
 pub fn button(key: impl IntoMemoKey, label: &str, look: Look) -> El {
+    face(key, label, look)
+        .h(36.0)
+        .min_w(80.0)
+        .child(text(label).font(theme::BODY_BOLD).color(look.text()))
+}
+
+impl Look {
+    fn text(self) -> Color {
+        match self {
+            Self::Plain => theme::text(),
+            Self::Primary | Self::Danger => theme::on_color(),
+        }
+    }
+}
+
+fn face(key: impl IntoMemoKey, label: &str, look: Look) -> El {
     let button = row()
         .key(key)
         .role("button")
@@ -297,18 +324,175 @@ pub fn button(key: impl IntoMemoKey, label: &str, look: Look) -> El {
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(34.0)
-        .px(14.0)
+        .px(12.0)
         .center()
         .radius(8.0);
-    let button = match look {
+    match look {
         Look::Plain => button
-            .border(1.0, theme::border())
-            .hover_fill(theme::hover()),
+            .fill(theme::bg())
+            .border(1.0, theme::edge())
+            .hover_fill(theme::raised()),
         Look::Primary => button.fill(theme::green()).hover_brightness(1.1),
         Look::Danger => button.fill(theme::red()).hover_brightness(1.1),
-    };
-    button.child(text(label).font(theme::LABEL_BOLD).color(theme::text()))
+    }
+}
+
+/// A [`button`] for tight places, such as the footer of the message box.
+pub fn small_button(key: impl IntoMemoKey, label: &str, look: Look) -> El {
+    face(key, label, look)
+        .h(28.0)
+        .min_w(56.0)
+        .child(text(label).font(theme::LABEL_BOLD).color(look.text()))
+}
+
+/// A one-line text field in a dialog, with its label above.
+pub fn labeled_field(
+    key: &str,
+    label: &str,
+    hint: &str,
+    edit: &TextEdit,
+    of: impl for<'a> Fn(&'a mut State) -> Option<&'a mut TextEdit> + 'static,
+) -> El {
+    col()
+        .w_full()
+        .gap(8.0)
+        .children(
+            (!label.is_empty()).then(|| text(label).font(theme::BODY_BOLD).color(theme::text())),
+        )
+        .child(
+            text_input(edit, theme::BODY)
+                .key(key)
+                .label(if label.is_empty() { hint } else { label })
+                .single_line()
+                .color(theme::text())
+                .placeholder(hint, theme::faint())
+                .w_full()
+                .h(36.0)
+                .px(12.0)
+                .align_y(rune::Align::Center)
+                .radius(8.0)
+                .fill(theme::bg())
+                .border(1.0, theme::input_edge())
+                .focus_ring(2.0, -1.0, theme::link())
+                .focus_ring_always()
+                .on_edit_opt(of),
+        )
+}
+
+/// A field that opens a menu of choices.
+pub fn select(key: &str, value: &str) -> El {
+    row()
+        .key(key)
+        .role("combobox")
+        .label(value)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .h(36.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .border(1.0, theme::input_edge())
+        .hover_fill(theme::surface())
+        .child(
+            text(value)
+                .font(theme::BODY)
+                .color(theme::text())
+                .grow(1.0)
+                .shrink()
+                .truncate(),
+        )
+        .child(Icon::Down.el(16.0, theme::muted()))
+}
+
+/// The surface of menus, pickers and suggestion lists.
+pub fn surface(surface: El) -> El {
+    surface
+        .radius(6.0)
+        .fill(theme::raised())
+        .border(1.0, theme::border())
+        .shadow(4.0, 12.0, Color::BLACK.alpha(0.3))
+}
+
+/// A window in the middle of the dimmed app. It holds the keyboard until `close` runs, which the
+/// Escape key, the cross and a press beside it do. The body scrolls where it is too tall. Give
+/// the field or button to start on `.autofocus()`, and the main button `.default_button()`.
+pub fn modal(
+    key: &str,
+    title: &str,
+    width: f32,
+    body: Vec<El>,
+    buttons: Vec<El>,
+    close: impl Fn(&mut State, &mut Tx) + Clone + 'static,
+) -> El {
+    let mut window = surface(col())
+        .key(key)
+        .role("dialog")
+        .label(title)
+        .modal_tx(true, close.clone())
+        .w(width)
+        .shrink()
+        .min_h(0.0)
+        .max_h(640.0)
+        .radius(8.0)
+        .fill(theme::bg())
+        .shadow(18.0, 48.0, Color::BLACK.alpha(0.35))
+        .child(
+            row()
+                .w_full()
+                .pl(24.0)
+                .pr(16.0)
+                .py(16.0)
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text(title)
+                        .role("heading")
+                        .font(theme::HEADING)
+                        .color(theme::text())
+                        .shrink()
+                        .truncate(),
+                )
+                .child(spacer())
+                .child(icon_button("dialog-close", "Close", Icon::Close).on_press(close)),
+        )
+        .child(
+            col()
+                .key("dialog-body")
+                .w_full()
+                .shrink()
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(
+                    col()
+                        .w_full()
+                        .px(24.0)
+                        .pb(if buttons.is_empty() { 24.0 } else { 4.0 })
+                        .gap(14.0)
+                        .children(body),
+                ),
+        );
+    if !buttons.is_empty() {
+        window = window.child(
+            row()
+                .w_full()
+                .px(24.0)
+                .py(20.0)
+                .gap(12.0)
+                .justify_end()
+                .children(buttons),
+        );
+    }
+    el().key(format!("{key}-backdrop"))
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .padding(36.0)
+        .center()
+        .fill(theme::scrim())
+        .child(window)
 }
 
 /// The bar with a page's title.

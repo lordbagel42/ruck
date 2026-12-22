@@ -1,0 +1,584 @@
+//! Suggestions while the user types `@`, `#`, `:` or `/`.
+
+use rune::{Align, Cx, El, Key, KeyEvent, ScrollSpec, Side, Tx, col, el, row, text};
+use taut_slack::body::{Broadcast, Inline, Style};
+use taut_slack::engine::Cmd;
+use taut_slack::store::rank;
+use taut_slack::{Id, emoji};
+
+use super::{Spot, draft};
+use crate::icons::Icon;
+use crate::messages::body;
+use crate::state::State;
+use crate::{theme, ui};
+
+const LIMIT: usize = 30;
+/// How long the user must rest before the network is asked, in seconds.
+const REST: f64 = 0.15;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    People,
+    Channels,
+    Emoji,
+    Commands,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Choice {
+    /// A mention, channel or emoji, which becomes a pill.
+    Item(Inline),
+    /// A slash command, with its slash.
+    Command(String),
+}
+
+struct Menu {
+    spot: Spot,
+    kind: Kind,
+    /// Where the `@` is in the text.
+    from: usize,
+    query: String,
+    choices: Vec<Choice>,
+    active: usize,
+    /// The names that the choices came from. Newer ones may give better choices.
+    version: u64,
+}
+
+#[derive(Default)]
+pub struct Ui {
+    menu: Option<Menu>,
+    /// A trigger that the user closed the list of.
+    closed: Option<(Spot, usize)>,
+    /// When to ask the network, and what for.
+    ask: Option<(f64, Kind, String)>,
+    asked: String,
+    commands_asked: bool,
+}
+
+impl Ui {
+    pub fn is_open(&self, spot: &Spot) -> bool {
+        self.menu.as_ref().is_some_and(|menu| menu.spot == *spot)
+    }
+
+    pub fn close(&mut self) {
+        self.menu = None;
+        self.ask = None;
+    }
+}
+
+/// Finds the trigger before the caret, and what follows it.
+fn trigger(text: &str, caret: usize) -> Option<(Kind, usize, &str)> {
+    let line = text[..caret].rfind('\n').map_or(0, |at| at + 1);
+    if line == 0 && text.starts_with('/') && !text[..caret].contains(' ') {
+        return Some((Kind::Commands, 0, &text[1..caret]));
+    }
+    // A name can have a space in it, so this looks past some words.
+    let mut spaces = 0;
+    for (at, c) in text[line..caret].char_indices().rev() {
+        let at = line + at;
+        let kind = match c {
+            '@' => Kind::People,
+            '#' => Kind::Channels,
+            ':' => Kind::Emoji,
+            c if c.is_whitespace() => {
+                spaces += 1;
+                if spaces > 2 {
+                    return None;
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        let query = &text[at + 1..caret];
+        let before = text[..at].chars().next_back();
+        let starts = before.is_none_or(|c| !c.is_alphanumeric() && c != ':' && c != '/');
+        let fits = match kind {
+            Kind::Emoji => query.chars().count() >= 2 && spaces == 0,
+            Kind::Channels => spaces == 0,
+            _ => !query.starts_with(' ') && query.len() < 40,
+        };
+        return (starts && fits).then_some((kind, at, query));
+    }
+    None
+}
+
+/// The text or the caret changed: opens, updates or closes the list.
+pub fn update(s: &mut State, spot: &Spot, tx: &mut Tx) {
+    let Some(edit) = s.composer.text(spot) else {
+        return s.composer.complete.close();
+    };
+    let caret = edit.focus;
+    let found = (edit.anchor == caret && !edit.is_composing() && !super::in_code(edit))
+        .then(|| trigger(&edit.text, caret))
+        .flatten()
+        // The trigger must be typed text, not a part of a mention.
+        .filter(|(_, at, _)| !edit.pills().any(|(range, _)| range.contains(at)));
+    let Some((kind, from, query)) = found else {
+        s.composer.complete.close();
+        s.composer.complete.closed = None;
+        return;
+    };
+    let query = query.to_owned();
+    let ui = &mut s.composer.complete;
+    if ui
+        .closed
+        .as_ref()
+        .is_some_and(|(at, trigger)| at == spot && *trigger == from)
+    {
+        return;
+    }
+    if kind == Kind::Commands && !ui.commands_asked {
+        ui.commands_asked = true;
+        s.send(Cmd::Commands);
+    }
+    let choices = find(s, spot, kind, &query);
+    let version = s.store().names_version;
+    let ui = &mut s.composer.complete;
+    let asks = matches!(kind, Kind::People | Kind::Channels) && query.chars().count() >= 2;
+    if asks && query != ui.asked {
+        let due = tx.clock() + REST;
+        ui.ask = Some((due, kind, query.clone()));
+        tx.wake_at(due);
+    }
+    let menu = Menu {
+        spot: spot.clone(),
+        kind,
+        from,
+        query,
+        choices,
+        active: 0,
+        version,
+    };
+    ui.menu = Some(menu);
+}
+
+/// Asks the network once the user rests, and shows what it found. Returns whether the list changed.
+pub fn tick(s: &mut State, now: f64) -> bool {
+    let ui = &mut s.composer.complete;
+    if let Some((_, kind, query)) = ui.ask.take_if(|(due, ..)| *due <= now) {
+        ui.asked.clone_from(&query);
+        s.send(match kind {
+            Kind::Channels => Cmd::FindChannels(query),
+            _ => Cmd::FindUsers(query),
+        });
+    }
+    let version = s.store().names_version;
+    let Some(menu) = &s.composer.complete.menu else {
+        return false;
+    };
+    let commands = menu.kind == Kind::Commands && menu.choices.is_empty();
+    if menu.version == version && !commands {
+        return false;
+    }
+    let choices = find(s, &menu.spot, menu.kind, &menu.query);
+    let Some(menu) = &mut s.composer.complete.menu else {
+        return false;
+    };
+    menu.version = version;
+    if menu.choices == choices {
+        return false;
+    }
+    // The choice the user is on must not move to someone else.
+    let active = menu.choices.get(menu.active).cloned();
+    let kept = active.and_then(|active| choices.iter().position(|choice| *choice == active));
+    menu.active = kept.filter(|_| menu.active > 0).unwrap_or(0);
+    menu.choices = choices;
+    true
+}
+
+fn find(s: &State, spot: &Spot, kind: Kind, query: &str) -> Vec<Choice> {
+    let store = s.store();
+    let query = query.to_lowercase();
+    let style = Style::default();
+    match kind {
+        Kind::People => {
+            // People who talked here come first, then people the user talks to.
+            let mut near = rustc_hash::FxHashMap::<Id, u8>::default();
+            for channel in store.channels() {
+                if let Some(user) = channel.user.as_ref().filter(|_| channel.is_open) {
+                    near.insert(user.clone(), 1);
+                }
+            }
+            for member in store.members(&spot.channel).into_iter().flatten() {
+                *near.entry(member.clone()).or_default() += 1;
+            }
+            let recent = store.timeline(&spot.channel);
+            let recent = recent
+                .map(|timeline| &timeline.messages[..])
+                .unwrap_or_default();
+            for message in recent.iter().rev().take(60) {
+                if let Some(user) = &message.user {
+                    near.insert(user.clone(), 4);
+                }
+            }
+            let me = store.me.clone();
+            let mut out: Vec<Choice> = Vec::new();
+            let people = store.find_users(&query, LIMIT, |id| {
+                near.get(id).copied().unwrap_or(0) * u8::from(*id != me)
+            });
+            out.extend(
+                people
+                    .into_iter()
+                    .map(|id| Choice::Item(Inline::User(id, style))),
+            );
+            let groups = store.usergroups.iter().filter(|group| {
+                let names = format!("{}\n{}", group.handle, group.name).to_lowercase();
+                rank(&names, &query).is_some()
+            });
+            let groups = groups.map(|group| {
+                Choice::Item(Inline::Usergroup {
+                    id: group.id.clone(),
+                    handle: Some(group.handle.clone()),
+                })
+            });
+            // Groups and broadcasts reach many people, so they come first only on purpose.
+            let at = if query.is_empty() {
+                5.min(out.len())
+            } else {
+                0
+            };
+            let dm = store
+                .channel(&spot.channel)
+                .is_some_and(|channel| channel.is_dm());
+            let everyone = [Broadcast::Here, Broadcast::Channel, Broadcast::Everyone];
+            let broadcasts = everyone
+                .into_iter()
+                .filter(|kind| !dm && kind.name().starts_with(&query))
+                .map(|kind| Choice::Item(Inline::Broadcast(kind)));
+            let extra: Vec<Choice> = groups.take(5).chain(broadcasts).collect();
+            out.splice(at..at, extra);
+            out
+        }
+        Kind::Channels => {
+            let mut found: Vec<(u8, bool, bool, &str, &Id)> = store
+                .channels()
+                .filter(|channel| !channel.is_dm() && !channel.is_archived)
+                .filter_map(|channel| {
+                    let rank = rank(&channel.name, &query)?;
+                    let muted = store.is_muted(&channel.id);
+                    Some((rank, !channel.is_member, muted, &*channel.name, &channel.id))
+                })
+                .collect();
+            found.sort_unstable();
+            found.truncate(LIMIT);
+            let item =
+                |id: Id, name: Option<String>| Choice::Item(Inline::Channel { id, name, style });
+            let mut out: Vec<Choice> = found
+                .into_iter()
+                .map(|(.., id)| item(id.clone(), None))
+                .collect();
+            for (id, name) in s.plugins.find_channels(&query) {
+                if store.channel(&id).is_none() && out.len() < LIMIT {
+                    out.push(item(id, Some(name)));
+                }
+            }
+            out
+        }
+        Kind::Emoji => {
+            let names = crate::emoji_picker::find(&store, &query, LIMIT);
+            let tone = store.skin_tone;
+            let item = |name: &String| Choice::Item(Inline::Emoji(emoji::with_tone(name, tone)));
+            names.iter().map(item).collect()
+        }
+        Kind::Commands => {
+            let commands = store.commands.iter();
+            let mut found: Vec<&str> = commands
+                .map(|command| command.name.as_str())
+                .filter(|name| name[1..].starts_with(&query))
+                .collect();
+            found.sort_unstable();
+            found
+                .into_iter()
+                .map(|name| Choice::Command(name.to_owned()))
+                .collect()
+        }
+    }
+}
+
+/// Handles the keys that move in the list. Returns whether the list took the key.
+pub fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let ui = &mut s.composer.complete;
+    let Some(menu) = ui
+        .menu
+        .as_mut()
+        .filter(|menu| menu.spot == *spot && !menu.choices.is_empty())
+    else {
+        return false;
+    };
+    if event.mods.cmd || event.mods.alt || (event.mods.shift && event.key != Key::Tab) {
+        return false;
+    }
+    let count = menu.choices.len();
+    match &event.key {
+        Key::Down => menu.active = (menu.active + 1) % count,
+        Key::Up => menu.active = (menu.active + count - 1) % count,
+        Key::Tab | Key::Enter => {
+            // A complete command runs. A list that Enter would change goes first.
+            let whole = matches!(&menu.choices[menu.active], Choice::Command(name) if name[1..] == menu.query);
+            if whole && event.key == Key::Enter {
+                ui.close();
+                return false;
+            }
+            let at = menu.active;
+            accept(s, at, tx);
+            return true;
+        }
+        Key::Escape => {
+            ui.closed = Some((spot.clone(), menu.from));
+            ui.close();
+            return true;
+        }
+        // The full name of one person and a space make a mention, as in Slack.
+        Key::Text(typed) if typed == " " && menu.kind == Kind::People && count == 1 => {
+            let (choice, query) = (menu.choices[0].clone(), menu.query.clone());
+            let whole = match choice {
+                Choice::Item(item) => draft::pill(s, &item)
+                    .is_some_and(|(_, label)| label[1..].eq_ignore_ascii_case(&query)),
+                Choice::Command(_) => false,
+            };
+            if whole {
+                accept(s, 0, tx);
+            }
+            return whole;
+        }
+        _ => return false,
+    }
+    if let Some(menu) = &s.composer.complete.menu {
+        tx.scroll_into_view_in("complete", format!("choice-{}", menu.active));
+    }
+    true
+}
+
+fn accept(s: &mut State, at: usize, tx: &mut Tx) {
+    let Some(menu) = s.composer.complete.menu.take() else {
+        return;
+    };
+    s.composer.complete.ask = None;
+    let Some(choice) = menu.choices.get(at) else {
+        return;
+    };
+    let pill = match choice {
+        Choice::Item(item) => draft::pill(s, item),
+        Choice::Command(_) => None,
+    };
+    let edit = s.composer.text_mut(&menu.spot);
+    let end = edit.focus.max(menu.from);
+    let space = !edit.text[end..].starts_with(' ');
+    edit.undo_group(|edit| {
+        match (choice, pill) {
+            (_, Some((id, label))) => edit.replace_with_pill(menu.from..end, id, &label),
+            (Choice::Command(name), _) => {
+                edit.set_selection(0, end);
+                edit.insert(name);
+            }
+            _ => {}
+        }
+        if space {
+            edit.insert(" ");
+        }
+    });
+    super::changed(s, &menu.spot, tx);
+    tx.focus(super::key(&menu.spot), false);
+}
+
+pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
+    let menu = s.composer.complete.menu.as_ref()?;
+    if menu.choices.is_empty() {
+        return None;
+    }
+    let anchor = super::box_key(&menu.spot);
+    let width = cx.layout_size(&anchor).map_or(420.0, |[width, _]| width);
+    let rows = menu.choices.iter().enumerate();
+    let rows = rows.map(|(at, choice)| choice_view(s, menu, at, choice));
+    let tall = if menu.kind == Kind::Commands {
+        370.0
+    } else {
+        220.0
+    };
+    Some(
+        ui::surface(col())
+            .key("complete")
+            .role("listbox")
+            .label("Suggestions")
+            .anchored_fit(anchor, Side::Top, Align::Start, 4.0)
+            .w(width.clamp(300.0, 540.0))
+            .max_h(tall)
+            .min_h(0.0)
+            .child(
+                col()
+                    .key("complete-list")
+                    .w_full()
+                    .shrink()
+                    .min_h(0.0)
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(col().w_full().py(8.0).children(rows)),
+            ),
+    )
+}
+
+fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
+    let active = at == menu.active;
+    let (strong, faint) = if active {
+        (theme::text(), theme::text())
+    } else {
+        (theme::text(), theme::muted())
+    };
+    let name = |text_: String| text(text_).font(theme::BODY_BOLD).color(strong);
+    let note = |text_: String| {
+        text(text_)
+            .font(theme::LABEL)
+            .color(faint)
+            .shrink()
+            .truncate()
+    };
+    let icon = |icon: Icon| el().size(20.0, 20.0).center().child(icon.el(16.0, faint));
+    let line = row()
+        .key(format!("choice-{at}"))
+        .role("option")
+        .a11y_selected(active)
+        .w_full()
+        .h(32.0)
+        .px(16.0)
+        .gap(8.0)
+        .center_y();
+    let line = match choice {
+        Choice::Command(command) => {
+            let store = s.store();
+            let known = store.commands.iter().find(|known| known.name == *command);
+            let known = known.cloned().unwrap_or_default();
+            let owner = if known.app.is_empty() {
+                "Slack".to_owned()
+            } else {
+                known.app
+            };
+            line.h(56.0)
+                .child(
+                    el().size(32.0, 32.0)
+                        .center()
+                        .radius(6.0)
+                        .fill(theme::surface())
+                        .child(Icon::Bolt.el(18.0, faint)),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .child(
+                            row().w_full().gap(4.0).child(name(command.clone())).child(
+                                text(known.usage)
+                                    .font(theme::BODY)
+                                    .color(faint)
+                                    .shrink()
+                                    .truncate(),
+                            ),
+                        )
+                        .child(note(known.description)),
+                )
+                .child(note(owner))
+        }
+        Choice::Item(item) => match item {
+            Inline::User(id, _) => {
+                let user = s.store().user(id).cloned();
+                let shown = s.user_name(id).to_string();
+                let real = user
+                    .as_ref()
+                    .map(|user| user.real_name.clone())
+                    .filter(|real| *real != shown);
+                let status = user.as_ref().map(|user| user.status_emoji.clone());
+                let you = *id == s.store().me;
+                line.child(ui::avatar(&s.pictures, user.as_deref(), 20.0))
+                    .child(name(shown))
+                    .child(ui::presence_dot(s.store().is_active(id), 9.0))
+                    .children(
+                        status
+                            .filter(|status| !status.is_empty())
+                            .map(|status| body::emoji(s, &status, 16.0)),
+                    )
+                    .children(real.map(note))
+                    .children(you.then(|| note("(you)".into())))
+            }
+            Inline::Usergroup { id, .. } => {
+                let store = s.store();
+                let group = store.usergroups.iter().find(|group| group.id == *id);
+                let group = group.cloned().unwrap_or_default();
+                let count = match group.count {
+                    1 => "1 member".to_owned(),
+                    count => format!("{count} members"),
+                };
+                line.child(icon(Icon::People))
+                    .child(name(format!("@{}", group.handle)))
+                    .child(note(format!("{} · {count}", group.name)))
+            }
+            Inline::Broadcast(kind) => {
+                let about = match kind {
+                    Broadcast::Here => "Notify every online member in this channel.",
+                    Broadcast::Channel => "Notify everyone in this channel.",
+                    Broadcast::Everyone => "Notify everyone in your workspace.",
+                };
+                line.child(icon(Icon::Megaphone))
+                    .child(name(format!("@{}", kind.name())))
+                    .child(note(about.to_owned()))
+            }
+            Inline::Channel { id, .. } => {
+                let store = s.store();
+                let channel = store.channel(id);
+                let private = channel
+                    .is_some_and(|channel| channel.kind == taut_slack::model::ChannelKind::Private);
+                let outside = channel.is_some_and(|channel| !channel.is_member);
+                line.child(icon(if private { Icon::Lock } else { Icon::Hash }))
+                    .child(name(s.channel_name(id).to_string()).shrink().truncate())
+                    .children(outside.then(|| note("Not in channel".into())))
+            }
+            Inline::Emoji(shortcode) => line
+                .child(
+                    el().size(22.0, 22.0)
+                        .center()
+                        .child(body::emoji(s, shortcode, 18.0)),
+                )
+                .child(
+                    text(format!(":{}:", emoji::split_tone(shortcode).0))
+                        .font(theme::BODY)
+                        .color(strong)
+                        .shrink()
+                        .truncate(),
+                ),
+            _ => line,
+        },
+    };
+    let line = if active {
+        line.fill(theme::accent())
+    } else {
+        line
+    };
+    line.on_hover(move |s: &mut State| {
+        if let Some(menu) = &mut s.composer.complete.menu {
+            menu.active = at;
+        }
+    })
+    .on_press(move |s: &mut State, tx: &mut Tx| accept(s, at, tx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trigger_needs_a_word_boundary() {
+        let find = |text: &str| {
+            trigger(text, text.len()).map(|(kind, at, query)| (kind, at, query.to_owned()))
+        };
+        assert_eq!(find("hi @ada"), Some((Kind::People, 3, "ada".into())));
+        assert_eq!(find("@ada lov"), Some((Kind::People, 0, "ada lov".into())));
+        assert_eq!(find("(#gen"), Some((Kind::Channels, 1, "gen".into())));
+        assert_eq!(find("a\n:ta"), Some((Kind::Emoji, 2, "ta".into())));
+        assert_eq!(find("/rem"), Some((Kind::Commands, 0, "rem".into())));
+        for none in [
+            "me@host", "a@b.c", "10:30", ":t", "@ ada", "#a b", "x /rem", "/rem a", "a::ta",
+            "http://x",
+        ] {
+            assert_eq!(find(none), None, "{none}");
+        }
+    }
+}

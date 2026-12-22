@@ -233,6 +233,8 @@ impl State {
             changed = true;
         }
         changed |= self.tick(now, tx);
+        changed |= overlay::tick(self, now, tx);
+        changed |= composer::tick(self, now);
         let expiry = {
             let mut store = self.store_mut();
             store.expire_typing(Instant::now())
@@ -264,6 +266,8 @@ impl State {
                 self.signed_out(&reason.clone());
                 return;
             }
+            Event::Notice(text) => self.toast(text.clone(), tx),
+            Event::Upload { id, progress } => composer::uploaded(self, *id, progress, tx),
             Event::Called { id, result } => {
                 let result = result.clone().map_err(|error| error.to_string());
                 self.plugins.finish(*id, result);
@@ -515,6 +519,7 @@ impl State {
             channel,
             thread,
             text,
+            body: None,
             broadcast: false,
             client_msg_id: store::client_msg_id(),
         });

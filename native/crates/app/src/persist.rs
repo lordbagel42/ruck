@@ -18,7 +18,7 @@ use taut_slack::client::Session;
 use taut_slack::store::Snapshot;
 use taut_slack::{Id, Store};
 
-use crate::theme::{CHROMES, Chrome};
+use crate::theme::{CHROMES, Chrome, Mode};
 
 /// The app's own settings. Change them in `State::prefs`; `State::poll` saves them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,6 +30,7 @@ pub struct Prefs {
     pub sidebar_hidden: bool,
     pub sidebar_width: f32,
     pub pane_width: f32,
+    pub mode: Mode,
     /// The name of one of `theme::CHROMES`.
     pub sidebar_theme: String,
     /// IDs of the sidebar sections that are closed.
@@ -44,8 +45,9 @@ impl Default for Prefs {
             notifications: true,
             notification_sound: true,
             sidebar_hidden: false,
-            sidebar_width: 260.0,
+            sidebar_width: 288.0,
             pane_width: 400.0,
+            mode: Mode::default(),
             sidebar_theme: String::new(),
             collapsed: BTreeSet::new(),
             searches: Vec::new(),

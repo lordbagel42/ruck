@@ -66,9 +66,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
             .px(14.0)
             .py(10.0)
             .radius(8.0)
-            .fill(theme::RAISED)
-            .border(1.0, theme::BORDER)
-            .child(text(toast.clone()).font(theme::LABEL).color(theme::TEXT))
+            .fill(theme::raised())
+            .border(1.0, theme::border())
+            .child(text(toast.clone()).font(theme::LABEL).color(theme::text()))
     }));
     out
 }

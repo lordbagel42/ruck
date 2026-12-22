@@ -20,7 +20,7 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
         .pr(16.0)
         .gap(4.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER);
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border());
     let Some(channel) = s.store().channel(id).cloned() else {
         return bar;
     };
@@ -35,7 +35,7 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
         .child(title(s, &channel))
         .children(s.store().is_muted(id).then(|| {
             el().help("Muted")
-                .child(Icon::BellOff.el(16.0, theme::MUTED))
+                .child(Icon::BellOff.el(16.0, theme::muted()))
                 .mr(4.0)
         }))
         .child(about(s, &channel).grow(1.0).shrink())
@@ -62,9 +62,9 @@ fn star(s: &State, id: &Id) -> El {
     let on = s.store().is_starred(id);
     let id = id.clone();
     let (label, icon, color) = if on {
-        ("Remove from Starred", Icon::Starred, theme::YELLOW)
+        ("Remove from Starred", Icon::Starred, theme::yellow())
     } else {
-        ("Move to Starred", Icon::Star, theme::MUTED)
+        ("Move to Starred", Icon::Star, theme::muted())
     };
     ui::icon_button("star", label, icon)
         .child(icon.el(18.0, color).pin(Some(5.0), Some(5.0), None, None))
@@ -91,24 +91,24 @@ fn title(s: &State, channel: &Channel) -> El {
         .gap(6.0)
         .center_y()
         .radius(6.0)
-        .hover_fill(theme::HOVER)
+        .hover_fill(theme::hover())
         .on_press(move |s: &mut State, tx: &mut Tx| match &user {
             Some(user) => s.open_profile(user, tx),
             None => details::open(s, &id, details::Tab::About, tx),
         })
         .child(match &channel.user {
             Some(user) => ui::avatar_with_presence(s, user, 24.0),
-            None => sidebar::channel_mark(s, channel, theme::STRONG),
+            None => sidebar::channel_mark(s, channel, theme::text()),
         })
         .child(
             text(name)
                 .role("heading")
                 .font(theme::TITLE)
-                .color(theme::STRONG)
+                .color(theme::text())
                 .shrink()
                 .truncate(),
         )
-        .children((channel.user.is_none()).then(|| Icon::Down.el(14.0, theme::MUTED)))
+        .children((channel.user.is_none()).then(|| Icon::Down.el(14.0, theme::muted())))
 }
 
 /// The topic, or the status of the person in a direct message.
@@ -117,7 +117,7 @@ fn about(s: &State, channel: &Channel) -> El {
     let quiet = |label: String| {
         text(label)
             .font(theme::LABEL)
-            .color(theme::MUTED)
+            .color(theme::muted())
             .shrink()
             .truncate()
     };
@@ -164,7 +164,7 @@ fn members(s: &State, channel: &Channel) -> Option<El> {
         el().px(2.0)
             .py(2.0)
             .radius(6.0)
-            .fill(theme::BG)
+            .fill(theme::bg())
             .ml(if at == 0 { 0.0 } else { -8.0 })
             .child(ui::avatar(
                 &s.pictures,
@@ -187,8 +187,8 @@ fn members(s: &State, channel: &Channel) -> Option<El> {
             .gap(4.0)
             .center_y()
             .radius(8.0)
-            .border(1.0, theme::BORDER)
-            .hover_fill(theme::HOVER)
+            .border(1.0, theme::border())
+            .hover_fill(theme::hover())
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 details::open(s, &id, details::Tab::Members, tx);
             })
@@ -196,7 +196,7 @@ fn members(s: &State, channel: &Channel) -> Option<El> {
             .child(
                 text(count.to_string())
                     .font(theme::LABEL_BOLD)
-                    .color(theme::TEXT)
+                    .color(theme::text())
                     .pr(4.0),
             ),
     )

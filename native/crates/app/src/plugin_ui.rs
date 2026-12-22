@@ -105,17 +105,17 @@ pub fn options(shared: Rc<Shared>, pictures: Rc<Pictures>) -> impl Fn(Owner) -> 
 /// The colour names of `ui` props.
 fn palette(name: &str) -> Option<Color> {
     Some(match name {
-        "bg" => theme::BG,
-        "raised" | "card" => theme::RAISED,
-        "text" => theme::TEXT,
-        "strong" => theme::STRONG,
-        "text-secondary" => theme::MUTED,
-        "border" | "separator" | "card-border" => theme::BORDER,
-        "hover" | "control-off" => theme::HOVER,
-        "press" | "control-track" => theme::PRESS,
-        "selected" | "indicator" => theme::SELECTED,
-        "primary" => theme::GREEN,
-        "danger" => theme::RED,
+        "bg" => theme::bg(),
+        "raised" | "card" => theme::raised(),
+        "text" => theme::text(),
+        "strong" => theme::text(),
+        "text-secondary" => theme::muted(),
+        "border" | "separator" | "card-border" => theme::border(),
+        "hover" | "control-off" => theme::hover(),
+        "press" | "control-track" => theme::press(),
+        "selected" | "indicator" => theme::selected(),
+        "primary" => theme::green(),
+        "danger" => theme::red(),
         // Hex colours are Rune's own.
         name if name.starts_with('#') => return None,
         name => return theme::color(name),
@@ -127,7 +127,7 @@ fn number(args: &NodeArgs, name: &str, default: f32) -> f32 {
 }
 
 fn color(args: &NodeArgs, name: &str) -> Color {
-    args.color(name).unwrap_or(theme::MUTED)
+    args.color(name).unwrap_or(theme::muted())
 }
 
 fn build_input(args: &mut NodeArgs, owner: &Owner, shared: &Rc<Shared>) -> Result<El, String> {
@@ -141,13 +141,13 @@ fn build_input(args: &mut NodeArgs, owner: &Owner, shared: &Rc<Shared>) -> Resul
     let lines = number(args, "lines", 1.0);
     let mut input = text_input(&edit, theme::BODY)
         .label(label)
-        .color(theme::TEXT)
+        .color(theme::text())
         .w_full()
         .px(12.0)
         .radius(8.0)
-        .fill(theme::BG)
-        .border(1.0, theme::INPUT_EDGE)
-        .focus_within_ring(1.0, 0.0, theme::LINK);
+        .fill(theme::bg())
+        .border(1.0, theme::input_edge())
+        .focus_within_ring(1.0, 0.0, theme::link());
     input = if lines > 1.0 {
         input
             .py(8.0)
@@ -157,7 +157,7 @@ fn build_input(args: &mut NodeArgs, owner: &Owner, shared: &Rc<Shared>) -> Resul
         input.h(36.0).single_line()
     };
     if let Some(hint) = args.string("placeholder") {
-        input = input.placeholder(hint, theme::FAINT);
+        input = input.placeholder(hint, theme::faint());
     }
     if args.flag("secret") {
         input = input.secure();
@@ -226,24 +226,24 @@ fn build_button(args: &mut NodeArgs) -> Result<El, String> {
         button.min_w(width).px(12.0)
     };
     button = match args.string("look") {
-        _ if off => button.fill(theme::RAISED),
-        None | Some("plain") if args.flag("active") => button.fill(theme::SELECTED),
+        _ if off => button.fill(theme::raised()),
+        None | Some("plain") if args.flag("active") => button.fill(theme::selected()),
         None | Some("plain") if words.is_empty() => {
-            button.hover_fill(theme::HOVER).press_fill(theme::PRESS)
+            button.hover_fill(theme::hover()).press_fill(theme::press())
         }
         None | Some("plain") => button
-            .border(1.0, theme::EDGE)
-            .hover_fill(theme::HOVER)
-            .press_fill(theme::PRESS),
-        Some("ghost") => button.hover_fill(theme::HOVER).press_fill(theme::PRESS),
-        Some("primary") => button.fill(theme::GREEN).hover_brightness(1.1),
-        Some("danger") => button.fill(theme::RED).hover_brightness(1.1),
+            .border(1.0, theme::edge())
+            .hover_fill(theme::hover())
+            .press_fill(theme::press()),
+        Some("ghost") => button.hover_fill(theme::hover()).press_fill(theme::press()),
+        Some("primary") => button.fill(theme::green()).hover_brightness(1.1),
+        Some("danger") => button.fill(theme::red()).hover_brightness(1.1),
         Some(other) => return Err(format!("there is no look {other}")),
     };
     let ink = if off || (words.is_empty() && !args.flag("active")) {
-        theme::MUTED
+        theme::muted()
     } else {
-        theme::STRONG
+        theme::text()
     };
     if let Some(icon) = icon {
         button = button.child(icon.el(if small { 16.0 } else { 18.0 }, ink));
@@ -259,7 +259,7 @@ fn build_button(args: &mut NodeArgs) -> Result<El, String> {
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .focus_ring(1.0, 0.0, theme::LINK);
+        .focus_ring(1.0, 0.0, theme::link());
     Ok(args.on_press(button, "onPress"))
 }
 
@@ -323,5 +323,5 @@ fn build_emoji(name: &str, size: f32, shared: &Shared, pictures: &Pictures) -> E
     }
     text(format!(":{name}:"))
         .font(theme::LABEL)
-        .color(theme::MUTED)
+        .color(theme::muted())
 }

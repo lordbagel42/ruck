@@ -228,13 +228,13 @@ pub fn drawer(s: &State) -> Option<El> {
     open.then(|| {
         el().key("drawer")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .fill(theme::SCRIM)
+            .fill(theme::scrim())
             .child(
                 el().key("drawer-panel")
                     .h_full()
                     .w(280.0)
                     .fill(s.prefs.chrome().sidebar)
-                    .shadow(0.0, 40.0, theme::SHADOW)
+                    .shadow(0.0, 40.0, theme::shadow())
                     .modal(true, |s: &mut State| s.sidebar.drawer = false)
                     .child(view(s)),
             )
@@ -343,9 +343,9 @@ fn conversations(s: &State) -> El {
             .center()
             .fill(s.prefs.chrome().selected)
             .hover_brightness(1.15)
-            .shadow(2.0, 8.0, theme::SHADOW)
+            .shadow(2.0, 8.0, theme::shadow())
             .on_press(move |_: &mut State, tx: &mut Tx| tx.scroll_center(target.clone()))
-            .child(text(label).font(theme::SMALL_BOLD).color(theme::STRONG))
+            .child(text(label).font(theme::SMALL_BOLD).color(theme::text()))
     };
     let count = list.rows.len();
     let version = list.version;
@@ -470,7 +470,7 @@ fn ink(s: &State, selected: bool, unread: bool) -> (rune::TextStyle, rune::Color
     let font = if unread { theme::NAME } else { theme::BODY };
     let color = match (selected, unread) {
         (true, _) => s.prefs.chrome().on_selected,
-        (_, true) => theme::TEXT,
+        (_, true) => theme::ON_CHROME,
         _ => s.prefs.chrome().text,
     };
     (font, color)
@@ -605,7 +605,7 @@ pub fn channel_mark(s: &State, channel: &Channel, color: rune::Color) -> El {
                     .child(
                         text(others.to_string())
                             .font(theme::SMALL_BOLD)
-                            .color(theme::STRONG),
+                            .color(theme::text()),
                     ),
             )
         }

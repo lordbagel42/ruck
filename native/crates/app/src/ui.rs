@@ -17,7 +17,7 @@ pub fn avatar(pictures: &Pictures, user: Option<&User>, size: f32) -> El {
     let square = el()
         .size(size, size)
         .radius(size * 0.22)
-        .fill(theme::RAISED);
+        .fill(theme::raised());
     let url = user.and_then(|user| {
         let large = user.avatar_large.as_deref().filter(|_| size > 48.0);
         large.or(user.avatar.as_deref())
@@ -73,12 +73,12 @@ pub fn tag(tag: &Tag) -> El {
     let label = text(tag.text.clone()).font(theme::SMALL);
     let label = if tag.chip {
         label
-            .color(theme::STRONG)
+            .color(theme::text())
             .px(5.0)
             .radius(4.0)
-            .fill(color.unwrap_or(theme::PRESS))
+            .fill(color.unwrap_or(theme::press()))
     } else {
-        label.color(color.unwrap_or(theme::MUTED))
+        label.color(color.unwrap_or(theme::muted()))
     };
     match &tag.help {
         Some(help) => label.help(help.clone()),
@@ -92,15 +92,15 @@ pub fn field(edit: &TextEdit, key: &'static str, label: &str, placeholder: &str)
         .key(key)
         .label(label)
         .single_line()
-        .placeholder(placeholder, theme::MUTED)
-        .color(theme::TEXT)
+        .placeholder(placeholder, theme::muted())
+        .color(theme::text())
         .w_full()
         .h(38.0)
         .px(12.0)
         .py(7.0)
         .radius(8.0)
-        .border(1.0, theme::BORDER)
-        .focus_within_ring(2.0, 0.0, theme::LINK)
+        .border(1.0, theme::border())
+        .focus_within_ring(2.0, 0.0, theme::link())
 }
 
 /// What a list shows in place of its content: nothing found, or an error.
@@ -111,12 +111,12 @@ pub fn notice(icon: Icon, title: &str, detail: &str) -> El {
         .gap(6.0)
         .px(32.0)
         .py(48.0)
-        .child(icon.el(32.0, theme::MUTED).mb(6.0))
-        .child(text(title).font(theme::BODY_BOLD).color(theme::STRONG))
+        .child(icon.el(32.0, theme::muted()).mb(6.0))
+        .child(text(title).font(theme::BODY_BOLD).color(theme::text()))
         .child(
             text(detail)
                 .font(theme::LABEL)
-                .color(theme::MUTED)
+                .color(theme::muted())
                 .max_w(420.0)
                 .align(Align::Center)
                 .wrap(),
@@ -132,7 +132,7 @@ pub fn dialog(
 ) -> El {
     el().key(format!("{key}-scrim"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(theme::SCRIM)
+        .fill(theme::scrim())
         .center()
         .child(
             col()
@@ -146,9 +146,9 @@ pub fn dialog(
                 .min_h(0.0)
                 .radius(12.0)
                 .clip_rounded(12.0)
-                .fill(theme::BG)
-                .border(1.0, theme::BORDER)
-                .shadow(8.0, 40.0, theme::SHADOW)
+                .fill(theme::bg())
+                .border(1.0, theme::border())
+                .shadow(8.0, 40.0, theme::shadow())
                 .children(content),
         )
 }
@@ -167,7 +167,7 @@ pub fn dialog_title(title: &str) -> El {
             text(title)
                 .role("heading")
                 .font(theme::HEADING)
-                .color(theme::STRONG)
+                .color(theme::text())
                 .grow(1.0)
                 .shrink()
                 .truncate(),
@@ -202,9 +202,9 @@ pub fn popover(key: &'static str, label: &str, anchor: &str, side: Side, align: 
         .anchored(anchor, side, align, 6.0)
         .py(12.0)
         .radius(8.0)
-        .fill(theme::RAISED)
-        .border(1.0, theme::BORDER)
-        .shadow(4.0, 24.0, theme::SHADOW)
+        .fill(theme::raised())
+        .border(1.0, theme::border())
+        .shadow(4.0, 24.0, theme::shadow())
 }
 
 /// One line of a menu, without content.
@@ -221,16 +221,16 @@ pub fn menu_row(key: impl IntoMemoKey, label: &str) -> El {
         .px(20.0)
         .gap(8.0)
         .center_y()
-        .focus_highlight(theme::SELECTED)
+        .focus_highlight(theme::selected())
 }
 
 pub fn menu_item(key: impl IntoMemoKey, icon: Option<Icon>, label: &str) -> El {
     menu_row(key, label)
-        .children(icon.map(|icon| icon.el(18.0, theme::MUTED)))
+        .children(icon.map(|icon| icon.el(18.0, theme::muted())))
         .child(
             text(label)
                 .font(theme::BODY)
-                .color(theme::TEXT)
+                .color(theme::text())
                 .grow(1.0)
                 .shrink()
                 .truncate(),
@@ -239,31 +239,31 @@ pub fn menu_item(key: impl IntoMemoKey, icon: Option<Icon>, label: &str) -> El {
 
 /// The shortcut at the end of a menu item.
 pub fn menu_keys(keys: &str) -> El {
-    text(keys).font(theme::LABEL).color(theme::MUTED)
+    text(keys).font(theme::LABEL).color(theme::muted())
 }
 
 /// A shortcut in a frame.
 pub fn keycap(keys: &str) -> El {
     text(keys)
         .font(theme::SMALL_BOLD)
-        .color(theme::MUTED)
+        .color(theme::muted())
         .px(6.0)
         .py(2.0)
         .radius(4.0)
-        .border(1.0, theme::EDGE)
+        .border(1.0, theme::edge())
 }
 
 pub fn presence_dot(active: bool, size: f32) -> El {
     let dot = el().size(size, size).radius(size / 2.0);
     if active {
-        dot.fill(theme::ACTIVE)
+        dot.fill(theme::active())
     } else {
-        dot.border(1.5, theme::MUTED)
+        dot.border(1.5, theme::muted())
     }
 }
 
 pub fn separator() -> El {
-    el().w_full().h(1.0).my(8.0).fill(theme::BORDER)
+    el().w_full().h(1.0).my(8.0).fill(theme::border())
 }
 
 pub fn icon_button(key: impl IntoMemoKey, label: &str, icon: Icon) -> El {
@@ -277,9 +277,9 @@ pub fn icon_button(key: impl IntoMemoKey, label: &str, icon: Icon) -> El {
         .size(28.0, 28.0)
         .center()
         .radius(6.0)
-        .hover_fill(theme::HOVER)
-        .press_fill(theme::PRESS)
-        .child(icon.el(18.0, theme::MUTED))
+        .hover_fill(theme::hover())
+        .press_fill(theme::press())
+        .child(icon.el(18.0, theme::muted()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,11 +302,13 @@ pub fn button(key: impl IntoMemoKey, label: &str, look: Look) -> El {
         .center()
         .radius(8.0);
     let button = match look {
-        Look::Plain => button.border(1.0, theme::BORDER).hover_fill(theme::HOVER),
-        Look::Primary => button.fill(theme::GREEN).hover_brightness(1.1),
-        Look::Danger => button.fill(theme::RED).hover_brightness(1.1),
+        Look::Plain => button
+            .border(1.0, theme::border())
+            .hover_fill(theme::hover()),
+        Look::Primary => button.fill(theme::green()).hover_brightness(1.1),
+        Look::Danger => button.fill(theme::red()).hover_brightness(1.1),
     };
-    button.child(text(label).font(theme::LABEL_BOLD).color(theme::STRONG))
+    button.child(text(label).font(theme::LABEL_BOLD).color(theme::text()))
 }
 
 /// The bar with a page's title.
@@ -318,12 +320,12 @@ pub fn page_header(title: &str) -> El {
         .pr(16.0)
         .gap(8.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
         .child(
             text(title)
                 .role("heading")
                 .font(theme::TITLE)
-                .color(theme::STRONG)
+                .color(theme::text())
                 .shrink()
                 .truncate(),
         )
@@ -337,21 +339,21 @@ pub fn tabs(tabs: impl IntoIterator<Item = El>) -> El {
         .h(36.0)
         .px(12.0)
         .gap(4.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
         .children(tabs)
 }
 
 pub fn tab(key: impl IntoMemoKey, label: &str, here: bool) -> El {
     let (font, color) = if here {
-        (theme::LABEL_BOLD, theme::STRONG)
+        (theme::LABEL_BOLD, theme::text())
     } else {
-        (theme::LABEL_BOLD, theme::MUTED)
+        (theme::LABEL_BOLD, theme::muted())
     };
     let line = el()
         .pin(Some(8.0), None, Some(8.0), Some(0.0))
         .h(2.0)
         .radius(1.0)
-        .fill(theme::STRONG);
+        .fill(theme::text());
     row()
         .key(key)
         .role("tab")
@@ -365,7 +367,7 @@ pub fn tab(key: impl IntoMemoKey, label: &str, here: bool) -> El {
         .gap(6.0)
         .center_y()
         .radius(6.0)
-        .hover_fill(theme::HOVER)
+        .hover_fill(theme::hover())
         .child(text(label).font(font).color(color))
         .children(here.then_some(line))
 }
@@ -385,11 +387,11 @@ pub fn pill(key: impl IntoMemoKey, label: &str, on: bool) -> El {
         .center_y()
         .radius(8.0);
     let (pill, color) = if on {
-        (pill.fill(theme::SELECTED), theme::STRONG)
+        (pill.fill(theme::selected()), theme::text())
     } else {
         (
-            pill.border(1.0, theme::BORDER).hover_fill(theme::HOVER),
-            theme::MUTED,
+            pill.border(1.0, theme::border()).hover_fill(theme::hover()),
+            theme::muted(),
         )
     };
     pill.child(text(label).font(theme::LABEL).color(color))
@@ -409,14 +411,14 @@ pub fn loading(label: &str) -> El {
             row()
                 .w_full()
                 .gap(12.0)
-                .child(el().size(36.0, 36.0).radius(8.0).fill(theme::HOVER))
+                .child(el().size(36.0, 36.0).radius(8.0).fill(theme::hover()))
                 .child(
                     col()
                         .grow(1.0)
                         .gap(8.0)
                         .py(4.0)
-                        .child(el().w(140.0).h(10.0).radius(5.0).fill(theme::PRESS))
-                        .child(el().w_frac(width).h(10.0).radius(5.0).fill(theme::HOVER)),
+                        .child(el().w(140.0).h(10.0).radius(5.0).fill(theme::press()))
+                        .child(el().w_frac(width).h(10.0).radius(5.0).fill(theme::hover())),
                 )
         }))
 }
@@ -426,7 +428,7 @@ pub fn picture(pictures: &Pictures, url: &str, size: f32) -> El {
     let square = el()
         .size(size, size)
         .radius(size * 0.22)
-        .fill(theme::RAISED);
+        .fill(theme::raised());
     match pictures.get(url) {
         Some(image) => square.pixels_fit(image.pixels(), SurfaceFit::Fill),
         None => square,
@@ -501,12 +503,16 @@ pub fn switch(s: &State, key: impl IntoMemoKey, label: &str, on: bool) -> El {
         .px(2.0)
         .center_y()
         .radius(8.0)
-        .fill(if on { theme::ACTIVE } else { theme::white(0.3) })
+        .fill(if on {
+            theme::active()
+        } else {
+            theme::white(0.3)
+        })
         .child(
             el().size(12.0, 12.0)
                 .radius(6.0)
                 .ml(if on { 12.0 } else { 0.0 })
-                .fill(theme::STRONG),
+                .fill(theme::text()),
         );
     row()
         .key(key)

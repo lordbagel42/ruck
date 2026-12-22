@@ -496,16 +496,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .px(16.0)
         .gap(12.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER)
-        .child(Icon::Search.el(18.0, theme::MUTED))
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .child(Icon::Search.el(18.0, theme::muted()))
         .child(
             text_input(&s.switcher.edit, theme::BODY)
                 .key("switcher-field")
                 .label("Search")
                 .role("combobox")
                 .single_line()
-                .placeholder(placeholder, theme::FAINT)
-                .color(theme::TEXT)
+                .placeholder(placeholder, theme::faint())
+                .color(theme::text())
                 .autofocus()
                 .no_focus_ring()
                 .on_edit(|s: &mut State| &mut s.switcher.edit)
@@ -529,7 +529,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let empty = rows.is_empty().then(|| {
         text("No matches")
             .font(theme::BODY)
-            .color(theme::MUTED)
+            .color(theme::muted())
             .px(16.0)
             .py(16.0)
     });
@@ -538,11 +538,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .gap(6.0)
             .center_y()
             .child(ui::keycap(keys))
-            .child(text(label).font(theme::SMALL).color(theme::MUTED))
+            .child(text(label).font(theme::SMALL).color(theme::muted()))
     };
     el().key("switcher-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(theme::SCRIM)
+        .fill(theme::scrim())
         .child(
             row().w_full().justify_center().pt(4.0).child(
                 col()
@@ -556,9 +556,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .min_h(0.0)
                     .radius(8.0)
                     .clip_rounded(8.0)
-                    .fill(theme::BG)
-                    .border(1.0, theme::BORDER)
-                    .shadow(8.0, 40.0, theme::SHADOW)
+                    .fill(theme::bg())
+                    .border(1.0, theme::border())
+                    .shadow(8.0, 40.0, theme::shadow())
                     .child(field)
                     .child(list)
                     .children(empty)
@@ -569,8 +569,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                             .px(16.0)
                             .gap(16.0)
                             .center_y()
-                            .border_sides([1.0, 0.0, 0.0, 0.0], theme::BORDER)
-                            .fill(theme::RAISED)
+                            .border_sides([1.0, 0.0, 0.0, 0.0], theme::border())
+                            .fill(theme::raised())
                             .child(hint("↑ ↓", "Select"))
                             .child(hint("↵", "Open"))
                             .child(hint("Tab", "Complete")),
@@ -591,22 +591,22 @@ fn draw(s: &State, item: &Row, at: usize, selected: bool) -> El {
         .px(16.0)
         .gap(12.0)
         .center_y()
-        .hover_fill(theme::HOVER)
+        .hover_fill(theme::hover())
         .on_press(move |s: &mut State, tx: &mut Tx| take(s, &taken, tx));
     let line = if selected {
-        line.fill(theme::SELECTED)
+        line.fill(theme::selected())
     } else {
         line
     };
     let quiet = if selected {
-        theme::STRONG
+        theme::text()
     } else {
-        theme::MUTED
+        theme::muted()
     };
     let strong = |label: &str| {
         text(label)
             .font(theme::BODY)
-            .color(theme::STRONG)
+            .color(theme::text())
             .shrink()
             .truncate()
     };

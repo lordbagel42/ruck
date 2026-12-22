@@ -137,7 +137,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         col()
             .w_full()
             .radius(8.0)
-            .border(1.0, theme::BORDER)
+            .border(1.0, theme::border())
             .mb(24.0)
             .children(s.workspaces.list.iter().map(|workspace| {
                 let id = workspace.id.clone();
@@ -154,7 +154,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                     .px(16.0)
                     .gap(12.0)
                     .center_y()
-                    .hover_fill(theme::HOVER)
+                    .hover_fill(theme::hover())
                     .on_press(move |s: &mut State| s.open_workspace(&id))
                     .child(workspace_icon(
                         s,
@@ -169,23 +169,23 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                             .child(
                                 text(workspace.name.clone())
                                     .font(theme::BODY_BOLD)
-                                    .color(theme::STRONG)
+                                    .color(theme::text())
                                     .truncate(),
                             )
                             .child(
                                 text(host.to_owned())
                                     .font(theme::LABEL)
-                                    .color(theme::MUTED)
+                                    .color(theme::muted())
                                     .truncate(),
                             ),
                     )
-                    .child(Icon::Right.el(18.0, theme::MUTED))
+                    .child(Icon::Right.el(18.0, theme::muted()))
             }))
     });
     let label = |label: &str| {
         text(label)
             .font(theme::BODY_BOLD)
-            .color(theme::STRONG)
+            .color(theme::text())
             .pb(6.0)
     };
     let address = col()
@@ -227,7 +227,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             .key(key)
             .role("button")
             .font(theme::LABEL)
-            .color(theme::LINK)
+            .color(theme::link())
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
@@ -244,7 +244,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             .px(14.0)
             .py(14.0)
             .radius(8.0)
-            .fill(theme::RAISED)
+            .fill(theme::raised())
             .children(steps.iter().enumerate().map(|(at, step)| {
                 row()
                     .gap(8.0)
@@ -252,12 +252,12 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                     .child(
                         text(format!("{}.", at + 1))
                             .font(theme::LABEL)
-                            .color(theme::MUTED),
+                            .color(theme::muted()),
                     )
                     .child(
                         text(*step)
                             .font(theme::LABEL)
-                            .color(theme::TEXT)
+                            .color(theme::text())
                             .shrink()
                             .wrap(),
                     )
@@ -265,7 +265,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             .child(
                 text("Taut keeps these on this computer and sends them only to Slack.")
                     .font(theme::LABEL)
-                    .color(theme::MUTED)
+                    .color(theme::muted())
                     .wrap(),
             )
     });
@@ -279,12 +279,12 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             .py(12.0)
             .items_start()
             .radius(8.0)
-            .border(1.0, theme::RED)
-            .child(Icon::Info.el(18.0, theme::RED))
+            .border(1.0, theme::red())
+            .child(Icon::Info.el(18.0, theme::red()))
             .child(
                 text(error.clone())
                     .font(theme::LABEL)
-                    .color(theme::TEXT)
+                    .color(theme::text())
                     .shrink()
                     .wrap(),
             )
@@ -336,9 +336,9 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         .my(20.0)
         .gap(12.0)
         .center_y()
-        .child(el().grow(1.0).h(1.0).fill(theme::BORDER))
-        .child(text("or").font(theme::LABEL).color(theme::MUTED))
-        .child(el().grow(1.0).h(1.0).fill(theme::BORDER));
+        .child(el().grow(1.0).h(1.0).fill(theme::border()))
+        .child(text("or").font(theme::LABEL).color(theme::muted()))
+        .child(el().grow(1.0).h(1.0).fill(theme::border()));
     let content = col()
         .w(420.0)
         .max_w_frac(0.92)
@@ -352,13 +352,13 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             })
             .role("heading")
             .font(theme::DISPLAY)
-            .color(theme::STRONG)
+            .color(theme::text())
             .pb(8.0),
         )
         .child(
             text("Taut uses the session of a browser where you are signed in to Slack.")
                 .font(theme::BODY)
-                .color(theme::MUTED)
+                .color(theme::muted())
                 .align(rune::Align::Center)
                 .wrap()
                 .pb(28.0),
@@ -375,7 +375,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         .child(
             text("It runs on this computer. You do not need an account.")
                 .font(theme::LABEL)
-                .color(theme::MUTED)
+                .color(theme::muted())
                 .pt(8.0),
         );
     col()
@@ -384,7 +384,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .fill(theme::BG)
+        .fill(theme::bg())
         .child(
             row()
                 .w_full()

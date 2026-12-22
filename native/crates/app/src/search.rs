@@ -107,7 +107,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         text(format!("Results for “{}”", ui.query))
             .role("heading")
             .font(theme::TITLE)
-            .color(theme::STRONG)
+            .color(theme::text())
             .shrink()
             .truncate(),
     );
@@ -219,11 +219,11 @@ pub fn result(s: &State, hit: &SearchHit) -> El {
         .cursor(rune::Cursor::Pointer)
         .w_full()
         .radius(8.0)
-        .border(1.0, theme::BORDER)
+        .border(1.0, theme::border())
         .px(16.0)
         .py(12.0)
         .gap(8.0)
-        .hover_fill(theme::RAISED)
+        .hover_fill(theme::raised())
         .on_press(move |s: &mut State, tx: &mut Tx| match thread {
             Some(root) => {
                 s.open_channel(&open, tx);
@@ -239,13 +239,13 @@ pub fn result(s: &State, hit: &SearchHit) -> El {
                 .child(
                     text(place)
                         .font(theme::LABEL_BOLD)
-                        .color(theme::MUTED)
+                        .color(theme::muted())
                         .shrink()
                         .truncate(),
                 )
-                .children(thread.map(|_| text("Thread").font(theme::LABEL).color(theme::FAINT)))
+                .children(thread.map(|_| text("Thread").font(theme::LABEL).color(theme::faint())))
                 .child(rune::spacer())
-                .child(text(ui::when(ts)).font(theme::SMALL).color(theme::FAINT)),
+                .child(text(ui::when(ts)).font(theme::SMALL).color(theme::faint())),
         )
         .child(
             row()
@@ -257,18 +257,18 @@ pub fn result(s: &State, hit: &SearchHit) -> El {
                     (None, Some(user)) => {
                         ui::avatar(&s.pictures, s.store().user(user).map(|user| &**user), 36.0)
                     }
-                    (None, None) => el().size(36.0, 36.0).radius(8.0).fill(theme::RAISED),
+                    (None, None) => el().size(36.0, 36.0).radius(8.0).fill(theme::raised()),
                 })
                 .child(
                     col()
                         .grow(1.0)
                         .shrink()
-                        .child(text(author).font(theme::NAME).color(theme::STRONG))
+                        .child(text(author).font(theme::NAME).color(theme::text()))
                         .children(body::view(s, &message.body))
                         .children(message.files.iter().map(|file| {
                             text(file.label().to_owned())
                                 .font(theme::LABEL)
-                                .color(theme::LINK)
+                                .color(theme::link())
                                 .truncate()
                         })),
                 ),

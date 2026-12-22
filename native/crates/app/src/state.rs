@@ -594,7 +594,8 @@ impl State {
     /// Changes whenever a name, picture or plugin answer may look different. Use it, with the
     /// message's `revision`, as the version of a memoized row.
     pub fn look(&self) -> (u64, u64) {
-        (self.store().names_version, self.plugins.epoch())
+        let light = u64::from(crate::theme::is_light());
+        (self.store().names_version, self.plugins.epoch() * 2 + light)
     }
 
     pub fn on_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {

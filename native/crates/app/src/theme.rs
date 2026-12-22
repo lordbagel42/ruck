@@ -1,6 +1,9 @@
 //! Slack's dark colours and the text styles, in one place.
 
+use std::cell::Cell;
+
 use rune::{Color, Family, TextStyle};
+use serde::{Deserialize, Serialize};
 
 pub const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/Lato-Regular.ttf"),
@@ -45,57 +48,97 @@ const fn alpha(color: Color, a: f32) -> Color {
 
 /// White at an opacity.
 pub const fn white(a: f32) -> Color {
-    Color {
-        r: 1.0,
-        g: 1.0,
-        b: 1.0,
-        a,
-    }
+    alpha(hex(0xff_ff_ff), a)
 }
 
-// Slack's own names are in the comments. `native/scripts/slack-reference --dt_color` lists them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mode {
+    #[default]
+    Dark,
+    Light,
+    /// What the system uses.
+    System,
+}
 
-/// `base-pry`: the page.
-pub const BG: Color = hex(0x1a1d21);
-/// `base-ter`: menus, dialogs, pills and hovered rows.
-pub const RAISED: Color = hex(0x212428);
-/// `content-pry`: names, titles and message text.
-pub const TEXT: Color = hex(0xf8f8f8);
-pub const STRONG: Color = TEXT;
-/// `content-sec`: times, descriptions and icons.
-pub const MUTED: Color = hex(0xb9babd);
-/// `content-ter`: placeholders.
-pub const FAINT: Color = hex(0x9a9b9e);
-/// `content-hgl-1`.
-pub const LINK: Color = hex(0x2ba5ce);
-/// The row under the keyboard in menus and lists. The sidebar has its own, in `Chrome`.
-pub const SELECTED: Color = hex(0x1164a3);
-/// `base-inv-hgl-2`: primary buttons.
-pub const GREEN: Color = hex(0x177e56);
-/// `base-inv-imp`: danger buttons and badges.
-pub const RED: Color = hex(0xd3305d);
-pub const ORANGE: Color = hex(0xdea700);
-/// `otl-ter`: dividers.
-pub const BORDER: Color = alpha(hex(0x797c81), 0.3);
-/// `otl-sec`: edges of inputs, menus and buttons.
-pub const EDGE: Color = alpha(hex(0x797c81), 0.5);
-/// `otl-pry`: edges of text inputs.
-pub const INPUT_EDGE: Color = hex(0x797c81);
-/// `base-inv-hgl-1`: checked boxes and the open tab in dialogs.
-pub const ACCENT: Color = hex(0x0a77a7);
-/// `base-pry-hover` and `base-pry-pressed`.
-pub const HOVER: Color = alpha(hex(0xf8f8f8), 0.08);
-pub const PRESS: Color = alpha(hex(0xf8f8f8), 0.18);
-/// `content-imp`: the text of actions that destroy something.
-pub const DANGER: Color = hex(0xe8_6a_8a);
-/// What lies behind cards in a dialog.
-pub const CANVAS: Color = hex(0x16_18_1b);
-/// The dot of a person who is there.
-pub const ACTIVE: Color = hex(0x3daa7c);
-pub const YELLOW: Color = hex(0xecb22e);
-/// What lies under a dialog.
-pub const SCRIM: Color = alpha(hex(0x000000), 0.6);
-pub const SHADOW: Color = alpha(hex(0x000000), 0.5);
+thread_local! {
+    static NOW: Cell<&'static Palette> = const { Cell::new(&DARK) };
+}
+
+/// Uses the dark or the light colours from the next view on.
+pub fn set_light(light: bool) {
+    NOW.set(if light { &LIGHT } else { &DARK });
+}
+
+pub fn is_light() -> bool {
+    std::ptr::eq(NOW.get(), &LIGHT)
+}
+
+/// Makes a function for each colour. It answers with the first value in dark mode and with the
+/// second in light mode.
+macro_rules! palette {
+    ($($(#[$doc:meta])* $name:ident: $dark:expr, $light:expr;)*) => {
+        struct Palette { $($name: Color,)* }
+        static DARK: Palette = Palette { $($name: $dark,)* };
+        static LIGHT: Palette = Palette { $($name: $light,)* };
+        $($(#[$doc])* pub fn $name() -> Color { NOW.get().$name })*
+    };
+}
+
+const INK: Color = hex(0x1d_1c_1d);
+
+// Slack's own names are in the comments. `native/scripts/slack-reference --dt_color` lists them.
+palette! {
+    /// `base-pry`: the page.
+    bg: hex(0x1a_1d_21), hex(0xff_ff_ff);
+    /// `ctr-pry`: menus, dialogs and cards on the page.
+    raised: hex(0x21_24_28), hex(0xff_ff_ff);
+    /// `base-ter`: pills, and what lies behind cards.
+    canvas: hex(0x21_24_28), hex(0xf8_f8_f8);
+    /// `content-pry`: names, titles and message text.
+    text: hex(0xf8_f8_f8), INK;
+    /// `content-sec`: times, descriptions and icons.
+    muted: hex(0xb9_ba_bd), hex(0x45_44_47);
+    /// `content-ter`: placeholders.
+    faint: hex(0x9a_9b_9e), hex(0x5e_5d_60);
+    /// `content-hgl-1`.
+    link: hex(0x2b_a5_ce), hex(0x12_64_a3);
+    /// The row under the keyboard in menus and lists. The text on it is `on_color`.
+    selected: hex(0x11_64_a3), hex(0x12_64_a3);
+    /// Text on `selected`, `green`, `red` and `accent`.
+    on_color: hex(0xf8_f8_f8), hex(0xff_ff_ff);
+    /// `base-inv-hgl-1`: checked boxes, the open tab in dialogs and the pill for new messages.
+    accent: hex(0x0a_77_a7), hex(0x12_64_a3);
+    /// `base-inv-hgl-2`: primary buttons.
+    green: hex(0x17_7e_56), hex(0x00_7a_5a);
+    /// `base-inv-imp`: danger buttons.
+    red: hex(0xd3_30_5d), hex(0xe0_1e_5a);
+    /// `content-imp`: the text of what destroys something.
+    danger: hex(0xde_67_8a), hex(0xc0_13_43);
+    /// `content-hgl-3`: mentions of the user.
+    orange: hex(0xde_a7_00), hex(0x6b_50_00);
+    /// `base-hgl-1`, `base-hgl-2` and `base-hgl-3`: the backgrounds of coloured text.
+    blue_wash: hex(0x00_1a_2d), hex(0xe3_f8_ff);
+    green_wash: hex(0x05_24_1b), hex(0xe3_ff_f3);
+    yellow_wash: hex(0x2f_1e_00), hex(0xff_fa_e0);
+    /// `otl-ter`: dividers.
+    border: alpha(hex(0x79_7c_81), 0.3), alpha(hex(0x5e_5d_60), 0.13);
+    /// `otl-sec`: edges of menus and buttons.
+    edge: alpha(hex(0x79_7c_81), 0.5), alpha(hex(0x5e_5d_60), 0.45);
+    /// `otl-pry`: edges of inputs.
+    input_edge: hex(0x79_7c_81), hex(0x7c_7a_7f);
+    /// `base-pry-hover` and `base-pry-pressed`.
+    hover: alpha(hex(0xf8_f8_f8), 0.08), alpha(hex(0x45_44_47), 0.06);
+    press: alpha(hex(0xf8_f8_f8), 0.18), alpha(hex(0x45_44_47), 0.13);
+    /// `surf-pry` and `surf-sec`: fills of quiet parts, such as reactions.
+    surface: alpha(hex(0xf8_f8_f8), 0.06), alpha(INK, 0.06);
+    surface_strong: alpha(hex(0xf8_f8_f8), 0.25), alpha(INK, 0.25);
+    /// `content-hgl-2`: the dot of a person who is there.
+    active: hex(0x3d_aa_7c), hex(0x00_7a_5a);
+    yellow: hex(0xec_b2_2e), hex(0xec_b2_2e);
+    /// What lies under a dialog.
+    scrim: alpha(hex(0x00_00_00), 0.6), alpha(hex(0x00_00_00), 0.4);
+    shadow: alpha(hex(0x00_00_00), 0.5), alpha(hex(0x00_00_00), 0.15);
+}
 
 /// The colours around the pages: the tab rail, the top bar and the sidebar. The user picks them.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,7 +169,7 @@ pub const CHROMES: &[Chrome] = &[Chrome {
 }];
 
 /// Titles and icons on the window and the sidebar.
-pub const ON_CHROME: Color = TEXT;
+pub const ON_CHROME: Color = hex(0xf8_f8_f8);
 pub const CHROME_HOVER: Color = white(0.1);
 pub const CHROME_EDGE: Color = white(0.13);
 
@@ -158,11 +201,11 @@ const fn style(size: f32, weight: f32, line_height: f32) -> TextStyle {
 /// Reads `#rrggbb` or a colour name that plugins use.
 pub fn color(name: &str) -> Option<Color> {
     Some(match name {
-        "muted" => MUTED,
-        "red" => RED,
-        "orange" => ORANGE,
-        "green" => ACTIVE,
-        "blue" => LINK,
+        "muted" => muted(),
+        "red" => red(),
+        "orange" => orange(),
+        "green" => active(),
+        "blue" => link(),
         _ => {
             let digits = name.trim_start_matches('#');
             if digits.len() != 6 {

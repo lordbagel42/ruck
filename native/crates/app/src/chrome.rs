@@ -167,7 +167,7 @@ pub fn rail(s: &State) -> El {
             dot.then(|| {
                 el().size(10.0, 10.0)
                     .radius(5.0)
-                    .fill(theme::STRONG)
+                    .fill(theme::text())
                     .border(2.0, chrome.window)
             })
         };
@@ -358,7 +358,7 @@ pub fn switch_menu(s: &State) -> El {
                 .px(16.0)
                 .gap(12.0)
                 .center_y()
-                .focus_highlight(theme::HOVER)
+                .focus_highlight(theme::hover())
                 .on_press(move |s: &mut State| {
                     s.overlay = None;
                     if s.store().team.id != id {
@@ -373,13 +373,13 @@ pub fn switch_menu(s: &State) -> El {
                         .child(
                             text(name)
                                 .font(theme::BODY_BOLD)
-                                .color(theme::STRONG)
+                                .color(theme::text())
                                 .shrink()
                                 .truncate(),
                         )
-                        .child(text(detail).font(theme::LABEL).color(theme::MUTED)),
+                        .child(text(detail).font(theme::LABEL).color(theme::muted())),
                 )
-                .children(here.then(|| Icon::Check.el(18.0, theme::MUTED))),
+                .children(here.then(|| Icon::Check.el(18.0, theme::muted()))),
         );
     }
     menu.child(ui::separator()).child(
@@ -424,13 +424,13 @@ pub fn workspace_menu(s: &State) -> El {
                     .child(
                         text(name.clone())
                             .font(theme::NAME)
-                            .color(theme::STRONG)
+                            .color(theme::text())
                             .truncate(),
                     )
                     .child(
                         text(address)
                             .font(theme::LABEL)
-                            .color(theme::MUTED)
+                            .color(theme::muted())
                             .truncate(),
                     ),
             ),
@@ -495,11 +495,11 @@ pub fn account_menu(s: &State) -> El {
         .gap(8.0)
         .center_y()
         .radius(8.0)
-        .border(1.0, theme::EDGE)
-        .hover_fill(theme::HOVER)
+        .border(1.0, theme::edge())
+        .hover_fill(theme::hover())
         .on_press(|s: &mut State, tx: &mut Tx| s.edit_status(tx))
         .child(if emoji.is_empty() {
-            Icon::Smile.el(18.0, theme::MUTED)
+            Icon::Smile.el(18.0, theme::muted())
         } else {
             crate::messages::body::emoji(s, &emoji, 18.0)
         })
@@ -510,7 +510,7 @@ pub fn account_menu(s: &State) -> El {
                 status
             })
             .font(theme::BODY)
-            .color(theme::MUTED)
+            .color(theme::muted())
             .shrink()
             .truncate(),
         );
@@ -537,7 +537,7 @@ pub fn account_menu(s: &State) -> El {
             .child(
                 col()
                     .shrink()
-                    .child(text(name).font(theme::NAME).color(theme::STRONG).truncate())
+                    .child(text(name).font(theme::NAME).color(theme::text()).truncate())
                     .child(
                         row()
                             .gap(6.0)
@@ -546,7 +546,7 @@ pub fn account_menu(s: &State) -> El {
                             .child(
                                 text(if active { "Active" } else { "Away" })
                                     .font(theme::LABEL)
-                                    .color(theme::MUTED),
+                                    .color(theme::muted()),
                             ),
                     ),
             ),
@@ -619,7 +619,7 @@ pub fn create_menu(_: &State) -> El {
         .child(
             text("Create")
                 .font(theme::TITLE)
-                .color(theme::STRONG)
+                .color(theme::text())
                 .px(20.0)
                 .pt(8.0)
                 .pb(8.0),
@@ -652,22 +652,22 @@ pub fn big_item(key: &'static str, icon: Icon, title: &str, detail: &str) -> El 
         .py(8.0)
         .gap(12.0)
         .center_y()
-        .focus_highlight(theme::HOVER)
+        .focus_highlight(theme::hover())
         .child(
             el().size(36.0, 36.0)
                 .radius(18.0)
                 .center()
-                .fill(theme::HOVER)
-                .child(icon.el(18.0, theme::TEXT)),
+                .fill(theme::hover())
+                .child(icon.el(18.0, theme::text())),
         )
         .child(
             col()
                 .shrink()
-                .child(text(title).font(theme::BODY_BOLD).color(theme::STRONG))
+                .child(text(title).font(theme::BODY_BOLD).color(theme::text()))
                 .child(
                     text(detail)
                         .font(theme::LABEL)
-                        .color(theme::MUTED)
+                        .color(theme::muted())
                         .shrink()
                         .truncate(),
                 ),
@@ -687,7 +687,7 @@ pub fn history_menu(s: &State) -> El {
     .child(
         text("Recent")
             .font(theme::LABEL_BOLD)
-            .color(theme::MUTED)
+            .color(theme::muted())
             .px(20.0)
             .py(4.0),
     );
@@ -696,11 +696,11 @@ pub fn history_menu(s: &State) -> El {
     menu.children(recent.take(12).map(|channel| {
         let id = channel.id.clone();
         ui::menu_row(format!("recent-{id}"), &s.channel_name(&id))
-            .child(sidebar::channel_mark(s, channel, theme::MUTED))
+            .child(sidebar::channel_mark(s, channel, theme::muted()))
             .child(
                 text(s.channel_name(&id).to_string())
                     .font(theme::BODY)
-                    .color(theme::TEXT)
+                    .color(theme::text())
                     .shrink()
                     .truncate(),
             )
@@ -717,17 +717,17 @@ pub fn shortcuts(_: &State) -> El {
         col()
             .w_full()
             .pb(12.0)
-            .child(text(title).font(theme::NAME).color(theme::STRONG).pb(6.0))
+            .child(text(title).font(theme::NAME).color(theme::text()).pb(6.0))
             .children(list.into_iter().map(|(label, keys)| {
                 row()
                     .w_full()
                     .h(36.0)
                     .center_y()
-                    .border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER)
+                    .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
                     .child(
                         text(label)
                             .font(theme::BODY)
-                            .color(theme::TEXT)
+                            .color(theme::text())
                             .grow(1.0)
                             .shrink()
                             .truncate(),

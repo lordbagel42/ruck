@@ -31,13 +31,16 @@ pub fn view(s: &State, channel: &Id, thread: Option<Ts>, _: &mut Cx<State>) -> E
         text_input(&s.composer.text, theme::BODY)
             .key("composer")
             .label("Message")
-            .color(theme::TEXT)
-            .placeholder(format!("Message {}", s.channel_name(channel)), theme::MUTED)
+            .color(theme::text())
+            .placeholder(
+                format!("Message {}", s.channel_name(channel)),
+                theme::muted(),
+            )
             .w_full()
             .h(42.0)
             .px(12.0)
             .radius(8.0)
-            .border(1.0, theme::BORDER)
+            .border(1.0, theme::border())
             .on_edit(|s: &mut State| &mut s.composer.text)
             .on_submit(move |s: &mut State, _: &mut Tx| {
                 let text = body::escape(s.composer.text.text.trim());

@@ -114,7 +114,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         text("Channels")
             .role("heading")
             .font(theme::TITLE)
-            .color(theme::STRONG),
+            .color(theme::text()),
     );
     let pick = |key: &'static str, label: &str, show: Show| {
         ui::pill(key, label, ui.show == show).on_press(move |s: &mut State| s.directory.show = show)
@@ -151,7 +151,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         .h_full()
         .min_h(0.0)
         .items_center()
-        .child(header.border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER));
+        .child(header.border_sides([0.0, 0.0, 1.0, 0.0], theme::border()));
     let body = col()
         .w_full()
         .max_w(1000.0)
@@ -254,8 +254,8 @@ fn draw(s: &State, id: &Id) -> El {
         .px(16.0)
         .gap(12.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER)
-        .hover_fill(theme::RAISED)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .hover_fill(theme::raised())
         .on_press(move |s: &mut State, tx: &mut Tx| s.open_channel(&open, tx))
         .child(
             col()
@@ -266,11 +266,11 @@ fn draw(s: &State, id: &Id) -> El {
                     row()
                         .gap(4.0)
                         .center_y()
-                        .child(mark.el(16.0, theme::STRONG))
+                        .child(mark.el(16.0, theme::text()))
                         .child(
                             text(name)
                                 .font(theme::BODY_BOLD)
-                                .color(theme::STRONG)
+                                .color(theme::text())
                                 .shrink()
                                 .truncate(),
                         ),
@@ -283,13 +283,13 @@ fn draw(s: &State, id: &Id) -> El {
                             row()
                                 .gap(3.0)
                                 .center_y()
-                                .child(Icon::Check.el(14.0, theme::ACTIVE))
-                                .child(text("Joined ·").font(theme::LABEL).color(theme::ACTIVE))
+                                .child(Icon::Check.el(14.0, theme::active()))
+                                .child(text("Joined ·").font(theme::LABEL).color(theme::active()))
                         }))
                         .child(
                             text(facts.join(" · "))
                                 .font(theme::LABEL)
-                                .color(theme::MUTED)
+                                .color(theme::muted())
                                 .shrink()
                                 .truncate(),
                         ),

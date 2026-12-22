@@ -11,7 +11,7 @@ pub fn view(s: &State, content: &Body) -> Vec<El> {
     vec![
         text(plain(s, content))
             .font(theme::BODY)
-            .color(theme::TEXT)
+            .color(theme::text())
             .w_full()
             .wrap(),
     ]

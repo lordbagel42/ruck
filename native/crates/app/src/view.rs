@@ -6,6 +6,7 @@ use taut_plugins::Hook;
 use crate::icons::Icon;
 use crate::overlay::Overlay;
 use crate::state::{Page, Pane, State, Tab};
+use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
     chrome, composer, directory, header, messages, overlay, plugin_ui, profile, search, sidebar,
@@ -15,6 +16,7 @@ use crate::{
 /// States for `--scene NAME --snap FILE`, reached from a loaded workspace. Use `--mock --quiet`.
 pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("main", |_| {}),
+    ("light", |s| s.prefs.mode = Mode::Light),
     ("switcher", |s| s.scene = Some(switcher::open)),
     ("switcher-search", |s| {
         s.scene = Some(|s, tx| switcher::open_search(s, "deploy", tx));
@@ -53,6 +55,11 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
 const MIN_PAGE: f32 = 360.0;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    theme::set_light(match s.prefs.mode {
+        Mode::Dark => false,
+        Mode::Light => true,
+        Mode::System => !cx.env().system_dark,
+    });
     plugin_ui::sync(s, cx.window_size());
     let root = el()
         .key("root")
@@ -82,14 +89,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .key("pane")
             .h_full()
             .min_h(0.0)
-            .fill(theme::BG)
+            .fill(theme::bg())
             .child(content.w_full());
         if pane_alone {
             place.grow(1.0).shrink()
         } else {
             place
                 .w(pane_width)
-                .border_sides([0.0, 0.0, 0.0, 1.0], theme::BORDER)
+                .border_sides([0.0, 0.0, 0.0, 1.0], theme::border())
                 .child(edge.pin(Some(-4.0), Some(0.0), None, Some(0.0)))
         }
     });
@@ -101,8 +108,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_h(0.0)
         .radius(6.0)
         .clip_rounded(6.0)
-        .border(1.0, theme::BORDER)
-        .fill(theme::BG)
+        .border(1.0, theme::border())
+        .fill(theme::bg())
         .children(sidebar::docked(s))
         .children((!pane_alone).then(|| page(s, cx)))
         .children(pane);
@@ -181,13 +188,13 @@ fn offline(s: &State) -> Option<El> {
             .px(18.0)
             .gap(8.0)
             .center_y()
-            .fill(theme::RAISED)
-            .border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER)
-            .child(Icon::Offline.el(18.0, theme::YELLOW))
+            .fill(theme::raised())
+            .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+            .child(Icon::Offline.el(18.0, theme::yellow()))
             .child(
                 text("No connection to Slack. Taut tries again by itself.")
                     .font(theme::LABEL)
-                    .color(theme::TEXT)
+                    .color(theme::text())
                     .grow(1.0)
                     .shrink()
                     .truncate(),
@@ -197,7 +204,7 @@ fn offline(s: &State) -> Option<El> {
                     .key("reconnect")
                     .role("button")
                     .font(theme::LABEL_BOLD)
-                    .color(theme::LINK)
+                    .color(theme::link())
                     .focusable(true)
                     .press_on_return()
                     .cursor(rune::Cursor::Pointer)

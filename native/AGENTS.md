@@ -64,6 +64,6 @@ Look up Rune methods in `/tmp/src/rune/docs/api-index.md` before you guess, for 
 - Never hold `store_mut()` while you call a plugin, and never hold any store borrow across a call that takes `&mut State`. Clone the `Arc` you need, drop the borrow, then call.
 - Read users with `store.user(id)`. A miss is recorded and loaded, and `names_version` grows when it lands.
 - Tokens and cookies go only to Slack's hosts. `Client` enforces this. Never log them.
-- Use colours and text styles from `theme.rs`, and parts from `ui.rs` and `icons.rs`. The names follow Slack's tokens.
+- Use colours and text styles from `theme.rs`, and parts from `ui.rs` and `icons.rs`. Colours are functions, such as `theme::bg()`, because light mode changes them. `native/scripts/theme-names FILE...` updates code that still has the old constants. Colours of the rail and the sidebar are in `s.prefs.chrome()`. Look at `--scene light` too.
 - Rune does not shrink items by default. Put `.min_h(0.0)` on each parent above a scroller and `.shrink()` on text that must truncate.
 - Tests go beside the code. Test what callers rely on, against the mock where the network matters.

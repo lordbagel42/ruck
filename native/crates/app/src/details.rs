@@ -103,12 +103,12 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         .pt(18.0)
         .gap(8.0)
         .center_y()
-        .child(sidebar::channel_mark(s, &channel, theme::STRONG))
+        .child(sidebar::channel_mark(s, &channel, theme::text()))
         .child(
             text(s.channel_name(&id).to_string())
                 .role("heading")
                 .font(theme::HEADING)
-                .color(theme::STRONG)
+                .color(theme::text())
                 .grow(1.0)
                 .shrink()
                 .truncate(),
@@ -181,7 +181,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                 .h(440.0)
                 .min_h(0.0)
                 .shrink()
-                .fill(theme::CANVAS)
+                .fill(theme::canvas())
                 .child(body),
         ],
     )
@@ -200,10 +200,10 @@ fn small(key: &'static str, label: &str, icon: Icon) -> El {
         .gap(6.0)
         .center_y()
         .radius(8.0)
-        .border(1.0, theme::EDGE)
-        .hover_fill(theme::HOVER)
-        .child(icon.el(16.0, theme::TEXT))
-        .child(text(label).font(theme::LABEL_BOLD).color(theme::TEXT))
+        .border(1.0, theme::edge())
+        .hover_fill(theme::hover())
+        .child(icon.el(16.0, theme::text()))
+        .child(text(label).font(theme::LABEL_BOLD).color(theme::text()))
 }
 
 fn card(rows: Vec<El>) -> El {
@@ -212,13 +212,13 @@ fn card(rows: Vec<El>) -> El {
         .w_full()
         .radius(12.0)
         .clip_rounded(12.0)
-        .fill(theme::BG)
-        .border(1.0, theme::BORDER)
+        .fill(theme::bg())
+        .border(1.0, theme::border())
         .children(rows.into_iter().enumerate().map(|(at, row)| {
             if at == last {
                 row
             } else {
-                row.border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER)
+                row.border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
             }
         }))
 }
@@ -229,8 +229,8 @@ fn fact(label: &str, value: &str) -> El {
         .px(20.0)
         .py(14.0)
         .gap(4.0)
-        .child(text(label).font(theme::BODY_BOLD).color(theme::STRONG))
-        .child(text(value).font(theme::BODY).color(theme::MUTED).wrap())
+        .child(text(label).font(theme::BODY_BOLD).color(theme::text()))
+        .child(text(value).font(theme::BODY).color(theme::muted()).wrap())
 }
 
 /// A text with an Edit link, or its field while the user edits it.
@@ -243,7 +243,7 @@ fn editable(s: &State, channel: &Channel, field: Field) -> El {
             .px(20.0)
             .py(14.0)
             .gap(10.0)
-            .child(text(label).font(theme::BODY_BOLD).color(theme::STRONG))
+            .child(text(label).font(theme::BODY_BOLD).color(theme::text()))
             .child(
                 ui::field(&s.details.edit, "details-field", label, "")
                     .autofocus()
@@ -275,7 +275,7 @@ fn editable(s: &State, channel: &Channel, field: Field) -> El {
         .py(14.0)
         .gap(12.0)
         .items_start()
-        .hover_fill(theme::RAISED)
+        .hover_fill(theme::raised())
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.details.edit = TextEdit::default();
             s.details.edit.insert(&text_now);
@@ -287,7 +287,7 @@ fn editable(s: &State, channel: &Channel, field: Field) -> El {
                 .grow(1.0)
                 .shrink()
                 .gap(4.0)
-                .child(text(label).font(theme::BODY_BOLD).color(theme::STRONG))
+                .child(text(label).font(theme::BODY_BOLD).color(theme::text()))
                 .child(
                     text(if value.is_empty() {
                         format!("Add a {}", label.to_lowercase())
@@ -295,11 +295,11 @@ fn editable(s: &State, channel: &Channel, field: Field) -> El {
                         value.to_owned()
                     })
                     .font(theme::BODY)
-                    .color(theme::MUTED)
+                    .color(theme::muted())
                     .wrap(),
                 ),
         )
-        .child(text("Edit").font(theme::LABEL_BOLD).color(theme::LINK))
+        .child(text("Edit").font(theme::LABEL_BOLD).color(theme::link()))
 }
 
 fn about(s: &State, channel: &Channel) -> El {
@@ -348,7 +348,7 @@ fn about(s: &State, channel: &Channel) -> El {
                 .w_full()
                 .px(20.0)
                 .py(14.0)
-                .hover_fill(theme::RAISED)
+                .hover_fill(theme::raised())
                 .on_press(move |s: &mut State| {
                     s.overlay = None;
                     s.send(Cmd::Leave(id.clone()));
@@ -356,7 +356,7 @@ fn about(s: &State, channel: &Channel) -> El {
                 .child(
                     text("Leave channel")
                         .font(theme::BODY_BOLD)
-                        .color(theme::DANGER),
+                        .color(theme::danger()),
                 ),
         ])
     });
@@ -375,7 +375,7 @@ fn about(s: &State, channel: &Channel) -> El {
                 .child(
                     text(format!("Channel ID: {}", channel.id))
                         .font(theme::LABEL)
-                        .color(theme::MUTED),
+                        .color(theme::muted()),
                 )
                 .child(
                     ui::icon_button("copy-id", "Copy the channel ID", Icon::Copy)
@@ -466,7 +466,7 @@ fn person(s: &State, id: Id) -> El {
         .px(20.0)
         .gap(12.0)
         .center_y()
-        .hover_fill(theme::HOVER)
+        .hover_fill(theme::hover())
         .child(ui::avatar_with_presence(s, &id, 36.0))
         .child(
             col()
@@ -474,13 +474,13 @@ fn person(s: &State, id: Id) -> El {
                 .child(
                     text(name)
                         .font(theme::BODY_BOLD)
-                        .color(theme::STRONG)
+                        .color(theme::text())
                         .truncate(),
                 )
                 .children((!title.is_empty()).then(|| {
                     text(title)
                         .font(theme::LABEL)
-                        .color(theme::MUTED)
+                        .color(theme::muted())
                         .truncate()
                 })),
         )
@@ -519,7 +519,7 @@ fn settings(s: &State, channel: &Channel) -> El {
                 .py(14.0)
                 .gap(8.0)
                 .center_y()
-                .hover_fill(theme::RAISED)
+                .hover_fill(theme::raised())
                 .on_press(move |s: &mut State| {
                     s.overlay = None;
                     s.send(Cmd::Act {
@@ -529,11 +529,11 @@ fn settings(s: &State, channel: &Channel) -> El {
                         refresh: None,
                     });
                 })
-                .child(Icon::Archive.el(18.0, theme::DANGER))
+                .child(Icon::Archive.el(18.0, theme::danger()))
                 .child(
                     text("Archive channel for everyone")
                         .font(theme::BODY_BOLD)
-                        .color(theme::DANGER),
+                        .color(theme::danger()),
                 ),
         ]))
 }

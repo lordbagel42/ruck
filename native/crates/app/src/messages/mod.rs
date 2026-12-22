@@ -66,7 +66,7 @@ fn message(s: &State, channel: &Id, at: usize) -> El {
         .px(20.0)
         .py(8.0)
         .gap(8.0)
-        .hover_fill(theme::RAISED)
+        .hover_fill(theme::raised())
         .child(ui::avatar(&s.pictures, user.as_deref(), 36.0))
         .child(
             col()
@@ -75,7 +75,7 @@ fn message(s: &State, channel: &Id, at: usize) -> El {
                 .child(
                     text(s.user_name(&id).to_string())
                         .font(theme::NAME)
-                        .color(theme::STRONG),
+                        .color(theme::text()),
                 )
                 .children(body::view(s, &message.body)),
         )

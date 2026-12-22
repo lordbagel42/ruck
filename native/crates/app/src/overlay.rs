@@ -290,6 +290,11 @@ pub fn close(s: &mut State, tx: &mut Tx) {
     s.overlay = s.overlays.below.pop();
 }
 
+/// Whether the user is in the huddle's window.
+pub fn in_huddle(s: &State) -> bool {
+    s.overlays.in_huddle
+}
+
 /// The user went to the huddle's window or to the main one.
 pub fn moved(s: &mut State, in_huddle: bool) {
     if s.overlays.in_huddle == in_huddle {

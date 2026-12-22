@@ -212,8 +212,8 @@ pub fn flying(s: &State, live: &Live, (width, height): (f32, f32)) -> El {
                 .pin(Some(x), Some(y), None, None)
         })
     });
-    el().key("huddle-flying")
-        .inert()
+    // Without a key, because it covers the window: a click must not count as one on this.
+    el().inert()
         .animated_changes()
         .size(width, height)
         .clip_rounded(0.0)

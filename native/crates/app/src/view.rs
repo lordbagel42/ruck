@@ -521,6 +521,12 @@ pub const SCENES: &[Scene] = &[
     ("huddle-camera-missing", |s| {
         s.scene = Some(huddle::scenes::camera_missing);
     }),
+    ("huddle-feedback", |s| {
+        s.scene = Some(huddle::scenes::report)
+    }),
+    ("huddle-feedback-pick", |s| {
+        s.scene = Some(huddle::scenes::report_pick);
+    }),
     ("huddle-no-camera", |s| {
         s.scene = Some(huddle::scenes::no_camera);
     }),

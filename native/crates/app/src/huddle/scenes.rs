@@ -9,7 +9,7 @@ use taut_slack::huddles::{Draw, DrawKind, MOMENTS, Peer};
 use super::health::{self, Section};
 use super::{Link, Panel, RAISED_HAND, moods, panels, react, set_sticker, video};
 use crate::state::State;
-use crate::{emoji_picker, overlay};
+use crate::{emoji_picker, feedback, overlay};
 
 /// Goes into the huddle of #general, then does more once two others are there.
 fn then(s: &mut State, tx: &mut Tx, run: fn(&mut State, &mut Tx)) {
@@ -191,6 +191,16 @@ pub fn camera_missing(s: &mut State, tx: &mut Tx) {
             preview.problem = Some(video::NO_CAMERA.to_owned());
         }
     });
+}
+
+/// The user reports a bug in the huddle's window.
+pub fn report(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, feedback::scene_whole);
+}
+
+/// The same, while they choose what is wrong.
+pub fn report_pick(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, feedback::open);
 }
 
 /// The computer has no camera.

@@ -45,7 +45,7 @@ use crate::menus::{self, Item, Row};
 use crate::overlay::{self, Confirm};
 use crate::sounds::{self, Cue};
 use crate::state::State;
-use crate::{icons::Icon, settings};
+use crate::{feedback, icons::Icon, settings};
 
 /// The key of the huddle's window.
 pub const WINDOW: &str = "huddle";
@@ -714,7 +714,7 @@ fn load_thread(s: &mut State) -> bool {
 /// The time that [`tick`] counts in, for what the user does in either window. Each window has a
 /// clock of its own, so `Tx::clock` is another time in the huddle's window. The main window must
 /// look again at what is due, and this wakes it.
-fn clock(s: &State) -> f64 {
+pub fn clock(s: &State) -> f64 {
     if let Some(waker) = &s.waker {
         waker();
     }
@@ -1271,6 +1271,7 @@ pub fn show_window(s: &mut State, tx: &mut Tx) {
         // The huddle goes on without its window, as in Slack.
         .on_close(|s: &mut State, _| {
             s.huddle.window = None;
+            feedback::huddle_closed(s);
             overlay::moved(s, false);
         });
     let window = tx.open_shared_window(spec);
@@ -1312,6 +1313,13 @@ fn resize(s: &State, large: bool, tx: &mut Tx) {
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if feedback::is_open(s) {
+        return false;
+    }
+    if event.mods.shift && event.is_command('b') {
+        feedback::open(s, tx);
+        return true;
+    }
     if s.overlay.is_some() {
         return false;
     }

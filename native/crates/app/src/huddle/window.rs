@@ -16,7 +16,7 @@ use crate::menus::{self, Item, Row};
 use crate::messages::{body, list, row::Spot};
 use crate::overlay::{self, Confirm, Overlay};
 use crate::state::State;
-use crate::{composer, emoji_picker, settings, theme, ui};
+use crate::{composer, emoji_picker, feedback, settings, theme, ui};
 
 pub const TITLE: f32 = 31.0;
 pub const TOOLBAR: f32 = 56.0;
@@ -63,7 +63,8 @@ fn window(s: &State, cx: &mut Cx<State>) -> El {
             .child(bubbles(s, live).pin(None, None, Some(10.0), Some(TOOLBAR + 10.0)))
             .child(tools)
             .child(moods::flying(s, live, size))
-            .children(overlay::view(s, cx));
+            .children(overlay::view(s, cx))
+            .children(feedback::view(s, cx));
         live.videos.sweep();
         return root;
     }
@@ -131,7 +132,8 @@ fn window(s: &State, cx: &mut Cx<State>) -> El {
                 .child(toolbar(s, live, large, size.0)),
         )
         .child(moods::flying(s, live, size))
-        .children(overlay::view(s, cx));
+        .children(overlay::view(s, cx))
+        .children(feedback::view(s, cx));
     live.videos.sweep();
     root
 }
@@ -172,6 +174,7 @@ fn title(s: &State, live: &Live, large: bool) -> El {
     .hover_fill(chrome.plate(0.1))
     .child(if large { Icon::Shrink } else { Icon::Grow }.el(19.0, chrome.plate(0.75)))
     .on_press(move |s: &mut State, tx: &mut Tx| super::resize(s, !large, tx));
+    let tools = row().center_y().child(feedback::button(s)).child(size);
     // The system draws its three buttons over the left side on macOS. Slack keeps both sides free
     // there, with the title in the middle.
     row()
@@ -202,9 +205,9 @@ fn title(s: &State, live: &Live, large: bool) -> El {
         }))
         .child(spacer())
         .child(if MAC {
-            size.pin(None, Some((TITLE - 24.0) / 2.0), Some(20.0), None)
+            tools.pin(None, Some((TITLE - 28.0) / 2.0), Some(20.0), None)
         } else {
-            size
+            tools
         })
 }
 

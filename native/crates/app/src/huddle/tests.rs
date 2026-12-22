@@ -351,6 +351,47 @@ fn the_camera_settings_fit_in_the_small_window() {
 }
 
 #[test]
+fn a_bug_in_the_window_of_the_huddle_can_be_reported() {
+    let (width, height) = super::LEAST;
+    let mut window = inside_of(Window::sized(width, height));
+    turn(&mut window);
+    window.click("report-bug");
+    assert!(crate::feedback::is_open(&window.rt.state));
+    window.frame();
+    let [x, _, w, _] = rect(&window, "feedback-guide");
+    assert!(x >= 0.0 && x + w <= width, "{x} {w}");
+    window.click("huddle-share");
+    window.until("the user can write", |s| {
+        crate::feedback::picked(s).is_some()
+    });
+    let name = crate::feedback::picked(&window.rt.state);
+    assert!(name.unwrap().ends_with("huddle-share"));
+    assert!(
+        window
+            .rt
+            .state
+            .huddle
+            .live
+            .as_ref()
+            .unwrap()
+            .videos
+            .screen
+            .is_none()
+    );
+    window.frame();
+    window.write("It is broken");
+    window.click("feedback-send");
+    window.until("the report is out", |s| news(s).contains("sent"));
+    let reports = window.rt.state.mock.as_ref().unwrap().reports();
+    assert_eq!(reports.len(), 1);
+    // The main window has a form of its own.
+    window.click("report-bug");
+    window.rt.set_window_key(None);
+    window.run(|s, _| crate::overlay::moved(s, false));
+    assert!(!crate::feedback::is_open(&window.rt.state));
+}
+
+#[test]
 fn the_room_behind_the_user_stays_hidden() {
     use taut_huddle::Backdrop;
 

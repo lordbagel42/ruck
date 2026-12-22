@@ -17,7 +17,7 @@ use taut_slack::trace::{self, Element, Entry, Report, Snapshot, What};
 use crate::composer::upload::{self, Attached};
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{icons::Icon, overlay, settings, spelling, theme, update};
+use crate::{huddle, icons::Icon, overlay, settings, spelling, theme, update};
 
 /// The layer over the app. Nothing under this key is ever picked.
 const LAYER: &str = "feedback";
@@ -44,6 +44,8 @@ pub struct Ui {
 }
 
 struct Form {
+    /// Whether it lies over the huddle's window, and not over the main one.
+    in_huddle: bool,
     /// Made again at the first click on a part, so that it shows the app as it was at that moment.
     report: Report,
     step: Step,
@@ -76,8 +78,10 @@ struct Part {
     rect: [f32; 4],
 }
 
+/// Whether the form is open in the window where the user is.
 pub fn is_open(s: &State) -> bool {
-    s.feedback.form.is_some()
+    let form = s.feedback.form.as_ref();
+    form.is_some_and(|form| form.in_huddle == overlay::in_huddle(s))
 }
 
 pub fn open(s: &mut State, _: &mut Tx) {
@@ -85,6 +89,7 @@ pub fn open(s: &mut State, _: &mut Tx) {
         return;
     }
     s.feedback.form = Some(Form {
+        in_huddle: overlay::in_huddle(s),
         report: Report::new(),
         step: Step::Pick,
         at: [0.0; 2],
@@ -105,6 +110,12 @@ fn shoot(s: &mut State, now: f64, tx: &mut Tx) {
         write(s, tx);
         return;
     }
+    let form = s.feedback.form.as_ref();
+    let now = match form.is_some_and(|form| form.in_huddle) {
+        // The main window waits, and each window has a clock of its own.
+        true => huddle::clock(s),
+        false => now,
+    };
     let until = now + PATIENCE;
     if let Some(form) = &mut s.feedback.form {
         form.step = Step::Picture(until);
@@ -136,9 +147,18 @@ pub fn close(s: &mut State, _: &mut Tx) {
     s.feedback.form = None;
 }
 
+/// The window under the form is gone. A report that is on its way still tells how it went.
+pub fn huddle_closed(s: &mut State) {
+    let form = &mut s.feedback.form;
+    form.take_if(|form| form.in_huddle && form.answer.is_none());
+}
+
 /// Goes on without a picture that does not come, and takes the answer of the server. Returns
 /// whether anything changed.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.huddle.live.is_none() {
+        huddle_closed(s);
+    }
     let Some(form) = &mut s.feedback.form else {
         return false;
     };
@@ -147,6 +167,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             write(s, tx);
             return true;
         }
+        tx.wake_at(until);
         return false;
     }
     let answer = match form.answer.as_ref().map(Receiver::try_recv) {
@@ -467,7 +488,7 @@ fn send(s: &mut State, _: &mut Tx) {
 
 // ---- the view ----
 
-/// The button in the top bar.
+/// The button in the top bar, and in the title of the huddle's window.
 pub fn button(s: &State) -> El {
     crate::chrome::small_button(s, "report-bug", "Report a bug in Ruck", Icon::Bug)
         .help_keys([crate::keys::name("Shift+B")])
@@ -477,6 +498,9 @@ pub fn button(s: &State) -> El {
 /// Lies over everything else, also over an open dialog, because that can be what is wrong.
 pub fn view(s: &State, cx: &Cx<State>) -> Option<El> {
     let form = s.feedback.form.as_ref()?;
+    if form.in_huddle != huddle::is_window(s, cx) {
+        return None;
+    }
     let layer = el()
         .key(LAYER)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -503,7 +527,7 @@ pub fn view(s: &State, cx: &Cx<State>) -> Option<El> {
                 .on_pointer_move_local(look)
                 .on_press(pick)
                 .children(marks)
-                .child(guide(form.parts.len())),
+                .child(guide(form)),
         ),
         Step::Write => {
             let card = card(s, form);
@@ -541,7 +565,13 @@ fn placed(card: El, part: Option<[f32; 4]>, (width, height): (f32, f32)) -> El {
     }
 }
 
-fn guide(chosen: usize) -> El {
+fn guide(form: &Form) -> El {
+    let chosen = form.parts.len();
+    // The buttons of a huddle stay free, because its window is small.
+    let low = match form.in_huddle {
+        true => huddle::TOOLBAR + 12.0,
+        false => 24.0,
+    };
     let words = match chosen {
         0 => {
             let key = if crate::keys::MAC { "⌘" } else { "Ctrl" };
@@ -555,6 +585,7 @@ fn guide(chosen: usize) -> El {
     };
     let bar = ui::surface(row())
         .key("feedback-guide")
+        .shrink()
         .cursor(Cursor::Default)
         .hit()
         .pl(16.0)
@@ -566,12 +597,14 @@ fn guide(chosen: usize) -> El {
             text(words)
                 .font(theme::BODY_BOLD)
                 .color(theme::text())
+                .shrink()
+                .wrap()
                 .mr(8.0),
         )
         .child(next)
         .child(ui::icon_button("feedback-close", "Close", Icon::Close).on_press(close));
     row()
-        .pin(Some(0.0), None, Some(0.0), Some(24.0))
+        .pin(Some(8.0), None, Some(8.0), Some(low))
         .justify_center()
         .child(bar)
 }
@@ -821,6 +854,13 @@ pub fn scene_many(s: &mut State, tx: &mut Tx) {
     scene_with(s, &[search, ("report-bug", [1212.0, 6.0, 30.0, 28.0])], tx);
 }
 
+/// The form about the whole window, for a snapshot.
+pub fn scene_whole(s: &mut State, tx: &mut Tx) {
+    open(s, tx);
+    s.feedback.words = TextEdit::new("The camera does not start.");
+    scene_with(s, &[], tx);
+}
+
 fn scene_with(s: &mut State, parts: &[(&str, [f32; 4])], tx: &mut Tx) {
     // Nothing is drawn yet, so no part can be found.
     if let Some(form) = &mut s.feedback.form {
@@ -832,6 +872,14 @@ fn scene_with(s: &mut State, parts: &[(&str, [f32; 4])], tx: &mut Tx) {
     }
     finish(s, tx.clock(), tx);
     write(s, tx);
+}
+
+/// The name of the part that the user chose, once they can write.
+#[cfg(test)]
+pub fn picked(s: &State) -> Option<&str> {
+    let form = s.feedback.form.as_ref()?;
+    let element = form.report.element.as_ref()?;
+    (form.step == Step::Write).then_some(&*element.name)
 }
 
 #[cfg(test)]

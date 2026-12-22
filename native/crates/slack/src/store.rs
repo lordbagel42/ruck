@@ -1491,19 +1491,17 @@ impl Store {
     ) {
         let messages = self.number(messages);
         let timeline = self.timelines.entry(channel).or_default();
+        // The user may have jumped elsewhere while a page loaded. Then it does not belong here.
         if let Some(before) = before {
             timeline.loading_older = false;
-            timeline.has_more = has_more;
-            let at = timeline
-                .messages
-                .partition_point(|message| message.ts < before);
-            timeline.messages.splice(..at, messages);
-            timeline.version += 1;
+            if timeline.messages.first().is_some_and(|m| m.ts == before) {
+                timeline.has_more = has_more;
+                timeline.messages.splice(..0, messages);
+                timeline.version += 1;
+            }
         } else if let Some(after) = after {
             timeline.loading_newer = false;
-            // The user may have returned to the newest messages while this page loaded.
-            if timeline.detached {
-                timeline.messages.retain(|message| message.ts <= after);
+            if timeline.detached && timeline.messages.last().is_some_and(|m| m.ts == after) {
                 timeline.messages.extend(messages);
                 timeline.detached = has_more;
                 timeline.version += 1;
@@ -1512,6 +1510,8 @@ impl Store {
             timeline.messages = messages;
             timeline.has_more = has_more;
             timeline.detached = true;
+            timeline.loading_older = false;
+            timeline.loading_newer = false;
             timeline.version += 1;
         } else {
             timeline.merge_newest(messages, has_more);

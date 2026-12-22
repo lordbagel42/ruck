@@ -84,6 +84,28 @@ impl Mock {
         format!("http://{}", self.address)
     }
 
+    /// Somebody writes in a channel. `message` holds any field that a message has.
+    pub fn say(&self, channel: &str, message: serde_json::Value) {
+        self.state
+            .change(|world| world.post(channel, message))
+            .expect("the message arrives");
+    }
+
+    /// The time of the message with this many older ones in its channel.
+    pub fn oldest(&self, channel: &str, older: usize) -> String {
+        let world = self.state.lock();
+        let at = world.channels[channel].messages.keys().nth(older);
+        world::ts(*at.expect("the channel has that many messages"))
+    }
+
+    /// Whether the user has read everything in a channel, as far as the server knows.
+    pub fn has_read(&self, user: &str, channel: &str) -> bool {
+        let world = self.state.lock();
+        let read = world.last_read(user, channel);
+        let newest = world.channels[channel].messages.keys().next_back();
+        newest.is_none_or(|newest| read >= *newest)
+    }
+
     /// A canvas as Slack's HTML.
     pub fn canvas(&self, id: &str) -> Option<String> {
         self.state.lock().canvases.get(id).map(canvas::Canvas::html)

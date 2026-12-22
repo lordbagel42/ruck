@@ -1,0 +1,224 @@
+//! Reads messages in the real window: scrolling, jumping and what arrives meanwhile.
+
+use serde_json::json;
+use taut_slack::{Id, Ts};
+
+use super::Spot;
+use crate::testing::Window;
+
+/// Where the list is in a window of 1280 by 800.
+const LIST: std::ops::Range<f32> = 120.0..690.0;
+
+struct Reader {
+    window: Window,
+    spot: Spot,
+}
+
+impl Reader {
+    fn new(channel: &str) -> Self {
+        let mut reader = Self {
+            window: Window::new(),
+            spot: Spot {
+                channel: Id::new(""),
+                thread: None,
+            },
+        };
+        reader.open(channel);
+        reader
+    }
+
+    fn open(&mut self, name: &str) {
+        let id = {
+            let store = self.window.rt.state.store();
+            let found = store.channels().find(|channel| *channel.name == *name);
+            found.map(|channel| channel.id.clone()).expect(name)
+        };
+        self.spot.channel = id.clone();
+        self.window.run(|s, tx| s.open_channel(&id, tx));
+        self.window.until("the channel shows", |s| {
+            let store = s.store();
+            store
+                .timeline(&id)
+                .is_some_and(|t| !t.messages.is_empty() && !t.stale)
+        });
+        self.rest();
+    }
+
+    fn rest(&mut self) {
+        for _ in 0..30 {
+            self.window.frame();
+        }
+    }
+
+    /// The messages that show whole, from top to bottom, with the top of each.
+    fn shown(&self) -> Vec<(Ts, f32)> {
+        let mut out: Vec<(Ts, f32)> = Vec::new();
+        for element in self.window.rt.elements() {
+            let [_, y, _, height] = element.rect;
+            let ts = element.key.and_then(|key| Ts::parse(&key));
+            if let Some(ts) = ts.filter(|_| y >= LIST.start && y + height <= LIST.end + 20.0) {
+                out.push((ts, y));
+            }
+        }
+        out.sort_by(|a, b| a.1.total_cmp(&b.1));
+        out
+    }
+
+    fn top_of(&self, ts: Ts) -> Option<f32> {
+        let key = self.spot.key(ts);
+        let elements = self.window.rt.elements().into_iter();
+        let mut found = elements.filter(|element| element.key.as_deref() == Some(&*key));
+        found.next().map(|element| element.rect[1])
+    }
+
+    /// The newest message there is.
+    fn newest(&self) -> Ts {
+        let store = self.window.rt.state.store();
+        let timeline = super::timeline(&store, &self.spot).unwrap();
+        timeline.messages.last().unwrap().ts
+    }
+
+    fn count(&self) -> usize {
+        let store = self.window.rt.state.store();
+        super::timeline(&store, &self.spot).unwrap().messages.len()
+    }
+
+    fn scroll(&mut self, by: f32) {
+        self.window.rt.wheel(700.0, 400.0, by);
+        self.window.frame();
+    }
+
+    fn say(&mut self, text: &str) -> Ts {
+        let mock = self.window.rt.state.mock.as_ref().unwrap();
+        let before = self.newest();
+        let message = json!({"type": "message", "user": "UADA", "text": text});
+        mock.say(&self.spot.channel, message);
+        let spot = self.spot.clone();
+        self.window.until("the message arrives", |s| {
+            let store = s.store();
+            let timeline = super::timeline(&store, &spot).unwrap();
+            timeline.messages.last().is_some_and(|m| m.ts > before)
+        });
+        self.rest();
+        self.newest()
+    }
+}
+
+#[test]
+fn older_messages_load_above_without_moving_what_shows() {
+    let mut reader = Reader::new("general");
+    let first = reader.count();
+    let mut loads = 0;
+    for _ in 0..400 {
+        let shown = reader.shown();
+        let Some(&(ts, before)) = shown.first() else {
+            // One message is taller than the window.
+            reader.scroll(60.0);
+            continue;
+        };
+        let count = reader.count();
+        reader.scroll(60.0);
+        if reader.count() > count {
+            loads += 1;
+        }
+        let after = reader.top_of(ts).expect("a message does not jump away");
+        assert!(
+            (after - before - 60.0).abs() < 1.0,
+            "{ts} went from {before} to {after} with {count} messages"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        if loads > 2 {
+            break;
+        }
+    }
+    assert!(loads > 0 && reader.count() > first, "older messages load");
+}
+
+#[test]
+fn a_new_message_shows_only_to_a_reader_at_the_end() {
+    let mut reader = Reader::new("general");
+    let new = reader.say("At the end");
+    assert!(reader.top_of(new).is_some(), "the list follows");
+
+    for _ in 0..10 {
+        reader.scroll(60.0);
+    }
+    reader.rest();
+    let before = reader.shown();
+    let new = reader.say("While somebody reads above");
+    assert_eq!(reader.top_of(new), None);
+    assert_eq!(reader.shown(), before, "nothing moves");
+}
+
+#[test]
+fn a_channel_opens_where_the_reader_left_it() {
+    let mut reader = Reader::new("general");
+    for _ in 0..30 {
+        reader.scroll(60.0);
+    }
+    reader.rest();
+    let before = reader.shown();
+    reader.open("code");
+    assert!(reader.top_of(reader.newest()).is_some(), "at the end");
+    reader.open("general");
+    assert_eq!(reader.shown(), before);
+}
+
+#[test]
+fn a_jump_to_an_old_message_leads_back_to_the_newest() {
+    let mut reader = Reader::new("general");
+    let newest = reader.newest();
+    // Hundreds of messages back, where nothing is loaded.
+    let old = {
+        let mock = reader.window.rt.state.mock.as_ref().unwrap();
+        mock.oldest(&reader.spot.channel, 200)
+    };
+    let old: Ts = Ts::parse(&old).unwrap();
+    let channel = reader.spot.channel.clone();
+    reader.window.run(|s, tx| s.open_message(&channel, old, tx));
+    reader.window.until("the old message loads", |s| {
+        s.store().message(&channel, old).is_some()
+    });
+    let y = reader.top_of(old).expect("the old message shows");
+    assert!((250.0..500.0).contains(&y), "in the middle, not at {y}");
+    assert!(reader.window.rt.state.messages.is_marked(&reader.spot, old));
+
+    reader.window.click("jump-end");
+    let spot = reader.spot.clone();
+    reader.window.until("the newest messages load", |s| {
+        let store = s.store();
+        !super::timeline(&store, &spot).unwrap().detached
+    });
+    reader.rest();
+    assert!(reader.top_of(newest).is_some(), "back at the end");
+}
+
+#[test]
+fn messages_are_read_when_the_newest_one_shows() {
+    let mut reader = Reader::new("code");
+    let has_read = |reader: &Reader| {
+        let mock = reader.window.rt.state.mock.as_ref().unwrap();
+        mock.has_read("U0ME", &reader.spot.channel)
+    };
+    let wait = |reader: &mut Reader| {
+        for _ in 0..40 {
+            reader.window.rt.invalidate();
+            reader.window.frame();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    wait(&mut reader);
+    assert!(has_read(&reader));
+
+    for _ in 0..20 {
+        reader.scroll(60.0);
+    }
+    reader.say("Not seen yet");
+    wait(&mut reader);
+    assert!(!has_read(&reader), "it is below what shows");
+    for _ in 0..40 {
+        reader.scroll(-60.0);
+    }
+    wait(&mut reader);
+    assert!(has_read(&reader), "the reader got to it");
+}

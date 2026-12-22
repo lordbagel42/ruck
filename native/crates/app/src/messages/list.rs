@@ -1,5 +1,7 @@
 //! The scrolling list of a channel or a thread, and what floats over it.
 
+use std::ops::Range;
+
 use rune::{Cursor, Cx, El, GrowthSpec, ScrollSpec, Tx, VisibleRows, col, el, row, text};
 use taut_slack::engine::Cmd;
 use taut_slack::model::ChannelKind;
@@ -17,6 +19,11 @@ use crate::{lists, theme, ui};
 const AHEAD: usize = 60;
 /// A guess for messages that were not laid out yet.
 const ROW_HEIGHT: f32 = 60.0;
+/// How much of the window's height is laid out above and below what shows. Each row there costs
+/// time in every frame.
+const OVERSCAN: f32 = 0.3;
+/// Pictures of this many messages on each side load before the reader gets to them.
+const PICTURES_AHEAD: usize = 20;
 
 pub fn viewport_key(spot: &Spot) -> String {
     match spot.thread {
@@ -104,6 +111,7 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
             },
         )
         .virtual_rows_version((version, more))
+        .virtual_overscan(OVERSCAN, OVERSCAN / 5.0)
         .on_visible_rows_detail(move |s: &mut State, rows| visible(s, &seen, &rows));
     // A list that does not reach the newest message must not follow what loads at its end.
     let follow = !timeline.detached;
@@ -150,6 +158,7 @@ fn visible(s: &mut State, spot: &Spot, rows: &VisibleRows) -> bool {
             s.send(newer);
         }
     }
+    load_pictures(s, spot, &range);
     let line = s.messages.new_line(spot);
     let (side, day) = {
         let store = s.store();
@@ -188,6 +197,19 @@ fn visible(s: &mut State, spot: &Spot, rows: &VisibleRows) -> bool {
     reading.new_side = side;
     reading.day = day;
     changed
+}
+
+fn load_pictures(s: &State, spot: &Spot, rows: &Range<usize>) {
+    let store = s.store();
+    let Some(timeline) = timeline(&store, spot).filter(|_| store.prefs.show_files) else {
+        return;
+    };
+    let end = (rows.end + PICTURES_AHEAD).min(timeline.messages.len());
+    let near = rows.start.saturating_sub(PICTURES_AHEAD).min(end)..end;
+    let files = timeline.messages[near].iter().flat_map(|m| &m.files);
+    for file in files.filter(|file| file.is_image()) {
+        s.pictures.get(file.picture_url());
+    }
 }
 
 /// The day of the first message, while the line of that day is above.
@@ -483,23 +505,12 @@ pub fn jump_to_time(s: &mut State, channel: &Id, ts: Ts, tx: &mut Tx) {
         channel: channel.clone(),
         thread: None,
     };
-    let known = {
-        let store = s.store();
-        timeline(&store, &spot).is_some_and(|timeline| {
-            let first = timeline.messages.first();
-            first.is_some_and(|first| first.ts <= ts || !timeline.has_more)
-        })
-    };
+    let known = timeline(&s.store(), &spot).is_some_and(|t| super::covers(t, ts));
     if !known {
         s.send(Cmd::HistoryAround {
             channel: channel.clone(),
             ts,
         });
     }
-    let goal = super::Goal::Message { ts, mark: false };
-    if known {
-        super::seek(s, &spot, goal, tx);
-    } else if let Some(reading) = s.messages.reading_mut(&spot) {
-        reading.goal = Some(goal);
-    }
+    super::seek(s, &spot, super::Goal::Message { ts, mark: false }, tx);
 }

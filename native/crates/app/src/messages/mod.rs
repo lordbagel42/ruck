@@ -15,6 +15,8 @@ pub mod scenes;
 pub mod source;
 #[cfg(test)]
 mod speed;
+#[cfg(test)]
+mod tests;
 pub mod thread;
 pub mod viewer;
 pub mod when;
@@ -186,6 +188,14 @@ fn timeline<'a>(store: &'a Store, spot: &Spot) -> Option<&'a Timeline> {
     }
 }
 
+/// Whether the messages around a time are loaded.
+fn covers(timeline: &Timeline, ts: Ts) -> bool {
+    let (Some(first), Some(last)) = (timeline.messages.first(), timeline.messages.last()) else {
+        return false;
+    };
+    (first.ts <= ts || !timeline.has_more) && (ts <= last.ts || !timeline.detached)
+}
+
 fn hover(s: &mut State, spot: &Spot, ts: Ts, on: bool) {
     let ui = &mut s.messages;
     if on {
@@ -304,6 +314,11 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
         if timeline.load != Load::Ready || messages.is_empty() {
             return;
         }
+        if let Goal::Message { ts, .. } = goal
+            && !covers(timeline, ts)
+        {
+            return;
+        }
         match goal {
             Goal::End => tx.scroll_to_bottom_instant(viewport),
             Goal::Message { ts, mark: marks } => {
@@ -401,6 +416,12 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
                 thread: None,
             };
             aim(s, &spot, tx);
+        }
+        Event::HistoryFailed { channel, .. } => {
+            let open = s.messages.channel.as_mut();
+            if let Some(reading) = open.filter(|reading| reading.spot.channel == *channel) {
+                reading.goal = None;
+            }
         }
         Event::Thread { channel, root, .. } => {
             let spot = Spot {

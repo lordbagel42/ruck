@@ -605,7 +605,12 @@ fn edge_key(depth: usize, at: usize) -> String {
 fn height(rows: &[Row]) -> f32 {
     let rows = rows.iter().map(|row| match row {
         Row::Line => 17.0,
-        Row::Item(item) if item.detail.is_some() => 44.0,
+        Row::Item(item) if item.detail.is_some() => {
+            let detail = item.detail.as_deref().unwrap_or_default();
+            // It has a second line where it is wider than the menu.
+            let wide = rune::text::measure(detail, &[], theme::LABEL, None).0 > 236.0;
+            if wide { 62.0 } else { 44.0 }
+        }
         Row::Heading(_) | Row::Item(_) => 28.0,
         Row::View(_) => 60.0,
     });
@@ -704,9 +709,18 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             face().min_w(198.0).max_w(360.0)
         };
+        // Near the end of the window, it goes up as far as it needs, as Slack's does.
+        let room = cx.window_size().1 - height(rows) - 8.0;
+        let edge = cx.layout(&edge_key(above, from));
+        let menu = match edge.filter(|[_, y, ..]| *y > room) {
+            Some([x, _, w, h]) => {
+                let place = [x, room.max(8.0), w, h];
+                menu.anchored_rect_fit(place, Side::Right, Align::Start, 0.0)
+            }
+            None => menu.anchored_fit(edge_key(above, from), Side::Right, Align::Start, 0.0),
+        };
         menu.key(format!("menu-{}", above + 1))
             .label("More actions")
-            .anchored_fit(edge_key(above, from), Side::Right, Align::Start, 0.0)
             .child(list)
     });
     menu.children(deeper)

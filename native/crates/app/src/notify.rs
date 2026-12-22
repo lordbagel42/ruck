@@ -1,5 +1,6 @@
 //! Desktop notifications for direct messages, mentions and followed threads.
 
+use std::rc::Rc;
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -98,6 +99,40 @@ pub fn pause_rows(s: &State) -> Vec<Row> {
     rows.extend(
         pauses().map(|(label, until)| Row::from(Item::plain(label, move |s, _| pause(s, until)))),
     );
+    let (vips, all) = {
+        let store = s.store();
+        let vips = !store.pref_text("vip_users").is_empty();
+        (vips, store.pref_on("priority_dnd_override", false))
+    };
+    let (label, detail) = if vips {
+        (
+            "Always allow VIP messages",
+            "Still get notified when VIPs send messages.",
+        )
+    } else {
+        (
+            "Pause for all except VIPs",
+            "Always allow notifications from certain people by adding them as a VIP.",
+        )
+    };
+    let allow = move |s: &mut State, _: &mut Tx| {
+        let cmd = s.store_mut().set_pref("priority_dnd_override", !all);
+        s.send(cmd);
+    };
+    rows.extend([
+        Item::plain("Custom…", |s, tx| {
+            let then = Rc::new(|s: &mut State, at, _: &mut Tx| pause(s, at));
+            times::ask(s, "Pause notifications", "Save", then, tx);
+        })
+        .into(),
+        Row::Line,
+        Item::plain(label, allow).detail(detail).checked(all).into(),
+        Row::Line,
+        Item::plain("Set a notification schedule", |s, _| {
+            settings::open(s, "Notifications");
+        })
+        .into(),
+    ]);
     rows
 }
 

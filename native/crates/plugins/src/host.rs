@@ -36,10 +36,14 @@ pub enum Hook {
     MessageFooter,
     MessageText,
     ReactionExtra,
+    /// Before the user's own reaction goes out.
+    ReactionAdd,
     ComposerBanner,
     /// Something to show instead of the message box.
     ComposerReplace,
     ComposerSend,
+    /// Whether Slack may keep the text of a message box.
+    ComposerDraft,
     ComposerTyping,
     ComposerUpload,
     TypingText,
@@ -71,9 +75,11 @@ impl Hook {
             "message.footer" => Self::MessageFooter,
             "message.text" => Self::MessageText,
             "reaction.extra" => Self::ReactionExtra,
+            "reaction.add" => Self::ReactionAdd,
             "composer.banner" => Self::ComposerBanner,
             "composer.replace" => Self::ComposerReplace,
             "composer.send" => Self::ComposerSend,
+            "composer.draft" => Self::ComposerDraft,
             "composer.typing" => Self::ComposerTyping,
             "composer.upload" => Self::ComposerUpload,
             "typing.text" => Self::TypingText,
@@ -155,6 +161,9 @@ pub enum Action {
     MarkRead(Id),
     /// Puts text at the caret of the message box.
     Insert(String),
+    /// Gives an empty message box this text, in Slack's markup.
+    Fill(Open, String),
+    ClearBox(Open),
     Modal(Modal),
     CloseModal,
     Slack {
@@ -520,6 +529,16 @@ fn act(ctx: &mut HostCtx<'_>, args: &DirectArgs<'_>, scope: &Scope<'_>) -> Resul
         "join" => Action::Join(id(ctx, 0, "a channel ID")?),
         "markRead" => Action::MarkRead(id(ctx, 0, "a channel ID")?),
         "insert" => Action::Insert(arg(ctx, 0, "text")?),
+        "fill" => {
+            let open = Open {
+                channel: Some(id(ctx, 0, "a channel ID")?),
+                thread: ts(ctx, 1, "a timestamp").ok(),
+            };
+            match arg(ctx, 2, "text") {
+                Ok(text) => Action::Fill(open, text),
+                Err(_) => Action::ClearBox(open),
+            }
+        }
         "closeModal" => Action::CloseModal,
         _ => return Err(format!("there is no action {name}")),
     };
@@ -601,10 +620,11 @@ fn get(ctx: &mut HostCtx<'_>, args: &DirectArgs<'_>, scope: &Scope<'_>) -> Resul
             Some(channel) => channel_val(ctx, channel),
             None => Val::NULL,
         },
-        "message" => {
+        "message" | "body" => {
             let ts = ctx.as_str(args.get(2)).as_deref().and_then(Ts::parse);
             let channel = Id::from(key);
             match ts.and_then(|ts| store.message(&channel, ts)) {
+                Some(message) if what == "body" => ctx.new_str(&body::to_mrkdwn(&message.body)),
                 Some(message) => message_val(ctx, &channel, message),
                 None => Val::NULL,
             }
@@ -616,6 +636,10 @@ fn get(ctx: &mut HostCtx<'_>, args: &DirectArgs<'_>, scope: &Scope<'_>) -> Resul
                 Some(field) => ctx.new_str(&field.edit.text),
                 None => Val::UNDEFINED,
             }
+        }
+        "richText" => {
+            let block = body::to_blocks(&body::mrkdwn(&key))[0].take();
+            Data::from_json(&block).to_val(ctx)
         }
         "pointer" => point_val(ctx, scope.shared.pointer.get(), ["x", "y"]),
         "window" => point_val(ctx, scope.shared.window.get(), ["width", "height"]),
@@ -848,6 +872,28 @@ pub fn reaction_val(ctx: &mut HostCtx<'_>, reaction: &taut_slack::model::Reactio
         out.str("name", &reaction.name)
             .int("count", reaction.count.into())
             .val("users", users);
+    })
+}
+
+/// What goes out with a message, beside its text.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Outgoing {
+    pub files: usize,
+    pub broadcast: bool,
+    pub scheduled: bool,
+    pub command: bool,
+}
+
+pub fn outgoing_val(ctx: &mut HostCtx<'_>, open: &Open, more: Outgoing) -> Val {
+    Record::build(ctx, 6, |out| {
+        out.opt_str("channel", open.channel.as_deref());
+        if let Some(thread) = open.thread {
+            out.str("thread", &thread.to_string());
+        }
+        out.int("files", more.files as i64)
+            .bool("broadcast", more.broadcast)
+            .bool("scheduled", more.scheduled)
+            .bool("command", more.command);
     })
 }
 

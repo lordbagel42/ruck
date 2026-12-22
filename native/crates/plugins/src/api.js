@@ -116,21 +116,26 @@ return {
       },
       messages: {
         get: (channel, ts) => native.get('message', channel, ts),
+        body: ({ channel, ts }) => native.get('body', channel, ts) ?? '',
         decorate: hook('message.decorate'),
         footer: draw('message.footer'),
         text: hook('message.text'),
         replace: (rules) => native.set('text.rules', rules),
         action: item('message.action'),
         reactions: draw('reaction.extra'),
+        onReact: hook('reaction.add'),
       },
       composer: {
         button: item('composer.button'),
         banner: draw('composer.banner'),
         replace: draw('composer.replace'),
         onSend: hook('composer.send'),
+        onDraft: hook('composer.draft'),
         onTyping: hook('composer.typing'),
         onUpload: hook('composer.upload'),
         insert: act('insert'),
+        fill: ({ channel, thread }, text) => native.act('fill', [channel, thread, text]),
+        clear: ({ channel, thread }) => native.act('fill', [channel, thread]),
       },
       threads: { header: draw('thread.header') },
       typing: { text: hook('typing.text'), view: draw('typing.view') },
@@ -179,6 +184,7 @@ return {
       /** The text in one of the plugin's `<input>`s. */
       field: (key) => native.get('field', key) ?? '',
 
+      richText: (text) => native.get('richText', text),
       slack: (method, input) => native.request('slack', { method, params: params(input) }),
       async fetch(url, init) {
         const answer = await native.request('fetch', {

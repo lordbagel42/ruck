@@ -224,13 +224,17 @@ impl Client {
         Err(Error::Slack(code.to_owned()))
     }
 
-    /// Calls a method for a plugin. What comes back never holds a credential.
+    /// Calls a method for a plugin, or looks up what `edge` knows if the name has a slash.
+    /// What comes back never holds a credential.
     pub async fn call_for_plugin(
         &self,
         method: &str,
         params: &[(&str, &str)],
     ) -> Result<Value, Error> {
-        let plain = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '_';
+        // A lookup has no dots, which could leave its folder.
+        let lookup = method.contains('/');
+        let plain =
+            |c: char| c.is_ascii_alphanumeric() || c == '_' || c == if lookup { '/' } else { '.' };
         // These open sessions or hand out tokens.
         let closed = [
             "auth.",
@@ -247,7 +251,15 @@ impl Client {
         {
             return Err(Error::Slack("not_allowed_for_plugins".into()));
         }
-        let mut result = self.call(method, params).await;
+        let mut result = if lookup {
+            let args = params.iter().map(|(key, value)| {
+                let value = serde_json::from_str(value).unwrap_or_else(|_| (*value).into());
+                ((*key).to_owned(), value)
+            });
+            self.edge(method, Value::Object(args.collect())).await
+        } else {
+            self.call(method, params).await
+        };
         match &mut result {
             Ok(value) => self.redact(value),
             Err(Error::Slack(text) | Error::Network(text) | Error::File(text)) => {

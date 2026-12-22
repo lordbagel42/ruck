@@ -73,6 +73,8 @@ fn channels() -> Vec<Channel> {
 struct Test {
     rt: Runtime<State>,
     now: f64,
+    /// The seconds that pass with each [`Test::run`].
+    step: f64,
 }
 
 impl Test {
@@ -119,6 +121,7 @@ impl Test {
         let mut test = Self {
             rt: App::new_with(spec, move || state).headless_runtime((900.0, 700.0), Env::default()),
             now: 0.0,
+            step: 5.0,
         };
         test.run();
         test
@@ -142,7 +145,7 @@ impl Test {
 
     /// Lets timers and promises of plugins run, then draws.
     fn run(&mut self) {
-        self.now += 5.0;
+        self.now += self.step;
         let mut tx = Tx::default();
         for _ in 0..4 {
             self.rt.state.plugins.poll(self.now, &mut tx);
@@ -212,6 +215,16 @@ impl Test {
         asked
     }
 
+    /// Starts a plugin again with this in its storage.
+    fn store(&mut self, plugin: &str, key: &str, value: Value) {
+        let mut storage = self.rt.state.shared.storage.borrow_mut();
+        let data = storage.data.entry(plugin).or_insert_with(|| json!({}));
+        data[key] = value;
+        drop(storage);
+        self.plugins_mut().restart(plugin);
+        self.run();
+    }
+
     fn click(&mut self, key: &str) {
         self.rt.click(key);
         self.run();
@@ -237,7 +250,8 @@ impl Test {
     }
 
     fn sent(&self, text: &str) -> Outcome {
-        self.plugins().before_send(&open("CGEN"), text)
+        self.plugins()
+            .before_send(&open("CGEN"), Default::default(), text)
     }
 }
 
@@ -962,4 +976,204 @@ fn plugins_reach_the_real_window() {
         window.frame();
     }
     assert_eq!(blurs(&mut window), 0);
+}
+
+/// Every day from midnight to midnight, so a window is always on.
+fn always() -> Value {
+    let days = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+    json!([{"days": days, "start": "00:00", "end": "00:00"}])
+}
+
+#[test]
+fn office_hours_undo_only_what_they_set() {
+    let status =
+        std::cell::RefCell::new(json!({"status_text": "Reading", "status_emoji": ":book:"}));
+    let slack = |what: &str| {
+        if what.starts_with("users.profile.set") {
+            let start = what.find('{').unwrap();
+            let end = what.rfind('}').unwrap();
+            // The parameters print as a Rust string.
+            let set: String = serde_json::from_str(&format!("\"{}\"", &what[start..=end])).unwrap();
+            *status.borrow_mut() = serde_json::from_str(&set).unwrap();
+        }
+        Ok(match what.split(' ').next().unwrap() {
+            "users.profile.get" => json!({"profile": *status.borrow()}),
+            "dnd.info" => json!({"snooze_enabled": false}),
+            _ => json!({}),
+        })
+    };
+    let mut test = Test::one("OfficeHours", json!({"pauseNotifications": true}));
+    assert!(test.answer(slack).is_empty(), "no schedule, no requests");
+
+    test.store("OfficeHours", "outOfOffice", always());
+    let asked = test.answer(slack);
+    let names: Vec<_> = asked
+        .iter()
+        .map(|it| it.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "users.profile.get",
+            "users.profile.get",
+            "users.profile.set",
+            "dnd.info",
+            "dnd.setSnooze"
+        ]
+    );
+    assert_eq!(status.borrow()["status_text"], "Out of office");
+    assert_eq!(status.borrow()["status_emoji"], ":no_entry:");
+    assert_eq!(status.borrow()["status_text_canonical"], "Out of office");
+    let left =
+        status.borrow()["status_expiration"].as_i64().unwrap() - taut_slack::Ts::now().secs();
+    assert!((6 * 86_400..=8 * 86_400).contains(&left), "{left}");
+
+    test.store("OfficeHours", "outOfOffice", json!([]));
+    test.answer(slack);
+    assert_eq!(status.borrow()["status_text"], "Reading");
+    assert_eq!(status.borrow()["status_emoji"], ":book:");
+    assert_eq!(status.borrow()["status_text_canonical"], "");
+}
+
+#[test]
+fn office_hours_leave_a_status_that_someone_set() {
+    let mut test = Test::one("OfficeHours", json!({}));
+    test.store("OfficeHours", "outOfOffice", always());
+    let own = json!({"status_text": "Out of office", "status_text_canonical": "Out of office"});
+    let asked = test.answer(move |_| Ok(json!({"profile": own})));
+    assert_eq!(asked.len(), 1, "{asked:?}");
+}
+
+#[test]
+fn private_channels_get_names_from_flaron() {
+    let mut test = Test::one("PrivateChannel", json!({}));
+    assert_eq!(&*test.rt.state.channel_name("C0HIDDEN01"), "C0HIDDEN01");
+    assert_eq!(&*test.rt.state.channel_name("C0PUBLIC01"), "C0PUBLIC01");
+    let flaron = |url: &str| {
+        let body = if url.ends_with("/cid/C0HIDDEN01") {
+            json!({"id": "C0HIDDEN01", "name": "hidden-lair"})
+        } else if url.ends_with("/cname/moon") {
+            json!({"id": "C0HIDDEN02", "name": "moon-base"})
+        } else {
+            json!({"id": "C0PUBLIC01", "name": "public", "created": 1})
+        };
+        Ok(json!({"status": 200, "body": body.to_string()}))
+    };
+    let asked = test.answer(flaron);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(&*test.rt.state.channel_name("C0HIDDEN01"), "hidden-lair");
+    assert_eq!(&*test.rt.state.channel_name("C0PUBLIC01"), "C0PUBLIC01");
+    let found = test.plugins().find_channels("lair");
+    assert_eq!(found, [(id("C0HIDDEN01"), "hidden-lair".to_owned())]);
+    // The name lookup waits until the typing stops.
+    assert!(test.plugins().find_channels("moon").is_empty());
+    test.run();
+    test.answer(flaron);
+    let found = test.plugins().find_channels("moon");
+    assert_eq!(found, [(id("C0HIDDEN02"), "moon-base".to_owned())]);
+}
+
+#[test]
+fn at_channel_pings_where_the_user_cannot() {
+    let mut test = Test::one("NativeAtChannel", json!({}));
+    let ping = "<!channel> cake";
+    assert_eq!(test.sent(ping), send(ping), "nobody asked Slack yet");
+    test.plugins().emit_open(&open("CGEN"));
+    let asked = test.answer(|_| Ok(json!({"ok": true, "allowed": []})));
+    assert!(asked[0].starts_with("permissions/info"), "{asked:?}");
+
+    assert_eq!(test.sent("no ping"), send("no ping"));
+    assert_eq!(test.sent(ping), Outcome::Taken);
+    let asked = test.answer(|_| Ok(json!({})));
+    let [command] = &asked[..] else {
+        panic!("{asked:?}")
+    };
+    assert!(command.starts_with("chat.command"), "{command}");
+    for part in ["/channel", "A08FPGU02A2", "rich_text", "broadcast"] {
+        assert!(command.contains(part), "{part}: {command}");
+    }
+    // at-channel says no, so the text comes back.
+    let no = message(json!({
+        "bot_id": "B08G06U6SJG", "is_ephemeral": true, "text": ":tw_warning: You can't do that"
+    }));
+    test.plugins_mut().notice(&Event::Message {
+        channel: id("CGEN"),
+        message: no.into(),
+    });
+    let back = test.actions();
+    assert!(
+        back.iter()
+            .any(|it| matches!(it, Action::Fill(_, text) if text == ping))
+    );
+}
+
+#[test]
+fn owl_mode_never_speaks_as_the_user() {
+    let mut test = Test::one("OwlMode", json!({}));
+    test.step = 0.1;
+    let root = message(json!({
+        "ts": "100.000000", "thread_ts": "100.000000", "user": "UAPP", "bot_id": "BOWL",
+        "app_id": "A0C5L27PB9P", "text": "42: I like cake"
+    }));
+    test.s().store_mut().open(&id("CGEN"));
+    test.s().store_mut().apply(
+        Event::Message {
+            channel: id("CGEN"),
+            message: root.clone().into(),
+        },
+        Instant::now(),
+    );
+    let thread = Open {
+        channel: Some("CGEN".into()),
+        thread: taut_slack::Ts::parse("100.000000"),
+    };
+    let write = |test: &Test, text: &str| {
+        test.plugins()
+            .before_send(&thread, Default::default(), text)
+    };
+    assert_eq!(write(&test, "hi"), send("hi"), "not the user's confession");
+
+    let key = "a".repeat(64);
+    test.store("OwlMode", "confessions:UME", json!({"42": {"key": key}}));
+    assert!(!test.plugins().allow_typing(&thread));
+    assert!(!test.plugins().allow_draft(&thread));
+    assert_eq!(write(&test, "it is me"), Outcome::Taken);
+    assert!(test.plugins().takes_reaction(&id("CGEN"), &root, "wave"));
+
+    let action = |name: &str| json!({"type": "message_action", "action_id": name, "name": name});
+    let actions = [action("Reply anonymously"), action("React anonymously")];
+    let commands = json!({"app_actions": [{"app_id": "A0C5L27PB9P", "actions": actions}]});
+    let asked = test.answer(move |_| Ok(commands.clone()));
+    let runs: Vec<_> = asked
+        .iter()
+        .filter(|it| it.starts_with("apps.actions.v2.execute"))
+        .collect();
+    assert_eq!(runs.len(), 2, "{asked:?}");
+    for run in runs {
+        let mark = run.split("web-").nth(1).unwrap();
+        let mark: String = mark.chars().take_while(char::is_ascii_digit).collect();
+        let value = json!({"client_token": format!("web-{mark}"), "view_id": format!("V{mark}")});
+        test.plugins_mut().notice(&Event::Other {
+            kind: "view_opened".into(),
+            value,
+        });
+    }
+    test.run();
+    let asked = test.answer(|_| Ok(json!({})));
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(
+        asked
+            .iter()
+            .all(|it| it.starts_with("views.submit") && it.contains(&key))
+    );
+    assert!(asked[0].contains("it is me") && asked[1].contains("wave"));
+
+    // What owl cannot do must not go out as the user.
+    let files = taut_plugins::Outgoing {
+        files: 1,
+        ..Default::default()
+    };
+    let refused = test.plugins().before_send(&thread, files, "look");
+    assert_eq!(refused, Outcome::Cancel);
+    assert_eq!(write(&test, "<@UADA> hi"), Outcome::Cancel);
 }

@@ -141,7 +141,19 @@ fn a_plugin_never_sees_a_credential() {
     let history = history.to_string();
     assert!(history.contains("[hidden by Taut]") && !history.contains(&token));
 
-    for method in ["auth.test", "rtm.connect", "", "../api/auth.test", "a?b"] {
+    let rights = vec![
+        ("permissions", "[24]".to_owned()),
+        ("channel_id", "C0001GENERAL".to_owned()),
+    ];
+    assert_eq!(call("permissions/info", rights).unwrap()["allowed"][0], 24);
+    for method in [
+        "auth.test",
+        "rtm.connect",
+        "",
+        "../api/auth.test",
+        "x/../../api/auth.test",
+        "a?b",
+    ] {
         assert!(call(method, Vec::new()).is_err(), "{method}");
     }
     let other = ("token", "xoxp-1".to_owned());

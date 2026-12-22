@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use rune::{
-    Color, El, GridTrack, InlineImage, LineHeightMode, Link, LinkPaint, PointerPress, Span,
-    SpanBox, SurfaceFit, TextStyle, Tx, col, el, rich, row, text,
+    Color, El, GridTrack, InlineImage, LineHeightMode, Link, LinkPaint, PillStyle, PointerPress,
+    Span, SpanBox, SurfaceFit, TextStyle, Tx, col, el, rich, row, text,
 };
 use taut_plugins::rules::clean_link;
 use taut_slack::body::{self, Block, Body, Inline, Style};
@@ -59,6 +59,12 @@ pub fn plain(s: &State, content: &Body) -> String {
         _ => String::new(),
     })
 }
+
+const LOCK: rune::Icon = rune::Icon {
+    name: "lock",
+    view: 20.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1.4" d="M4.800 8.800h10.400a.8.8 0 0 1 .8.8v6.600a.8.8 0 0 1-.8.8H4.800a.8.8 0 0 1-.8-.8V9.600a.8.8 0 0 1 .8-.8zM6.800 8.800V6.200a3.200 3.200 0 0 1 6.400 0v2.600"/>"#,
+};
 
 fn channel_label(s: &State, id: &Id, name: Option<&str>) -> String {
     match name {
@@ -490,6 +496,7 @@ struct Run<'a> {
     links: Vec<Link>,
     strikes: Vec<(usize, usize, Option<Color>)>,
     images: Vec<(Range<usize>, InlineImage)>,
+    locked: Vec<Range<usize>>,
     helps: Vec<(Range<usize>, String)>,
     boxes: Vec<(Range<usize>, SpanBox)>,
 }
@@ -578,6 +585,14 @@ impl Run<'_> {
         }
     }
 
+    /// Slack's grey label for a channel that the user cannot see.
+    fn missing_channel(&mut self, label: &str) {
+        let range = self.push(label);
+        self.locked.push(range.clone());
+        let help = "You don\u{2019}t have access to this channel (ex. it\u{2019}s private or in a workspace you\u{2019}re not a part of), so its name isn\u{2019}t shown";
+        self.helps.push((range, help.into()));
+    }
+
     fn emoji(&mut self, name: &str) {
         let size = if self.paint.jumbo {
             JUMBO
@@ -646,7 +661,11 @@ impl Run<'_> {
                 self.mention(&label, format!("u:{user}"), *style, me);
             }
             Inline::Channel { id, name, style } => {
-                let label = format!("#{}", channel_label(self.s, id, name.as_deref()));
+                let label = channel_label(self.s, id, name.as_deref());
+                if self.s.store().channel(id).is_none() {
+                    return self.missing_channel(&label);
+                }
+                let label = format!("#{label}");
                 self.mention(&label, format!("c:{id}"), *style, false);
             }
             Inline::Usergroup { handle, .. } => {
@@ -682,6 +701,7 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
         links: Vec::new(),
         strikes: Vec::new(),
         images: Vec::new(),
+        locked: Vec::new(),
         helps: Vec::new(),
         boxes: Vec::new(),
     };
@@ -717,6 +737,11 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
     }
     for link in run.links {
         out = out.link(link);
+    }
+    for range in run.locked {
+        let grey = PillStyle::new().bg(theme::raised()).fg(theme::muted());
+        let grey = grey.icon(&LOCK).radius(2.0).pad_x(2.0).margin_x(0.0);
+        out = out.pill(range, grey);
     }
     for (range, image) in run.images {
         out = out.inline_image(range, image);

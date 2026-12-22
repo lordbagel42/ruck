@@ -276,7 +276,7 @@ fn a_change_raises_the_revision() {
 fn views_ask_for_each_missing_user_once() {
     let mut store = store();
     assert!(store.user("U9").is_none() && store.user("U9").is_none());
-    assert!(matches!(store.take_wanted(), Some(Cmd::Users(ids)) if ids.len() == 1));
+    assert!(matches!(store.take_wanted(), Some(Cmd::Find(ids)) if ids.len() == 1));
     assert!(store.user("U9").is_none());
     assert!(store.take_wanted().is_none());
 }

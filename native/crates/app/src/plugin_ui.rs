@@ -61,8 +61,12 @@ pub const BUNDLED: &[(&str, &str)] = bundled![
     "IdvStatus"
     "InvisibleForward"
     "LastSeen"
+    "NativeAtChannel"
     "Nicknames"
+    "OfficeHours"
     "Oneko"
+    "OwlMode"
+    "PrivateChannel"
     "QuickJoin"
     "RealMarkdown"
     "RestrictedChannelWarning"
@@ -208,7 +212,7 @@ fn build_input(args: &mut NodeArgs, owner: &Owner, shared: &Rc<Shared>) -> Resul
             .min_h(lines * theme::BODY.line_height + 16.0)
             .return_inserts_newline(true)
     } else {
-        input.h(36.0).single_line()
+        input.h(36.0).py(6.0).single_line()
     };
     if let Some(hint) = args.string("placeholder") {
         input = input.placeholder(hint, theme::faint());

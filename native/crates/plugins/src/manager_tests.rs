@@ -151,11 +151,16 @@ export default { name: 'M', enabledByDefault: true, start(taut) {
         thread: None,
     };
     assert_eq!(
-        plugins.before_send(&open, "hi"),
+        plugins.before_send(&open, Outgoing::default(), "hi"),
         Outcome::Send("hi in C1".into())
     );
-    assert_eq!(plugins.before_send(&open, "stop"), Outcome::Cancel);
-    assert!(matches!(plugins.before_send(&open, "sure?"), Outcome::Ask { ok, .. } if ok == "Yes"));
+    assert_eq!(
+        plugins.before_send(&open, Outgoing::default(), "stop"),
+        Outcome::Cancel
+    );
+    assert!(
+        matches!(plugins.before_send(&open, Outgoing::default(), "sure?"), Outcome::Ask { ok, .. } if ok == "Yes")
+    );
     assert!(!plugins.allow_typing(&open));
     assert!(plugins.allow_typing(&Open::default()));
     assert_eq!(plugins.upload_name("IMG_1.png"), "file.png");

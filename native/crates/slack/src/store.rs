@@ -217,10 +217,17 @@ impl Store {
 
     pub fn user(&self, id: &str) -> Option<&Arc<User>> {
         let user = self.users.get(id);
-        if user.is_none() && !id.is_empty() && !self.asked.contains(id) {
-            self.wanted.borrow_mut().insert(Id::new(id));
+        if user.is_none() {
+            self.want(id);
         }
         user
+    }
+
+    /// Asks once for a user or channel that is not loaded.
+    pub fn want(&self, id: &str) {
+        if !id.is_empty() && !self.asked.contains(id) {
+            self.wanted.borrow_mut().insert(Id::new(id));
+        }
     }
 
     pub fn users(&self) -> impl Iterator<Item = &Arc<User>> {
@@ -410,11 +417,11 @@ impl Store {
         }
     }
 
-    /// The users that views needed since the last call and that must be loaded.
+    /// The users and channels that views needed since the last call and that must be loaded.
     pub fn take_wanted(&mut self) -> Option<Cmd> {
         let wanted: Vec<Id> = self.wanted.get_mut().drain().collect();
         self.asked.extend(wanted.iter().cloned());
-        (!wanted.is_empty()).then_some(Cmd::Users(wanted))
+        (!wanted.is_empty()).then_some(Cmd::Find(wanted))
     }
 
     /// Whether a message needs the user's attention.
@@ -1389,6 +1396,9 @@ impl Store {
             channel.has_unreads |= known.has_unreads;
             channel.mentions = channel.mentions.max(known.mentions);
             channel.members = channel.members.or(known.members);
+        } else {
+            // Messages that name it show its ID or nothing until now.
+            self.names_version += 1;
         }
         self.channels.insert(channel.id.clone(), channel);
         self.order_version += 1;

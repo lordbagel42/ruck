@@ -767,6 +767,51 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             })?;
             Ok(json!({"channel": channel, "ts": message["ts"]}))
         }
+        "client.appCommands" => {
+            let action = |id: &str, name: &str| json!({"type": "message_action", "action_id": id, "name": name, "description": ""});
+            Ok(
+                json!({"commands": [], "app_actions": [{"app_id": "A0C5L27PB9P", "teams": [], "actions": [
+                    action("owl-reply", "Reply anonymously"), action("owl-react", "React anonymously"),
+                ]}]}),
+            )
+        }
+        "apps.actions.v2.execute" => {
+            let context: Value =
+                serde_json::from_str(need("context")?).map_err(|_| "invalid_arguments")?;
+            // The dialog's ID says which message it is about.
+            let part = |key: &str| context[key].as_str().unwrap_or_default().to_owned();
+            let view = format!(
+                "{} {} {}",
+                need("action_id")?,
+                part("channel_id"),
+                part("message_ts")
+            );
+            let opened = json!({"type": "view_opened", "view_id": view, "client_token": need("client_token")?});
+            state.change(|world| world.emit(Audience::User(me.into()), opened));
+            Ok(json!({}))
+        }
+        "views.submit" => {
+            let sent: Value = serde_json::from_str(need("state")?).map_err(|_| "invalid_state")?;
+            let sent = &sent["values"];
+            let mut view = need("view_id")?.split(' ');
+            let (Some("owl-reply"), Some(channel), Some(ts)) =
+                (view.next(), view.next(), view.next())
+            else {
+                return Ok(json!({}));
+            };
+            if sent["key"]["key"]["value"]
+                .as_str()
+                .is_none_or(str::is_empty)
+            {
+                return Err("validation_failed");
+            }
+            let block = sent["text"]["text"]["rich_text_value"].clone();
+            let owl = json!({"user": "UISSUES", "bot_id": "BOWL", "app_id": "A0C5L27PB9P", "username": "Owl",
+                "bot_profile": {"id": "BOWL", "name": "Owl", "app_id": "A0C5L27PB9P"},
+                "thread_ts": ts, "text": "The author replied", "blocks": [block]});
+            state.change(|world| world.post(channel, owl))?;
+            Ok(json!({}))
+        }
         "chat.command" => match need("command")? {
             "/away" => {
                 state.change(|world| world.set_presence(me, false));
@@ -784,6 +829,16 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             }
             "/deploy" | "/poll" | "/remind" | "/invite" => {
                 Ok(json!({"response": format!("{} heard: {}", need("command")?, text("text"))}))
+            }
+            // at-channel, which pings for people who cannot.
+            kind @ ("/channel" | "/here") => {
+                let blocks: Value =
+                    serde_json::from_str(need("blocks")?).map_err(|_| "invalid_blocks")?;
+                let message = json!({"user": "UISSUES", "bot_id": "B08G06U6SJG", "app_id": "A08FPGU02A2",
+                    "username": "Umina", "text": format!("<!{}> {}", &kind[1..], text("text")), "blocks": blocks,
+                    "metadata": {"event_type": "ping", "event_payload": {"source_user_id": me}}});
+                state.change(|world| world.post(need("channel")?, message))?;
+                Ok(json!({}))
             }
             _ => Err("unknown_command"),
         },
@@ -1101,6 +1156,11 @@ async fn edge(
             .filter_map(|(id, _)| world.users.get(id).cloned())
             .collect(),
         "channels/info" => wanted()
+            .filter(|(id, _)| {
+                world.channels.get(*id).is_some_and(|channel| {
+                    channel.info["is_private"] != true || channel.members.contains(user)
+                })
+            })
             .filter_map(|(id, _)| world.channel_info(user, id))
             .collect(),
         "users/list" => {
@@ -1141,6 +1201,18 @@ async fn edge(
             })
             .filter_map(|(id, _)| world.channel_info(user, id))
             .collect(),
+        // Nobody may call everyone in #random.
+        "permissions/info" => {
+            const AT_CHANNEL: u64 = 24;
+            let channel = input["channel_id"].as_str();
+            let channel = channel.and_then(|id| world.channels.get(id));
+            let limited = channel.is_none_or(|channel| channel.info["name"] == "random");
+            let wanted = input["permissions"].as_array().into_iter().flatten();
+            let allowed: Vec<_> = wanted
+                .filter(|id| !limited || id.as_u64() != Some(AT_CHANNEL))
+                .collect();
+            return Json(json!({"ok": true, "allowed": allowed}));
+        }
         _ => return refuse("unknown_method"),
     };
     let failed: Vec<&String> = wanted()

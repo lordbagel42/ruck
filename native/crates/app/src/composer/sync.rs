@@ -86,8 +86,13 @@ fn save(s: &mut State, spot: &Spot, now: f64, tx: &mut Tx) {
     let Some(draft) = s.composer.drafts.get_mut(spot) else {
         return;
     };
-    let body = draft::read(&draft.text);
     draft.due = None;
+    // A plugin can keep the text of a box on this computer.
+    let body = if s.plugins.allow_draft(&spot.open()) {
+        draft::read(&draft.text)
+    } else {
+        Vec::new()
+    };
     if body.is_empty() {
         if let Some(saved) = draft.saved.take() {
             remove(s, saved);

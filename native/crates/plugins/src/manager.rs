@@ -20,8 +20,9 @@ use taut_slack::engine::Event;
 use taut_slack::model::{Channel, Message, Reaction, User};
 
 use crate::host::{
-    self, Action, Hook, Item, Open, Owner, Place, Registry, Shared, Shortcut, channel_val,
-    field_key, message_val, message_val_as, place_val, reaction_val, user_val,
+    self, Action, Hook, Item, Open, Outgoing, Owner, Place, Registry, Shared, Shortcut,
+    channel_val, field_key, message_val, message_val_as, outgoing_val, place_val, reaction_val,
+    user_val,
 };
 use crate::rules;
 
@@ -748,11 +749,12 @@ impl Plugins {
             .is_some_and(|value| value.as_bool().unwrap_or(false))
     }
 
-    pub fn before_send(&self, open: &Open, text: &str) -> Outcome {
+    pub fn before_send(&self, open: &Open, more: Outgoing, text: &str) -> Outcome {
         let mut text = text.to_owned();
         for plugin in &self.list {
             for f in plugin.hooks(Hook::ComposerSend) {
-                let args = |ctx: &mut HostCtx<'_>| vec![ctx.new_str(&text), place_val(ctx, open)];
+                let args =
+                    |ctx: &mut HostCtx<'_>| vec![ctx.new_str(&text), outgoing_val(ctx, open, more)];
                 let answer = plugin.eval(&f, args, |ctx, value| Data::from_val(ctx, value));
                 match answer {
                     Some(Data::String(next)) => text = next,
@@ -775,9 +777,28 @@ impl Plugins {
         Outcome::Send(text)
     }
 
+    /// Whether a plugin reacts in the user's place.
+    pub fn takes_reaction(&self, channel: &Id, message: &Message, name: &str) -> bool {
+        let args =
+            |ctx: &mut HostCtx<'_>| vec![message_val(ctx, channel, message), ctx.new_str(name)];
+        let answers = self.collect(Hook::ReactionAdd, args, |_, value| {
+            (value.as_bool() == Some(true)).then_some(())
+        });
+        !answers.is_empty()
+    }
+
+    /// Whether Slack may keep what waits in a message box.
+    pub fn allow_draft(&self, open: &Open) -> bool {
+        self.allows(Hook::ComposerDraft, open)
+    }
+
     pub fn allow_typing(&self, open: &Open) -> bool {
+        self.allows(Hook::ComposerTyping, open)
+    }
+
+    fn allows(&self, hook: Hook, open: &Open) -> bool {
         let args = |ctx: &mut HostCtx<'_>| vec![place_val(ctx, open)];
-        let answers = self.collect(Hook::ComposerTyping, args, |_, value| {
+        let answers = self.collect(hook, args, |_, value| {
             (value.as_bool() == Some(false)).then_some(())
         });
         answers.is_empty()

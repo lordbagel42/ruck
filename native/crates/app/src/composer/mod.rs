@@ -17,7 +17,7 @@ use rune::{
     text_input,
 };
 use rustc_hash::FxHashMap;
-use taut_plugins::{Hook, Open, Outcome, Place, Target};
+use taut_plugins::{Hook, Open, Outcome, Outgoing, Place, Target};
 use taut_slack::body::{self, Block, Body, Inline};
 use taut_slack::engine::{Cmd, Progress};
 use taut_slack::model::Channel;
@@ -85,6 +85,16 @@ impl Default for Draft {
             saved: None,
             due: None,
             touched: 0.0,
+        }
+    }
+}
+
+impl Draft {
+    fn outgoing(&self) -> Outgoing {
+        Outgoing {
+            files: self.files.len(),
+            broadcast: self.broadcast,
+            ..Outgoing::default()
         }
     }
 }
@@ -208,6 +218,26 @@ pub fn insert(s: &mut State, text: &str, tx: &mut Tx) {
     }
     edited(s, &spot, tx);
     tx.focus(key(&spot), false);
+}
+
+/// Gives a box this text in Slack's markup, unless the user wrote something else there.
+pub fn fill(s: &mut State, open: Open, text: &str) {
+    let Some(channel) = open.channel else { return };
+    let spot = Spot::new(&channel, open.thread);
+    let used = s
+        .composer
+        .text(&spot)
+        .is_some_and(|edit| !edit.text.is_empty());
+    if !used {
+        let edit = draft::fill(s, &body::mrkdwn(text));
+        *s.composer.text_mut(&spot) = edit;
+    }
+}
+
+pub fn empty(s: &mut State, open: Open) {
+    if let Some(channel) = open.channel {
+        clear(s, &Spot::new(&channel, open.thread));
+    }
 }
 
 /// Puts an emoji at the caret, by its name.
@@ -684,6 +714,14 @@ fn run(s: &mut State, spot: &Spot, name: String, rest: String, tx: &mut Tx) {
             );
         }
     }
+    let more = Outgoing {
+        command: true,
+        ..Outgoing::default()
+    };
+    let typed = format!("{name} {rest}");
+    if s.plugins.before_send(&spot.open(), more, &typed) == Outcome::Cancel {
+        return;
+    }
     clear(s, spot);
     s.send(Cmd::Run {
         channel: spot.channel.clone(),
@@ -700,7 +738,11 @@ fn schedule(s: &mut State, spot: &Spot, at: i64, tx: &mut Tx) {
     };
     let content = written(s, &draft.text);
     let text = body::to_mrkdwn(&content);
-    match s.plugins.before_send(&spot.open(), &text) {
+    let more = Outgoing {
+        scheduled: true,
+        ..draft.outgoing()
+    };
+    match s.plugins.before_send(&spot.open(), more, &text) {
         Outcome::Send(sent) => {
             let content = if sent == text {
                 content
@@ -733,7 +775,11 @@ fn clear(s: &mut State, spot: &Spot) {
 pub fn send_draft(s: &mut State, draft: &taut_slack::model::Draft, tx: &mut Tx) {
     let spot = Spot::new(&draft.channel, draft.thread);
     let written = body::to_mrkdwn(&draft.body);
-    let (text, content) = match s.plugins.before_send(&spot.open(), &written) {
+    let more = Outgoing {
+        broadcast: draft.broadcast,
+        ..Outgoing::default()
+    };
+    let (text, content) = match s.plugins.before_send(&spot.open(), more, &written) {
         Outcome::Cancel | Outcome::Taken => return,
         Outcome::Send(text) if text != written => (text, None),
         Outcome::Send(_) | Outcome::Ask { .. } => (written, Some(draft.body.clone())),
@@ -745,7 +791,11 @@ pub fn send_draft(s: &mut State, draft: &taut_slack::model::Draft, tx: &mut Tx) 
 /// Gives the plugins their say, then sends.
 fn send(s: &mut State, spot: &Spot, content: Body, tx: &mut Tx) {
     let written = body::to_mrkdwn(&content);
-    match s.plugins.before_send(&spot.open(), &written) {
+    let more = s.composer.drafts.get(spot).map(Draft::outgoing);
+    match s
+        .plugins
+        .before_send(&spot.open(), more.unwrap_or_default(), &written)
+    {
         Outcome::Cancel => {}
         Outcome::Taken => clear(s, spot),
         Outcome::Send(text) => {
@@ -805,7 +855,12 @@ pub fn view(s: &State, channel: &Id, thread: Option<Ts>, cx: &mut Cx<State>) -> 
     if s.plugins.draws(Hook::ComposerBanner) {
         let content = s.composer.text(&spot).map(draft::read);
         let text = body::to_mrkdwn(&content.unwrap_or_default());
-        area = area.children(s.plugins.composer_banner::<State>(&spot.open(), &text));
+        let banners = s.plugins.composer_banner::<State>(&spot.open(), &text);
+        area = area.children(
+            banners
+                .into_iter()
+                .map(|banner| col().w_full().pb(8.0).child(banner)),
+        );
     }
     area.children(upload::progress_view(s, &spot))
         .children(scheduled_note(s, &spot))

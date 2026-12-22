@@ -185,6 +185,17 @@ declare module 'taut' {
     thread?: string
   }
 
+  /** What the user sends, beside its text. */
+  export interface Outgoing extends Place {
+    files: number
+    /** The reply goes to the channel too. */
+    broadcast: boolean
+    /** Slack sends it later. */
+    scheduled: boolean
+    /** It is a slash command. Only the answer `false` counts then. */
+    command: boolean
+  }
+
   /** `muted`, `red`, `orange`, `green`, `blue`, or `#rrggbb`. */
   export type Color =
     'muted' | 'red' | 'orange' | 'green' | 'blue' | `#${string}`
@@ -317,6 +328,8 @@ declare module 'taut' {
     messages: {
       /** A loaded message. */
       get(channel: string, ts: string): Message | null
+      /** All that a loaded message says, with the text of the blocks that apps send. */
+      body(message: { channel: string; ts: string }): string
       decorate(answer: (message: Message) => Maybe<Decoration>): void
       /** Draws under the message. */
       footer(draw: (message: Message) => Node): void
@@ -328,6 +341,8 @@ declare module 'taut' {
       action(item: Item<Message>): void
       /** Draws beside each reaction. */
       reactions(draw: (reaction: Reaction) => Node): void
+      /** Runs before the user's reaction goes out. Return `true` when the plugin did it. */
+      onReact(answer: (message: Message, name: string) => boolean | void): void
     }
 
     composer: {
@@ -343,7 +358,7 @@ declare module 'taut' {
       onSend(
         answer: (
           text: string,
-          place: Place
+          outgoing: Outgoing
         ) =>
           | string
           | boolean
@@ -354,10 +369,16 @@ declare module 'taut' {
       ): void
       /** Return `false` to tell nobody that the user types. */
       onTyping(answer: (place: Place) => boolean | void): void
+      /** Return `false` to keep unsent text on this computer. Slack saves it for other devices. */
+      onDraft(answer: (place: Place) => boolean | void): void
       /** Another name for a file that the user uploads. */
       onUpload(answer: (name: string) => Maybe<string>): void
       /** Puts text at the caret. */
       insert(text: string): void
+      /** Puts a message in Slack's markup in a message box, if that box is empty. */
+      fill(place: Place & { channel: string }, text: string): void
+      /** Empties a message box. */
+      clear(place: Place & { channel: string }): void
     }
 
     threads: {
@@ -446,9 +467,12 @@ declare module 'taut' {
 
     /**
      * Calls a method of Slack's Web API as the user. It rejects when Slack answers with an error.
-     * Methods about sign-in are not available.
+     * Methods about sign-in are not available. A name with a slash, such as `users/info`, is a
+     * lookup in the service that Slack's own app uses for people and channels.
      */
     slack<T = any>(method: string, params?: Record<string, unknown>): Promise<T>
+    /** Turns Slack's markup into the `rich_text` block that some methods take. */
+    richText(text: string): object
     /** Reaches a host in the plugin's `hosts`. */
     fetch(
       url: string,
@@ -714,6 +738,7 @@ declare module 'taut' {
     | 'eye-off'
     | 'file'
     | 'filter'
+    | 'glasses'
     | 'hash'
     | 'help'
     | 'info'

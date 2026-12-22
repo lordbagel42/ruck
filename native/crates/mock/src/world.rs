@@ -614,6 +614,10 @@ impl World {
                 Audience::Everyone,
                 json!({"type": "presence_change", "user": user, "presence": presence}),
             );
+            self.emit(
+                Audience::User(user.into()),
+                json!({"type": "manual_presence_change", "presence": presence}),
+            );
         }
     }
 

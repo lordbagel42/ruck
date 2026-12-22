@@ -86,7 +86,8 @@ pub enum Cmd {
         channel: Id,
         root: Ts,
     },
-    Users(Vec<Id>),
+    /// Loads users and channels by their IDs.
+    Find(Vec<Id>),
     ChannelInfo(Id),
     Members(Id),
     /// Every public channel, for browsing.
@@ -546,12 +547,12 @@ impl Drop for Engine {
 async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
     let (socket_tx, socket_rx) = unbounded_channel();
     let (send_tx, send_rx) = unbounded_channel();
-    let (user_tx, user_rx) = unbounded_channel();
+    let (find_tx, find_rx) = unbounded_channel();
     let (canvas_tx, canvas_rx) = unbounded_channel();
     // The socket opens beside the first requests, so nothing is missed between the two.
     tokio::spawn(socket(client.clone(), socket_rx, out.clone()));
     tokio::spawn(sender(client.clone(), send_rx, out.clone()));
-    tokio::spawn(user_loader(client.clone(), user_rx, out.clone()));
+    tokio::spawn(finder(client.clone(), find_rx, out.clone()));
     tokio::spawn(canvas_writer(client.clone(), canvas_rx, out.clone()));
     let hurry = Arc::new(tokio::sync::Notify::new());
     tokio::spawn(boot(client.clone(), out.clone(), hurry.clone()));
@@ -560,8 +561,8 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
             Cmd::Send(message) => {
                 send_tx.send(message).ok();
             }
-            Cmd::Users(ids) => {
-                user_tx.send(ids).ok();
+            Cmd::Find(ids) => {
+                find_tx.send(ids).ok();
             }
             Cmd::Typing { channel, thread } => {
                 let mut frame = json!({"type": "typing", "channel": channel});
@@ -1612,7 +1613,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
         }
         // `run` handles these before it calls this function.
         Cmd::Send(_)
-        | Cmd::Users(_)
+        | Cmd::Find(_)
         | Cmd::Typing { .. }
         | Cmd::WatchPresence(_)
         | Cmd::EditCanvas { .. }
@@ -1692,8 +1693,8 @@ async fn sender(client: Client, mut queue: UnboundedReceiver<Outgoing>, out: Out
     }
 }
 
-/// Gathers the user IDs that one frame asks for and loads them in as few calls as possible.
-async fn user_loader(client: Client, mut queue: UnboundedReceiver<Vec<Id>>, out: Out) {
+/// Gathers the users and channels that one frame asks for and loads them in as few calls as possible.
+async fn finder(client: Client, mut queue: UnboundedReceiver<Vec<Id>>, out: Out) {
     let mut seen: FxHashSet<Id> = FxHashSet::default();
     while let Some(first) = queue.recv().await {
         let mut wanted: Vec<Id> = first;
@@ -1702,13 +1703,29 @@ async fn user_loader(client: Client, mut queue: UnboundedReceiver<Vec<Id>>, out:
             wanted.extend(more);
         }
         wanted.retain(|id| seen.insert(id.clone()));
-        for chunk in wanted.chunks(USERS_PER_CALL) {
+        let is_channel = |id: &Id| id.starts_with(['C', 'G']);
+        wanted.sort_by_key(is_channel);
+        let (people, channels) = wanted.split_at(wanted.partition_point(|id| !is_channel(id)));
+        let chunks = people.chunks(USERS_PER_CALL);
+        for chunk in chunks.chain(channels.chunks(USERS_PER_CALL)) {
             let client = client.clone();
             let out = out.clone();
             let chunk = chunk.to_vec();
+            let channels = is_channel(&chunk[0]);
             tokio::spawn(async move {
                 // Zero asks for each person even where Slack has not changed them.
                 let ids: Value = chunk.iter().map(|id| (id.to_string(), json!(0))).collect();
+                if channels {
+                    // Slack leaves out the ones that the user may not see.
+                    let args = json!({"check_membership": true, "updated_ids": ids});
+                    if let Ok(page) = client.edge("channels/info", args).await {
+                        let found = page["results"].as_array().into_iter().flatten();
+                        out.send(Event::Channels(
+                            found.filter_map(Channel::from_json).collect(),
+                        ));
+                    }
+                    return;
+                }
                 let args = json!({"check_interaction": true, "include_profile_only_users": true, "updated_ids": ids});
                 let found = match client.edge("users/info", args).await {
                     Ok(page) => users(&page["results"]),
@@ -2099,7 +2116,8 @@ pub fn live_event(value: &Value) -> Option<Event> {
             .collect(),
         ),
         // Only these. Others, such as `reconnect_url`, carry credentials.
-        "view_opened"
+        "manual_presence_change"
+        | "view_opened"
         | "view_updated"
         | "view_closed"
         | "list_record_created"

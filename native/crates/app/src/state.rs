@@ -447,6 +447,8 @@ impl State {
                 self.send(cmd);
             }
             Action::Insert(text) => composer::insert(self, &text, tx),
+            Action::Fill(open, text) => composer::fill(self, open, &text),
+            Action::ClearBox(open) => composer::empty(self, open),
             Action::Modal(modal) => {
                 let plugin = plugin.clone();
                 // A plugin's next dialog takes the place of its last one.
@@ -684,6 +686,10 @@ impl State {
     }
 
     pub fn react(&mut self, channel: &Id, ts: Ts, name: &str) {
+        let message = self.store().message(channel, ts).cloned();
+        if message.is_some_and(|message| self.plugins.takes_reaction(channel, &message, name)) {
+            return;
+        }
         let cmd = self.store_mut().toggle_reaction(channel, ts, name);
         self.send(cmd);
     }
@@ -738,8 +744,9 @@ impl State {
             }
         }
         let Some(channel) = self.store().channel(id).cloned() else {
+            self.store().want(id);
             let name = self.plugins.missing_channel(id);
-            return name.map_or_else(|| Rc::from("unknown"), Rc::from);
+            return name.map_or_else(|| Rc::from("Private channel"), Rc::from);
         };
         let me = self.store().me.clone();
         let name = if let Some(name) = self.plugins.channel_name(&channel) {

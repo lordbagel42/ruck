@@ -134,6 +134,7 @@ pub enum Icon {
     Paragraph,
     SendNow,
     Slash,
+    Glasses,
     Snippet,
     Video,
     Heading(u8),
@@ -422,6 +423,7 @@ impl Icon {
             Self::SendNow => {
                 "M3.300 3.200L17.500 9.700a.35.35 0 0 1 0 .6L3.300 16.800a.4.4 0 0 1-.550-.480L4.200 11.500 11 10 4.200 8.500 2.750 3.700a.4.4 0 0 1 .550-.500z"
             }
+            Self::Glasses => "M2.500 8h15M3 8v2.500a3 3 0 0 0 6 0V8M11 8v2.500a3 3 0 0 0 6 0V8",
             Self::Slash => {
                 "M4.500 3h11A1.500 1.500 0 0 1 17 4.500v11a1.500 1.500 0 0 1-1.500 1.500h-11A1.500 1.500 0 0 1 3 15.500v-11A1.500 1.500 0 0 1 4.500 3zM12 6.500l-4 7"
             }
@@ -533,6 +535,7 @@ impl Icon {
             "send" => Self::Send,
             "thread" => Self::Thread,
             "smile" => Self::Smile,
+            "glasses" => Self::Glasses,
             "more" => Self::Dots,
             "down" => Self::Down,
             "right" => Self::Right,

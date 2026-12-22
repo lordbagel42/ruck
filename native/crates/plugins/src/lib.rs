@@ -10,7 +10,8 @@ mod manager;
 pub mod rules;
 
 pub use host::{
-    Action, Field, Hook, Item, Modal, Open, Owner, Place, Shared, Shortcut, Storage, field_key,
+    Action, Field, Hook, Item, Modal, Open, Outgoing, Owner, Place, Shared, Shortcut, Storage,
+    field_key,
 };
 pub use manager::{
     Badge, Blur, Decoration, Entry, Meta, Opt, OptKind, Origin, Outcome, Plugin, Plugins, Settings,

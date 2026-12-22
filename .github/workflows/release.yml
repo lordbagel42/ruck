@@ -35,6 +35,8 @@ jobs:
   release:
     name: Build & release
     needs: check
+    # a fork has its own releases of Taut Native only, see native.yml
+    if: github.repository == 'jeremy46231/taut'
     runs-on: ubuntu-latest
     # a newer pending run replaces an older pending one, and its gate picks up the older one's bumps
     concurrency:

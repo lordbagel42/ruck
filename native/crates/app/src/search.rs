@@ -3,15 +3,18 @@
 use std::ops::Range;
 
 use rune::{Align, Cx, El, Side, Tx, col, el, row, text};
-use taut_slack::Id;
+use rustc_hash::FxHashSet;
+use taut_slack::body::{Block, Body, Inline};
 use taut_slack::engine::{Cmd, Event};
-use taut_slack::model::{ChannelKind, Message, SearchHit};
+use taut_slack::model::{ChannelKind, Message, Reaction, SearchHit};
 use taut_slack::store::Load;
+use taut_slack::{Id, Ts};
 
+use crate::blocks::Host;
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body::{self, Paint};
-use crate::messages::when;
+use crate::messages::{row as row_parts, when};
 use crate::state::{Page, State};
 use crate::switcher::{self, Target};
 use crate::{details, directory, emoji_picker, files, settings, theme, times, ui};
@@ -31,6 +34,8 @@ pub struct Ui {
     pages: u32,
     load: Load,
     more: bool,
+    /// The long results that the user opened to their end.
+    whole: FxHashSet<(Id, Ts)>,
     /// Whether Slack leaves out what only means about the same.
     exact: bool,
     /// Who wrote the results and where, to offer as filters. They stay while filters change.
@@ -280,6 +285,7 @@ pub fn landed(s: &mut State, event: &Event) {
         Ok(found) => {
             if *page == 1 {
                 s.search.hits.clear();
+                s.search.whole.clear();
             }
             let hidden = s.store().pref_text("search_exclude_channels").to_owned();
             let hits = found.hits.iter().cloned();
@@ -300,6 +306,7 @@ pub fn landed(s: &mut State, event: &Event) {
                     }
                 }
             }
+            s.store_mut().keep_found(s.search.hits.iter());
             s.search.total = found.total;
             s.search.pages = *page;
             s.search.load = Load::Ready;
@@ -1107,27 +1114,58 @@ fn messages(s: &State, page: El) -> El {
     }
 }
 
+/// The tallest a long result is while it is not open: five lines.
+const SHORT: f32 = 116.0;
+
+/// About how many lines a message takes in a result.
+fn lines(content: &Body) -> usize {
+    let words = |items: &[Inline]| {
+        let text = taut_slack::body::plain_text(&[Block::Text(items.to_vec())], |_| "name".into());
+        text.split('\n').map(|line| 1 + line.len() / 140).sum()
+    };
+    let block = |block: &Block| match block {
+        Block::Text(items) | Block::Quote(items) => words(items),
+        Block::Code(code) => 1 + code.lines().count(),
+        Block::List { items, .. } => items.iter().map(|item| words(item)).sum(),
+        Block::Header(..) | Block::Divider | Block::Context { .. } => 1,
+        Block::Table(rows) => 1 + 2 * rows.len(),
+        Block::Image { .. } | Block::Video(_) | Block::Cards(_) => 10,
+        _ => 2,
+    };
+    content.iter().map(block).sum()
+}
+
 /// A message in a list that is not its conversation: where it is, who wrote it and when.
 /// `name` is what Slack calls the channel, for one that the store does not know.
 pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
-    let (channel, ts) = (channel.clone(), message.ts);
+    let ts = message.ts;
+    let found = s.page == Page::Search;
+    // The store hears what changes after the search.
+    let now = s.store().message(channel, ts).filter(|_| found).cloned();
+    let message = now.as_deref().unwrap_or(message);
     let thread = message.thread_ts.filter(|root| *root != ts);
+    let user = message.user.as_ref();
+    let profile = user.and_then(|user| s.store().user(user).cloned());
+    let mine = user == Some(&s.store().me);
     let place = {
-        let known = s.store().channel(&channel).cloned();
+        let known = s.store().channel(channel).cloned();
         match known {
-            Some(known) if known.is_dm() => {
-                format!("Direct Message with {}", s.channel_name(&channel))
+            Some(known) if known.user.is_some() && !mine => "Direct Message with you".into(),
+            Some(known) if known.user.is_some() => {
+                format!("Direct Message with {}", s.channel_name(channel))
             }
-            Some(known) => {
-                let mark = if known.kind == ChannelKind::Private {
-                    ""
-                } else {
-                    "# "
-                };
-                format!("{mark}{}", s.channel_name(&channel))
+            Some(known) if known.kind == ChannelKind::Private || known.is_dm() => {
+                s.channel_name(channel).to_string()
+            }
+            Some(_) => format!("# {}", s.channel_name(channel)),
+            None if !mine && (name.is_empty() || channel.starts_with('D')) => {
+                "Direct Message with you".into()
             }
             // Slack names a direct message by the ID of the person.
-            None if name.is_empty() || s.store().user(name).is_some() => "Direct Message".into(),
+            None if s.store().user(name).is_some() => {
+                format!("Direct Message with {}", s.user_name(&Id::new(name)))
+            }
+            None if name.is_empty() => "Direct Message".into(),
             None => format!("# {name}"),
         }
     };
@@ -1135,15 +1173,82 @@ pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
         Some(_) => format!("Thread in {place}"),
         None => place,
     };
-    let open = channel.clone();
     let author = ui::author(s, message);
-    let user = message.user.as_ref();
+    let is_app = user.is_none_or(|user| &**user != "USLACKBOT")
+        && (message.bot_id.is_some() || profile.as_ref().is_some_and(|user| user.is_bot));
+    let status = profile.as_ref().map(|user| user.status_emoji.clone());
     let quiet = |words: String| text(words).font(theme::LABEL).color(theme::muted());
     let when = when::short(ts.secs(), s.store().prefs.hours_24);
+    let head = row()
+        .w_full()
+        .gap(5.0)
+        .center_y()
+        .child(text(author.clone()).font(theme::NAME).color(theme::text()))
+        .children(is_app.then(ui::app_mark))
+        .children(
+            status
+                .filter(|emoji| !emoji.is_empty() && !is_app)
+                .map(|emoji| body::emoji(s, &emoji, 16.0)),
+        )
+        .child(quiet(place.clone()).shrink().truncate())
+        .child(rune::spacer())
+        .child(quiet(when));
+    let paint = Paint {
+        found,
+        host: Some(Host::Message(channel, message)),
+        ..Paint::default()
+    };
+    let whole = !found || s.search.whole.contains(&(channel.clone(), ts));
+    let mut content = col().grow(1.0).shrink().child(head);
+    let words = body::draw(s, &message.body, paint);
+    if whole || lines(&message.body) <= 5 {
+        content = content.children(words);
+    } else {
+        let fill = theme::raised();
+        let fade = el()
+            .pin(Some(0.0), None, Some(0.0), Some(0.0))
+            .h(48.0)
+            .inert()
+            .linear_gradient(
+                std::f32::consts::PI,
+                [(0.0, theme::alpha(fill, 0.0)), (1.0, fill)],
+            );
+        content = content
+            .child(
+                col()
+                    .w_full()
+                    .max_h(SHORT)
+                    .clip_rounded(0.0)
+                    .children(words)
+                    .child(fade),
+            )
+            .child(
+                quiet("... Show more".into())
+                    .key(format!("whole-{channel}-{ts}"))
+                    .role("button")
+                    .label("Show more")
+                    .focusable(true)
+                    .press_on_return()
+                    .cursor(rune::Cursor::Pointer)
+                    .self_start()
+                    .pl(4.0)
+                    .mt(6.0)
+                    .on_press(show_whole(channel, ts)),
+            );
+    }
+    // A message without words is only what hangs on it.
+    if whole || message.body.is_empty() {
+        content = content.children(row_parts::attached(s, channel, message));
+    }
+    if found {
+        content = content.children(pills(s, channel, message, whole));
+    }
+    let open = channel.clone();
     row()
         .key(format!("result-{channel}-{ts}"))
         .role("link")
         .label(format!("{author} in {place}"))
+        .hover_group()
         .focusable(true)
         .press_on_return()
         .cursor(rune::Cursor::Pointer)
@@ -1163,42 +1268,136 @@ pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
             }
             None => s.open_message(&open, ts, tx),
         })
-        .child(match (&message.icon_url, user) {
-            (Some(url), _) => ui::picture(&s.pictures, url, 36.0),
-            (None, Some(user)) => {
-                ui::avatar(&s.pictures, s.store().user(user).map(|user| &**user), 36.0)
-            }
-            (None, None) => el().size(36.0, 36.0).radius(8.0).fill(theme::raised()),
+        .child(match &message.icon_url {
+            Some(url) => ui::picture(&s.pictures, url, 36.0),
+            None => ui::avatar(&s.pictures, profile.as_deref(), 36.0),
         })
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .child(
-                    row()
-                        .w_full()
-                        .gap(5.0)
-                        .center_y()
-                        .child(text(author).font(theme::NAME).color(theme::text()))
-                        .child(quiet(place).shrink().truncate())
-                        .child(rune::spacer())
-                        .child(quiet(when)),
-                )
-                .children(body::draw(
-                    s,
-                    &message.body,
-                    Paint {
-                        found: s.page == Page::Search,
-                        ..Paint::default()
-                    },
-                ))
-                .children(message.files.iter().map(|file| {
-                    text(file.label().to_owned())
-                        .font(theme::LABEL)
-                        .color(theme::link())
-                        .truncate()
-                })),
-        )
+        .child(content)
+        .children(found.then(|| tools(channel, ts)))
+}
+
+fn show_whole(channel: &Id, ts: Ts) -> impl Fn(&mut State) + Clone + 'static {
+    let key = (channel.clone(), ts);
+    move |s| {
+        s.search.whole.insert(key.clone());
+    }
+}
+
+/// How many replies, reactions and files a result has.
+fn pills(s: &State, channel: &Id, message: &Message, whole: bool) -> Option<El> {
+    let ts = message.ts;
+    let pill = |key: &str, label: String| {
+        row()
+            .key(format!("{key}-{channel}-{ts}"))
+            .role("button")
+            .label(label.clone())
+            .help(label)
+            .focusable(true)
+            .press_on_return()
+            .cursor(rune::Cursor::Pointer)
+            .h(24.0)
+            .px(8.0)
+            .gap(6.0)
+            .center_y()
+            .radius(12.0)
+            .fill(theme::bg())
+            .border(1.0, theme::border())
+            .hover_border(theme::edge())
+    };
+    let number = |words: String| text(words).font(theme::LABEL).color(theme::faint());
+    let mut out = Vec::new();
+    if message.reply_count > 0 {
+        let count = message.reply_count;
+        let (channel, root) = (channel.clone(), message.thread_ts.unwrap_or(ts));
+        let label = format!("{count} {}", if count == 1 { "reply" } else { "replies" });
+        out.push(
+            pill("replies", label)
+                .child(Icon::Reply.el(14.0, theme::faint()))
+                .child(number(count.to_string()))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.open_channel(&channel, tx);
+                    s.open_thread(&channel, root, tx);
+                }),
+        );
+    }
+    if !message.reactions.is_empty() {
+        let me = s.store().me.clone();
+        let count = |list: &[&Reaction]| list.iter().map(|one| one.count).sum::<u32>();
+        let (mine, others): (Vec<_>, Vec<_>) = message
+            .reactions
+            .iter()
+            .partition(|one| one.users.contains(&me));
+        let all = count(&mine) + count(&others);
+        let rest = all - mine.len() as u32;
+        let button = pill("reactions", ui::count(all as usize, "reaction"));
+        let button = if mine.is_empty() {
+            button
+                .child(Icon::Smile.el(14.0, theme::faint()))
+                .child(number(all.to_string()))
+        } else {
+            let emoji = mine.iter().take(3);
+            button
+                .children(emoji.map(|one| body::emoji(s, &one.name, 14.0)))
+                .children((rest > 0).then(|| number(format!("+{rest} more"))))
+        };
+        let channel = channel.clone();
+        out.push(button.on_press(move |s: &mut State, tx: &mut Tx| {
+            s.open_message(&channel, ts, tx);
+        }));
+    }
+    let hanging = message.files.len() + message.attachments.len();
+    if hanging > 0 && !whole {
+        out.push(
+            pill("hanging", ui::count(hanging, "attachment"))
+                .child(Icon::Paperclip.el(14.0, theme::faint()))
+                .child(number(hanging.to_string()))
+                .on_press(show_whole(channel, ts)),
+        );
+    }
+    (!out.is_empty()).then(|| {
+        row()
+            .w_full()
+            .flex_wrap()
+            .gap(8.0)
+            .mt(8.0)
+            .mb(4.0)
+            .children(out)
+    })
+}
+
+/// The buttons over a result under the pointer.
+fn tools(channel: &Id, ts: Ts) -> El {
+    let tool = |name: &str, label: &str, icon: Icon| {
+        row_parts::tool(format!("{name}-{channel}-{ts}"), label).child(icon.el(18.0, theme::time()))
+    };
+    let (shared, home, more) = (channel.clone(), channel.clone(), channel.clone());
+    let anchor = format!("result-more-{channel}-{ts}");
+    row()
+        .role("toolbar")
+        .label("Message actions")
+        .pin(None, Some(-1.0), Some(-1.0), None)
+        .padding(5.0)
+        .radius(12.0)
+        .fill(theme::bg())
+        .border(1.0, theme::border())
+        .cursor(rune::Cursor::Default)
+        .group_opacity(0.0, 1.0)
+        .child(tool("share", "Share message…", Icon::Forward).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                crate::composer::forward::open(s, &shared, ts, tx);
+            },
+        ))
+        .child(tool("home", "Open in home", Icon::Home).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                s.tab = crate::state::Tab::Home;
+                s.open_message(&home, ts, tx);
+            },
+        ))
+        .child(tool("result-more", "More actions", Icon::More).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                menus::more_actions(s, &more, ts, anchor.clone(), tx);
+            },
+        ))
 }
 
 /// The results with the menu of filters open, for a picture of it.

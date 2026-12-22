@@ -660,6 +660,16 @@ pub fn modal_about(
         .child(window)
 }
 
+/// The mark behind the name of an app.
+pub fn app_mark() -> El {
+    el().h(14.0)
+        .px(3.0)
+        .center()
+        .radius(2.0)
+        .fill(theme::surface())
+        .child(text("APP").font(theme::BADGE).color(theme::muted()))
+}
+
 /// Quiet words before the buttons of a [`modal`], such as "Step 1 of 2".
 pub fn step(words: Option<&str>) -> El {
     let words = words.map(|words| text(words).font(theme::BODY).color(theme::muted()));

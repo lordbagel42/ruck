@@ -664,14 +664,7 @@ fn head(s: &State, spot: &Spot, look: &Look) -> El {
         line = line.children(profile::vip_mark(s, user, theme::muted(), theme::bg()));
     }
     if look.is_app {
-        line = line.child(
-            el().h(14.0)
-                .px(3.0)
-                .center()
-                .radius(2.0)
-                .fill(theme::surface())
-                .child(text("APP").font(theme::BADGE).color(theme::muted())),
-        );
+        line = line.child(ui::app_mark());
     }
     if let Some((emoji, words)) = &look.status {
         let help = if words.is_empty() {
@@ -769,6 +762,14 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]
         out.push(failed(spot, message.ts));
     }
     out.extend(extras(s, spot, message));
+    out
+}
+
+/// The files and previews of a message, for a card outside its conversation.
+pub fn attached(s: &State, channel: &Id, message: &Message) -> Vec<El> {
+    let spot = Spot::new(s, channel, None);
+    let mut out = files::view(s, &spot, message);
+    out.extend(attachments::view(s, &spot, message, None));
     out
 }
 
@@ -1055,7 +1056,7 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
     )
 }
 
-fn tool(key: String, label: &str) -> El {
+pub fn tool(key: String, label: &str) -> El {
     el().key(key)
         .role("button")
         .label(label)

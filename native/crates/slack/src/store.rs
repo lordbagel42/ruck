@@ -19,7 +19,7 @@ use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
 use crate::model::{
     AppAction, Boot, Channel, ChannelKind, ChannelPrefs, Command, CustomEmoji, Delivery, Draft,
-    Message, Prefs, Reaction, Section, Team, ThreadPreview, User, Usergroup,
+    Message, Prefs, Reaction, SearchHit, Section, Team, ThreadPreview, User, Usergroup,
 };
 
 /// How many conversations stay in memory after the user leaves them.
@@ -253,6 +253,8 @@ pub struct Store {
     replies: FxHashMap<(Id, Ts), Timeline>,
     /// The newest message of conversations that are not loaded.
     previews: FxHashMap<Id, Arc<Message>>,
+    /// Messages that a search found, so that the user can act on them without their conversation.
+    found: FxHashMap<(Id, Ts), Arc<Message>>,
     sections: Vec<Section>,
     muted: FxHashSet<Id>,
     /// The channels that tell the user about every message.
@@ -460,6 +462,14 @@ impl Store {
                     .filter(|((id, _), _)| id == channel)
                     .find_map(|(_, timeline)| timeline.get(ts))
             })
+            .or_else(|| self.found.get(&(channel.clone(), ts)))
+    }
+
+    /// Keeps what a search found, in place of what the one before did.
+    pub fn keep_found<'a>(&mut self, hits: impl Iterator<Item = &'a SearchHit>) {
+        self.found = hits
+            .map(|hit| ((hit.channel.clone(), hit.message.ts), hit.message.clone()))
+            .collect();
     }
 
     /// The newest message that is loaded, for a preview.
@@ -1993,17 +2003,15 @@ impl Store {
                 visit(timeline);
             }
         }
-        for thread in &mut self.threads {
-            if thread.channel != *channel {
-                continue;
-            }
-            for message in std::iter::once(&mut thread.root).chain(&mut thread.replies) {
-                if message.ts == ts {
-                    let message = Arc::make_mut(message);
-                    change(message);
-                    message.revision = revision;
-                }
-            }
+        let threads = self.threads.iter_mut();
+        let copies = threads
+            .filter(|thread| thread.channel == *channel)
+            .flat_map(|thread| std::iter::once(&mut thread.root).chain(&mut thread.replies))
+            .chain(self.found.get_mut(&(channel.clone(), ts)));
+        for message in copies.filter(|message| message.ts == ts) {
+            let message = Arc::make_mut(message);
+            change(message);
+            message.revision = revision;
         }
     }
 

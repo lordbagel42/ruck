@@ -224,6 +224,45 @@ fn a_search_menu_stays_open_for_more_than_one_person() {
 }
 
 #[test]
+fn an_app_message_works_in_results_and_pins() {
+    let mut window = Window::new();
+    window.press_with(key('g'), CTRL);
+    window.write("weekly release");
+    window.press(Key::Enter);
+    wait_for_text(&mut window, "Choose a place");
+    let keys = |window: &Window, part: &str| -> Vec<String> {
+        let elements = window.rt.elements().into_iter();
+        let keys = elements.filter_map(|it| it.key);
+        keys.filter(|key| key.contains(part)).collect()
+    };
+    let more = keys(&window, "whole-").remove(0);
+    window.click(&more);
+    // Its list opens here, without the conversation.
+    let place = keys(&window, "app/").remove(0);
+    window.click(&place);
+    wait_for_text(&mut window, "Production");
+    window.press(Key::Escape);
+    assert_eq!(window.rt.state.page, Page::Search);
+
+    let app = taut_slack::Id::new("D0009DIRECT");
+    window.run(|s, tx| s.open_channel(&app, tx));
+    let ts = |s: &State| Some(s.store().newest(&taut_slack::Id::new("D0009DIRECT"))?.ts);
+    window.until("the message", |s| ts(s).is_some());
+    window.run(|s, _| {
+        let params = vec![
+            ("channel", app.to_string()),
+            ("timestamp", ts(s).unwrap().to_string()),
+        ];
+        s.ask("pins.add", params, |s, result, tx| {
+            result.unwrap();
+            crate::channel_tabs::show(s, crate::channel_tabs::Tab::Pins, tx);
+        });
+    });
+    wait_for_text(&mut window, "Choose a place");
+    wait_for_text(&mut window, "9:30 AM");
+}
+
+#[test]
 fn files_come_by_kind_owner_and_name() {
     let mut window = Window::new();
     window.run(|s, tx| s.open_tab(crate::state::Tab::Files, tx));

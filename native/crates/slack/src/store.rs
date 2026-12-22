@@ -1836,7 +1836,13 @@ pub fn natural(a: &str, b: &str) -> Ordering {
                 }
             }
             (Some(x), Some(y)) => {
-                match x.to_lowercase().cmp(y.to_lowercase()) {
+                // Most names have plain letters, and full case rules are slow.
+                let order = if x.is_ascii() && y.is_ascii() {
+                    x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase())
+                } else {
+                    x.to_lowercase().cmp(y.to_lowercase())
+                };
+                match order {
                     Ordering::Equal => {}
                     other => return other,
                 }

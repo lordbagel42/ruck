@@ -233,7 +233,7 @@ pub fn tag(tag: &Tag) -> El {
                 theme::muted()
             }))
     } else {
-        el().child(label.color(color.unwrap_or(theme::muted())))
+        label.color(color.unwrap_or(theme::muted()))
     };
     if let Some(help) = &tag.help {
         out = out.help(help.clone());

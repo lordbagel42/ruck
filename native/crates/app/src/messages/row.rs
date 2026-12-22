@@ -403,7 +403,9 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
 fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::Color>) {
     let mut out = Vec::new();
     let mut tint = None;
-    let mut add = |icon: Icon, color, label: String| {
+    // The end of a label can be bold.
+    let mut add = |icon: Icon, color, label: String, bold: usize| {
+        let spans = vec![Span::new(label.len() - bold, label.len()).weight(700.0)];
         out.push(
             row()
                 .w_full()
@@ -418,7 +420,7 @@ fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::C
                         .child(icon.el(13.0, color)),
                 )
                 .child(
-                    text(label)
+                    rich(label, spans)
                         .font(theme::LABEL)
                         .color(theme::time())
                         .shrink()
@@ -428,22 +430,35 @@ fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::C
     };
     if message.saved {
         tint = Some(theme::link_wash());
-        add(Icon::Bookmark, theme::link(), "Saved for later".to_owned());
+        add(
+            Icon::Bookmark,
+            theme::link(),
+            "Saved for later".to_owned(),
+            0,
+        );
     }
     if let Some(user) = &message.pinned_by {
         tint = Some(theme::pinned());
-        let label = if user.is_empty() {
-            "Pinned".to_owned()
-        } else if *user == s.store().me {
-            "Pinned by you".to_owned()
+        let name = if *user == s.store().me {
+            "you".into()
         } else {
-            format!("Pinned by {}", s.user_name(user))
+            s.user_name(user)
         };
-        add(Icon::Pin, theme::code(), label);
+        let (label, bold) = if user.is_empty() {
+            ("Pinned".to_owned(), 0)
+        } else {
+            (format!("Pinned by {name}"), name.len())
+        };
+        add(Icon::Pin, theme::code(), label, bold);
     }
     if message.ephemeral {
         tint = Some(theme::surface());
-        add(Icon::Eye, theme::time(), "Only visible to you".to_owned());
+        add(
+            Icon::Eye,
+            theme::time(),
+            "Only visible to you".to_owned(),
+            0,
+        );
     }
     if spot.thread.is_some() && message.is_broadcast() {
         let dm = s
@@ -455,7 +470,7 @@ fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::C
         } else {
             format!("Also sent to #{}", s.channel_name(&spot.channel))
         };
-        add(Icon::Thread, theme::link(), label);
+        add(Icon::Thread, theme::link(), label, 0);
     }
     (out, tint)
 }

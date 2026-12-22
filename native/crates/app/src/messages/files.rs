@@ -16,6 +16,7 @@ const MAX: [f32; 2] = [600.0, 235.0];
 const GROUP_HEIGHT: f32 = 240.0;
 const GROUP_CARD: f32 = 328.0;
 const CARD: f32 = 426.0;
+const CANVAS_CARD: f32 = 594.0;
 /// Lines of a snippet that show before the reader asks for more.
 const SNIPPET_LINES: usize = 10;
 
@@ -183,7 +184,8 @@ fn list(s: &State, spot: &Spot, ts: Ts, files: &[File]) -> Vec<El> {
         cards = cards.child(if file.is_deleted() {
             gone(file, width)
         } else {
-            card(s, file, width)
+            let canvas = file.filetype == "quip" && files.len() == 1;
+            card(s, file, if canvas { CANVAS_CARD } else { width })
         });
     }
     if count > 0 {
@@ -424,7 +426,7 @@ fn kind(file: &File) -> (rune::Color, Icon) {
         "xls" | "xlsx" | "csv" | "gsheet" | "ods" | "numbers" => (color("#2bac76"), Icon::Table),
         "ppt" | "pptx" | "gpres" | "odp" | "key" => (color("#e8912d"), Icon::Image),
         "list" => (color("#e8912d"), Icon::CheckList),
-        "quip" => (color("#1d9bd1"), Icon::Canvas),
+        "quip" => (color("#2ba5ce"), Icon::Canvas),
         "zip" | "gz" | "tar" | "7z" | "rar" => (color("#616061"), Icon::Archive),
         _ if file.is_video() => (color("#1d9bd1"), Icon::Play),
         _ if file.is_audio() => (color("#1d9bd1"), Icon::Audio),

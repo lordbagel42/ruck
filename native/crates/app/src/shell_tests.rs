@@ -1031,6 +1031,13 @@ fn every_control_and_picture_has_a_name() {
 fn what_changes_shows_at_once() {
     let mut window = Window::new();
     window.loaded();
+    window.until("the messages", |s| {
+        let Page::Channel(open) = &s.page else {
+            return false;
+        };
+        let store = s.store();
+        store.timeline(open).is_some_and(|t| !t.messages.is_empty())
+    });
     window.rt.frame(1.0);
     let toolbar = |window: &Window| {
         let elements = window.rt.elements().into_iter();

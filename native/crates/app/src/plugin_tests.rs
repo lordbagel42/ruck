@@ -931,3 +931,35 @@ fn the_cat_runs_to_the_pointer() {
         "{start:?} {end:?}"
     );
 }
+
+#[test]
+fn plugins_reach_the_real_window() {
+    let mut window = crate::testing::Window::new();
+    let blurs = |window: &mut crate::testing::Window| {
+        window.frame();
+        let elements = window.rt.elements();
+        elements.iter().filter(|it| it.backdrop_blur > 0.0).count()
+    };
+    let has = |window: &mut crate::testing::Window, label: &str| {
+        let elements = window.rt.elements();
+        elements.iter().any(|it| it.label.as_deref() == Some(label))
+    };
+    assert_eq!(blurs(&mut window), 0);
+    assert!(has(&mut window, "Mention someone"));
+
+    window.run(|s, _| {
+        s.plugins.set_enabled("StreamerMode", true);
+        s.plugins.set_enabled("SlimMessageBox", true);
+    });
+    assert!(!has(&mut window, "Mention someone"));
+    assert_eq!(blurs(&mut window), 0);
+    // The button at the top of the window turns it on.
+    window.click("plugin-button-0");
+    assert!(blurs(&mut window) > 0);
+    window.click("plugin-button-0");
+    // The blur fades away.
+    for _ in 0..60 {
+        window.frame();
+    }
+    assert_eq!(blurs(&mut window), 0);
+}

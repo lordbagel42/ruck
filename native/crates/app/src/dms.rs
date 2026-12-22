@@ -7,6 +7,7 @@ use taut_slack::Id;
 
 use crate::icons::Icon;
 use crate::messages::body;
+use crate::plugin_ui::{blur_of, blurred};
 use crate::state::{Page, State};
 use crate::{sidebar, theme, ui};
 
@@ -149,7 +150,13 @@ fn draw(s: &State, id: &Id) -> El {
         } else {
             theme::BODY_BOLD
         };
+        let blur = if selected {
+            Default::default()
+        } else {
+            blur_of(s, id)
+        };
         let line = row()
+            .hover_group()
             .role("link")
             .label(name.clone())
             .focusable(true)
@@ -182,13 +189,17 @@ fn draw(s: &State, id: &Id) -> El {
                         .gap(8.0)
                         .center_y()
                         .child(
-                            text(name)
-                                .font(strong)
-                                .color(s.prefs.chrome().strong)
-                                .grow(1.0)
-                                .shrink()
-                                .truncate(),
+                            blurred(
+                                text(name)
+                                    .font(strong)
+                                    .color(s.prefs.chrome().strong)
+                                    .shrink()
+                                    .truncate(),
+                                blur.name,
+                            )
+                            .shrink(),
                         )
+                        .child(rune::spacer())
                         .children((!channel.latest.is_zero()).then(|| {
                             text(ui::when(channel.latest))
                                 .font(theme::LABEL)
@@ -197,7 +208,7 @@ fn draw(s: &State, id: &Id) -> El {
                         .children((channel.mentions > 0).then(|| ui::badge(s, channel.mentions))),
                 )
                 .child(
-                    row().w_full().gap(8.0).center_y().child(
+                    row().w_full().gap(8.0).center_y().child(blurred(
                         text(preview.unwrap_or_default())
                             .font(theme::LABEL)
                             .color(if unread {
@@ -205,10 +216,10 @@ fn draw(s: &State, id: &Id) -> El {
                             } else {
                                 s.prefs.chrome().text
                             })
-                            .grow(1.0)
                             .shrink()
                             .truncate(),
-                    ),
+                        blur.text,
+                    )),
                 ),
         )
     })

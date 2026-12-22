@@ -7,13 +7,38 @@ use rune::{
 };
 use rune_psychoscript::{Data, HostNode, NodeArgs, ScriptOptions};
 use rustc_hash::FxHashMap;
-use taut_plugins::{Owner, Shared, field_key};
-use taut_slack::emoji;
+use taut_plugins::{Blur, Hook, Owner, Shared, field_key};
+use taut_slack::{Id, emoji};
 
 use crate::icons::Icon;
 use crate::images::Pictures;
 use crate::state::State;
 use crate::{theme, ui};
+
+/// How much of a conversation the plugins blur.
+pub fn blur_of(s: &State, channel: &Id) -> Blur {
+    if !s.plugins.draws(Hook::ChannelBlur) {
+        return Blur::default();
+    }
+    match s.store().channel(channel) {
+        Some(known) => s.plugins.channel_blur(known),
+        None => Blur::default(),
+    }
+}
+
+/// Blurs an element until the pointer is over the hover group around it.
+pub fn blurred(content: El, strength: f32) -> El {
+    if strength <= 0.0 {
+        return content;
+    }
+    let edge = Some(-3.0);
+    el().shrink().min_w(0.0).child(content).child(
+        el().pin(edge, edge, edge, edge)
+            .radius(4.0)
+            .backdrop_blur(strength)
+            .group_opacity(1.0, 0.0),
+    )
+}
 
 macro_rules! bundled {
     ($($id:literal)*) => {

@@ -9,6 +9,7 @@ use crate::menus::{self, Item, Row};
 use crate::overlay::Overlay;
 use crate::state::{Page, State, Tab};
 use crate::{directory, invite, keys, notify, settings, sidebar, sign_in, switcher, theme, ui};
+use taut_plugins::{Entry, Place, Target};
 
 pub const TOP: f32 = 40.0;
 pub const RAIL: f32 = 71.0;
@@ -105,6 +106,7 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
         )
         .child(row().w(wide).child(field))
         .child(spacer())
+        .children(plugin_buttons(s))
         .child(
             small_button(s, "help", "Keyboard shortcuts", Icon::Help)
                 .mr(7.0)
@@ -121,6 +123,30 @@ pub fn search_place(s: &State, cx: &Cx<State>) -> (f32, f32) {
         160.0
     };
     (left, ((cx.window_width() - left) * 0.642).min(732.0))
+}
+
+fn plugin_buttons(s: &State) -> Vec<El> {
+    let open = s.shared.open.borrow().clone();
+    let entries = s.plugins.entries(Place::WindowButton, Target::Open(&open));
+    let button = |(at, entry): (usize, Entry)| {
+        let icon = entry.icon.as_deref().and_then(Icon::named);
+        let button = ui::plain_button(format!("plugin-button-{at}"), &entry.label)
+            .size(30.0, 28.0)
+            .mr(4.0)
+            .hover_fill(s.prefs.chrome().plate(0.1))
+            .press_fill(s.prefs.chrome().plate(0.2))
+            .checked(entry.active)
+            .child(
+                icon.unwrap_or(Icon::Bolt)
+                    .el(20.0, s.prefs.chrome().on_window),
+            );
+        button.on_press(move |s: &mut State, tx: &mut Tx| {
+            let open = s.shared.open.borrow().clone();
+            let target = Target::Open(&open);
+            s.plugins.run(&entry.plugin, &entry.item, target, tx);
+        })
+    };
+    entries.into_iter().enumerate().map(button).collect()
 }
 
 fn toggle_button(s: &State) -> Option<El> {

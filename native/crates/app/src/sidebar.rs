@@ -14,6 +14,7 @@ use taut_slack::store::SidebarSection;
 
 use crate::icons::Icon;
 use crate::messages::body;
+use crate::plugin_ui::{blur_of, blurred};
 use crate::state::{Page, State, Tab};
 use crate::{chrome, directory, menus, theme, ui};
 
@@ -75,7 +76,8 @@ enum Row {
     Divider,
     /// Its index in the sections.
     Section(usize),
-    Channel(Id),
+    /// A conversation and the index of its section.
+    Channel(Id, usize),
     Browse,
 }
 
@@ -88,7 +90,7 @@ impl Row {
             Self::Directory => "directory".into(),
             Self::Divider => "divider".into(),
             Self::Section(at) => format!("section-{}", sections[*at].id),
-            Self::Channel(id) => format!("channel-{id}"),
+            Self::Channel(id, _) => format!("channel-{id}"),
             Self::Browse => "browse".into(),
         }
     }
@@ -154,7 +156,7 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
                 if waits && !open {
                     unread.push((rows.len(), mention));
                 }
-                rows.push(Row::Channel(id.clone()));
+                rows.push(Row::Channel(id.clone(), at));
             }
             if section.kind == "channels" && !closed {
                 rows.push(Row::Browse);
@@ -190,7 +192,7 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
 pub fn order(s: &State) -> Vec<Id> {
     let rows = &list(s).0.rows;
     let channels = rows.iter().filter_map(|row| match row {
-        Row::Channel(id) => Some(id.clone()),
+        Row::Channel(id, _) => Some(id.clone()),
         _ => None,
     });
     channels.collect()
@@ -472,6 +474,7 @@ fn conversations(s: &State) -> El {
         .child(
             col()
                 .key("channels")
+                .hover_group()
                 .role("list")
                 .w_full()
                 .growth(GrowthSpec::default())
@@ -588,7 +591,7 @@ fn draw(s: &State, line: &Row, sections: &[SidebarSection]) -> El {
             let first = *at == 0 && s.sidebar.cache.borrow().list.first_section == 0;
             section(s, &sections[*at]).h(if first { FIRST } else { SECTION })
         }
-        Row::Channel(id) => channel(s, id),
+        Row::Channel(id, at) => channel(s, id, &sections[*at].id),
     }
 }
 
@@ -833,7 +836,15 @@ pub fn channel_mark(s: &State, channel: &Channel, color: rune::Color) -> El {
     }
 }
 
-fn channel(s: &State, id: &Id) -> El {
+/// What the pointer makes sharp where a plugin blurs names.
+fn reveal_by(s: &State) -> String {
+    let answer = s.plugins.setting("sidebar.reveal");
+    answer
+        .and_then(|answer| answer.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+fn channel(s: &State, id: &Id, section: &str) -> El {
     let Some(channel) = s.store().channel(id).cloned() else {
         return el().h(ROW);
     };
@@ -867,8 +878,15 @@ fn channel(s: &State, id: &Id) -> El {
             _ => name.clone(),
         };
         let (open, menu) = (id.clone(), id.clone());
-        shell(s, selected)
-            .pl(22.0)
+        let blur = if selected { 0.0 } else { blur_of(s, id).name };
+        let line = match reveal_by(s).as_str() {
+            _ if blur <= 0.0 => shell(s, selected),
+            "channel" => shell(s, selected).hover_group(),
+            "section" => shell(s, selected).hover_group_shared(format!("names-{section}")),
+            // The whole list is one group.
+            _ => shell(s, selected),
+        };
+        line.pl(22.0)
             .role("link")
             .label(spoken)
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_channel(&open, tx))
@@ -884,7 +902,10 @@ fn channel(s: &State, id: &Id) -> El {
                     .shrink()
                     .gap(6.0)
                     .center_y()
-                    .child(text(name).font(font).color(color).shrink().truncate())
+                    .child(blurred(
+                        text(name).font(font).color(color).shrink().truncate(),
+                        blur,
+                    ))
                     .children(status)
                     .children(tags.iter().map(ui::tag)),
             )

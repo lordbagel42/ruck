@@ -334,6 +334,7 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
     // Many Linux desktops send every character through an input method.
     let typed = [Some(InputCause::Typed), Some(InputCause::ImeCommit)];
     let emoticons = converts_emoticons(s);
+    let markdown = s.plugins.flag("composer.markdown");
     let (plain, signs) = {
         let store = s.store();
         let plain = store.pref_on("plain_text_mode", false);
@@ -354,7 +355,7 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
                 edit.replace_with_pill(range, id, &label);
             }
             None => {
-                rules::format(edit);
+                rules::format(edit, markdown);
                 if signs {
                     rules::symbols(edit);
                 }
@@ -952,18 +953,39 @@ fn message_box(s: &State, spot: &Spot, channel: &Channel, tallest: f32) -> El {
     if shows_format(s) {
         surface = surface.child(toolbar(s, spot, edit));
     }
-    surface = surface.child(field(s, spot, channel, edit, tallest));
+    let field = field(s, spot, channel, edit, tallest);
+    // A plugin can put the buttons beside the text.
+    let slim = spot.edit.is_none() && s.plugins.flag("composer.slim");
+    let mut buttons = Some(footer(s, spot, draft, slim));
+    surface = surface.child(if slim {
+        let field = el().w(0.0).grow(1.0).child(field);
+        row()
+            .key("slim")
+            .w_full()
+            .items_end()
+            .child(field)
+            .children(buttons.take())
+    } else {
+        field
+    });
     if let Some(draft) = draft.filter(|draft| !draft.files.is_empty()) {
         surface = surface.child(upload::files_view(s, spot, &draft.files));
     }
-    if spot.thread.is_some() && spot.edit.is_none() {
+    if spot.thread.is_some() && spot.edit.is_none() && broadcast_place(s) == "checkbox" {
         surface = surface.child(broadcast(
             s,
             spot,
             draft.is_some_and(|draft| draft.broadcast),
         ));
     }
-    surface.child(footer(s, spot, draft))
+    surface.children(buttons)
+}
+
+/// Where the choice to send a reply to the channel too is. Plugins can move or hide it.
+fn broadcast_place(s: &State) -> String {
+    let answer = s.plugins.setting("composer.broadcast");
+    let answer = answer.and_then(|answer| answer.as_str().map(str::to_owned));
+    answer.unwrap_or_else(|| "checkbox".to_owned())
 }
 
 /// Slack's name for the setting that shows the formatting buttons. It is off for a new user.
@@ -1286,12 +1308,16 @@ fn headings(s: &State, spot: &Spot, block: Line) -> El {
     button
 }
 
-fn broadcast(s: &State, spot: &Spot, on: bool) -> El {
+fn broadcast_label(s: &State, spot: &Spot) -> String {
     let channel = s.store().channel(&spot.channel).cloned();
-    let label = match channel {
+    match channel {
         Some(channel) if channel.is_dm() => "Also send as direct message".to_owned(),
         _ => format!("Also send to #{}", s.channel_name(&spot.channel)),
-    };
+    }
+}
+
+fn broadcast(s: &State, spot: &Spot, on: bool) -> El {
+    let label = broadcast_label(s, spot);
     let spot = spot.clone();
     let mut mark = el().size(16.0, 16.0).center().radius(4.0);
     mark = if on {
@@ -1321,10 +1347,20 @@ fn broadcast(s: &State, spot: &Spot, on: bool) -> El {
         })
 }
 
-fn footer(s: &State, spot: &Spot, draft: Option<&Draft>) -> El {
+fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
+    let hidden = s.plugins.setting("composer.hidden");
+    let shows = |name: &str| {
+        let mut hidden = hidden.iter().flat_map(taut_plugins::rules::list);
+        !hidden.any(|item| item.as_str() == Some(name))
+    };
     let written = draft.is_some_and(|draft| !draft.text.text.trim().is_empty());
     let ready = written || draft.is_some_and(|draft| !draft.files.is_empty());
-    let mut line = row().w_full().h(41.0).px(7.0).pb(7.0).gap(4.0).center_y();
+    let mut line = row().h(41.0).px(7.0).pb(7.0).gap(4.0).center_y();
+    line = if slim {
+        line.h(39.5).pb(0.0)
+    } else {
+        line.w_full()
+    };
     let at = |name: &str| format!("{}-{name}", key(spot));
     if spot.edit.is_none() {
         line = line.child(plus(s, spot).mr(-2.0));
@@ -1350,27 +1386,27 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>) -> El {
     let (anchor, faced, named) = (emoji.clone(), spot.clone(), spot.clone());
     let emoji_open = emoji_picker::is_open(s, &emoji);
     let plain = s.store().pref_on("plain_text_mode", false);
-    line = line.children((!plain).then_some(format)).child(
-        tool(emoji, "Emoji", Icon::Smile, emoji_open).on_press(
-            move |s: &mut State, tx: &mut Tx| {
-                s.composer.last = Some(faced.clone());
-                emoji_picker::open(s, emoji_picker::Target::Composer, anchor.clone(), tx);
-            },
-        ),
+    let emoji = tool(emoji, "Emoji", Icon::Smile, emoji_open).on_press(
+        move |s: &mut State, tx: &mut Tx| {
+            s.composer.last = Some(faced.clone());
+            emoji_picker::open(s, emoji_picker::Target::Composer, anchor.clone(), tx);
+        },
     );
+    line = line
+        .children((!plain && shows("formatting")).then_some(format))
+        .children(shows("emoji").then_some(emoji));
     if spot.edit.is_none() {
-        line = line.child(
-            tool(at("mention"), "Mention someone", Icon::Mention, false).on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    let edit = s.composer.text_mut(&named);
-                    let before = edit.text[..edit.range().0].chars().next_back();
-                    let space = before.is_some_and(|c| !c.is_whitespace());
-                    edit.insert(if space { " @" } else { "@" });
-                    edited(s, &named, tx);
-                    tx.focus(key(&named), false);
-                },
-            ),
+        let mention = tool(at("mention"), "Mention someone", Icon::Mention, false).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                let edit = s.composer.text_mut(&named);
+                let before = edit.text[..edit.range().0].chars().next_back();
+                let space = before.is_some_and(|c| !c.is_whitespace());
+                edit.insert(if space { " @" } else { "@" });
+                edited(s, &named, tx);
+                tx.focus(key(&named), false);
+            },
         );
+        line = line.children(shows("mention").then_some(mention));
         let slashed = spot.clone();
         let mut slash = tool(at("slash"), "Shortcuts", Icon::Slash, false);
         // A command must be the whole message.
@@ -1383,9 +1419,25 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>) -> El {
                 tx.focus(key(&slashed), false);
             })
         };
-        line = line
-            .child(el().w(1.0).h(20.0).mx(2.0).fill(theme::border()))
-            .child(slash);
+        if shows("slash") {
+            line = line
+                .child(el().w(1.0).h(20.0).mx(2.0).fill(theme::border()))
+                .child(slash);
+        }
+    }
+    if spot.thread.is_some() && spot.edit.is_none() && broadcast_place(s) == "button" {
+        let on = draft.is_some_and(|draft| draft.broadcast);
+        let sent = spot.clone();
+        let button = tool(
+            at("broadcast"),
+            &broadcast_label(s, spot),
+            Icon::Megaphone,
+            on,
+        );
+        line = line.child(button.on_press(move |s: &mut State, _: &mut Tx| {
+            let draft = s.composer.draft_mut(&sent);
+            draft.broadcast = !draft.broadcast;
+        }));
     }
     let open = spot.open();
     let entries = s
@@ -1407,7 +1459,7 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>) -> El {
             }),
         );
     }
-    line = line.child(spacer());
+    line = line.children((!slim).then(spacer));
     if spot.edit.is_some() {
         let saved = spot.clone();
         return line

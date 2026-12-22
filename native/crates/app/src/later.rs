@@ -315,6 +315,7 @@ fn line(s: &State, item: &Saved) -> El {
         when: item.ts,
         unread: false,
         selected: here && s.later.open.as_ref() == Some(&place),
+        blur: crate::plugin_ui::blur_of(s, &item.channel),
     };
     line.view(s)
         .child(el().child(tools).pin(None, Some(8.0), Some(12.0), None))

@@ -10,6 +10,7 @@ use taut_slack::{Id, Ts};
 use crate::cards::{self, Line, Load};
 use crate::icons::Icon;
 use crate::messages::body;
+use crate::plugin_ui::blur_of;
 use crate::state::{Page, State};
 use crate::{sidebar, ui};
 
@@ -292,6 +293,7 @@ fn line(s: &State, item: &Item) -> El {
         when: item.at,
         unread: item.unread,
         selected: here && s.activity.open.as_ref() == Some(&item.key),
+        blur: blur_of(s, &item.channel),
     }
     .view(s)
     .on_press(move |s: &mut State, tx: &mut Tx| {

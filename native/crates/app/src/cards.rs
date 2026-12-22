@@ -10,8 +10,10 @@ use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::messages::body;
+use crate::plugin_ui::blurred;
 use crate::state::State;
 use crate::{search, theme, ui};
+use taut_plugins::Blur;
 
 /// What a list waits for.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -101,6 +103,7 @@ pub struct Line<'a> {
     pub when: Ts,
     pub unread: bool,
     pub selected: bool,
+    pub blur: Blur,
 }
 
 impl Line<'_> {
@@ -129,12 +132,11 @@ impl Line<'_> {
             .gap(6.0)
             .center_y()
             .child(
-                row()
-                    .grow(1.0)
-                    .shrink()
-                    .gap(5.0)
-                    .center_y()
-                    .children(self.head),
+                row().grow(1.0).shrink().gap(5.0).center_y().children(
+                    self.head
+                        .into_iter()
+                        .map(|part| blurred(part, self.blur.name)),
+                ),
             )
             .child(
                 text(ui::when(self.when))
@@ -164,20 +166,22 @@ impl Line<'_> {
                     col()
                         .grow(1.0)
                         .shrink()
-                        .child(
+                        .child(blurred(
                             text(self.name)
                                 .font(theme::NAME)
                                 .color(chrome.strong)
                                 .shrink()
                                 .truncate(),
-                        )
-                        .child(
+                            self.blur.name,
+                        ))
+                        .child(blurred(
                             text(self.text)
                                 .font(theme::BODY)
                                 .color(ink)
                                 .wrap()
                                 .max_lines(2),
-                        ),
+                            self.blur.text,
+                        )),
                 ),
             );
         if self.selected {

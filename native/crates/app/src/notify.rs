@@ -269,10 +269,11 @@ fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
     if paused && !(vip && store.pref_on("priority_dnd_override", false)) {
         return false;
     }
-    followed && store.pref_on("threads_everything", true)
+    let deserves = followed && store.pref_on("threads_everything", true)
         || thread.is_none() && (level == "everything" || store.level(channel) == Level::All)
         || store.mentions_me(channel, message)
-        || has_keyword(&store, &body::plain(s, &message.body))
+        || has_keyword(&store, &body::plain(s, &message.body));
+    deserves && s.plugins.allow_notification(channel, message)
 }
 
 /// A message arrived and is in the store.

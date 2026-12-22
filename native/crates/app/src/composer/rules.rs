@@ -107,7 +107,9 @@ pub fn symbols(edit: &mut TextEdit) {
 
 /// Applies the format that the character before the caret completes. Undo brings the characters
 /// back.
-pub fn format(edit: &mut TextEdit) {
+///
+/// Slack's markup is `*bold* _italic_ ~strike~`. Markdown is `**bold** *italic* ~~strike~~`.
+pub fn format(edit: &mut TextEdit, markdown: bool) {
     if edit.anchor != edit.focus || edit.active_block() == Line::Code {
         return;
     }
@@ -131,11 +133,16 @@ pub fn format(edit: &mut TextEdit) {
             return;
         }
     }
-    marks(edit);
+    close(edit, markdown);
 }
 
 /// Applies only the formats inside a line, such as `*bold*`.
 pub fn marks(edit: &mut TextEdit) {
+    close(edit, false);
+}
+
+/// Applies the format inside a line that the last character closes.
+fn close(edit: &mut TextEdit, markdown: bool) {
     if edit.anchor != edit.focus {
         return;
     }
@@ -145,17 +152,22 @@ pub fn marks(edit: &mut TextEdit) {
     let Some(last) = typed.chars().next_back() else {
         return;
     };
-    let mark = match last {
-        '*' => Mark::Bold,
-        '_' => Mark::Italic,
-        '~' => Mark::Strike,
-        '`' => Mark::Code,
+    let twice =
+        markdown && last != '`' && typed.ends_with([last; 2].iter().collect::<String>().as_str());
+    let mark = match (last, twice) {
+        ('*', false) if !markdown => Mark::Bold,
+        ('*' | '_', true) => Mark::Bold,
+        ('*' | '_', false) => Mark::Italic,
+        ('~', _) if twice != markdown => return,
+        ('~', _) => Mark::Strike,
+        ('`', _) => Mark::Code,
         _ => return,
     };
-    let Some(open) = opening(&typed[..typed.len() - 1], last) else {
+    let length = if twice { 2 } else { 1 };
+    let Some(open) = opening(&typed[..typed.len() - length], last, length) else {
         return;
     };
-    let (open, close) = (start + open, caret - 1);
+    let (open, close) = (start + open, caret - length);
     let in_code = edit
         .marks()
         .iter()
@@ -166,10 +178,10 @@ pub fn marks(edit: &mut TextEdit) {
     edit.break_history_group();
     edit.undo_group(|edit| {
         cut(edit, close..caret);
-        cut(edit, open..open + 1);
-        edit.set_selection(open, close - 1);
+        cut(edit, open..open + length);
+        edit.set_selection(open, close - length);
         edit.set_mark(mark.clone());
-        edit.set_caret(close - 1);
+        edit.set_caret(close - length);
         // What the user types next is plain again.
         edit.remove_mark(&mark);
     });
@@ -180,10 +192,11 @@ fn cut(edit: &mut TextEdit, range: Range<usize>) {
     edit.insert("");
 }
 
-/// Where the character that opens a format is in the text before the one that closes it.
-fn opening(text: &str, mark: char) -> Option<usize> {
-    let open = text.rfind(mark)?;
-    let inner = &text[open + 1..];
+/// Where the 1 or 2 characters that open a format are in the text before those that close it.
+fn opening(text: &str, mark: char, length: usize) -> Option<usize> {
+    let marks: String = std::iter::repeat_n(mark, length).collect();
+    let open = text.rfind(&marks)?;
+    let inner = &text[open + length..];
     let before = text[..open].chars().next_back();
     let starts = before.is_none_or(|c| !c.is_alphanumeric() && c != mark);
     let spaced = inner.starts_with(char::is_whitespace) || inner.ends_with(char::is_whitespace);
@@ -200,7 +213,7 @@ mod tests {
         let mut edit = draft::blank();
         for c in text.chars() {
             edit.insert(c.encode_utf8(&mut [0; 4]));
-            format(&mut edit);
+            format(&mut edit, false);
         }
         edit
     }
@@ -221,6 +234,25 @@ mod tests {
             let expected = same.replace("- a", "• a").replace("> a", "&gt; a");
             assert_eq!(mrkdwn(same), expected);
         }
+    }
+
+    #[test]
+    fn markdown_closes_with_its_own_marks() {
+        let typed = |text: &str| {
+            let mut edit = draft::blank();
+            for c in text.chars() {
+                edit.insert(c.encode_utf8(&mut [0; 4]));
+                format(&mut edit, true);
+            }
+            let marks: Vec<_> = edit.marks().iter().map(|mark| mark.mark.clone()).collect();
+            (edit.text.clone(), marks)
+        };
+        assert_eq!(typed("a **b c** d"), ("a b c d".into(), vec![Mark::Bold]));
+        assert_eq!(typed("*b*"), ("b".into(), vec![Mark::Italic]));
+        assert_eq!(typed("__b__"), ("b".into(), vec![Mark::Bold]));
+        assert_eq!(typed("~~b~~"), ("b".into(), vec![Mark::Strike]));
+        assert_eq!(typed("~b~"), ("~b~".into(), vec![]));
+        assert_eq!(typed("2 ** 3 ** 4"), ("2 ** 3 ** 4".into(), vec![]));
     }
 
     #[test]

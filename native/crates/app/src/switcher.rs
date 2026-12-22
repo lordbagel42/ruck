@@ -10,6 +10,7 @@ use taut_slack::model::{Channel, ChannelKind, User};
 
 use crate::icons::Icon;
 use crate::overlay::Overlay;
+use crate::plugin_ui::{blur_of, blurred};
 use crate::state::{Page, State};
 use crate::{chrome, search, sidebar, theme, ui};
 
@@ -772,9 +773,14 @@ fn draw(s: &State, item: &Row, at: usize, selected: bool) -> El {
             .child(rune::spacer()),
         Row::Go(target) => {
             let (name, detail) = label(s, target);
-            line.label(name.clone())
+            let blur = match target {
+                Target::Channel(id) => blur_of(s, id).name,
+                Target::User(_) => 0.0,
+            };
+            line.hover_group()
+                .label(name.clone())
                 .child(place(target))
-                .child(strong(&name))
+                .child(blurred(strong(&name), blur))
                 .children((!detail.is_empty()).then(|| soft(&detail)))
                 .children(status(s, target))
                 .child(rune::spacer())

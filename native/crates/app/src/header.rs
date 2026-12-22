@@ -269,6 +269,7 @@ fn members(s: &State, channel: &Channel) -> Option<El> {
     if channel.user.is_some() {
         return None;
     }
+    let own = s.plugins.channel_count(channel);
     let store = s.store();
     let known = store
         .members(&channel.id)
@@ -290,7 +291,8 @@ fn members(s: &State, channel: &Channel) -> Option<El> {
         }
     }
     let known = if known.is_empty() { &writers } else { known };
-    let count = channel.members.map_or(known.len(), |count| count as usize);
+    let count = own.or(channel.members);
+    let count = count.map_or(known.len(), |count| count as usize);
     if count == 0 {
         return None;
     }

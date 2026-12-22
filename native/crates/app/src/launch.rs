@@ -28,9 +28,9 @@ pub struct Launch {
 
 impl Launch {
     /// Where to keep files. A test workspace has its own place, so that it never changes the
-    /// user's settings. Snapshots keep nothing, so that they repeat.
+    /// user's settings. Snapshots and tests keep nothing, so that they repeat.
     pub fn folder(&self) -> Option<PathBuf> {
-        if self.data.is_some() || rune::is_headless() {
+        if self.data.is_some() || cfg!(test) || rune::is_headless() {
             return self.data.clone();
         }
         let folder = persist::default_folder()?;

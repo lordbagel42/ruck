@@ -8,6 +8,7 @@ use super::list;
 use super::reactions::join;
 use super::row::{self as message_row, Spot};
 use crate::icons::Icon;
+use crate::plugin_ui::{blur_of, blurred};
 use crate::state::State;
 use crate::{composer, menus, theme, ui};
 
@@ -220,8 +221,11 @@ fn card(s: &State, thread: &ThreadPreview) -> El {
             .child(text("Reply…").font(theme::BODY).color(theme::faint()))
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_thread(&reply, root, tx)),
     );
+    let blur = blur_of(s, &channel);
+    let body = blurred(body, blur.text);
     col()
         .key(format!("thread-card-{channel}-{root}"))
+        .hover_group()
         .w_full()
         .mb(32.0)
         .child(

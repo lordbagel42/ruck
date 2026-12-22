@@ -985,6 +985,7 @@ pub fn edge(
                 drag.data = get(s);
             }
             tx.instant();
-            set(s, drag.data + side * (drag.x - drag.start_x));
+            // `drag.x` counts from the edge itself, which moves with the drag.
+            set(s, drag.data + side * drag.dx);
         })
 }

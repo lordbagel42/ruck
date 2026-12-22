@@ -974,3 +974,24 @@ fn a_link_from_outside_opens_its_place() {
     let news = crate::overlay::news(&window.rt.state);
     assert!(news.contains("not signed in"), "{news}");
 }
+
+/// The edge moves with the pane, so its own place says nothing about how far the pointer went.
+#[test]
+fn a_pane_edge_stays_under_the_pointer() {
+    let mut window = Window::new();
+    window.loaded();
+    window.run(|s, tx| s.open_pane(Some(crate::state::Pane::Shortcuts), tx));
+    window.rt.frame(1.0);
+    let edge = |window: &Window| window.rt.presented("pane-edge").unwrap().0;
+    let [x, y, w, h] = edge(&window);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    window.rt.pointer_down(x, y);
+    for step in 1..=10 {
+        window.rt.pointer_move(x - 12.0 * step as f32, y);
+        window.frame();
+    }
+    window.rt.pointer_up(x - 120.0, y);
+    window.frame();
+    let [now, _, w, _] = edge(&window);
+    assert!((now + w / 2.0 - (x - 120.0)).abs() <= 1.0);
+}

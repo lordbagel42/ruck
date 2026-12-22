@@ -1,6 +1,6 @@
 //! The window: the bar and rail around it, sidebar, page, side pane and what lies over them.
 
-use rune::{Cx, El, PointerButton, PointerEvent, Tx, col, el, row, text};
+use rune::{Cx, El, PointerButton, PointerEvent, Spring, Tx, col, el, row, text};
 use taut_plugins::Hook;
 use taut_slack::Id;
 
@@ -11,9 +11,9 @@ use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
     activity, builder, canvas, channel_tabs, chrome, compose, composer, details, directory,
-    documents, drafts, file_sections, files, header, huddle, huddles_page, icons, lists, messages,
-    overlay, own_theme, peek, plugin_ui, profile, search, settings, shortcuts, sidebar, sign_in,
-    simple, switcher, theme, ui, unreads, windows, workflows,
+    documents, drafts, file_sections, files, header, huddle, huddles_page, icons, lists, log,
+    messages, overlay, own_theme, peek, plugin_ui, profile, search, settings, shortcuts, sidebar,
+    sign_in, simple, switcher, theme, ui, unreads, windows, workflows,
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -672,7 +672,16 @@ pub fn set_mode(s: &State, cx: &Cx<State>) {
     });
 }
 
+/// Draws a window. As in Slack, what changes shows at once: Rune fades each element in and out
+/// and fades each color until it is told not to.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    draw(s, cx)
+        .motion(Spring::NONE)
+        .hover_motion_within(Spring::NONE, Spring::NONE)
+        .instant_changes()
+}
+
+fn draw(s: &State, cx: &mut Cx<State>) -> El {
     cx.zoom(simple::zoom(s));
     if huddle::is_window(s, cx) {
         return huddle::window_view(s, cx);

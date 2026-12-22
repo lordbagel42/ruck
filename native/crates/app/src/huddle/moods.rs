@@ -213,6 +213,7 @@ pub fn flying(s: &State, live: &Live, (width, height): (f32, f32)) -> El {
     });
     el().key("huddle-flying")
         .inert()
+        .animated_changes()
         .size(width, height)
         .clip_rounded(0.0)
         .pin(Some(0.0), Some(0.0), None, None)

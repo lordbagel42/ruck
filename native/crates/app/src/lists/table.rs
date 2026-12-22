@@ -383,7 +383,7 @@ fn header(s: &State, id: &Id, field: &Field, section: usize, color: Color) -> El
                 drag.data = width;
             }
             tx.instant();
-            let to = drag.data + drag.x - drag.start_x;
+            let to = drag.data + drag.dx;
             let done = drag.phase == rune::Phase::Up;
             views::resize(s, &list, &name, to, done);
         });

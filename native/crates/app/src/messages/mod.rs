@@ -17,6 +17,7 @@ pub mod scenes;
 pub mod source;
 #[cfg(test)]
 pub(crate) mod speed;
+pub mod spoken;
 #[cfg(test)]
 mod tests;
 pub mod thread;

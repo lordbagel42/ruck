@@ -3,8 +3,8 @@
 use rune::{Cx, El, Tx, col, el, row, text};
 
 use super::{
-    Check, Choice, Part, Setting, appearance, check, devices, explained, field, holds, inverse,
-    option, parts, plugins, select, set, small, words,
+    Check, Choice, Part, Setting, accounts, appearance, check, devices, explained, field, holds,
+    inverse, option, parts, plugins, select, set, small, verbosity, words,
 };
 use crate::icons::Icon;
 use crate::messages::when;
@@ -103,13 +103,7 @@ const NOTIFICATIONS: &[Part] = &[
     Part::Head("How to notify you"),
     Part::Text("~These appear as a banner on your desktop or mobile device.~"),
     check("global_desktop_push_enabled", true, "Desktop notifications"),
-    Part::Check(Check {
-        setting: Setting::Slack("global_mobile", "mentions_dms", "nothing"),
-        label: "Mobile notifications",
-        note: "",
-        default: true,
-        indent: false,
-    }),
+    Part::Own(mobile),
     Part::Gap(16.0),
     Part::Head("What to notify you about"),
     Part::Own(what_to_notify),
@@ -127,6 +121,7 @@ const NOTIFICATIONS: &[Part] = &[
         false,
         "Include thread replies in badge counts on Activity",
     ),
+    Part::Own(mobile_overrides),
     Part::Gap(16.0),
     Part::Head("Channel keywords"),
     Part::Text(
@@ -281,23 +276,86 @@ fn vip_sound(s: &State, _: &mut Cx<State>) -> El {
     col().w_full().gap(4.0).children(hint).child(field)
 }
 
-fn what_to_notify(s: &State, _: &mut Cx<State>) -> El {
-    let everything = holds(&s.store(), "global_desktop", "everything") == Some(true);
-    let names = ["Everything", "Mentions and direct messages"];
-    let items = ["everything", "mentions_dms"].iter().zip(names);
-    let items = items.map(|(value, name)| {
+/// What the notifications of the desktop, or those of the phone, are about.
+fn rule(s: &State, name: &str) -> &'static str {
+    let store = s.store();
+    match store.pref_text(name) {
+        "everything" => "everything",
+        "nothing" => "nothing",
+        _ => "mentions_dms",
+    }
+}
+
+/// Whether the phone has a rule of its own. It has none without notifications.
+fn overrides(s: &State) -> bool {
+    let phone = rule(s, "global_mobile");
+    let differs = phone != rule(s, "global_desktop");
+    phone != "nothing" && s.settings.overrides.unwrap_or(differs)
+}
+
+fn mobile(s: &State, _: &mut Cx<State>) -> El {
+    let on = rule(s, "global_mobile") != "nothing";
+    option(
+        "mobile-notifications",
+        "Mobile notifications",
+        "",
+        on,
+        false,
+    )
+    .on_press(move |s: &mut State, _: &mut Tx| {
+        let next = if on {
+            "nothing"
+        } else {
+            rule(s, "global_desktop")
+        };
+        s.settings.overrides = on.then_some(false);
+        set(s, "global_mobile", next);
+    })
+}
+
+/// A menu for what the notifications of the desktop or of the phone are about.
+fn rule_select(s: &State, name: &'static str) -> El {
+    let now = rule(s, name);
+    let items = [
+        ("everything", "Everything"),
+        ("mentions_dms", "Mentions and direct messages"),
+    ];
+    let label = items[usize::from(now != "everything")].1;
+    let items = items.map(|(value, label)| {
         let set = move |s: &mut State, _: &mut Tx| {
-            set(s, "global_desktop", value);
-            // The two devices have one rule, unless the phone gets nothing.
-            let phone = holds(&s.store(), "global_mobile", "nothing") != Some(true);
-            if phone {
+            // The two devices have one rule until the user asks for two.
+            let both =
+                name == "global_desktop" && rule(s, "global_mobile") != "nothing" && !overrides(s);
+            if both {
                 set(s, "global_mobile", value);
             }
+            set(s, name, value);
         };
-        (name.to_owned(), everything == (*value == "everything"), set)
+        (label.to_owned(), now == value, set)
     });
-    let now = names[usize::from(!everything)];
-    select("global_desktop", 300.0, now, items.collect())
+    select(name, 300.0, label, items.into())
+}
+
+fn what_to_notify(s: &State, _: &mut Cx<State>) -> El {
+    rule_select(s, "global_desktop")
+}
+
+fn mobile_overrides(s: &State, _: &mut Cx<State>) -> El {
+    const LABEL: &str = "Set up mobile overrides";
+    let on = overrides(s);
+    if rule(s, "global_mobile") == "nothing" {
+        return super::option_off("mobile-overrides", LABEL, false);
+    }
+    let check = option("mobile-overrides", LABEL, "", on, false).on_press(
+        move |s: &mut State, _: &mut Tx| {
+            s.settings.overrides = Some(!on);
+            if on {
+                set(s, "global_mobile", rule(s, "global_desktop"));
+            }
+        },
+    );
+    let own = on.then(|| rule_select(s, "global_mobile").ml(24.0));
+    col().w_full().child(check).children(own)
 }
 
 /// Slack writes the end of the day as its last minute.
@@ -1207,9 +1265,11 @@ const ACCESSIBILITY: &[Part] = &[
     Part::Title("Screen reader"),
     Part::Text("Customize your screen reader experience"),
     Part::Gap(6.0),
-    Part::Head("Message format"),
-    Part::Text("~What a screen reader says for each message in Slack’s other apps.~"),
-    Part::Own(verbosity),
+    Part::Head("Message verbosity"),
+    Part::Text(
+        "Choose which parts of a message to include and the order in which they are announced.",
+    ),
+    Part::Own(verbosity::view),
     Part::Gap(16.0),
     Part::Head("Screen reader announcements"),
     check(
@@ -1234,7 +1294,6 @@ const ACCESSIBILITY: &[Part] = &[
     ),
 ];
 
-/// The parts of a message that a screen reader can say, in Slack's order.
 fn simple_layout(s: &State, _: &mut Cx<State>) -> El {
     let on = s.prefs.simple;
     let label = if on { "Turn Off" } else { "Turn On" };
@@ -1242,75 +1301,6 @@ fn simple_layout(s: &State, _: &mut Cx<State>) -> El {
     let button = button.on_press(if on { simple::stop } else { simple::start });
     let actions = on.then(|| simple::actions(s).mt(12.0));
     col().w_full().child(button).children(actions)
-}
-
-const SPOKEN: &[(&str, &str, &str)] = &[
-    ("sender", "Sender", "Can be reordered, but not turned off."),
-    (
-        "message_text",
-        "Message",
-        "Can be reordered, but not turned off.",
-    ),
-    ("alt_text", "Image alt text", ""),
-    ("date_time", "Date and time", ""),
-    ("reaction_count", "Reaction count", ""),
-    (
-        "reply_count",
-        "Reply count",
-        "Number of replies and scheduled replies.",
-    ),
-    ("link_count", "Link count", ""),
-    (
-        "attachment_count",
-        "Attachment count",
-        "Number of attachments including (but not limited to) images, videos, files, canvases and message unfurls.",
-    ),
-    ("has_draft_reply", "Has draft reply", ""),
-    ("pinned_state", "Pinned", ""),
-    ("edited_state", "Edited", ""),
-    (
-        "later_state",
-        "Saved for later",
-        "Message is saved for later or set as a reminder.",
-    ),
-    (
-        "broadcast_state",
-        "Also sent to conversation",
-        "Indicates a reply in a thread has also been sent to the conversation.",
-    ),
-    (
-        "broadcast_thread_root_message",
-        "Root message of a reply",
-        "",
-    ),
-    ("translated_state", "Translated", ""),
-];
-
-fn verbosity(s: &State, _: &mut Cx<State>) -> El {
-    const NAME: &str = "a11y_message_verbosity_settings";
-    let saved: Vec<serde_json::Value> =
-        serde_json::from_str(s.store().pref_text(NAME)).unwrap_or_default();
-    let is_on = move |id: &str| {
-        let item = saved.iter().find(|item| item["id"] == *id);
-        item.is_none_or(|item| item["enabled"] != false)
-    };
-    let is_on = std::rc::Rc::new(is_on);
-    col()
-        .w_full()
-        .children(SPOKEN[2..].iter().map(|(id, label, note)| {
-            let (on, all) = (is_on(id), is_on.clone());
-            option(*id, label, note, on, false).on_press(move |s: &mut State, _: &mut Tx| {
-                let items = SPOKEN.iter().map(|(item, ..)| {
-                    let enabled = if item == id { !on } else { all(item) };
-                    serde_json::json!({"id": item, "enabled": enabled})
-                });
-                set(
-                    s,
-                    NAME,
-                    &serde_json::Value::Array(items.collect()).to_string(),
-                );
-            })
-        }))
 }
 
 // ---- Mark as read ----
@@ -1416,22 +1406,16 @@ const AUDIO: &[Part] = &[
 const ACCOUNTS: &[Part] = &[
     Part::Title("Connected accounts"),
     Part::Text(
-        "You can connect your Slack account with other apps and services for faster sign-in, rich previews of links and more. [Learn more](https://slack.com/help/articles/360001537467)",
+        "~You can connect your Slack account with other apps and services for faster sign-in, rich previews of links and more.~ [Learn more](https://slack.com/help/articles/360001537467)",
     ),
     Part::Line,
-    Part::Head("Your apps and accounts"),
-    Part::Text("Slack shows and changes these on its website."),
+    Part::Head("Apps connected through workflows"),
     Part::Gap(6.0),
-    Part::Own(|s, _| {
-        let domain = s.store().team.domain.clone();
-        ui::button("connected", "Open Connected Accounts", Look::Plain)
-            .w_fit()
-            .gap(8.0)
-            .child(Icon::External.el(16.0, theme::text()))
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                s.open_url(&format!("https://{domain}.slack.com/account/settings"), tx);
-            })
-    }),
+    Part::Text(
+        "~Accounts from third-parties that you setup while creating and using workflows, functions, and apps~",
+    ),
+    Part::Gap(12.0),
+    Part::Own(accounts::view),
 ];
 
 // ---- Privacy & visibility ----
@@ -1605,6 +1589,17 @@ const ADVANCED: &[Part] = &[
     Part::Line,
     Part::Head("Confirmations and warnings"),
     Part::Gap(12.0),
+    Part::Check(Check {
+        setting: Setting::Slack("should_show_unsend_message_confirmation", "true", "false"),
+        label: if cfg!(target_os = "macos") {
+            "Show me a confirmation when I use `⌘` `Z` to unsend a message I just sent"
+        } else {
+            "Show me a confirmation when I use `Ctrl` `Z` to unsend a message I just sent"
+        },
+        note: "",
+        default: true,
+        indent: false,
+    }),
     check(
         "confirm_user_marked_away",
         false,

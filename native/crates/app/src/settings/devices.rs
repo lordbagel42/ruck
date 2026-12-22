@@ -294,18 +294,7 @@ pub fn motion(s: &State, _: &mut Cx<State>) -> El {
             super::set(s, NAME, if on { "false" } else { "true" });
         });
     }
-    let row = row()
-        .key(NAME)
-        .role("checkbox")
-        .label(LABEL)
-        .checked(false)
-        .disabled(true)
-        .w_full()
-        .pb(4.0)
-        .gap(12.0)
-        .items_start()
-        .child(super::mark(false, false, false).mt(5.0))
-        .child(words(LABEL, theme::muted(), false).grow(1.0).shrink());
+    let row = super::option_off(NAME, LABEL, false);
     col().w_full().child(row).child(super::small(
         "Animations are turned off in [Accessibility preferences](Accessibility).",
     ))

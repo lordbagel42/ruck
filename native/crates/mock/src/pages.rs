@@ -49,6 +49,8 @@ impl World {
         match method {
             "client.appCommands"
             | "apps.actions.v2.execute"
+            | "apps.auth.external.userAuths.get"
+            | "apps.auth.external.delete"
             | "apps.home.open"
             | "apps.home.dispatchOpenEvent"
             | "blocks.actions"

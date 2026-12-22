@@ -459,6 +459,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
     let mut out = col()
         .w_full()
         .role("listitem")
+        .label(super::spoken::say(s, &spot.channel, message))
         .pl(if spot.thread.is_some() { 16.0 } else { 20.0 })
         .pr(if spot.thread.is_some() { 16.0 } else { 20.0 })
         .hover_fill(theme::surface())

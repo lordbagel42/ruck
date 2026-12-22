@@ -510,7 +510,7 @@ fn a_test_tries_every_part_and_waits_for_the_answer_of_the_user() {
     };
     let (sender, news) = mpsc::channel();
     let check = check::run(kit, move |event| sender.send(event).unwrap_or(())).unwrap();
-    let mut next = || news.recv_timeout(Duration::from_secs(20)).unwrap();
+    let next = || news.recv_timeout(Duration::from_secs(20)).unwrap();
     assert_eq!(next(), News::Began(Part::Microphone));
     assert_eq!(next(), News::Ended(Part::Microphone, Outcome::Good));
     assert_eq!(next(), News::Began(Part::Speaker));

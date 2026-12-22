@@ -70,6 +70,10 @@ pub enum Overlay {
     /// Picks a colour of the user's theme, beside its field.
     Color(String),
     ThemeImport,
+    /// Gives the user's choice for screen readers to other workspaces.
+    VerbositySync,
+    /// The user's accounts at another service.
+    Account(settings::Account),
     /// The first steps in the simplified layout.
     Simple,
     /// Sets the user's own status.
@@ -331,6 +335,8 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Link => composer::link::view(s, cx),
         Overlay::Color(anchor) => settings::color_view(s, anchor),
         Overlay::ThemeImport => settings::import_view(s),
+        Overlay::Account(window) => settings::account_view(s, window),
+        Overlay::VerbositySync => settings::sync_view(s),
         Overlay::Simple => crate::simple::tour(s),
         Overlay::Status => profile::status_view(s, cx),
         Overlay::Profile => profile::edit_view(s, cx),

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::world::{Audience, World, micros};
 
@@ -17,6 +17,8 @@ pub struct Apps {
     votes: BTreeSet<(String, usize, String)>,
     /// What people sent to the apps, for tests.
     pub heard: Vec<Value>,
+    /// The user's accounts at other services that they removed.
+    removed: BTreeSet<String>,
     next: u32,
 }
 
@@ -237,6 +239,56 @@ impl World {
                         .clone_into(&mut said);
                 }
                 self.open_view(me, text("client_token"), form(&said));
+                Ok(json!({}))
+            }
+            "apps.auth.external.userAuths.get" => {
+                let account = |token: &str, user: &str| json!({"external_token_id": token, "external_user_id": user, "auth_model": "user_oauth"});
+                let own = |tokens: Vec<Value>| {
+                    let left = tokens.into_iter().filter(|token| {
+                        let id = token["external_token_id"].as_str().unwrap_or_default();
+                        !self.apps.removed.contains(id)
+                    });
+                    left.collect::<Vec<_>>()
+                };
+                let mut managed = account("Et0STAFF", "you@staff.example.com");
+                managed["auth_model"] = "dwa_user".into();
+                let apps = [
+                    (
+                        "ASHEETS",
+                        "Spreadsheets",
+                        "sheets",
+                        own(vec![
+                            account("Et0HOME", "you@example.com"),
+                            account("Et0WORK", "you@work.example.com"),
+                            managed,
+                        ]),
+                    ),
+                    (
+                        "ATICKETS",
+                        "Tickets",
+                        "tickets",
+                        own(vec![account("Et0TICKET", "you")]),
+                    ),
+                ];
+                let apps = apps.into_iter().filter(|(.., tokens)| !tokens.is_empty());
+                let apps: Map<String, Value> = apps
+                    .map(|(id, name, key, tokens)| {
+                        let providers =
+                            json!({key: {"provider_name": name, "valid_tokens": tokens}});
+                        (
+                            id.to_owned(),
+                            json!({"app_name": name, "app_icon_url": "", "providers": providers}),
+                        )
+                    })
+                    .collect();
+                Ok(json!({"apps": apps}))
+            }
+            "apps.auth.external.delete" => {
+                let token = text("external_token_id");
+                if token.is_empty() {
+                    return Err("invalid_arguments");
+                }
+                self.apps.removed.insert(token.to_owned());
                 Ok(json!({}))
             }
             "apps.home.open" => Ok(self.app_home(me)),

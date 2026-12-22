@@ -503,6 +503,20 @@ pub const SCENES: &[Scene] = &[
     ("preferences-audio-test", |s| {
         s.scene = Some(settings::test_devices);
     }),
+    ("preferences-verbosity", |s| {
+        s.scene = Some(|s, tx| {
+            settings::open(s, "Accessibility");
+            tx.scroll_into_view("verbosity-reset");
+        });
+    }),
+    ("preferences-accounts", |s| {
+        s.scene = Some(|s, tx| {
+            settings::open(s, "Connected accounts");
+            tx.instant();
+            let window = settings::Account::App("ASHEETS".into());
+            overlay::push(s, overlay::Overlay::Account(window));
+        });
+    }),
     ("preferences-connected", |s| {
         s.scene = Some(|s, _| settings::open(s, "Connected accounts"));
     }),

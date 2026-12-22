@@ -196,3 +196,76 @@ fn the_audio_page_tries_the_devices() {
     window.frame();
     assert!(window.rt.state.huddle.looks_at().is_none());
 }
+
+#[test]
+fn the_phone_gets_a_rule_of_its_own_and_loses_it() {
+    let mut window = Window::new();
+    window.run(|s, _| open(s, "Notifications"));
+    let rules = |window: &Window| {
+        let store = window.rt.state.store();
+        [
+            store.pref_text("global_desktop").to_owned(),
+            store.pref_text("global_mobile").to_owned(),
+        ]
+    };
+    let choose = |window: &mut Window, key: &str, item: &str| {
+        window.run(|_, tx| tx.scroll_into_view(key));
+        window.click(key);
+        window.frame();
+        window.click(item);
+    };
+    window.run(|s, _| set(s, "global_mobile", "mentions_dms"));
+    window.run(|s, _| set(s, "global_desktop", "mentions_dms"));
+    choose(&mut window, "global_desktop", "menu-0-0");
+    assert_eq!(rules(&window), ["everything", "everything"]);
+
+    window.run(|_, tx| tx.scroll_into_view("mobile-overrides"));
+    window.click("mobile-overrides");
+    window.frame();
+    choose(&mut window, "global_mobile", "menu-0-1");
+    assert_eq!(rules(&window), ["everything", "mentions_dms"]);
+    window.click("mobile-overrides");
+    assert_eq!(rules(&window), ["everything", "everything"]);
+}
+
+#[test]
+fn the_words_for_a_screen_reader_move_and_come_back() {
+    let mut window = Window::new();
+    window.run(|s, _| open(s, "Accessibility"));
+    window.run(|_, tx| tx.scroll_into_view("verbosity-alt_text"));
+    window.click("verbosity-alt_text");
+    window.run(|_, tx| tx.focus("verbosity-alt_text", true));
+    window.press_with(rune::Key::Up, rune::Mods::CTRL);
+    let order = |window: &Window| {
+        let parts = crate::messages::spoken::chosen(&window.rt.state.store());
+        let parts = parts.into_iter().take(3);
+        parts.map(|(part, on)| (part.id(), on)).collect::<Vec<_>>()
+    };
+    let moved = [
+        ("sender", true),
+        ("alt_text", false),
+        ("message_text", true),
+    ];
+    assert_eq!(order(&window), moved);
+    window.run(|_, tx| tx.scroll_into_view("verbosity-reset"));
+    window.click("verbosity-reset");
+    window.click("confirm-ok");
+    let usual = [("sender", true), ("message_text", true), ("alt_text", true)];
+    assert_eq!(order(&window), usual);
+}
+
+#[test]
+fn an_account_of_a_workflow_goes_away() {
+    let mut window = Window::new();
+    window.run(|s, _| open(s, "Connected accounts"));
+    window.until("the accounts come", |s| s.settings.accounts.is_some());
+    window.click("manage-ATICKETS");
+    window.click("disconnect-Et0TICKET");
+    window.click("disconnect-ok");
+    window.until("the account is gone", |s| {
+        s.settings.accounts.iter().flatten().count() == 1
+    });
+    // Its window had nothing left to show.
+    let shown = texts(&mut window);
+    assert!(!shown.contains("Tickets") && shown.contains("3 connected accounts"));
+}

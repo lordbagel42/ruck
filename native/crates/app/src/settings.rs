@@ -3,6 +3,7 @@
 //! The pages are lists of [`Part`]s in `settings/pages.rs`. A part names the setting it changes by
 //! Slack's name. The store has the value, and Slack keeps it for the user's other apps.
 
+mod accounts;
 mod appearance;
 mod custom_theme;
 mod devices;
@@ -10,6 +11,7 @@ mod effects;
 mod email;
 mod pages;
 mod plugins;
+mod verbosity;
 
 use rune::{
     Align, Color, Cursor, Cx, El, IntoMemoKey, Link, Side, Span, TextEdit, Tx, col, el, rich, row,
@@ -27,12 +29,14 @@ use crate::persist::Prefs;
 use crate::state::State;
 use crate::{profile, theme, ui};
 
+pub use accounts::{Window as Account, window as account_view};
 pub use appearance::backdrop;
 pub use custom_theme::{import_view, pick_view as color_view};
 pub use devices::{follow as use_devices, scene as test_devices, shows as shows_devices, tick};
 pub use effects::sync;
 pub use pages::{DAYS, set_zone, shows_tab, zone_select};
 pub use plugins::open as open_plugin;
+pub use verbosity::sync_view;
 
 /// Slack's size, where the window has room for it.
 const WIDTH: f32 = 800.0;
@@ -48,6 +52,12 @@ pub struct Ui {
     plugins: plugins::Ui,
     custom: custom_theme::Ui,
     devices: devices::Ui,
+    /// Whether the phone has a rule of its own for notifications. None until the user says.
+    overrides: Option<bool>,
+    /// The workspaces that get the same words for a screen reader.
+    targets: Vec<Id>,
+    /// The user's accounts at other services, once Slack told them.
+    accounts: Option<Vec<accounts::App>>,
     /// Where emails for the user can go.
     addresses: Vec<email::Address>,
     /// The font that the window has now, as in `Prefs::font`.
@@ -59,6 +69,7 @@ pub struct Ui {
 /// Opens the dialog at the page with this title. An empty title is the first page.
 pub fn open(s: &mut State, page: &'static str) {
     s.settings.fields.clear();
+    s.settings.overrides = None;
     open_page(s, page);
     if !matches!(s.overlay, Some(Overlay::Settings)) {
         s.overlay = Some(Overlay::Settings);
@@ -220,6 +231,9 @@ fn open_page(s: &mut State, title: &'static str) {
     }
     if title == "Messages & media" {
         email::load(s);
+    }
+    if title == "Connected accounts" {
+        accounts::load(s);
     }
     s.settings.page = title;
     s.settings.plugins.close();
@@ -457,6 +471,22 @@ pub fn option(key: impl IntoMemoKey, label: &str, note: &str, on: bool, radio: b
         .items_start()
         .child(mark)
         .child(words)
+}
+
+/// An [`option`] with a checkbox that the user cannot change now.
+fn option_off(key: impl IntoMemoKey, label: &str, on: bool) -> El {
+    row()
+        .key(key)
+        .role("checkbox")
+        .label(label)
+        .checked(on)
+        .disabled(true)
+        .w_full()
+        .pb(4.0)
+        .gap(12.0)
+        .items_start()
+        .child(mark(on, false, false).mt(5.0))
+        .child(words(label, theme::muted(), false).grow(1.0).shrink())
 }
 
 /// The box of a checkbox or the circle of a radio button, as Chromium draws them in Slack.

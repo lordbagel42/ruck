@@ -6,9 +6,9 @@ use rune::{LiveRegion, Tx};
 use taut_slack::engine::{Cmd, Event};
 
 use super::set;
+use crate::messages::spoken;
 use crate::overlay::{self, Confirm, Never, Overlay};
 use crate::state::State;
-use crate::{messages::body, ui};
 
 /// Uses what changes the whole window, at the start and after each change.
 pub fn sync(s: &mut State, tx: &mut Tx) {
@@ -81,10 +81,6 @@ pub fn read_out(s: &State, event: &Event, tx: &mut Tx) {
         && !message.is_system()
         && s.store().pref_on("a11y_dm_read_out", true)
     {
-        let words = body::plain(s, &message.body);
-        tx.announce(
-            format!("{}: {words}", ui::author(s, message)),
-            LiveRegion::Polite,
-        );
+        tx.announce(spoken::say(s, channel, message), LiveRegion::Polite);
     }
 }

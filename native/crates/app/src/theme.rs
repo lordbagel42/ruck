@@ -236,6 +236,8 @@ palette! {
 /// The send button.
 pub const SEND: Color = hex(0x00_7a_5a);
 pub const SEND_HOVER: Color = hex(0x14_85_67);
+/// The dot on a button that has news.
+pub const DOT: Color = hex(0xe0_1e_5a);
 /// A colour from its hue in degrees, and its saturation, lightness and opacity from 0 to 1.
 pub fn hsl(hue: f32, saturation: f32, lightness: f32, seen: f32) -> Color {
     let reach = saturation * lightness.min(1.0 - lightness);

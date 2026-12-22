@@ -90,6 +90,8 @@ pub struct Prefs {
     pub shares_log: bool,
     /// The plugin settings of the older Taut came over, or there were none to wait for.
     pub older_taken: bool,
+    /// The time of the newest change that the user saw in What's new.
+    pub news_seen: i64,
     /// The secret of this device for bug reports, from `trace::key`. Empty until the first one.
     pub report_key: String,
 }
@@ -132,6 +134,7 @@ impl Default for Prefs {
             links_borrowed: None,
             shares_log: true,
             older_taken: false,
+            news_seen: 0,
             report_key: String::new(),
         }
     }

@@ -36,6 +36,8 @@ pub enum Overlay {
     /// Adds people to a channel.
     AddPeople,
     History,
+    /// What this build of Taut changed.
+    News,
     /// Makes or changes a section of the sidebar.
     Section,
     CreateChannel,
@@ -355,6 +357,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Downloads => crate::downloads::view(s),
         Overlay::AddPeople => crate::invite::people_view(s),
         Overlay::History => chrome::history_menu(s),
+        Overlay::News => crate::whats_new::view(s),
         Overlay::Details => details::view(s, cx),
         Overlay::ChannelAdmin(window) => crate::channel_admin::view(s, *window),
         Overlay::Notifications(id, phone) => header::notify_view(s, id, *phone),

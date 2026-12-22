@@ -91,6 +91,7 @@ mod ui;
 mod unreads;
 mod update;
 mod view;
+mod whats_new;
 #[cfg(test)]
 mod window_tests;
 mod windows;

@@ -638,6 +638,15 @@ pub const SCENES: &[Scene] = &[
     ("preferences-plugin-review", |s| {
         s.scene = Some(|s, _| settings::add_plugin_scene(s, true));
     }),
+    ("whats-new-button", |s| {
+        s.scene = Some(|s, _| crate::whats_new::sample(s));
+    }),
+    ("whats-new", |s| {
+        s.scene = Some(|s, _| {
+            crate::whats_new::sample(s);
+            crate::whats_new::open(s);
+        });
+    }),
     ("update", |s| s.scene = Some(|s, _| s.update_ready = true)),
     ("offline", |s| {
         s.scene = Some(|s, _| s.link.offline = true);

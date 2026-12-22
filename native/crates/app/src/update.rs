@@ -23,7 +23,8 @@ use taut_slack::trace::{self, What};
 
 use crate::launch::Launch;
 use crate::state::State;
-use crate::{desktop, theme};
+use crate::whats_new::{self, Change};
+use crate::{desktop, theme, times};
 
 /// The UTC time of the build, such as 202612221530.
 const BUILD: Option<&str> = option_env!("TAUT_BUILD");
@@ -80,6 +81,18 @@ pub fn version() -> String {
 
 fn build() -> Option<u64> {
     BUILD?.parse().ok()
+}
+
+/// The time in the number of a build, such as 202612221530, in seconds.
+fn built_at(build: u64) -> i64 {
+    let part = |unit: u64, size: u64| (build / unit % size) as u32;
+    let day = times::day(
+        part(100_000_000, 10_000) as i32,
+        part(1_000_000, 100),
+        part(10_000, 100),
+    );
+    // The minute that the number names began before the build.
+    day * 86_400 + i64::from(part(100, 100)) * 3600 + i64::from(part(1, 100)) * 60 + 59
 }
 
 /// What the server says about the newest build.
@@ -311,13 +324,23 @@ impl Updater {
         Ok(())
     }
 
+    /// The changes of the last builds. Nothing else needs them, so a failure is quiet.
+    async fn changes(&self) -> Option<Vec<Change>> {
+        let url = format!("{}/whats-new", self.server);
+        let answer = self.http.get(url).timeout(SILENCE).send().await.ok()?;
+        serde_json::from_slice(&answer.bytes().await.ok()?).ok()
+    }
+
     /// Looks each hour for as long as Taut runs.
-    async fn run(&self, mut now: u64, ready: impl Fn()) {
+    async fn run(&self, mut now: u64, ready: impl Fn(), news: impl Fn(Vec<Change>)) {
         for left in [self.place.part(), self.place.old()] {
             fs::remove_dir_all(left).ok();
         }
         let mut pause = HOUR;
         tokio::time::sleep(FIRST).await;
+        if let Some(changes) = self.changes().await {
+            news(changes);
+        }
         loop {
             match self.find(now).await {
                 Ok(None) => pause = HOUR,
@@ -394,11 +417,17 @@ pub fn start(app: Arc<OnceLock<AppHandle<State>>>) {
             key,
             http,
         };
-        runtime.block_on(updater.run(now, || {
+        let ready = || {
             if let Some(app) = app.get() {
                 app.update(|s, _| s.update_ready = true);
             }
-        }));
+        };
+        let news = |changes| {
+            if let Some(app) = app.get() {
+                app.update(move |s, _| whats_new::take(s, changes, built_at(now)));
+            }
+        };
+        runtime.block_on(updater.run(now, ready, news));
     };
     let thread = std::thread::Builder::new().name("update".to_owned());
     thread.spawn(run).ok();

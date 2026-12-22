@@ -15,7 +15,8 @@ export CLOUDFLARE_ACCOUNT_ID=2fa4104b17af8808577f12883fa657b1
 server=https://tn.raygen.dev
 name=$(basename "$archive")
 offer=$(mktemp)
-trap 'rm -f "$offer"' EXIT
+news=$(mktemp)
+trap 'rm -f "$offer" "$news"' EXIT
 
 put() { pnpm dlx wrangler@4 r2 object put "taut-native/$1" --remote --file "$2" --content-type "$3"; }
 
@@ -29,4 +30,9 @@ put "builds/$name" "$archive" application/gzip
 sum=$(curl -fsS "$server/builds/$name" | openssl dgst -sha256 -r | cut -d' ' -f1)
 [ "$sum" = "$(jq -r .sha256 "$offer")" ] || { echo "$server/builds/$name is not this archive" >&2; exit 1; }
 put "latest/$platform.json" "$offer" application/json
+# What's new in the app shows the commits that a user notices.
+git -C "$here" log -300 --format='%ct %s' -- .. |
+	jq -Rn '[inputs | capture("^(?<at>[0-9]+) (?<kind>feat|fix|perf)(\\([^)]*\\))?: (?<text>.+)$")
+		| .at |= tonumber | .text |= (.[:1] | ascii_upcase) + .[1:]] | .[:100]' >"$news"
+put latest/whats-new.json "$news" application/json
 curl -fsS "$server/update/$platform"

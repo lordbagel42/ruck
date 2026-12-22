@@ -28,7 +28,7 @@ const FIRST: Duration = Duration::from_secs(10);
 /// How often a source that gives nothing looks whether somebody still wants it.
 const LOOK: Duration = Duration::from_millis(200);
 
-/// The kinds of pictures that Taut can read.
+/// The kinds of pictures that Ruck can read.
 const KINDS: [FrameFormat; 5] = [
     FrameFormat::NV12,
     FrameFormat::YUYV,
@@ -79,7 +79,7 @@ pub fn screens() -> Vec<Device> {
     all.into_iter().enumerate().filter_map(named).collect()
 }
 
-/// Asks the user to let Taut use the camera, and tells whether somebody still waits for it. Only
+/// Asks the user to let Ruck use the camera, and tells whether somebody still waits for it. Only
 /// macOS asks, and only once.
 fn ask(feed: &Feed) -> Result<bool, Error> {
     if nokhwa::nokhwa_check() {

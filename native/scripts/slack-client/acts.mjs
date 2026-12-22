@@ -1,5 +1,5 @@
 // What people do, for a record of the requests that Slack's client makes. The test
-// `crates/app/src/requests.rs` does the same things in Taut and compares the two.
+// `crates/app/src/requests.rs` does the same things in Ruck and compares the two.
 // Each act is [name, what to do, what to do before the record starts, whether the client starts
 // again]. It starts on #general.
 const qa = (name) => `[data-qa="${name}"]`

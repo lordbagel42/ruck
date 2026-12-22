@@ -306,7 +306,7 @@ impl Videos {
 
 /// The made-up picture of the user.
 const NO_CAMERA: &str = "No cameras found. Make sure your camera is connected and that you’ve \
-    granted permission to share video with Taut Native.";
+    granted permission to share video with Ruck.";
 
 /// What to do about a camera that does not start.
 fn busy(why: &str) -> String {

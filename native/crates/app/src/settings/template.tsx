@@ -1,4 +1,4 @@
-// Taut starts this file again each time you save it.
+// Ruck starts this file again each time you save it.
 // taut.d.ts, in the same folder, documents everything that a plugin can do.
 
 import { definePlugin, opt } from 'taut'

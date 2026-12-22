@@ -546,7 +546,7 @@ fn two_accounts_of_one_workspace_stay_apart() {
         cookie: Mock::cookie(user),
         ..Default::default()
     };
-    // Taut did not save who the user is before it knew more than one.
+    // Ruck did not save who the user is before it knew more than one.
     let saved = serde_json::json!({"list": [
         {"id": "T0MOCK0001", "name": "Test Workspace", "icon": null, "session": session(ME)},
     ]});
@@ -1196,7 +1196,7 @@ fn the_org_chart_moves_to_another_person() {
     );
 }
 
-/// Links that the browser or a second start of Taut hands over.
+/// Links that the browser or a second start of Ruck hands over.
 #[test]
 fn a_link_from_outside_opens_its_place() {
     let mut window = Window::pair();

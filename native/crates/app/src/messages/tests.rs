@@ -194,7 +194,7 @@ fn reading_and_writing_go_on_after_a_time_without_a_network() {
         all.any(|text| text.contains(words))
     };
     network(&reader, true);
-    reader.window.until("Taut is offline", |s| s.link.offline);
+    reader.window.until("Ruck is offline", |s| s.link.offline);
     let count = reader.count();
     while !shows(&reader, "Go online to load more messages.") {
         reader.scroll(200.0);
@@ -208,7 +208,7 @@ fn reading_and_writing_go_on_after_a_time_without_a_network() {
     assert!(shows(&reader, "so messages can’t be sent yet"));
     assert_eq!(reader.count(), count);
 
-    // Taut gives up on the page, and the reader rests where it would be.
+    // Ruck gives up on the page, and the reader rests where it would be.
     let spot = reader.spot.clone();
     reader.window.until("the page fails", |s| {
         let store = s.store();
@@ -216,7 +216,7 @@ fn reading_and_writing_go_on_after_a_time_without_a_network() {
     });
 
     network(&reader, false);
-    reader.window.until("Taut is online", |s| !s.link.offline);
+    reader.window.until("Ruck is online", |s| !s.link.offline);
     // The page comes by itself.
     reader.window.until("older messages load", |s| {
         super::timeline(&s.store(), &spot).unwrap().messages.len() > count

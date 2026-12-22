@@ -1,6 +1,6 @@
 [package]
 name = "taut-plugins"
-description = "Runtime JavaScript plugin host for Taut"
+description = "Runtime JavaScript plugin host for Ruck"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

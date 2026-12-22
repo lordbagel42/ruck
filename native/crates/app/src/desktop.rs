@@ -31,7 +31,7 @@ pub struct Ui {
     pub closed: bool,
     /// What the icon shows now.
     look: Look,
-    /// Whether the system starts Taut and gives it Slack's links, once it said so.
+    /// Whether the system starts Ruck and gives it Slack's links, once it said so.
     pub at_login: Option<bool>,
     pub takes_links: Option<bool>,
     /// The other program that gets the link of a sign-in in the browser.
@@ -45,13 +45,13 @@ struct Look {
     paused: bool,
 }
 
-/// Makes this the only Taut that uses the folder. Returns whether it is. If it is not, the one that
+/// Makes this the only Ruck that uses the folder. Returns whether it is. If it is not, the one that
 /// runs got the links of this start, or came to the front.
 pub fn claim(launch: &Launch) -> bool {
     if rune::is_headless() {
         return true;
     }
-    // `https` is here for `taut https://acme.slack.com/archives/…`. No system gives those to Taut.
+    // `https` is here for `ruck https://acme.slack.com/archives/…`. No system gives those to Ruck.
     rune::url_schemes([SCHEME, "https"]);
     let id = match launch.folder() {
         Some(folder) if !launch.is_own() => {
@@ -70,7 +70,7 @@ impl State {
         shown == Some(true)
     }
 
-    /// Whether Taut goes on without its main window.
+    /// Whether Ruck goes on without its main window.
     fn stays(&self) -> bool {
         !HAS_TRAY || self.prefs.stays && self.has_tray()
     }
@@ -101,7 +101,7 @@ pub fn closed(s: &mut State, _: &mut Tx) {
     s.save_now();
 }
 
-/// Ends Taut, also while it has no window.
+/// Ends Ruck, also while it has no window.
 pub fn leave(s: &mut State, tx: &mut Tx) {
     if s.prefs.links_borrowed.is_some() {
         return give_links_back(s, leave);
@@ -111,7 +111,7 @@ pub fn leave(s: &mut State, tx: &mut Tx) {
     tx.quit();
 }
 
-/// Ends Taut and starts it again, which puts a new build in place.
+/// Ends Ruck and starts it again, which puts a new build in place.
 pub fn restart(s: &mut State, tx: &mut Tx) {
     if s.prefs.links_borrowed.is_some() {
         return give_links_back(s, restart);
@@ -175,7 +175,7 @@ fn make(s: &mut State) {
         return;
     };
     let look = look(s);
-    let spec = TraySpec::new(APP, "Taut Native", icon(look))
+    let spec = TraySpec::new(APP, "Ruck", icon(look))
         .tooltip(tooltip(look))
         .menu(menu(look));
     let hidden = s.launch.hidden;
@@ -194,7 +194,7 @@ fn make(s: &mut State) {
     match tray {
         Ok(tray) => s.desktop.tray = Some(tray),
         Err(_) if hidden => app.open(),
-        // Closing the window then ends Taut.
+        // Closing the window then ends Ruck.
         Err(_) => {}
     }
     s.desktop.look = look;
@@ -229,20 +229,20 @@ fn menu(look: Look) -> Vec<TrayItem> {
         pauses.insert(1, TrayItem::Separator);
     }
     vec![
-        TrayItem::action("open", "Open Taut Native"),
+        TrayItem::action("open", "Open Ruck"),
         TrayItem::Separator,
         TrayItem::submenu("Pause notifications", pauses),
         TrayItem::action("preferences", "Preferences"),
         TrayItem::Separator,
-        TrayItem::action("quit", "Quit Taut Native"),
+        TrayItem::action("quit", "Quit Ruck"),
     ]
 }
 
 fn tooltip(look: Look) -> &'static str {
     match (look.mentions, look.unread) {
-        (true, _) => "Taut Native: messages for you",
-        (_, true) => "Taut Native: unread messages",
-        _ => "Taut Native",
+        (true, _) => "Ruck: messages for you",
+        (_, true) => "Ruck: unread messages",
+        _ => "Ruck",
     }
 }
 
@@ -291,11 +291,11 @@ fn put_dot(pixels: &mut [u8], side: u32, color: [u8; 3]) {
 
 // ---- what the system does ----
 
-/// How the system starts Taut when the user signs in to the computer.
+/// How the system starts Ruck when the user signs in to the computer.
 fn login() -> LoginItemOptions {
     LoginItemOptions::new()
         .app_id(APP)
-        .display_name("Taut Native")
+        .display_name("Ruck")
         .arg("--hidden")
 }
 
@@ -312,12 +312,12 @@ pub fn ask(s: &State) {
                 LoginItemStatus::Unsupported => None,
                 status => Some(status.is_enabled()),
             };
-            s.desktop.takes_links = links.map(|holder| holder == Holder::Taut);
+            s.desktop.takes_links = links.map(|holder| holder == Holder::Ruck);
         });
     });
 }
 
-/// Starts Taut with the computer, or stops that.
+/// Starts Ruck with the computer, or stops that.
 pub fn start_at_login(s: &mut State, on: bool) {
     s.desktop.at_login = Some(on);
     let Some(app) = s.desktop.app.get().cloned() else {
@@ -331,7 +331,7 @@ pub fn start_at_login(s: &mut State, on: bool) {
                 s.desktop.at_login = Some(false);
                 overlay::toast(
                     s,
-                    "Permit Taut Native in the system’s settings for sign-in items.".into(),
+                    "Permit Ruck in the system’s settings for sign-in items.".into(),
                     tx,
                 );
             }
@@ -373,7 +373,7 @@ pub fn take_links(s: &mut State, on: bool) {
     });
 }
 
-/// A sign-in waits for a link from the browser. Taut takes Slack's links for that time where no
+/// A sign-in waits for a link from the browser. Ruck takes Slack's links for that time where no
 /// program does. Where one does, the user decides.
 pub fn expect_link(s: &mut State) {
     s.desktop.links_go_to = None;
@@ -381,7 +381,7 @@ pub fn expect_link(s: &mut State) {
     let Some(app) = s.desktop.app.get().cloned() else {
         return;
     };
-    // The system would start the user's own Taut with the link, and not this one.
+    // The system would start the user's own Ruck with the link, and not this one.
     if has || !s.launch.is_own() {
         return;
     }
@@ -392,14 +392,14 @@ pub fn expect_link(s: &mut State) {
         app.update(move |s: &mut State, tx: &mut Tx| match holder {
             // The user can cancel in the meantime.
             _ if !s.sign_in.waits() => {}
-            Holder::Taut => s.desktop.takes_links = Some(true),
+            Holder::Ruck => s.desktop.takes_links = Some(true),
             Holder::Nobody => borrow_links(s, tx),
             Holder::Other(name) => s.desktop.links_go_to = Some(name),
         });
     });
 }
 
-/// Whether a link from the browser reaches this Taut.
+/// Whether a link from the browser reaches this Ruck.
 pub fn gets_links(s: &State) -> bool {
     s.desktop.takes_links == Some(true) || s.prefs.links_borrowed.is_some()
 }

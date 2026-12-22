@@ -41,7 +41,7 @@ const MENUS: &[(&str, &[Line])] = &[
             Do("Preferences", ",", |s, _| settings::open(s, "")),
             Gap,
             Do("Close Window", "W", desktop::close_by_key),
-            Do("Quit Taut Native", "Q", desktop::leave),
+            Do("Quit Ruck", "Q", desktop::leave),
         ],
     ),
     (
@@ -86,11 +86,7 @@ const MENUS: &[(&str, &[Line])] = &[
         &[
             Do("Keyboard Shortcuts", "/", shortcuts::toggle),
             Do("Help", "", help::toggle),
-            Do(
-                "Report a Bug in Taut Native",
-                "Shift+B",
-                crate::feedback::open,
-            ),
+            Do("Report a Bug in Ruck", "Shift+B", crate::feedback::open),
             Do("What’s New in Slack", "", |s, tx| {
                 s.browse(help::NEWS, tx);
             }),

@@ -1,4 +1,4 @@
-//! Taut, a native Slack client.
+//! Ruck, a native Slack client.
 //!
 //! `State` owns the connection, the plugins and what the window shows. Each view module owns its
 //! part of the window and its own `Ui` state inside `State`.
@@ -122,7 +122,7 @@ pub fn app(launch: Launch) -> App<State> {
         setup: Some(State::setup),
         poll: Some(State::poll),
         on_key: Some(State::on_key),
-        ..AppSpec::without_init("Taut Native", (1280.0, 800.0), view::view)
+        ..AppSpec::without_init("Ruck", (1280.0, 800.0), view::view)
     };
     let first_copy = launch.first_copy();
     let (hidden, frame) = (launch.hidden, launch.frame());

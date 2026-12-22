@@ -2843,7 +2843,7 @@ async fn traces(Shared(state): Shared<State>, batch: Bytes) -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-/// Takes a bug report, as Taut's own server does. Keeps the key of the device with it.
+/// Takes a bug report, as Ruck's own server does. Keeps the key of the device with it.
 async fn report(
     Shared(state): Shared<State>,
     headers: HeaderMap,

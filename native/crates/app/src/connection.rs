@@ -259,7 +259,7 @@ impl State {
         self.clear_views();
     }
 
-    /// Removes a workspace from Taut. The user stays signed in to Slack elsewhere.
+    /// Removes a workspace from Ruck. The user stays signed in to Slack elsewhere.
     pub fn forget_workspace(&mut self, id: &Id, tx: &mut Tx) {
         let open = self.link.account == *id;
         if open {
@@ -679,7 +679,7 @@ impl State {
     fn title(&self) -> String {
         let store = self.store();
         if self.engine.is_none() || store.team.name.is_empty() {
-            return "Taut Native".to_owned();
+            return "Ruck".to_owned();
         }
         let page = self.page_name();
         let count = match (store.total_mentions(), store.any_unread()) {

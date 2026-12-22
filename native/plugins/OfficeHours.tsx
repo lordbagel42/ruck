@@ -186,7 +186,7 @@ export default definePlugin({
       }
       const pause = config.pauseNotifications
       const previous = held ? held.previous : await profile()
-      // Slack ends it with the window, even if Taut does not run then.
+      // Slack ends it with the window, even if Ruck does not run then.
       await setStatus({ ...status, until }, true)
       const paused = await pausedUntil()
       const snoozed = pause && (held?.snoozed || paused < until)

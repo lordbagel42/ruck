@@ -184,7 +184,7 @@ pub fn reminders(s: &State) -> Vec<Row> {
         let when = when
             .replacen("Today", "today", 1)
             .replacen("Tomorrow", "tomorrow", 1);
-        s.toast(format!("Taut Native reminds you {when}"), tx);
+        s.toast(format!("Ruck reminds you {when}"), tx);
     };
     let mut rows = reminder_rows(s, true, Rc::new(remind));
     if let Some(Row::Item(custom)) = rows.pop() {

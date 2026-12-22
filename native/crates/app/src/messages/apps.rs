@@ -487,7 +487,7 @@ fn video_more(video: &Video, paint: Paint) -> El {
         })
 }
 
-/// What stands for a part that Taut cannot draw.
+/// What stands for a part that Ruck cannot draw.
 pub fn unknown() -> El {
     row()
         .self_start()

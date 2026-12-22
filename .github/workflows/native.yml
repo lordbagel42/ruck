@@ -1,6 +1,6 @@
-name: Taut Native
+name: Ruck
 
-# Checks Taut Native, and gives every push to main to all of its users as an update.
+# Checks Ruck, and gives every push to main to all of its users as an update.
 # Pull requests are only checked.
 
 on:
@@ -85,7 +85,7 @@ jobs:
           TAUT_MAC_P12_PASSWORD: ${{ secrets.TAUT_MAC_P12_PASSWORD }}
         run: |
           scripts/cross scripts/package 2>&1 | tee "$RUNNER_TEMP/package.log"
-          if grep "Taut's certificate is not" "$RUNNER_TEMP/package.log"; then exit 1; fi
+          if grep "Ruck's certificate is not" "$RUNNER_TEMP/package.log"; then exit 1; fi
       - uses: actions/upload-artifact@v7
         with:
           name: macos-aarch64

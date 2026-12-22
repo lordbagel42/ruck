@@ -1,11 +1,11 @@
 #!/bin/bash
-# Gives a build of scripts/package to every Taut of its system, which then updates itself.
+# Gives a build of scripts/package to every Ruck of its system, which then updates itself.
 #
 #   TAUT_UPDATE_KEY=... scripts/publish PLATFORM ARCHIVE
 #
 # PLATFORM is linux-x86_64, macos-aarch64 or macos-x86_64, and ARCHIVE is the .tar.gz for it. On
-# macOS, scripts/package must have found Taut's certificate, else users lose their permissions.
-# A .dmg of the same name beside ARCHIVE goes to builds/Taut-Native-BUILD.dmg, for new users.
+# macOS, scripts/package must have found Ruck's certificate, else users lose their permissions.
+# A .dmg of the same name beside ARCHIVE goes to builds/Ruck-BUILD.dmg, for new users.
 #
 # .github/workflows/native.yml runs this for each push to main. Needs what scripts/update needs, and
 # access to Cloudflare: pnpm with CLOUDFLARE_API_KEY and CLOUDFLARE_EMAIL, or TAUT_R2_KEY=ID:SECRET,
@@ -41,7 +41,7 @@ sum=$(curl -fsS "$server/builds/$name" | openssl dgst -sha256 -r | cut -d' ' -f1
 [ "$sum" = "$(jq -r .sha256 "$offer")" ] || { echo "$server/builds/$name is not this archive" >&2; exit 1; }
 dmg=${archive%.tar.gz}.dmg
 if [ -f "$dmg" ]; then
-	image=builds/Taut-Native-$(jq .build "$offer").dmg
+	image=builds/Ruck-$(jq .build "$offer").dmg
 	put "$image" "$dmg" application/x-apple-diskimage
 	echo "$server/$image"
 fi

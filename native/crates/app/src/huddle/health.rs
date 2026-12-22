@@ -316,7 +316,7 @@ fn warnings(live: &Live) -> Vec<El> {
         out.push(warning(
             "huddle-no-microphone",
             "Can’t access microphone",
-            "Check your system settings to make sure Taut Native has permission to access your \
+            "Check your system settings to make sure Ruck has permission to access your \
              microphone. Also make sure it is not in use by other applications.",
             &[],
         ));
@@ -722,7 +722,7 @@ const HELP: [Help; 5] = [
         title: "No one can hear me",
         icon: Icon::MicOff,
         tips: &[
-            "Check your system settings to make sure Taut Native has permission to access your microphone",
+            "Check your system settings to make sure Ruck has permission to access your microphone",
             "If you use an external microphone, disconnect and reconnect it",
             "Try a different microphone",
         ],
@@ -759,7 +759,7 @@ const HELP: [Help; 5] = [
         title: "Camera issues",
         icon: Icon::VideoOff,
         tips: &[
-            "Check your system settings to make sure Taut Native has permission to access your camera",
+            "Check your system settings to make sure Ruck has permission to access your camera",
             "If you use an external camera, disconnect and reconnect it",
             "Try a different camera",
         ],
@@ -771,7 +771,7 @@ const HELP: [Help; 5] = [
         title: "I can’t share my screen",
         icon: Icon::Screen,
         tips: &[
-            "Check your system settings to make sure Taut Native has permission to access your screen",
+            "Check your system settings to make sure Ruck has permission to access your screen",
             "If you have multiple monitors, try disconnecting them",
         ],
         microphone: false,

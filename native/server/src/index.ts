@@ -1,7 +1,7 @@
 import { type NeonQueryFunction, neon } from '@neondatabase/serverless'
 
 /**
- * Taut's own server: the log of the app, traces, bug reports and updates. The shapes of the JSON
+ * Ruck's own server: the log of the app, traces, bug reports and updates. The shapes of the JSON
  * are in `crates/slack/src/trace.rs`, and those of the traces in `otel.rs` beside it.
  */
 
@@ -129,7 +129,7 @@ async function log(
 const sha256 = (text: string) =>
   crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
 
-/** The file that says that Taut's owner trusts a device. A look at it does not wake the database. */
+/** The file that says that Ruck's owner trusts a device. A look at it does not wake the database. */
 const marker = (reporter: string) => `devices/${reporter}`
 
 async function sender(request: Request): Promise<string | null> {

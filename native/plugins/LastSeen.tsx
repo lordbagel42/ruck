@@ -32,7 +32,7 @@ export default definePlugin({
     searchMessages: opt(true, 'Finds their latest message with Slack search'),
     watchActivity: opt(
       true,
-      'Tracks messages, reactions and typing seen while Taut Native is open'
+      'Tracks messages, reactions and typing seen while Ruck is open'
     ),
   },
 

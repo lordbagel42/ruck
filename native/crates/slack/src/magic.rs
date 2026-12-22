@@ -239,7 +239,7 @@ fn browser(url: &str, local: Option<&str>) -> Option<String> {
     (slack || test).then(|| url.to_owned())
 }
 
-/// Whether an answer wants the session bound in the way of browsers (DBSC), which Taut cannot do.
+/// Whether an answer wants the session bound in the way of browsers (DBSC), which Ruck cannot do.
 /// The desktop app has nothing for it.
 pub(crate) fn binds_elsewhere(head: &HeaderMap) -> bool {
     let names = ["Secure-Session-Registration", "Sec-Session-Registration"];

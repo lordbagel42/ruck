@@ -1,4 +1,4 @@
-//! Runs plugins written in TypeScript or JavaScript inside Taut.
+//! Runs plugins written in TypeScript or JavaScript inside Ruck.
 //!
 //! Each plugin is one sandboxed PsychoScript VM on the UI thread. It registers functions and rules
 //! through the `taut` module and the app asks [`Plugins`] at the points where a plugin may have a

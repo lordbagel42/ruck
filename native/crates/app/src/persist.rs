@@ -1,4 +1,4 @@
-//! What Taut keeps between runs: workspaces, settings, plugin data and a copy of each workspace.
+//! What Ruck keeps between runs: workspaces, settings, plugin data and a copy of each workspace.
 //!
 //! A thread writes the files, each one to a temporary file that then takes the real one's place.
 //! Only the owner can read them, because they hold tokens and messages.
@@ -74,24 +74,24 @@ pub struct Prefs {
     pub scenery_file: Option<PathBuf>,
     /// The windows beside the main one, which open again.
     pub windows: Vec<crate::windows::Saved>,
-    /// Taut goes on behind its icon in the notification area when the main window closes.
+    /// Ruck goes on behind its icon in the notification area when the main window closes.
     pub stays: bool,
-    /// What opened Slack's links before Taut did, as the system wrote it.
+    /// What opened Slack's links before Ruck did, as the system wrote it.
     pub links_before: Option<String>,
     /// Where files from Slack go, if the user chose a folder.
     pub download_folder: Option<PathBuf>,
-    /// Taut asks for the place of each file.
+    /// Ruck asks for the place of each file.
     pub download_asks: bool,
     /// How long focus mode lasts, and 0 for no end.
     pub focus_minutes: i64,
     /// The user closed the introduction to work with other companies.
     pub external_seen: bool,
     pub downloads: Vec<crate::downloads::Item>,
-    /// The same while Taut has the links only for a sign-in in the browser.
+    /// The same while Ruck has the links only for a sign-in in the browser.
     pub links_borrowed: Option<String>,
-    /// What Taut does goes to Taut's server. See `taut_slack::trace` for what that is.
+    /// What Ruck does goes to Ruck's server. See `taut_slack::trace` for what that is.
     pub shares_log: bool,
-    /// The plugin settings of the older Taut came over, or there were none to wait for.
+    /// The plugin settings of Taut came over, or there were none to wait for.
     pub older_taken: bool,
     /// The time of the newest change that the user saw in What's new.
     pub news_seen: i64,
@@ -257,13 +257,13 @@ impl Workspaces {
         self.list.iter().find(|workspace| *workspace.id == *id)
     }
 
-    /// Taut's ID for this user in this workspace.
+    /// Ruck's ID for this user in this workspace.
     pub fn id_for(&self, team: &Id, user: &str) -> Id {
         let of_user = |known: Option<&str>| {
             let same = |it: &&Workspace| *team_of(&it.id) == **team && it.user.as_deref() == known;
             self.list.iter().find(same).map(|it| it.id.clone())
         };
-        // Older versions of Taut did not save the user.
+        // Older versions of Ruck did not save the user.
         let known = of_user(Some(user)).or_else(|| of_user(None));
         known.unwrap_or_else(|| match self.get(team) {
             Some(_) => Id::from(format!("{team}-{user}")),
@@ -349,7 +349,7 @@ impl Files {
             return Self::default();
         };
         if let Err(error) = private_folder(&folder) {
-            eprintln!("taut: cannot use {}: {error}", folder.display());
+            eprintln!("ruck: cannot use {}: {error}", folder.display());
             return Self::default();
         }
         Self {
@@ -424,7 +424,7 @@ impl Files {
         };
         serde_json::from_slice(&bytes).unwrap_or_else(|error| {
             // Keeps the user's file, because the next save writes over it.
-            eprintln!("taut: {} is damaged: {error}", path.display());
+            eprintln!("ruck: {} is damaged: {error}", path.display());
             fs::rename(&path, path.with_extension("json.broken")).ok();
             T::default()
         })
@@ -506,7 +506,7 @@ impl Writer {
                         if let Err(error) = result
                             && error.kind() != io::ErrorKind::NotFound
                         {
-                            eprintln!("taut: cannot save {}: {error}", path.display());
+                            eprintln!("ruck: cannot save {}: {error}", path.display());
                         }
                     }
                 }
@@ -558,7 +558,7 @@ fn private_folder(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
-/// Taut's folder in the place where this system keeps settings.
+/// Ruck's folder in the place where this system keeps settings.
 pub fn default_folder() -> Option<PathBuf> {
     let from = |name: &str| {
         std::env::var_os(name)
@@ -576,7 +576,7 @@ pub fn default_folder() -> Option<PathBuf> {
     }
 }
 
-/// The folder of the user's own plugins. Creates it, so that Taut can watch it.
+/// The folder of the user's own plugins. Creates it, so that Ruck can watch it.
 pub fn plugin_folder(folder: &Path) -> Option<PathBuf> {
     let plugins = folder.join("plugins");
     private_folder(&plugins).ok()?;

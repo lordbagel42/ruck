@@ -1,4 +1,4 @@
-//! The log on its way to Taut's server.
+//! The log on its way to Ruck's server.
 
 use std::time::{Duration, Instant};
 

@@ -4,29 +4,29 @@
 # On Linux: a .deb for Debian, Ubuntu and their relatives, and a .tar.gz for every other Linux.
 # Needs dpkg-deb.
 #
-#   sudo apt install ./taut_VERSION_ARCH.deb
-#   tar -xzf taut_VERSION_ARCH.tar.gz -C ~/.local      # bin and share, when ~/.local/bin is in PATH
+#   sudo apt install ./ruck_VERSION_ARCH.deb
+#   tar -xzf ruck_VERSION_ARCH.tar.gz -C ~/.local      # bin and share, when ~/.local/bin is in PATH
 #
-# On macOS: a .dmg with "Taut Native.app", and a .tar.gz with the same app as Taut.app, for the
+# On macOS: a .dmg with "Ruck.app", and a .tar.gz with the same app as Taut.app, for the
 # processor of this Mac. Needs nasm. `scripts/cross scripts/package` makes both on Linux. No Apple developer signs it, so macOS blocks a downloaded copy
 # until this:
 #
-#   xattr -dr com.apple.quarantine "/Applications/Taut Native.app"
+#   xattr -dr com.apple.quarantine "/Applications/Ruck.app"
 #
-# Taut's own certificate signs it, if a keychain of this Mac has it. macOS then sees that an update
+# Ruck's own certificate signs it, if a keychain of this Mac has it. macOS then sees that an update
 # is the same app, and does not ask again for the camera, the microphone and the screen. Without
 # it, macOS asks after each update. The certificate and its password are the Amp secrets
-# TAUT_MAC_P12_B64 and TAUT_MAC_P12_PASSWORD of the person who releases Taut. `scripts/cross` reads
+# TAUT_MAC_P12_B64 and TAUT_MAC_P12_PASSWORD of the person who releases Ruck. `scripts/cross` reads
 # them itself. On a Mac satellite, give both as files to `mac_sidecar signing`.
 #
 # STAMP sets the build number, which is the UTC time of the build. An app from this script looks for
 # a newer one on its own (update.rs), except the .deb. The .tar.gz of each system is what
 # `scripts/publish` offers to it.
 #
-# slack:// links stay with Slack's own app until the user gives them to Taut. On macOS, Info.plist
+# slack:// links stay with Slack's own app until the user gives them to Ruck. On macOS, Info.plist
 # does not name the scheme, because macOS then gives the links to the app that ran last. The helper
 # app of links.swift names it. It is in Resources without the ending .app, so that macOS does not
-# register it. Taut copies it out when the user chooses Taut.
+# register it. Ruck copies it out when the user chooses Ruck.
 set -e
 cd "$(dirname "$0")/.."
 # The oldest macOS that Rune runs on.
@@ -46,7 +46,7 @@ rm -rf "$out"
 if [ "$(uname)" = Darwin ] || [ -n "${TAUT_CROSS:-}" ]; then
 	arch=$(uname -m)
 	[ -z "${TAUT_CROSS:-}" ] || arch=arm64
-	root=$out/Taut
+	root=$out/Ruck
 	app=$root/Taut.app/Contents
 	mkdir -p "$app/MacOS" "$app/Resources/selfie_segmentation"
 	cp "$built/taut" "$app/MacOS/taut"
@@ -57,8 +57,8 @@ if [ "$(uname)" = Darwin ] || [ -n "${TAUT_CROSS:-}" ]; then
 		<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 		<plist version="1.0">
 		<dict>
-			<key>CFBundleName</key><string>Taut Native</string>
-			<key>CFBundleDisplayName</key><string>Taut Native</string>
+			<key>CFBundleName</key><string>Ruck</string>
+			<key>CFBundleDisplayName</key><string>Ruck</string>
 			<key>CFBundleIdentifier</key><string>$id</string>
 			<key>CFBundleExecutable</key><string>taut</string>
 			<key>CFBundlePackageType</key><string>APPL</string>
@@ -69,9 +69,9 @@ if [ "$(uname)" = Darwin ] || [ -n "${TAUT_CROSS:-}" ]; then
 			<key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
 			<key>LSApplicationCategoryType</key><string>public.app-category.business</string>
 			<key>NSHighResolutionCapable</key><true/>
-			<key>NSMicrophoneUsageDescription</key><string>Taut Native uses the microphone in huddles and clips.</string>
-			<key>NSCameraUsageDescription</key><string>Taut Native uses the camera in huddles and clips.</string>
-			<key>NSScreenCaptureUsageDescription</key><string>Taut Native shares your screen in huddles and clips.</string>
+			<key>NSMicrophoneUsageDescription</key><string>Ruck uses the microphone in huddles and clips.</string>
+			<key>NSCameraUsageDescription</key><string>Ruck uses the camera in huddles and clips.</string>
+			<key>NSScreenCaptureUsageDescription</key><string>Ruck shares your screen in huddles and clips.</string>
 		</dict>
 		</plist>
 	END
@@ -83,7 +83,7 @@ if [ "$(uname)" = Darwin ] || [ -n "${TAUT_CROSS:-}" ]; then
 		<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 		<plist version="1.0">
 		<dict>
-			<key>CFBundleName</key><string>Taut Native</string>
+			<key>CFBundleName</key><string>Ruck</string>
 			<key>CFBundleIdentifier</key><string>$id.links</string>
 			<key>CFBundleExecutable</key><string>links</string>
 			<key>CFBundlePackageType</key><string>APPL</string>
@@ -105,38 +105,38 @@ if [ "$(uname)" = Darwin ] || [ -n "${TAUT_CROSS:-}" ]; then
 	# The fingerprint of the certificate. Another one is another app for macOS.
 	sign=C4386246CCF60C09725965E78A61CC8CF351ED6E
 	if ! security find-identity -p codesigning | grep -q "$sign"; then
-		echo "warning: Taut's certificate is not on this Mac, so macOS will ask for permissions again" >&2
+		echo "warning: Ruck's certificate is not on this Mac, so macOS will ask for permissions again" >&2
 		sign=-
 	fi
 	codesign --force --timestamp=none --sign "$sign" "$app/Resources/links"
 	codesign --force --timestamp=none --sign "$sign" "$root/Taut.app"
 	# Builds that wait for an update look for this name. The app then takes its own (update.rs).
-	COPYFILE_DISABLE=1 tar -czf "$out/taut_${version}_$arch.tar.gz" -C "$root" Taut.app
-	mv "$root/Taut.app" "$root/Taut Native.app"
+	COPYFILE_DISABLE=1 tar -czf "$out/ruck_${version}_$arch.tar.gz" -C "$root" Taut.app
+	mv "$root/Taut.app" "$root/Ruck.app"
 	ln -s /Applications "$root/Applications"
-	hdiutil create -quiet -volname "Taut Native" -srcfolder "$root" "$out/taut_${version}_$arch.dmg"
+	hdiutil create -quiet -volname "Ruck" -srcfolder "$root" "$out/ruck_${version}_$arch.dmg"
 	rm "$root/Applications"
 	ls -lh "$out"
 	exit
 fi
 
 arch=$(dpkg --print-architecture)
-name=taut_${version}_$arch
+name=ruck_${version}_$arch
 root=$out/$name
 
-install -Ds "$built/taut" "$root/usr/bin/taut"
+install -Ds "$built/taut" "$root/usr/bin/ruck"
 for size in 16 32 48 128; do
 	install -Dm644 "../assets/icons/icon-$size.png" "$root/usr/share/icons/hicolor/${size}x$size/apps/$id.png"
 done
-install -Dm644 ../LICENSE "$root/usr/share/doc/taut/copyright"
-install -Dm644 -t "$root/usr/share/doc/taut/selfie_segmentation" crates/huddle/assets/{README.md,LICENSE-APACHE-2.0}
+install -Dm644 ../LICENSE "$root/usr/share/doc/ruck/copyright"
+install -Dm644 -t "$root/usr/share/doc/ruck/selfie_segmentation" crates/huddle/assets/{README.md,LICENSE-APACHE-2.0}
 install -Dm644 /dev/stdin "$root/usr/share/applications/$id.desktop" <<-END
 	[Desktop Entry]
 	Type=Application
-	Name=Taut Native
+	Name=Ruck
 	GenericName=Slack client
 	Comment=Chat in your Slack workspaces
-	Exec=taut
+	Exec=ruck
 	Icon=$id
 	StartupWMClass=$id
 	Categories=Network;InstantMessaging;Chat;
@@ -146,10 +146,10 @@ tar -czf "$out/$name.tar.gz" --owner=0 --group=0 -C "$root/usr" bin share
 
 # The first line of Depends is what the program links to. It opens the rest while it runs.
 install -Dm644 /dev/stdin "$root/DEBIAN/control" <<-END
-	Package: taut
+	Package: ruck
 	Version: $version
 	Architecture: $arch
-	Maintainer: Taut Native <https://github.com/jeremy46231/taut>
+	Maintainer: Raygen Rupe <https://github.com/lordbagel42/taut>
 	Section: net
 	Priority: optional
 	Installed-Size: $(du -sk "$root/usr" | cut -f1)
@@ -157,8 +157,8 @@ install -Dm644 /dev/stdin "$root/DEBIAN/control" <<-END
 	 libfontconfig1, libwayland-client0, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0
 	Recommends: libvulkan1, mesa-vulkan-drivers, libpulse0, xdg-desktop-portal, fonts-noto-color-emoji, hunspell-en-us | hunspell-dictionary,
 	 gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, gstreamer1.0-alsa
-	Homepage: https://github.com/jeremy46231/taut
-	Description: Taut Native, a Slack client with plugins
+	Homepage: https://github.com/lordbagel42/taut
+	Description: Ruck, a Slack client with plugins
 	 A fast desktop client for Slack that runs plugins written in TypeScript.
 END
 dpkg-deb --root-owner-group --build "$root" "$out/$name.deb" >/dev/null

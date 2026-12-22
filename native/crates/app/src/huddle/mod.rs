@@ -170,7 +170,7 @@ pub struct Live {
     pub drawing: drawing::Drawing,
     repeat_at: f64,
     status_at: f64,
-    /// Whether Taut wrote the status that others see.
+    /// Whether Ruck wrote the status that others see.
     wrote_status: bool,
     count: u64,
 }

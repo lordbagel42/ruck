@@ -14,7 +14,7 @@ use crate::persist::{self, Frame, Saved};
 use crate::state::{Page, State};
 
 const HELP: &str = "\
-usage: taut [--mock [--enterprise] | --connect URL [--user ID]] [--quiet] [--messages N] [--data DIR]
+usage: ruck [--mock [--enterprise] | --connect URL [--user ID]] [--quiet] [--messages N] [--data DIR]
             [--times] [--hidden] [LINK]
 
   --mock          open local test workspaces, no sign-in needed
@@ -58,7 +58,7 @@ impl Launch {
         })
     }
 
-    /// Whether this is the user's own Taut, not one for a test.
+    /// Whether this is the user's own Ruck, not one for a test.
     pub fn is_own(&self) -> bool {
         self.data.is_none() && self.mock.is_none() && self.session.is_none()
     }

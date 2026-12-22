@@ -1,6 +1,6 @@
 //! The sounds of messages and huddles.
 //!
-//! Slack's recordings belong to Slack, so Taut has none of its own. It gets each one from Slack when
+//! Slack's recordings belong to Slack, so Ruck has none of its own. It gets each one from Slack when
 //! it is first heard, as Slack's client does, and keeps it on this computer.
 
 use std::mem::discriminant;
@@ -218,7 +218,7 @@ pub fn play_file(path: PathBuf, loudness: f32) {
         let (rate, channels) = (audio.info.sample_rate, audio.info.channels);
         let frames = audio.samples.len() as f32 / f32::from(channels);
         let spec = AudioOutputSpec::new(SampleFormat::F32, rate, channels)
-            .app_name("Taut Native")
+            .app_name("Ruck")
             .stream_name("Notification");
         // Without a sound card there is nothing to hear.
         let Ok(output) = AudioOutput::open(spec) else {

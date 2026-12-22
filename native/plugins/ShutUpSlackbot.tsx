@@ -70,7 +70,7 @@ export default definePlugin({
       if (isDm(message.channel) && isCommandNotice(message))
         return check(message.channel)
     })
-    // Notices that arrived while Taut was closed.
+    // Notices that arrived while Ruck was closed.
     taut.on('ready', async () => {
       for (const { id, kind } of taut.channels.all())
         if (kind === 'dm' && isDm(id)) await check(id).catch(() => {})

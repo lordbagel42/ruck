@@ -3108,7 +3108,7 @@ fn refresh_counts(client: Client, out: Out) {
     });
 }
 
-/// Decodes a socket event. `None` means that Taut has no use for it.
+/// Decodes a socket event. `None` means that Ruck has no use for it.
 pub fn live_event(value: &Value) -> Option<Event> {
     let id = |key: &str| value[key].as_str().map(Id::new);
     let ts = |value: &Value| value.as_str().and_then(Ts::parse);

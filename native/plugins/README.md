@@ -1,10 +1,10 @@
-# Writing a plugin for native Taut
+# Writing a plugin for Ruck
 
-A plugin is one `.tsx` file with a default export. Taut runs it in a sandbox: it has no files, no processes and no DOM, it reaches only the hosts and the methods of Slack that it names, and it never sees the user's Slack token.
+A plugin is one `.tsx` file with a default export. Ruck runs it in a sandbox: it has no files, no processes and no DOM, it reaches only the hosts and the methods of Slack that it names, and it never sees the user's Slack token.
 
-1. Open Preferences, then Taut, and press **New plugin**. Taut makes the file in your plugin folder and puts the types beside it, so that your editor checks what you write.
-2. Turn the plugin on. Each time you save the file, Taut starts it again.
-3. If it fails, its row in Preferences shows the error. `console.log` writes to the terminal that Taut runs in.
+1. Open Preferences, then Ruck, and press **New plugin**. Ruck makes the file in your plugin folder and puts the types beside it, so that your editor checks what you write.
+2. Turn the plugin on. Each time you save the file, Ruck starts it again.
+3. If it fails, its row in Preferences shows the error. `console.log` writes to the terminal that Ruck runs in.
 
 ## A complete example
 
@@ -56,25 +56,25 @@ export default definePlugin({
 
 ## Share it
 
-Put the file on the web, for example on GitHub. Others press **Add Plugin** in Preferences, then Taut, and give its address or the file. Taut shows them the name, the description, the `hosts` and the `slack` list before the plugin runs. A plugin with an address also has a button that looks for a new version.
+Put the file on the web, for example on GitHub. Others press **Add Plugin** in Preferences, then Ruck, and give its address or the file. Ruck shows them the name, the description, the `hosts` and the `slack` list before the plugin runs. A plugin with an address also has a button that looks for a new version.
 
 ## How it works
 
-- `start` registers functions, and Taut calls them when it needs an answer. Return nothing to leave something as it is.
-- Taut keeps each answer until the message, person or channel changes. When an answer changes for another reason, call `taut.refresh()`. When only something you draw changes, call `taut.redraw()`, which costs much less.
+- `start` registers functions, and Ruck calls them when it needs an answer. Return nothing to leave something as it is.
+- Ruck keeps each answer until the message, person or channel changes. When an answer changes for another reason, call `taut.refresh()`. When only something you draw changes, call `taut.redraw()`, which costs much less.
 - A function that answers must be fast, because the window waits for it. To look something up, start the request, return nothing, and call `taut.refresh()` when the answer is there. `taut.cache` keeps such answers between starts.
-- Functions that draw return JSX. The elements are Taut's own (`row`, `col`, `text`, `button`, `input` and more), not HTML.
+- Functions that draw return JSX. The elements are Ruck's own (`row`, `col`, `text`, `button`, `input` and more), not HTML.
 - When the plugin stops, everything it registered goes away.
 - A plugin whose functions fail 5 times in a row stops. The others go on. A function has 150 ms, and one that takes longer counts as 3 failures. A plugin of yours that takes longer to start is turned off.
 
 [taut.d.ts](taut.d.ts) documents each function and element. The plugins in this folder are more examples: `UserPronouns.tsx` is the shortest, `Nicknames.tsx` has a dialog and its own settings, and `ClearURLs.tsx` loads something from the web.
 
-## Plugins that come with Taut
+## Plugins that come with Ruck
 
 These rules are for the files in this folder:
 
 - Add the name to `bundled!` in `crates/app/src/plugin_ui.rs`, and a test of what it does to `plugin_tests.rs`.
-- Keep `enabledByDefault: true` on its own line as it is written here. Taut reads it without running the plugin.
+- Keep `enabledByDefault: true` on its own line as it is written here. Ruck reads it without running the plugin.
 - Check the types and the style from the repository root:
 
 ```sh

@@ -1,5 +1,5 @@
 #!/bin/bash
-# The keys of Taut's own updates. Needs openssl 3, jq and base64.
+# The keys of Ruck's own updates. Needs openssl 3, jq and base64.
 #
 #   scripts/update keys FILE
 #       makes a new pair. The public half goes to update.pub, which is part of the app. The private
@@ -9,7 +9,7 @@
 #   TAUT_UPDATE_KEY=... scripts/update sign PLATFORM ARCHIVE URL
 #       prints what the server answers for this archive of scripts/package. PLATFORM is
 #       linux-x86_64, macos-aarch64 or macos-x86_64. The archive has its version and build in its
-#       name, as taut_0.1.0+202612221530_amd64.tar.gz.
+#       name, as ruck_0.1.0+202612221530_amd64.tar.gz.
 set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -24,7 +24,7 @@ keys)
 sign)
 	[ $# = 4 ] || { sed -n '10,13s/^# *//p' "$0" >&2; exit 1; }
 	platform=$2 archive=$3 url=$4
-	[[ $(basename "$archive") =~ ^taut_([^+]+)\+([0-9]+)_ ]] || { echo "no build in the name of $archive" >&2; exit 1; }
+	[[ $(basename "$archive") =~ ^ruck_([^+]+)\+([0-9]+)_ ]] || { echo "no build in the name of $archive" >&2; exit 1; }
 	version=${BASH_REMATCH[1]} build=${BASH_REMATCH[2]}
 	sha256=$(openssl dgst -sha256 -r "$archive" | cut -d' ' -f1)
 	# openssl reads the text to sign from a file only. The key comes through a pipe.

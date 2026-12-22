@@ -1,4 +1,4 @@
-//! Takes over the plugin settings of the older Taut, which ran inside Slack's own app.
+//! Takes over the plugin settings of Taut, which ran inside Slack's own app.
 //!
 //! Its files stay as they are. Its secrets are encrypted for that app, so they cannot come over.
 
@@ -16,7 +16,7 @@ use taut_slack::model::Limit;
 use crate::overlay::{self, Confirm, Overlay};
 use crate::state::State;
 
-/// Plugins of the older Taut whose work this app does itself, or that only its web page needed.
+/// Plugins of Taut whose work this app does itself, or that only its web page needed.
 const BUILT_IN: [&str; 6] = [
     "AccountSwitcher",
     "BrowserPopouts",
@@ -69,7 +69,7 @@ struct Taken {
     missing: BTreeSet<String>,
 }
 
-/// The folder of the older Taut, if it was here.
+/// The folder of Taut, if it was here.
 pub fn find(s: &State) -> Option<PathBuf> {
     let folder = match std::env::var_os("TAUT_CONFIG_DIR") {
         Some(folder) if s.launch.is_own() => PathBuf::from(folder),
@@ -98,10 +98,7 @@ pub fn take(s: &mut State, folder: &Path, asked: bool, tx: &mut Tx) {
     let config = read().and_then(|text| serde_json::from_str::<Value>(&bare(&text)).ok());
     let Some(Value::Object(config)) = config else {
         if asked {
-            s.toast(
-                "Taut Native cannot read the settings of the older Taut.".into(),
-                tx,
-            );
+            s.toast("Ruck cannot read the settings of Taut.".into(), tx);
         }
         return;
     };
@@ -110,15 +107,15 @@ pub fn take(s: &mut State, folder: &Path, asked: bool, tx: &mut Tx) {
     match describe(&taken) {
         Some(text) => {
             let confirm = Confirm {
-                title: "Your plugins from the older Taut".into(),
+                title: "Your plugins from Taut".into(),
                 text,
                 ok: "Show Plugins".into(),
                 danger: false,
-                run: Rc::new(|s, _| super::open(s, "Taut Native")),
+                run: Rc::new(|s, _| super::open(s, "Ruck")),
             };
             overlay::push(s, Overlay::Ask(confirm, "Close".into()));
         }
-        None if asked => s.toast("Taut Native already has all of it.".into(), tx),
+        None if asked => s.toast("Ruck already has all of it.".into(), tx),
         None => {}
     }
 }
@@ -228,7 +225,7 @@ fn fits(kind: &OptKind, value: &Value) -> bool {
     }
 }
 
-/// What a plugin of the older Taut saved under a name.
+/// What a plugin of Taut saved under a name.
 fn stored(folder: &Path, plugin: &str, key: &str) -> Option<Value> {
     let name = |text: &str| BASE64_URL_SAFE_NO_PAD.encode(text);
     let space = folder
@@ -404,11 +401,11 @@ fn describe(taken: &Taken) -> Option<String> {
     if !taken.secrets.is_empty() {
         let names = list(&taken.secrets);
         lines.push(format!(
-            "The older Taut encrypted its keys. If you used one, enter it again in: {names}."
+            "Taut encrypted its keys. If you used one, enter it again in: {names}."
         ));
     }
     if !taken.missing.is_empty() {
-        lines.push(format!("Not in Taut Native: {}.", list(&taken.missing)));
+        lines.push(format!("Not in Ruck: {}.", list(&taken.missing)));
     }
     Some(lines.join("\n\n"))
 }

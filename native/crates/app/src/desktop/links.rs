@@ -7,7 +7,7 @@ use crate::state::State;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Holder {
-    Taut,
+    Ruck,
     Nobody,
     /// Another program, by its name.
     Other(String),
@@ -26,12 +26,12 @@ mod others {
     use super::*;
     use crate::desktop::{APP, SCHEME};
 
-    /// Who has the links. Nothing where Taut cannot take them.
+    /// Who has the links. Nothing where Ruck cannot take them.
     pub fn holder(app: &AppHandle<State>) -> Option<Holder> {
         let status = wait(app.url_scheme_status(SCHEME)).ok()?;
         status.can_claim.then_some(match status.handler {
             None => Holder::Nobody,
-            Some(handler) if handler.is_current_app => Holder::Taut,
+            Some(handler) if handler.is_current_app => Holder::Ruck,
             Some(handler) => {
                 Holder::Other(handler.name.unwrap_or_else(|| "another app".to_owned()))
             }
@@ -47,7 +47,7 @@ mod others {
             .map_err(|error| error.to_string())
     }
 
-    /// Gives the links to the program that had them before, if Taut still has them.
+    /// Gives the links to the program that had them before, if Ruck still has them.
     pub fn give_back(app: &AppHandle<State>, before: Option<&str>) -> Result<(), String> {
         let before = before.and_then(|before| before.parse().ok());
         let done = wait(app.restore_url_scheme(SCHEME, before.as_ref()));
@@ -74,7 +74,7 @@ mod others {
     }
 
     /// Copies the menu entry of the installed package for the user. The system finds a link's program
-    /// through such an entry, and Rune would write one that hides Taut from the menu.
+    /// through such an entry, and Rune would write one that hides Ruck from the menu.
     fn keep_menu_entry() {
         if !cfg!(target_os = "linux") {
             return;
@@ -103,9 +103,9 @@ mod others {
     }
 }
 
-/// macOS gives a scheme to the app that ran last, among those that name it. So Taut.app does not
-/// name it. `scripts/links.swift` is a little app that does. It is a part of Taut.app where macOS
-/// does not see an app, and gets on the computer only when the user gives the links to Taut.
+/// macOS gives a scheme to the app that ran last, among those that name it. So Ruck.app does not
+/// name it. `scripts/links.swift` is a little app that does. It is a part of Ruck.app where macOS
+/// does not see an app, and gets on the computer only when the user gives the links to Ruck.
 #[cfg(target_os = "macos")]
 mod mac {
     use std::path::{Path, PathBuf};
@@ -114,7 +114,7 @@ mod mac {
     use super::*;
     use crate::persist;
 
-    /// The app as Taut brings it. A build without a package has none.
+    /// The app as Ruck brings it. A build without a package has none.
     fn brought() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
         let app = exe.parent()?.parent()?.join("Resources/links");
@@ -146,14 +146,14 @@ mod mac {
         }
         let found = Path::new(&found);
         if Some(found) == placed().as_deref() {
-            return Some(Holder::Taut);
+            return Some(Holder::Ruck);
         }
         let name = found.file_stem()?.to_string_lossy();
         Some(Holder::Other(name.into_owned()))
     }
 
     pub fn take(_: &AppHandle<State>) -> Result<String, String> {
-        let missing = || "This copy of Taut Native is not complete".to_owned();
+        let missing = || "This copy of Ruck is not complete".to_owned();
         let (from, to) = (
             brought().ok_or_else(missing)?,
             placed().ok_or_else(missing)?,

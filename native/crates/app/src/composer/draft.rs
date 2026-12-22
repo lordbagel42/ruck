@@ -84,7 +84,7 @@ pub fn pill(s: &State, item: &Inline) -> Option<(String, String)> {
     })
 }
 
-/// Finds the custom emoji that Taut did not know yet when the user wrote them.
+/// Finds the custom emoji that Ruck did not know yet when the user wrote them.
 pub fn with_emoji(s: &State, mut content: Body) -> Body {
     let store = s.store();
     let split = |items: &mut Vec<Inline>| {

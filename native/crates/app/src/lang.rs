@@ -1,4 +1,4 @@
-//! Dates in the language of Slack's setting. Every other text of Taut is English.
+//! Dates in the language of Slack's setting. Every other text of Ruck is English.
 
 use std::cell::Cell;
 

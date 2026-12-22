@@ -1,4 +1,4 @@
-//! The Preferences dialog: Slack's pages, and Taut's own page after them.
+//! The Preferences dialog: Slack's pages, and Ruck's own page after them.
 //!
 //! The pages are lists of [`Part`]s in `settings/pages.rs`. A part names the setting it changes by
 //! Slack's name. The store has the value, and Slack keeps it for the user's other apps.
@@ -239,7 +239,7 @@ fn tab(page: &'static pages::Page, open: &pages::Page) -> El {
 }
 
 fn open_page(s: &mut State, title: &'static str) {
-    if title == "Taut Native" {
+    if title == "Ruck" {
         s.plugins.read_all();
     }
     if title == "Messages & media" {

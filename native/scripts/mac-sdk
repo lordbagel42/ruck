@@ -1,6 +1,6 @@
 #!/bin/bash
 # Packs what scripts/cross needs of Xcode into FILE, a .tar.zst. Run it on a Mac with the Xcode that
-# Taut shall build with. It belongs to Apple: never put it into Git or a public place.
+# Ruck shall build with. It belongs to Apple: never put it into Git or a public place.
 #
 #   scripts/mac-sdk FILE
 #   pnpm dlx wrangler@4 r2 object put taut-native/private/macos-sdk-VERSION.tar.zst --remote --file FILE

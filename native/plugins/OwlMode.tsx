@@ -51,7 +51,7 @@ export default definePlugin({
   config: {
     autoSave: opt(
       false,
-      'Save confession keys in Taut Native whenever owl shows them, without asking'
+      'Save confession keys in Ruck whenever owl shows them, without asking'
     ),
   },
 
@@ -249,7 +249,7 @@ export default definePlugin({
     const claim = (at: Place, id: string) =>
       taut.modal.open({
         title: `Reply as the author of ${labelOf(id)}`,
-        submit: 'Save in Taut Native',
+        submit: 'Save in Ruck',
         render: () => {
           const typed = taut.field('key').trim()
           return (
@@ -294,7 +294,7 @@ export default definePlugin({
               </text>
             </col>
           ) : (
-            <text wrap>Saved in Taut Native, linked to your account hash</text>
+            <text wrap>Saved in Ruck, linked to your account hash</text>
           ),
         onSubmit: () => forget(id),
       })
@@ -366,7 +366,7 @@ export default definePlugin({
             disabled={own}
             onPress={() => save(found.id, found.key)}
           >
-            {own ? 'Saved in Taut Native' : 'Save in Taut Native'}
+            {own ? 'Saved in Ruck' : 'Save in Ruck'}
           </button>
           {own && (
             <button small onPress={() => forget(found.id)}>

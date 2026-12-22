@@ -220,7 +220,7 @@ fn finish(s: &mut State, tx: &mut Tx) {
         return;
     };
     if recorder.problem().is_some() {
-        return s.toast("Taut Native cannot use your microphone".to_owned(), tx);
+        return s.toast("Ruck cannot use your microphone".to_owned(), tx);
     }
     send(s, recorder.finish());
 }

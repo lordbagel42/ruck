@@ -1,4 +1,4 @@
-//! Taut's own page: the plugins with their switches and options, and the user's plugin folder.
+//! Ruck's own page: the plugins with their switches and options, and the user's plugin folder.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -43,7 +43,7 @@ pub struct Ui {
     open: Option<Rc<str>>,
     /// The page that adds a plugin.
     pub(super) adding: Option<add_plugin::Ui>,
-    /// The folder of the older Taut, once somebody looked for it.
+    /// The folder of Taut, once somebody looked for it.
     older: Option<Option<PathBuf>>,
 }
 
@@ -60,7 +60,7 @@ impl Ui {
     }
 }
 
-/// Takes the plugins of the older Taut over at the first start with a workspace.
+/// Takes the plugins of Taut over at the first start with a workspace.
 pub(super) fn tick(s: &mut State, tx: &mut Tx) -> bool {
     if s.settings.plugins.older.is_none() {
         let folder = old_taut::find(s);
@@ -92,7 +92,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> Vec<El> {
 
 /// Opens the settings of one plugin.
 pub fn open(s: &mut State, id: &str) {
-    super::open(s, "Taut Native");
+    super::open(s, "Ruck");
     s.settings.plugins.show(Rc::from(id));
 }
 
@@ -108,7 +108,7 @@ fn list(s: &State) -> Vec<El> {
     let mut out = vec![
         heading("Plugins", theme::PREFS_TITLE).pb(6.0),
         words(
-            "Plugins change what Taut Native shows and does. You can write your own: Taut Native reads them from [your plugin folder](Folder).",
+            "Plugins change what Ruck shows and does. You can write your own: Ruck reads them from [your plugin folder](Folder).",
             theme::body(),
             false,
         )
@@ -132,7 +132,7 @@ fn list(s: &State) -> Vec<El> {
                     .on_press(|s: &mut State| s.plugins.load_folder()),
             )
             .children(ui.older.clone().flatten().map(|folder| {
-                ui::small_button("plugin-older", "Import from Older Taut", Look::Plain)
+                ui::small_button("plugin-older", "Import from Taut", Look::Plain)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         old_taut::take(s, &folder, true, tx);
                     })
@@ -185,7 +185,7 @@ fn list(s: &State) -> Vec<El> {
         out.push(text(none).font(theme::BODY).color(theme::muted()).pt(16.0));
     }
     out.push(line());
-    out.push(small(&format!("Taut Native {}", env!("CARGO_PKG_VERSION"))));
+    out.push(small(&format!("Ruck {}", env!("CARGO_PKG_VERSION"))));
     out
 }
 
@@ -285,7 +285,7 @@ pub(super) fn links(text: &str) -> String {
             break;
         };
         let (target, label) = inside.split_once('|').unwrap_or((inside, inside));
-        // A person is a link only where Taut knows them, which `authors` decides.
+        // A person is a link only where Ruck knows them, which `authors` decides.
         if target.starts_with('@') {
             out.push_str(label);
         } else {
@@ -320,7 +320,7 @@ pub(super) fn back(run: fn(&mut State)) -> El {
     row().w_full().child(link).child(spacer())
 }
 
-/// What the user can do with a plugin that did not come with Taut.
+/// What the user can do with a plugin that did not come with Ruck.
 fn own(s: &State, plugin: &Plugin, path: &Path) -> El {
     let (id, name) = (plugin.id.clone(), plugin.meta.name.clone());
     let update = s.plugins.settings.origins.get(&*id).map(|_| {
@@ -349,7 +349,7 @@ fn own(s: &State, plugin: &Plugin, path: &Path) -> El {
                     danger: true,
                     run: Rc::new(move |s, tx| match s.plugins.remove(&id) {
                         Ok(()) => s.settings.plugins.open = None,
-                        Err(error) => s.toast(format!("Taut Native cannot remove it: {error}"), tx),
+                        Err(error) => s.toast(format!("Ruck cannot remove it: {error}"), tx),
                     }),
                 },
             );
@@ -588,7 +588,7 @@ const TEMPLATE: &str = include_str!("template.tsx");
 /// Puts the types in the folder, so that an editor checks the user's plugins.
 fn prepare(folder: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
-    // The types belong to this version of Taut. The user may change the other file.
+    // The types belong to this version of Ruck. The user may change the other file.
     std::fs::write(folder.join("taut.d.ts"), TYPES)?;
     let config = folder.join("tsconfig.json");
     if !config.exists() {

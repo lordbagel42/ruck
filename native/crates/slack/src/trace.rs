@@ -1,4 +1,4 @@
-//! What Taut did in the last moments, for the log at Taut's server and for bug reports. Both send
+//! What Ruck did in the last moments, for the log at Ruck's server and for bug reports. Both send
 //! the same [`Entry`]s, so the server needs only one model.
 //!
 //! [`upload`] sends the log, and what is left at the end of a run waits in a small file for the
@@ -26,7 +26,7 @@ use crate::{otel, report};
 
 /// The version of the JSON. A change that an older server cannot read makes it larger.
 pub const VERSION: u32 = 1;
-/// Taut's own server, for the log, bug reports and updates.
+/// Ruck's own server, for the log, bug reports and updates.
 pub const SERVER: &str = "https://tn.raygen.dev";
 /// The largest screenshot that the server takes, in bytes.
 pub const LARGEST: usize = 10 << 20;
@@ -73,11 +73,11 @@ pub enum What {
     Problem { what: String, code: String },
     /// The user went to another place.
     Page(Page),
-    /// Taut itself failed.
+    /// Ruck itself failed.
     Error {
         /// `panic`, `plugin` or `update`.
         source: &'static str,
-        /// The place in Taut's code, such as `crates/app/src/view.rs:12:5`, the ID of the
+        /// The place in Ruck's code, such as `crates/app/src/view.rs:12:5`, the ID of the
         /// plugin, or what went wrong with an update. Never the message, which can quote what somebody wrote.
         place: String,
     },
@@ -233,8 +233,8 @@ impl Report {
             return Err("The screenshot is too large".into());
         }
         let failed = |error: reqwest::Error| match error.status() {
-            Some(status) => format!("Taut Native's server refused the report: {status}"),
-            None => "No connection to Taut Native's server".to_owned(),
+            Some(status) => format!("Ruck's server refused the report: {status}"),
+            None => "No connection to Ruck's server".to_owned(),
         };
         let http = http().timeout(PATIENCE).build().map_err(failed)?;
         let reports = format!("{server}/v1/reports");
@@ -301,7 +301,7 @@ struct Log {
     folder: Option<PathBuf>,
 }
 
-/// Whether the user lets Taut send the log.
+/// Whether the user lets Ruck send the log.
 static SHARED: AtomicBool = AtomicBool::new(false);
 
 static LOG: LazyLock<Mutex<Log>> = LazyLock::new(Mutex::default);
@@ -416,7 +416,7 @@ pub fn measure(name: &'static str, value: f64) {
     note(What::Measure { name, value });
 }
 
-/// Notes that a part of Taut failed. `place` can come from outside.
+/// Notes that a part of Ruck failed. `place` can come from outside.
 pub fn error(source: &'static str, place: &str) {
     let place = report::method(place).to_owned();
     note(What::Error { source, place });
@@ -544,7 +544,7 @@ pub fn watch_panics() {
     }));
 }
 
-/// A path without the folders of the person who built Taut.
+/// A path without the folders of the person who built Ruck.
 fn short(path: &str) -> &str {
     let at = path.rfind("crates/").or_else(|| path.rfind("/src/"));
     at.map_or("?", |at| path[at..].trim_start_matches('/'))
@@ -574,7 +574,7 @@ mod tests {
         assert_eq!((context.entries.len(), context.cut), (MOST, true));
     }
 
-    /// Taut's server reads exactly this.
+    /// Ruck's server reads exactly this.
     #[test]
     fn the_json_is_the_one_that_the_server_reads() {
         let mut log = Log::default();

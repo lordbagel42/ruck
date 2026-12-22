@@ -16,7 +16,7 @@ use crate::state::State;
 use crate::theme;
 use crate::ui::{self, Look};
 
-/// The largest plugin of Taut has 40 KB.
+/// The largest plugin of Ruck has 40 KB.
 const MOST: usize = 1 << 20;
 /// More lines than this do not fit on a page that people read.
 const LINES: usize = 400;
@@ -149,7 +149,7 @@ pub(super) fn read(s: &mut State, path: &Path) {
     }
     match std::fs::read_to_string(path) {
         Ok(source) => look(s, None, &name, &source, None),
-        Err(error) => fail(s, format!("Taut Native cannot read {name}: {error}")),
+        Err(error) => fail(s, format!("Ruck cannot read {name}: {error}")),
     }
 }
 
@@ -178,7 +178,7 @@ fn load(s: &mut State, source: Source, tx: &mut Tx) {
     let Some((client, threads)) =
         engine.and_then(|engine| Some((engine.client().clone(), engine.spawner()?)))
     else {
-        return s.toast("Taut Native is not connected.".into(), tx);
+        return s.toast("Ruck is not connected.".into(), tx);
     };
     let (give, take) = mpsc::channel();
     let waker = s.waker.clone();
@@ -222,7 +222,7 @@ pub fn tick(s: &mut State, tx: &mut Tx) -> bool {
     let answer = match answer.try_recv() {
         Ok(answer) => answer,
         Err(mpsc::TryRecvError::Empty) => return false,
-        Err(_) => Err("Taut Native lost the connection.".to_owned()),
+        Err(_) => Err("Ruck lost the connection.".to_owned()),
     };
     let from = from.clone();
     let old = from.id.as_ref().and_then(|id| s.plugins.get(id));
@@ -248,10 +248,7 @@ fn look(s: &mut State, id: Option<String>, name: &str, source: &str, origin: Opt
     let mut plugin = s.plugins.preview(&id, source);
     if let Some(error) = plugin.error() {
         let error = error.lines().next().unwrap_or_default().to_owned();
-        return fail(
-            s,
-            format!("Taut Native cannot run this file as a plugin. {error}"),
-        );
+        return fail(s, format!("Ruck cannot run this file as a plugin. {error}"));
     }
     if matches!(&*id, "" | "raw" | "index" | "init") {
         let better = id_of(&plugin.meta.name);
@@ -293,7 +290,7 @@ fn add(s: &mut State, tx: &mut Tx) {
         }
         Err(error) => {
             go(s, Some(Ui::default()));
-            fail(s, format!("Taut Native cannot save the plugin: {error}"));
+            fail(s, format!("Ruck cannot save the plugin: {error}"));
         }
     }
 }
@@ -317,7 +314,7 @@ export default definePlugin({
 
 /// The page for a snapshot, with or without a plugin.
 pub fn scene(s: &mut State, shows_plugin: bool) {
-    super::open(s, "Taut Native");
+    super::open(s, "Ruck");
     go(s, Some(Ui::default()));
     if shows_plugin {
         let url = "https://raw.githubusercontent.com/ada/plugins/main/Deadlines.tsx";
@@ -367,7 +364,7 @@ fn ask(ui: &Ui) -> Vec<El> {
     vec![
         heading("Add a plugin", theme::PREFS_TITLE).pb(6.0),
         words(
-            "A plugin is one file, written in TypeScript or JavaScript. Taut Native shows what it can do before it runs.",
+            "A plugin is one file, written in TypeScript or JavaScript. Ruck shows what it can do before it runs.",
             theme::body(),
             false,
         )
@@ -424,15 +421,14 @@ fn review(s: &State, review: &Review) -> Vec<El> {
         let name = &old.meta.name;
         out.push(
             line(format!(
-                "It takes the place of {name}, which comes with Taut Native."
+                "It takes the place of {name}, which comes with Ruck."
             ))
             .pb(8.0),
         );
     }
     out.push(abilities(meta, old.filter(|_| users).map(|old| &old.meta)));
     out.push(
-        line("Add it only if you trust its author. Taut Native did not check it.".to_owned())
-            .pt(12.0),
+        line("Add it only if you trust its author. Ruck did not check it.".to_owned()).pt(12.0),
     );
     let code = plugin.source().unwrap_or_default();
     let shows = review.shows_code;
@@ -509,7 +505,7 @@ fn meaning(method: &str) -> Option<&'static str> {
     })
 }
 
-/// What a plugin can do. All of this holds, because Taut refuses the rest. Next to an `old`
+/// What a plugin can do. All of this holds, because Ruck refuses the rest. Next to an `old`
 /// version, what is new has a mark.
 pub fn abilities(meta: &Meta, old: Option<&Meta>) -> El {
     let entry = |icon: Icon, content: String, new: bool| {
@@ -534,7 +530,7 @@ pub fn abilities(meta: &Meta, old: Option<&Meta>) -> El {
     };
     let mut list = vec![entry(
         Icon::Eye,
-        "Reads the messages, people and conversations that Taut Native shows".to_owned(),
+        "Reads the messages, people and conversations that Ruck shows".to_owned(),
         false,
     )];
     if meta.hosts.is_empty() {

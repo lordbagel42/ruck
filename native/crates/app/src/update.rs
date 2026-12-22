@@ -1,4 +1,4 @@
-//! Keeps Taut up to date: asks the server for a newer build, loads it in the background and puts
+//! Keeps Ruck up to date: asks the server for a newer build, loads it in the background and puts
 //! it in the place of this one at the next start.
 //!
 //! Only a build that `scripts/package` made knows its number and updates itself. A new build waits
@@ -6,7 +6,7 @@
 //! nothing touches the old one.
 //!
 //! The old build then stays beside the new one until the new one has shown its window and run for a
-//! while. A build that fails at the start [`TRIES`] times in a row gives its place back, and Taut
+//! while. A build that fails at the start [`TRIES`] times in a row gives its place back, and Ruck
 //! takes only a later one.
 
 use std::ffi::OsString;
@@ -97,8 +97,8 @@ fn measure(name: &'static str, value: f64) {
 
 pub fn version() -> String {
     match BUILD {
-        Some(build) => format!("taut {} (build {build})", env!("CARGO_PKG_VERSION")),
-        None => format!("taut {}", env!("CARGO_PKG_VERSION")),
+        Some(build) => format!("ruck {} (build {build})", env!("CARGO_PKG_VERSION")),
+        None => format!("ruck {}", env!("CARGO_PKG_VERSION")),
     }
 }
 
@@ -182,10 +182,11 @@ impl Place {
 
     /// The program in an unpacked archive.
     fn program(folder: &Path) -> PathBuf {
+        // The builds from before the app was called Ruck look for this name on a Mac.
         folder.join(if cfg!(target_os = "macos") {
             "Taut.app/Contents/MacOS/taut"
         } else {
-            "bin/taut"
+            "bin/ruck"
         })
     }
 
@@ -247,15 +248,16 @@ impl Place {
         Ok(true)
     }
 
-    /// The first builds had this name, and a build keeps the place of the one before it. Returns
-    /// where the program is after the change.
+    /// A build keeps the place of the one before it, which can have a name that the app had earlier.
+    /// Returns where the program is after the change.
     #[cfg(target_os = "macos")]
     fn rename(&self) -> Option<PathBuf> {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
-        if self.app.file_name()? != "Taut.app" {
+        let name = self.app.file_name()?;
+        if name != "Taut.app" && name != "Taut Native.app" {
             return None;
         }
-        let new = self.app.with_file_name("Taut Native.app");
+        let new = self.app.with_file_name("Ruck.app");
         renameat_with(CWD, &self.app, CWD, &new, RenameFlags::NOREPLACE).ok()?;
         Some(new.join("Contents/MacOS/taut"))
     }
@@ -304,7 +306,7 @@ fn watch(old: PathBuf) {
     TRIAL.set(old).ok();
 }
 
-/// The user ends Taut, so this start did not fail.
+/// The user ends Ruck, so this start did not fail.
 pub fn quit() {
     if let Some(old) = TRIAL.get() {
         fs::remove_file(old.join(STARTS)).ok();
@@ -316,7 +318,7 @@ pub fn quit() {
 async fn prove(old: &Path) {
     tokio::time::sleep(PROOF).await;
     quit();
-    // Taut can start behind its icon and get a window much later.
+    // Ruck can start behind its icon and get a window much later.
     let shown = || {
         let mut marks = rune::marks::marks().into_iter();
         marks.any(|(name, _)| name == "frame.first.presented")
@@ -360,8 +362,8 @@ fn crash_note(_: u64) -> Option<serde_json::Value> {
     None
 }
 
-/// Runs at the start, when no other Taut runs. If a new build waits, this process becomes it. Under
-/// a Taut that runs, the program must not change: Linux then no longer knows how to start it again.
+/// Runs at the start, when no other Ruck runs. If a new build waits, this process becomes it. Under
+/// a Ruck that runs, the program must not change: Linux then no longer knows how to start it again.
 pub fn apply(launch: &Launch) {
     let Some(now) = build().filter(|_| launch.is_own()) else {
         return;
@@ -384,10 +386,10 @@ pub fn apply(launch: &Launch) {
         },
         Err(error) => {
             Fault("install", String::new()).tell();
-            return eprintln!("taut: cannot install the update: {error}");
+            return eprintln!("ruck: cannot install the update: {error}");
         }
     }
-    // Rune starts Taut again with the same words. They must not hide the window or open a link
+    // Rune starts Ruck again with the same words. They must not hide the window or open a link
     // for a second time.
     let again = std::env::var_os("RUNE_RELAUNCH_AFTER").is_some();
     let args = std::env::args_os().skip(1);
@@ -399,7 +401,7 @@ pub fn apply(launch: &Launch) {
     #[cfg(not(unix))]
     let error = Command::new(&exe).args(args).status();
     Fault("restart", String::new()).tell();
-    eprintln!("taut: cannot start the update: {error:?}");
+    eprintln!("ruck: cannot start the update: {error:?}");
 }
 
 fn is_for_one_start(arg: &OsString) -> bool {
@@ -529,7 +531,7 @@ impl Updater {
         Some((bad, news.is_some()))
     }
 
-    /// Looks each hour for as long as Taut runs.
+    /// Looks each hour for as long as Ruck runs.
     async fn run(&self, own: u64, app: &OnceLock<AppHandle<State>>) {
         let mut now = own;
         fs::remove_dir_all(self.place.part()).ok();
@@ -555,7 +557,7 @@ impl Updater {
                 Ok(None) => pause = HOUR,
                 Err(error) => {
                     error.tell();
-                    eprintln!("taut: no answer about updates: {error}");
+                    eprintln!("ruck: no answer about updates: {error}");
                 }
                 Ok(Some(offer)) => match self.load(&offer).await {
                     Ok(()) => {
@@ -567,7 +569,7 @@ impl Updater {
                     }
                     Err(error) => {
                         error.tell();
-                        eprintln!("taut: update {} does not load: {error}", offer.build);
+                        eprintln!("ruck: update {} does not load: {error}", offer.build);
                         // A build that never fits must not cost its size each hour.
                         pause = (pause * 2).min(DAY);
                     }
@@ -607,7 +609,7 @@ pub fn start(app: Arc<OnceLock<AppHandle<State>>>) {
         let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
         let http = reqwest::Client::builder()
             .user_agent(format!(
-                "Taut/{} ({now}; {platform})",
+                "Ruck/{} ({now}; {platform})",
                 env!("CARGO_PKG_VERSION")
             ))
             .connect_timeout(SILENCE)
@@ -677,7 +679,7 @@ mod tests {
     const NEW: u64 = 202612020000;
 
     fn program(build: u64) -> String {
-        format!("#!/bin/sh\necho 'taut 0.1.0 (build {build})'\n")
+        format!("#!/bin/sh\necho 'ruck 0.1.0 (build {build})'\n")
     }
 
     fn archive(build: u64) -> Vec<u8> {

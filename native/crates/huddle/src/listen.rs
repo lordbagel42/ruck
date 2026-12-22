@@ -15,7 +15,7 @@ use crate::audio::{self, FRAME, RATE, Rate};
 use crate::clip::{Clip, loudness};
 use crate::mp4::{self, STEP};
 
-const NO_SOUND: &str = "Taut Native cannot read this file as audio";
+const NO_SOUND: &str = "Ruck cannot read this file as audio";
 
 /// The one format that the library finds in a file, but does not decode.
 struct Opus {
@@ -176,7 +176,7 @@ mod tests {
         let level = clip.levels[clip.levels.len() / 2];
         assert!((0.84..0.89).contains(&level), "{level}");
 
-        // Taut's own recordings have Opus.
+        // Ruck's own recordings have Opus.
         let again = read(&file("name.m4a", &clip.file), 10).unwrap();
         assert!(again.length.abs_diff(clip.length) <= STEP, "{again:?}");
         let loud = again.levels[again.levels.len() / 2];

@@ -1,12 +1,12 @@
-// Hands `slack://` links to Taut on a Mac.
+// Hands `slack://` links to Ruck on a Mac.
 //
-// macOS gives a scheme to the app that ran last, among those that name it in Info.plist. So Taut
+// macOS gives a scheme to the app that ran last, among those that name it in Info.plist. So Ruck
 // does not name it. This little app does, and it gets on the computer only when the user gives the
-// links to Taut. `package` puts it in Taut.app, and `desktop/links.rs` runs it.
+// links to Ruck. `package` puts it in Ruck.app, and `desktop/links.rs` runs it.
 //
 //   links status           prints the path of the app that has the links
 //   links take             takes them, and prints the path of the app that had them
-//   links give [PATH]      gives them back to that app, if Taut still has them
+//   links give [PATH]      gives them back to that app, if Ruck still has them
 
 import AppKit
 
@@ -43,7 +43,7 @@ func choose(_ app: URL) {
 final class Porter: NSObject, NSApplicationDelegate {
   func application(_ app: NSApplication, open urls: [URL]) {
     let taut = space.urlForApplication(withBundleIdentifier: "app.taut.native")
-    // The user can delete Taut while it has the links.
+    // The user can delete Ruck while it has the links.
     let others = space.urlsForApplications(toOpen: probe).filter { $0.standardizedFileURL != me }
     guard let next = taut ?? others.first else { return app.terminate(nil) }
     space.open(urls, withApplicationAt: next, configuration: .init()) { _, _ in

@@ -176,7 +176,7 @@ pub fn pane(s: &State, id: &Id) -> El {
     let foot = (chosen > 0).then(|| {
         let (id, version) = (id.clone(), versions[chosen].clone());
         let words = format!(
-            "Taut Native cannot show this version from {} before you restore it.",
+            "Ruck cannot show this version from {} before you restore it.",
             moment(s, version.at)
         );
         let button = ui::button("version-restore", "Restore This Version", Look::Primary)

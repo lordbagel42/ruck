@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reads the traces and bug reports of Taut Native from tn.raygen.dev.
+"""Reads the traces and bug reports of Ruck from tn.raygen.dev.
 
 One action of the user, or one message of the socket, is one trace. It holds the command, each
 request to Slack with its answer, the events and the change that shows. Traces come only from
@@ -448,8 +448,8 @@ def report(args, db):
 def trust(args, _):
     id_ = full_report(args.id)
     ask(f"reports/{id_}/trust", "DELETE" if args.off else "PUT")
-    print("Taut Native no longer trusts this device." if args.off else
-          "Taut Native now trusts this device. It sends traces within an hour, or after its next start.")
+    print("Ruck no longer trusts this device." if args.off else
+          "Ruck now trusts this device. It sends traces within an hour, or after its next start.")
 
 
 def sql(args, db):

@@ -1,6 +1,6 @@
 [package]
 name = "taut-slack"
-description = "Slack protocol, sync engine and local store for Taut"
+description = "Slack protocol, sync engine and local store for Ruck"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

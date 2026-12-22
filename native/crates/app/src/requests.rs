@@ -1,7 +1,7 @@
 //! Compares what the app asks of Slack with what Slack's own client asks for the same action.
 //!
 //! `requests/slack.json` is what `scripts/compare-requests` recorded from Slack's client while it
-//! did `scripts/slack-client/acts.mjs`. The acts here do the same things in Taut, by name.
+//! did `scripts/slack-client/acts.mjs`. The acts here do the same things in Ruck, by name.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -33,16 +33,16 @@ type Asked = BTreeMap<String, BTreeMap<String, BTreeSet<String>>>;
 const KNOWN: &[(&str, &str)] = &[
     (
         "activity.feed.",
-        "Taut asks for the order by time, which is another mode of Slack’s client, and filters \
+        "Ruck asks for the order by time, which is another mode of Slack’s client, and filters \
          what it has",
     ),
     (
         "bookmarks.list.include_legacy_workflows",
-        "Taut does not show old workflows as tabs. Not checked: what Slack sends for them",
+        "Ruck does not show old workflows as tabs. Not checked: what Slack sends for them",
     ),
     (
         "channels/search.",
-        "Taut asks for whole words and ranks what comes. Not checked: what top_channels changes",
+        "Ruck asks for whole words and ranks what comes. Not checked: what top_channels changes",
     ),
     (
         "chat.postMessage.include_channel_perm_error",
@@ -83,11 +83,11 @@ const KNOWN: &[(&str, &str)] = &[
     ),
     (
         "connectInvites.list.",
-        "Taut also asks for requests, as the page for invitations in Slack’s client does",
+        "Ruck also asks for requests, as the page for invitations in Slack’s client does",
     ),
     (
         "conversations.history.",
-        "Taut loads more at once and asks for metadata. Slack’s client sends the versions that it \
+        "Ruck loads more at once and asks for metadata. Slack’s client sends the versions that it \
          has, to get only the others. Not checked: include_free_team_extra_messages, which seems \
          to matter for free workspaces only",
     ),
@@ -97,7 +97,7 @@ const KNOWN: &[(&str, &str)] = &[
     ),
     (
         "conversations.replies.",
-        "Taut loads the whole thread. Slack’s client sends the versions that it has",
+        "Ruck loads the whole thread. Slack’s client sends the versions that it has",
     ),
     (
         "files.share.",
@@ -117,30 +117,30 @@ const KNOWN: &[(&str, &str)] = &[
     ),
     (
         "drafts.delete",
-        "Not checked: Taut deletes the saved draft when its message goes out, and the record does \
+        "Not checked: Ruck deletes the saved draft when its message goes out, and the record does \
          not show how Slack’s client does it",
     ),
     (
         "externalTeams/",
-        "Taut asks for the tab of other organizations early. Not checked: when Slack’s client does",
+        "Ruck asks for the tab of other organizations early. Not checked: when Slack’s client does",
     ),
     (
         "lists.records.list",
-        "For an item in Activity, Taut loads the list and Slack’s client the record",
+        "For an item in Activity, Ruck loads the list and Slack’s client the record",
     ),
     (
         "messages.list.cached_latest_updates",
-        "Taut has no old copies to compare",
+        "Ruck has no old copies to compare",
     ),
-    ("saved.list.limit", "Taut loads more at once"),
+    ("saved.list.limit", "Ruck loads more at once"),
     (
         "search.modules.",
-        "Not checked: they seem to be for marked words, advice and statistics, which Taut does \
+        "Not checked: they seem to be for marked words, advice and statistics, which Ruck does \
          without",
     ),
     (
         "saved.list.include_tombstones",
-        "Taut leaves out messages that are gone. Not checked: that Slack does so without it",
+        "Ruck leaves out messages that are gone. Not checked: that Slack does so without it",
     ),
     (
         "socket temp_channel_sub",
@@ -148,12 +148,12 @@ const KNOWN: &[(&str, &str)] = &[
     ),
     (
         "users/list.",
-        "Taut shows people, apps and bots in one list. The record sorts by name and loads people \
+        "Ruck shows people, apps and bots in one list. The record sorts by name and loads people \
          and apps one after the other",
     ),
     (
         "users.prefs.setNotifications.",
-        "Taut sends the form for one setting. Slack’s client has both forms",
+        "Ruck sends the form for one setting. Slack’s client has both forms",
     ),
     (
         "files.collections.update.is_collapsed",
@@ -162,11 +162,11 @@ const KNOWN: &[(&str, &str)] = &[
     (
         "users.profile.set.profile",
         "Not checked: Slack’s client also sends status_duration, ooo_message and an empty \
-         status_text_canonical. The three fields that Taut sends are in the public API",
+         status_text_canonical. The three fields that Ruck sends are in the public API",
     ),
     (
         "users/search.",
-        "Taut asks for whole words and ranks what comes. Not checked: what top_users changes",
+        "Ruck asks for whole words and ranks what comes. Not checked: what top_users changes",
     ),
     (
         "workflows.triggers.preview",
@@ -174,7 +174,7 @@ const KNOWN: &[(&str, &str)] = &[
     ),
 ];
 
-/// Runs an act by name. `None` says that Taut has no such act.
+/// Runs an act by name. `None` says that Ruck has no such act.
 fn act(window: &mut Window, name: &str) -> Option<()> {
     let channel = |name: &str| {
         let find = name.to_owned();
@@ -537,7 +537,7 @@ fn mock_requests(window: &Window) -> Vec<Value> {
     window.rt.state.mock.as_ref().expect("a mock").requests()
 }
 
-/// Does the acts of Slack's record in Taut, prints what differs, and fails for what [`KNOWN`]
+/// Does the acts of Slack's record in Ruck, prints what differs, and fails for what [`KNOWN`]
 /// does not name. `scripts/compare-requests` runs it.
 #[test]
 #[ignore = "takes minutes; run scripts/compare-requests after a change of what we send"]
@@ -577,7 +577,7 @@ fn requests_are_like_the_ones_of_slacks_client() {
         mock_requests(&window);
         println!("{name}");
         if self::act(&mut window, name).is_none() {
-            println!("  Taut does not do this here");
+            println!("  Ruck does not do this here");
             continue;
         }
         rest(&mut window);
@@ -610,7 +610,7 @@ fn requests_are_like_the_ones_of_slacks_client() {
                 if theirs.is_disjoint(values) {
                     problem(
                         name,
-                        format!("{method}.{param} differs: Taut {values:?}, Slack {theirs:?}"),
+                        format!("{method}.{param} differs: Ruck {values:?}, Slack {theirs:?}"),
                     );
                 }
             }
@@ -684,7 +684,7 @@ fn the_start_asks_for_less_than_the_one_of_slacks_client() {
                 .entry(request["method"].as_str().unwrap_or_default())
                 .or_default() += 1;
         }
-        println!("Taut {}, Slack at least {slack}: {count:?}", asked.len());
+        println!("Ruck {}, Slack at least {slack}: {count:?}", asked.len());
         assert!(asked.len() < slack, "{count:?}");
         // One for each kind of thing. More of the same method is a sign of a loop.
         assert!(count.values().all(|times| *times <= 4), "{count:?}");

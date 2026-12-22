@@ -1,4 +1,4 @@
-//! Taut's Slack layer: protocol, sync engine and the local store the UI reads.
+//! Ruck's Slack layer: protocol, sync engine and the local store the UI reads.
 //!
 //! Network work runs on background threads in [`engine`]. The UI thread owns a [`store::Store`]
 //! and applies [`engine::Event`]s to it. This crate does not know about the UI or about plugins.

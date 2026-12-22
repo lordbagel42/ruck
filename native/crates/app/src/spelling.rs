@@ -174,7 +174,7 @@ pub fn languages(s: &State, _: &mut Cx<State>) -> El {
     }
     if s.spelling.known.is_empty() {
         return out.child(words(
-            "This computer has no dictionaries. Install one, such as the package hunspell-en-us, and start Taut Native again.",
+            "This computer has no dictionaries. Install one, such as the package hunspell-en-us, and start Ruck again.",
         ));
     }
     let on = spell::languages();

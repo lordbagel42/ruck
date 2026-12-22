@@ -363,7 +363,7 @@ pub enum Block {
         level: String,
         text: Vec<Inline>,
     },
-    /// A block Taut cannot draw. Holds Slack's block type.
+    /// A block Ruck cannot draw. Holds Slack's block type.
     Unsupported(String),
     /// A person that somebody introduced.
     Contact(Id),

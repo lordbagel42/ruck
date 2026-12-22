@@ -1,4 +1,4 @@
-//! What went wrong between Taut and Slack since the start, for a person who tries Taut on a real
+//! What went wrong between Ruck and Slack since the start, for a person who tries Ruck on a real
 //! workspace and wants to tell what happened.
 //!
 //! It holds the names of methods, Slack's error codes, how often and when. It never holds what
@@ -11,7 +11,7 @@ use crate::trace::{self, What};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
-    /// A method such as `chat.postMessage`, or the kind of thing that Taut could not read.
+    /// A method such as `chat.postMessage`, or the kind of thing that Ruck could not read.
     pub what: String,
     /// Slack's error code, such as `channel_not_found`.
     pub code: String,
@@ -53,7 +53,7 @@ pub(crate) fn note(what: &str, code: &str) {
     }
 }
 
-/// Notes an entry of a list that Taut could not read, by the name of its type.
+/// Notes an entry of a list that Ruck could not read, by the name of its type.
 pub(crate) fn unread<T>() {
     let name = std::any::type_name::<T>();
     note(

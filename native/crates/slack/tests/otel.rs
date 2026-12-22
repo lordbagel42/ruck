@@ -1,4 +1,4 @@
-//! The traces of a whole run, on their way to Taut's server.
+//! The traces of a whole run, on their way to Ruck's server.
 
 use std::io::Read as _;
 use std::time::{Duration, Instant};

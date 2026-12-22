@@ -430,8 +430,7 @@ fn waiting(s: &State) -> El {
     let form = &s.sign_in;
     let has_text = !form.link.text.trim().is_empty();
     let other = s.desktop.links_go_to.as_ref().map(|name| {
-        let news =
-            format!("Slack’s links open in {name} on this computer, and not in Taut Native.");
+        let news = format!("Slack’s links open in {name} on this computer, and not in Ruck.");
         col()
             .key("links-elsewhere")
             .w_full()
@@ -444,7 +443,7 @@ fn waiting(s: &State) -> El {
             .child(
                 button(
                     "borrow-links",
-                    "Open them in Taut Native until I am signed in",
+                    "Open them in Ruck until I am signed in",
                     Look::Plain,
                 )
                 .w_full()
@@ -565,7 +564,7 @@ fn cookie_form(s: &State) -> El {
                     )
             }))
             .child(
-                text("Taut Native keeps these on this computer and sends them only to Slack.")
+                text("Ruck keeps these on this computer and sends them only to Slack.")
                     .font(theme::LABEL)
                     .color(theme::muted())
                     .wrap(),
@@ -631,7 +630,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let (title, detail, form) = if let Some(link) = &ui.asks {
         (
             "Sign in with this link?",
-            "Another program opened a link that signs Taut Native in to Slack. Continue only if you \
+            "Another program opened a link that signs Ruck in to Slack. Continue only if you \
              signed in to Slack in your browser just now.",
             question(s, link),
         )
@@ -639,7 +638,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         (
             "Continue in your browser",
             if desktop::gets_links(s) {
-                "Sign in to Slack there. Slack then sends you back to Taut Native."
+                "Sign in to Slack there. Slack then sends you back to Ruck."
             } else {
                 "Sign in to Slack there. Then copy the link that opens Slack’s app, and paste it here."
             },
@@ -652,10 +651,11 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             "Sign in to your workspace"
         };
         if ui.by_cookie {
-            let detail = "Taut Native uses the session of Safari or Firefox, where you are signed in to Slack.";
+            let detail =
+                "Ruck uses the session of Safari or Firefox, where you are signed in to Slack.";
             (title, detail, cookie_form(s))
         } else {
-            let detail = "Slack asks for your password in your browser. Taut Native never sees it.";
+            let detail = "Slack asks for your password in your browser. Ruck never sees it.";
             (title, detail, browser_form(s))
         }
     };
@@ -782,10 +782,10 @@ mod tests {
             let mock = mock(enterprise);
             let mut window = window(&mock);
             window.click("sign-in-browser");
-            window.until("Taut gets the links", |s| s.prefs.links_borrowed.is_some());
+            window.until("Ruck gets the links", |s| s.prefs.links_borrowed.is_some());
             arrive(&mut window, mock.sign_in_link());
             window.loaded();
-            window.until("Taut gives them back", |s| s.prefs.links_borrowed.is_none());
+            window.until("Ruck gives them back", |s| s.prefs.links_borrowed.is_none());
             let s = &window.rt.state;
             let team = if enterprise {
                 "E0MOCK0001"
@@ -799,7 +799,7 @@ mod tests {
             assert_eq!(s.workspaces.list[0].session.key.is_some(), enterprise);
             if enterprise {
                 mock.unbind_sessions("/");
-                window.until("Taut keeps the session without its key", |s| {
+                window.until("Ruck keeps the session without its key", |s| {
                     s.send(taut_slack::Cmd::SetAway(false));
                     s.workspaces.list[0].session.key.is_none()
                 });

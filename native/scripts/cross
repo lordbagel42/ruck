@@ -8,7 +8,7 @@
 # It loads them once to ~/.cache/taut-cross, or TAUT_CROSS. Needs the packages lld, llvm, cmake,
 # nasm, xorriso, zstd, libssl-dev, zlib1g-dev, libbz2-dev and liblzma-dev. The SDK comes from the
 # private part of the bucket, with the same access as scripts/publish. scripts/mac-sdk makes a new
-# one. Taut's certificate signs the app, if TAUT_MAC_P12_B64 and TAUT_MAC_P12_PASSWORD are set.
+# one. Ruck's certificate signs the app, if TAUT_MAC_P12_B64 and TAUT_MAC_P12_PASSWORD are set.
 set -euo pipefail
 [ $# -gt 0 ] || { sed -n '2,12s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 sdk=27.3

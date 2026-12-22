@@ -100,7 +100,7 @@ impl Error {
     }
 }
 
-/// Slack's error codes, and Taut's own ones for a sign-in, that need more words than they have.
+/// Slack's error codes, and Ruck's own ones for a sign-in, that need more words than they have.
 fn words(code: &str) -> Option<&'static str> {
     Some(match code {
         NOT_SLACK => "This is not the address of a Slack workspace",
@@ -125,11 +125,11 @@ fn words(code: &str) -> Option<&'static str> {
              cookie"
         }
         magic::OTHER_BINDING => {
-            "Slack wants to bind this session to your device in a way that Taut Native does not know. Taut Native \
+            "Slack wants to bind this session to your device in a way that Ruck does not know. Ruck \
              did not use the session"
         }
         proof::NO_KEY => {
-            "Taut Native cannot read the key of this session in the key store of your system, so it sent \
+            "Ruck cannot read the key of this session in the key store of your system, so it sent \
              nothing to Slack. Unlock the key store and open the workspace, or sign in again"
         }
         "invalid_token" => {
@@ -203,7 +203,7 @@ impl From<reqwest::Error> for Error {
 
 /// Slack's pages refuse a client that does not look like a browser, which blocks sign-in.
 pub const USER_AGENT: &str = concat!(
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36 Taut/",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36 Ruck/",
     env!("CARGO_PKG_VERSION")
 );
 
@@ -863,7 +863,7 @@ impl Client {
                 .any(|(_, value)| secret(value))
             || kinds.into_iter().any(secret)
         {
-            *text = "[hidden by Taut Native]".to_owned();
+            *text = "[hidden by Ruck]".to_owned();
         }
     }
 

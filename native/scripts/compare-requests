@@ -1,10 +1,10 @@
 #!/bin/sh
-# Compares the requests of Taut with those of Slack's own client for the same actions.
+# Compares the requests of Ruck with those of Slack's own client for the same actions.
 #
-#   compare-requests [ACT...]            does the acts in Taut and prints what differs
+#   compare-requests [ACT...]            does the acts in Ruck and prints what differs
 #   compare-requests --record [ACT...]   records Slack's client first, on a mock of its own
 #
-# The acts are in slack-client/acts.mjs and, for Taut, in crates/app/src/requests.rs.
+# The acts are in slack-client/acts.mjs and, for Ruck, in crates/app/src/requests.rs.
 set -e
 cd "$(dirname "$0")/.."
 if [ "$1" = --record ]; then

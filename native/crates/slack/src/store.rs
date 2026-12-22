@@ -58,7 +58,7 @@ pub struct Timeline {
     pub loading_newer: bool,
     /// Why the next page did not load. It loads again when the user asks or the socket opens.
     pub page_error: Option<Error>,
-    /// Taut asked for a page before it connected again, so a failure says nothing about now.
+    /// Ruck asked for a page before it connected again, so a failure says nothing about now.
     asked_before: bool,
     /// The messages do not reach the newest one, because the user jumped back.
     pub detached: bool,
@@ -2852,7 +2852,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// Takes what still fits from a copy that another build of Taut wrote. The network fills in the
+    /// Takes what still fits from a copy that another build of Ruck wrote. The network fills in the
     /// rest, but nobody else has what the user wrote and Slack never got.
     pub fn rescue(mut value: Value) -> Self {
         fn part<T: DeserializeOwned + Default>(value: &mut Value, name: &str) -> T {

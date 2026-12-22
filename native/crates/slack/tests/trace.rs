@@ -1,4 +1,4 @@
-//! A bug report on its way to Taut's server.
+//! A bug report on its way to Ruck's server.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -92,8 +92,5 @@ fn a_report_brings_what_just_happened_and_no_message() {
     }
 
     let refused = send(&report, "http://127.0.0.1:1", None);
-    assert_eq!(
-        refused.unwrap_err(),
-        "No connection to Taut Native's server"
-    );
+    assert_eq!(refused.unwrap_err(), "No connection to Ruck's server");
 }

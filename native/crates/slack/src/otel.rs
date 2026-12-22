@@ -1,9 +1,9 @@
-//! Traces of all that Taut does, with OpenTelemetry's model: spans with a parent, a time, an end and
+//! Traces of all that Ruck does, with OpenTelemetry's model: spans with a parent, a time, an end and
 //! attributes. One action of the user, or one message of the socket, is one trace, and it goes on
 //! through the threads until the result shows.
 //!
-//! These hold what people wrote and who they are. So they go out only from a device that Taut's
-//! server trusts, and the server says so when Taut starts. For all others [`trace`](crate::trace)
+//! These hold what people wrote and who they are. So they go out only from a device that Ruck's
+//! server trusts, and the server says so when Ruck starts. For all others [`trace`](crate::trace)
 //! stays the only log, and a span here costs one look at a number. No credential may go out from
 //! anywhere: all text passes [`clean`] on its way to the server or the disk.
 
@@ -38,7 +38,7 @@ const MOST: usize = 32 << 20;
 const MOST_BATCHES: usize = 200;
 
 const OFF: u8 = 0;
-/// The server did not answer yet whether it trusts this device. The start of Taut is worth keeping.
+/// The server did not answer yet whether it trusts this device. The start of Ruck is worth keeping.
 const ASKING: u8 = 1;
 const ON: u8 = 2;
 static STATE: AtomicU8 = AtomicU8::new(OFF);

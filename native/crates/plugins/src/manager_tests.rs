@@ -385,7 +385,7 @@ fn a_plugin_can_be_added_updated_and_removed() {
         .iter()
         .map(|plugin| &*plugin.meta.name)
         .collect();
-    assert_eq!(left, ["Old"], "Taut Native's own plugin is back");
+    assert_eq!(left, ["Old"], "Ruck's own plugin is back");
     assert!(plugins.list[0].is_running());
     std::fs::remove_dir_all(folder).unwrap();
 }

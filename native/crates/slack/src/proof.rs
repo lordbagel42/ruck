@@ -14,7 +14,7 @@
 //! - The header is `Dpop`. An answer with `Dpop-Unbind: true` ends the binding, and the app deletes
 //!   the key.
 //! - The app keeps the key encrypted by the system. Where the system cannot do that, it makes no
-//!   key and goes on without a proof. Taut never goes on without one.
+//!   key and goes on without a proof. Ruck never goes on without one.
 
 use std::fmt;
 use std::sync::Arc;
@@ -33,10 +33,10 @@ use crate::{Error, report};
 pub(crate) const HEADER: &str = "Dpop";
 /// Slack says here that a session needs no proofs any longer.
 pub(crate) const UNBIND: &str = "Dpop-Unbind";
-/// Taut cannot make a proof, so it must not use the session.
+/// Ruck cannot make a proof, so it must not use the session.
 pub(crate) const NO_KEY: &str = "key_of_session_missing";
 
-/// The name of Taut in the key store of the system.
+/// The name of Ruck in the key store of the system.
 const SERVICE: &str = "Taut";
 
 /// Where the key of a session is.
@@ -47,7 +47,7 @@ pub enum Kept {
     System(String),
     /// Here, but sealed by the Secure Enclave of this Mac.
     Enclave(String),
-    /// Here, because this system has no key store. Only the user can read Taut's files.
+    /// Here, because this system has no key store. Only the user can read Ruck's files.
     Here(String),
 }
 
@@ -92,7 +92,7 @@ impl Key {
     /// Makes a key and keeps it in the best place: the Secure Enclave of a Mac, or the key store of
     /// the `system`. The user may have to unlock the key store first.
     ///
-    /// Not in the Keychain of a Mac, which asks for the password after each update of Taut.
+    /// Not in the Keychain of a Mac, which asks for the password after each update of Ruck.
     pub(crate) async fn make(system: bool) -> Result<(Self, Kept), Error> {
         away(move || {
             if let Some(sealed) = taut_enclave::Key::make() {
@@ -124,7 +124,7 @@ impl Key {
         .await
     }
 
-    /// Also gives the new place of a key that has to move. An older Taut kept keys in the Keychain
+    /// Also gives the new place of a key that has to move. An older Ruck kept keys in the Keychain
     /// of a Mac, which would ask again after each update.
     pub(crate) async fn load(kept: Kept) -> Result<(Self, Option<Kept>), Error> {
         away(move || {

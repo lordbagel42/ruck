@@ -1,4 +1,4 @@
-//! What's new: the changes in this build of Taut, behind the megaphone beside Help.
+//! What's new: the changes in this build of Ruck, behind the megaphone beside Help.
 //!
 //! `scripts/publish` makes the list from the commits. `update.rs` loads it, so an app that nobody
 //! published has none and shows no megaphone.
@@ -58,8 +58,8 @@ pub fn button(s: &State) -> Option<El> {
     }
     let is_new = newest(s) > seen(s);
     let label = match is_new {
-        true => "What’s new in Taut Native, new changes",
-        false => "What’s new in Taut Native",
+        true => "What’s new in Ruck, new changes",
+        false => "What’s new in Ruck",
     };
     let dot = is_new.then(|| {
         el().pin(None, Some(3.0), Some(3.0), None)
@@ -68,7 +68,7 @@ pub fn button(s: &State) -> Option<El> {
             .fill(theme::DOT)
     });
     Some(
-        chrome::small_button(s, "whats-new", "What’s new in Taut Native", Icon::Megaphone)
+        chrome::small_button(s, "whats-new", "What’s new in Ruck", Icon::Megaphone)
             .label(label)
             .expanded(matches!(s.overlay, Some(Overlay::News)))
             .children(dot)
@@ -125,14 +125,14 @@ pub fn view(s: &State) -> El {
         .px(20.0)
         .pt(10.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], theme::border())
-        .child(ui::link("news-settings", "Taut Native settings").on_press(
-            |s: &mut State, _: &mut Tx| {
-                settings::open(s, "Taut Native");
-            },
-        ));
+        .child(
+            ui::link("news-settings", "Ruck settings").on_press(|s: &mut State, _: &mut Tx| {
+                settings::open(s, "Ruck");
+            }),
+        );
     ui::popover(
         "news",
-        "What’s new in Taut Native",
+        "What’s new in Ruck",
         "whats-new",
         Side::Bottom,
         Align::End,
@@ -184,7 +184,7 @@ pub fn sample(s: &mut State) {
     };
     let changes = vec![
         change(-1, "feat", "A later build has this"),
-        change(0, "feat", "Take over the plugins of the older Taut"),
+        change(0, "feat", "Take over the plugins of Taut"),
         change(
             1,
             "fix",

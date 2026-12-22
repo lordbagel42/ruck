@@ -651,7 +651,7 @@ pub fn open_workspace_menu(s: &mut State, tx: &mut Tx) {
     if s.workspaces.get(&s.link.account).is_some() {
         let id = s.link.account.clone();
         rows.push(
-            Item::plain(format!("Remove {name} from Taut Native"), move |s, tx| {
+            Item::plain(format!("Remove {name} from Ruck"), move |s, tx| {
                 s.forget_workspace(&id, tx)
             })
             .detail("Your browser stays signed in")

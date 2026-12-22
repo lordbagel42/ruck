@@ -143,8 +143,8 @@ pub fn pause_rows(s: &State) -> Vec<Row> {
 
 /// Tells the system who posts. Call it before the window opens.
 pub fn register() {
-    if let Err(error) = rune_notify::register(&Identity::new("app.taut.native", "Taut Native")) {
-        eprintln!("taut: no notifications: {error}");
+    if let Err(error) = rune_notify::register(&Identity::new("app.taut.native", "Ruck")) {
+        eprintln!("ruck: no notifications: {error}");
     }
     // Until this finishes, Linux drops every notification.
     rune_notify::prepare();
@@ -371,7 +371,7 @@ pub(crate) fn refused(s: &State, channel: &Id, message: &Message) -> Option<&'st
     (!allowed).then_some("a plugin stopped it")
 }
 
-/// How long a notification waits for the name of a person that Taut does not know yet.
+/// How long a notification waits for the name of a person that Ruck does not know yet.
 const PATIENCE: Duration = Duration::from_secs(3);
 
 /// Something arrived and is in the store.

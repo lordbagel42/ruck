@@ -86,7 +86,7 @@ pub const PAGES: &[Page] = &[
         view: |s, cx| parts(s, cx, ADVANCED),
     },
     Page {
-        title: "Taut Native",
+        title: "Ruck",
         icon: Icon::Puzzle,
         view: plugins::view,
     },
@@ -805,7 +805,7 @@ pub fn rail(s: &State) -> Vec<&'static RailTab> {
 
 /// Puts a tab in the place of another one.
 fn move_tab(s: &State, name: &str, to: usize) {
-    // Slack has tabs that Taut does not know. They keep their places.
+    // Slack has tabs that Ruck does not know. They keep their places.
     let saved = s.store().pref_text(RAIL_ORDER).to_owned();
     let saved: Vec<String> = serde_json::from_str(&saved).unwrap_or_default();
     let mut names: Vec<String> = rail(s).iter().map(|tab| tab.name.to_owned()).collect();
@@ -1279,7 +1279,7 @@ const LANGUAGE: &[Part] = &[
     ),
     Part::Gap(8.0),
     Part::Text(
-        "Choose the language you’d like to use with Slack. ~Taut Native writes dates in it. Its other text is English.~",
+        "Choose the language you’d like to use with Slack. ~Ruck writes dates in it. Its other text is English.~",
     ),
     Part::Gap(20.0),
     Part::Head("Time zone"),
@@ -1849,7 +1849,7 @@ const ADVANCED: &[Part] = &[
     Part::Gap(8.0),
     Part::Own(download_options),
     Part::Line,
-    Part::Head("Help make Taut Native better"),
+    Part::Head("Help make Ruck better"),
     Part::Gap(12.0),
     Part::Check(Check {
         setting: Setting::App(
@@ -1859,21 +1859,21 @@ const ADVANCED: &[Part] = &[
                 taut_slack::trace::share(on);
             },
         ),
-        label: "Send a log to the people who make Taut Native",
-        note: "It has the names of Slack’s methods, error codes, times, sizes, the kind of page that is open, and where Taut Native failed. It has no messages, names, IDs, tokens or cookies. Only the devices of Taut Native’s owner also send messages, names and IDs.",
+        label: "Send a log to the people who make Ruck",
+        note: "It has the names of Slack’s methods, error codes, times, sizes, the kind of page that is open, and where Ruck failed. It has no messages, names, IDs, tokens or cookies. Only the devices of Ruck’s owner also send messages, names and IDs.",
         default: true,
         indent: false,
     }),
     Part::Line,
     Part::Head("What Slack refused"),
     Part::Text(
-        "~A report for the people who make Taut Native. It has the names of Slack’s methods, the error codes, how often and when. It has no messages, names, tokens or cookies.~",
+        "~A report for the people who make Ruck. It has the names of Slack’s methods, the error codes, how often and when. It has no messages, names, tokens or cookies.~",
     ),
     Part::Gap(10.0),
     Part::Own(report::view),
 ];
 
-/// What this computer does with Taut.
+/// What this computer does with Ruck.
 fn desktop_options(s: &State, _: &mut Cx<State>) -> El {
     let ui = &s.desktop;
     let login = ui.at_login.map(|on| {
@@ -1886,7 +1886,7 @@ fn desktop_options(s: &State, _: &mut Cx<State>) -> El {
         option("stays", label, "", on, false).on_press(move |s: &mut State| s.prefs.stays = !on)
     });
     let links = ui.takes_links.map(|on| {
-        let label = "Open Slack links in Taut Native";
+        let label = "Open Slack links in Ruck";
         let note =
             "Links from your browser and other programs open here, and not in Slack’s own app.";
         option("takes-links", label, note, on, false)

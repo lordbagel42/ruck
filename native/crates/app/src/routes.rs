@@ -1,5 +1,5 @@
-//! Where an address of Slack leads in Taut: a link in a message, one that another program opens,
-//! or one that a second start of Taut hands over.
+//! Where an address of Slack leads in Ruck: a link in a message, one that another program opens,
+//! or one that a second start of Ruck hands over.
 
 use rune::Tx;
 use taut_slack::body::{Inline, Style};
@@ -219,7 +219,7 @@ pub fn open(s: &mut State, url: &str, tx: &mut Tx) -> bool {
     true
 }
 
-/// Opens an address that another program gave to Taut.
+/// Opens an address that another program gave to Ruck.
 pub fn arrive(s: &mut State, url: &str, tx: &mut Tx) {
     if sign_in::take_link(s, url, tx) || open(s, url, tx) || workflows::open_link(s, url, None, tx)
     {
@@ -227,7 +227,7 @@ pub fn arrive(s: &mut State, url: &str, tx: &mut Tx) {
     }
     let news = match Route::parse(url) {
         Some(_) => "You are not signed in to the workspace of this link.",
-        None => "Taut Native cannot open this link.",
+        None => "Ruck cannot open this link.",
     };
     s.toast(news.into(), tx);
 }

@@ -1211,7 +1211,7 @@ impl State {
         self.browse(url, tx);
     }
 
-    /// Opens an address in the browser, also where Taut could show it.
+    /// Opens an address in the browser, also where Ruck could show it.
     pub fn browse(&mut self, url: &str, tx: &mut Tx) {
         if tx.open_url(url).is_err() {
             self.toast("This link cannot be opened".to_owned(), tx);

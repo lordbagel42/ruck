@@ -36,7 +36,7 @@ pub enum Overlay {
     /// Adds people to a channel.
     AddPeople,
     History,
-    /// What this build of Taut changed.
+    /// What this build of Ruck changed.
     News,
     /// Makes or changes a section of the sidebar.
     Section,

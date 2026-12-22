@@ -37,7 +37,7 @@ const TRIES: u32 = 4;
 pub struct Item {
     id: u64,
     team: Id,
-    /// Empty for a file that Taut made itself.
+    /// Empty for a file that Ruck made itself.
     url: String,
     name: String,
     path: Option<PathBuf>,

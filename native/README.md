@@ -1,6 +1,8 @@
-# Taut Native
+# Ruck
 
-A fast native Slack client with plugins that load at runtime.
+A fast native Slack client in Rust, with plugins that load at runtime.
+
+Ruck comes with its own versions of the plugins of [Taut](https://github.com/jeremy46231/taut) by Jeremy Woolley, and takes over your plugin settings from it. Ruck is not Taut, and plugin files written for Taut need changes to run here: see [how to write a plugin](plugins/README.md).
 
 ```sh
 cargo run --release -- --mock   # try it in a local test workspace, no sign-in

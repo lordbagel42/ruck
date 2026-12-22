@@ -1,5 +1,5 @@
 /**
- * What a Taut plugin can use.
+ * What a Ruck plugin can use.
  *
  * A plugin is one `.tsx` or `.ts` file whose default export is `definePlugin({ … })`. It runs in a
  * sandbox: it has no files, no processes, no browser and no DOM. It cannot read the user's Slack
@@ -31,7 +31,7 @@ declare module 'taut' {
     /**
      * Methods of Slack that the plugin may call as the user, such as `reactions.get`. `send` needs
      * `chat.postMessage`, `react` needs `reactions.add`, `join` needs `conversations.join` and
-     * `markRead` needs `conversations.mark`. Taut shows this list before someone adds the plugin.
+     * `markRead` needs `conversations.mark`. Ruck shows this list before someone adds the plugin.
      */
     slack?: string[]
     /** Options for the settings. Write a plain value, or use `opt` to add help. */
@@ -449,7 +449,7 @@ declare module 'taut' {
       event: E,
       run: (event: Events[E]) => unknown
     ): void
-    /** Slack's own events that Taut has no use for, such as `view_opened`. */
+    /** Slack's own events that Ruck has no use for, such as `view_opened`. */
     on(event: string, run: (event: any) => unknown): void
 
     toast(text: string): void

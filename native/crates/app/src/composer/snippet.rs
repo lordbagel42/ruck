@@ -335,7 +335,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let ok = if ready {
         ok.on_press(create)
     } else {
-        ok.disabled(true).opacity(0.4)
+        ui::off(ok)
     };
     let to = place::view(
         s,

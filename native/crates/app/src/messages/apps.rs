@@ -53,6 +53,50 @@ pub fn aside(s: &State, words: &[Inline], control: &Control, paint: Paint) -> El
         .child(drawn)
 }
 
+/// The card of a person that somebody introduced. A press opens the profile.
+pub fn contact(s: &State, user: &Id) -> El {
+    let known = s.store().user(user).cloned();
+    let team = s.store().team.name.clone();
+    let id = user.clone();
+    row()
+        .key(format!("contact-{user}"))
+        .role("button")
+        .label(format!("{}, view profile", s.user_name(user)))
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .self_start()
+        .min_w(200.0)
+        .max_w_full()
+        .my(4.0)
+        .pl(12.0)
+        .pr(24.0)
+        .py(12.0)
+        .gap(12.0)
+        .items_center()
+        .radius(12.0)
+        .border(1.0, theme::border())
+        .hover_fill(theme::hover())
+        .child(ui::avatar(&s.pictures, known.as_deref(), 36.0))
+        .child(
+            col()
+                .shrink()
+                .child(
+                    text(s.user_name(user).to_string())
+                        .font(theme::BODY_BOLD)
+                        .color(theme::body())
+                        .truncate(),
+                )
+                .child(
+                    text(team)
+                        .font(theme::LABEL)
+                        .color(theme::muted())
+                        .truncate(),
+                ),
+        )
+        .on_press(move |s: &mut State, tx: &mut Tx| s.open_profile(&id, tx))
+}
+
 /// A coloured box for something the reader must know.
 pub fn alert(s: &State, level: &str, content: &[Inline], paint: Paint) -> El {
     let (wash, color, icon) = match level {

@@ -78,6 +78,7 @@ pub enum Pane {
     Canvas(Id),
     /// Every keyboard shortcut.
     Shortcuts,
+    Help,
     /// The comments on a canvas.
     Comments(Id),
     /// The old versions of a canvas.
@@ -148,6 +149,7 @@ pub struct State {
     pub messages: messages::Ui,
     pub overlays: overlay::Ui,
     pub profile: profile::Ui,
+    pub help: crate::help::Ui,
     pub search: search::Ui,
     pub settings: settings::Ui,
     pub sidebar: sidebar::Ui,
@@ -267,6 +269,7 @@ impl State {
             messages: messages::Ui::default(),
             overlays: overlay::Ui::default(),
             profile: profile::Ui::default(),
+            help: crate::help::Ui::default(),
             search: search::Ui::default(),
             settings: settings::Ui::default(),
             sidebar: sidebar::Ui::default(),
@@ -713,6 +716,7 @@ impl State {
 
     pub fn open_profile(&mut self, user: &Id, tx: &mut Tx) {
         profile::load(self, user);
+        self.profile.seen_as = None;
         self.open_pane(Some(Pane::Profile(user.clone())), tx);
     }
 

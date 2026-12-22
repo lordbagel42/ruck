@@ -374,7 +374,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let done = if named && !ui.take.is_busy() {
         done.on_press(save)
     } else {
-        done.disabled(true).opacity(0.4)
+        ui::off(done)
     };
     ui::modal(
         "profile-edit-window",

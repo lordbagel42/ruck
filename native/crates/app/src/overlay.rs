@@ -66,6 +66,8 @@ pub enum Overlay {
     Status,
     /// Changes the user's own profile.
     Profile,
+    /// Asks before it hides a person.
+    Hide(Id),
     /// Changes the name of a file before it is sent.
     FileName,
     AddEmoji,
@@ -310,6 +312,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Simple => crate::simple::tour(s),
         Overlay::Status => profile::status_view(s, cx),
         Overlay::Profile => profile::edit_view(s, cx),
+        Overlay::Hide(user) => profile::hide_view(s, user),
         Overlay::FileName => composer::rename_view(s),
         Overlay::AddEmoji => emoji_add::view(s),
         Overlay::Forward => composer::forward::view(s, cx),

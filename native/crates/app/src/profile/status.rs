@@ -221,7 +221,7 @@ pub fn status_view(s: &State, _: &mut Cx<State>) -> El {
     done = if ready {
         done.on_press(save)
     } else {
-        done.disabled(true).opacity(0.4)
+        ui::off(done)
     };
     ui::modal(
         "status",

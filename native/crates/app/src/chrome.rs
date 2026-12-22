@@ -9,8 +9,7 @@ use crate::menus::{self, Item, Row};
 use crate::overlay::Overlay;
 use crate::state::{Page, State, Tab};
 use crate::{
-    directory, invite, keys, notify, settings, shortcuts, sidebar, sign_in, switcher, theme, ui,
-    workflows,
+    directory, invite, keys, notify, settings, sidebar, sign_in, switcher, theme, ui, workflows,
 };
 use taut_plugins::{Entry, Place, Target};
 
@@ -66,10 +65,9 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
         .child(spacer())
         .children(plugin_buttons(s))
         .child(
-            small_button(s, "help", "Keyboard shortcuts", Icon::Help)
+            small_button(s, "help", "Help", Icon::Help)
                 .mr(7.0)
-                .help_keys([keys::name("/")])
-                .on_press(shortcuts::toggle),
+                .on_press(crate::help::toggle),
         )
 }
 

@@ -23,6 +23,7 @@ mod emoji_add;
 mod emoji_picker;
 mod files;
 mod header;
+mod help;
 mod huddle;
 mod icons;
 mod images;

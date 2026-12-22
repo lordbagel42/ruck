@@ -162,7 +162,7 @@ pub fn view(s: &State) -> El {
     let ok = if chosen.is_some() {
         ok.default_button().on_press(add)
     } else {
-        ok.disabled(true).opacity(0.4)
+        ui::off(ok)
     };
     let mut body = vec![
         ui::search_field(

@@ -1,6 +1,7 @@
 //! The window that forwards a message to another conversation.
 
 use rune::{Cx, El, Tx, col, row, spacer, text};
+use serde_json::json;
 use taut_slack::body::{self, Block, Inline, Style};
 use taut_slack::engine::Cmd;
 use taut_slack::{Id, Ts};
@@ -17,6 +18,8 @@ pub struct Ui {
     message: Option<(Id, Ts)>,
     /// Something else with an address: what it is called, and where it is.
     link: Option<(String, String)>,
+    /// A person to introduce.
+    contact: Option<Id>,
     to: Place,
 }
 
@@ -32,10 +35,31 @@ pub fn open(s: &mut State, channel: &Id, ts: Ts, tx: &mut Tx) {
 
 /// Shares something that has an address, such as an item of a list.
 pub fn open_link(s: &mut State, title: &str, url: String, tx: &mut Tx) {
-    s.composer.forward = Ui {
-        link: Some((title.to_owned(), url)),
-        ..Ui::default()
-    };
+    start(
+        s,
+        Ui {
+            link: Some((title.to_owned(), url)),
+            ..Ui::default()
+        },
+        tx,
+    );
+}
+
+/// Introduces a person to others.
+pub fn open_contact(s: &mut State, user: &Id, tx: &mut Tx) {
+    start(
+        s,
+        Ui {
+            contact: Some(user.clone()),
+            ..Ui::default()
+        },
+        tx,
+    );
+}
+
+/// Opens the window for something that no conversation holds.
+fn start(s: &mut State, ui: Ui, tx: &mut Tx) {
+    s.composer.forward = ui;
     let store = s.store();
     let near = store.channels().find(|channel| channel.is_member);
     let near = near.map(|channel| channel.id.clone()).unwrap_or_default();
@@ -50,35 +74,51 @@ fn send(s: &mut State, tx: &mut Tx) {
     let Some(to) = ui.to.chosen.clone() else {
         return;
     };
+    let contact = ui.contact.clone();
     let link = match (&ui.message, &ui.link) {
+        _ if contact.is_some() => None,
         (Some((channel, ts)), _) => {
             let message = s.store().message(channel, *ts).cloned();
             // Slack shows the message under a link to it. The link itself has a space for its text.
-            (menus::link(s, channel, message.as_deref()), " ".to_owned())
+            Some((menus::link(s, channel, message.as_deref()), " ".to_owned()))
         }
-        (None, Some((title, url))) => (url.clone(), title.clone()),
+        (None, Some((title, url))) => Some((url.clone(), title.clone())),
         (None, None) => return,
     };
     let is_message = ui.message.is_some();
     let mut content = super::take_note(s);
-    content.push(Block::Text(vec![Inline::Link {
-        url: link.0,
-        label: Some(link.1),
-        style: Style::default(),
-    }]));
+    content.extend(link.map(|(url, label)| {
+        Block::Text(vec![Inline::Link {
+            url,
+            label: Some(label),
+            style: Style::default(),
+        }])
+    }));
     let (to, name) = match to {
         Target::Channel(id) => (id.clone(), s.channel_name(&id)),
         Target::User(id) => (id.clone(), s.user_name(&id)),
     };
+    let mut params = vec![
+        ("channel", to.to_string()),
+        ("text", body::to_mrkdwn(&content)),
+        ("unfurl_links", "true".to_owned()),
+    ];
+    if !content.is_empty() {
+        params.push(("blocks", body::to_blocks(&content).to_string()));
+    }
+    if let Some(user) = &contact {
+        let card = json!({"type": "contact_card", "contact_user_id": user});
+        let card = json!([{"hide_color": true, "blocks": [card]}]);
+        params.push(("attachments", card.to_string()));
+    }
     s.send(Cmd::Act {
-        what: "forward the message",
+        what: if is_message {
+            "forward the message"
+        } else {
+            "share it"
+        },
         method: "chat.postMessage",
-        params: vec![
-            ("channel", to.to_string()),
-            ("text", body::to_mrkdwn(&content)),
-            ("blocks", body::to_blocks(&content).to_string()),
-            ("unfurl_links", "true".to_owned()),
-        ],
+        params,
         refresh: None,
     });
     overlay::close(s, tx);
@@ -92,6 +132,9 @@ fn send(s: &mut State, tx: &mut Tx) {
 
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let ui = &s.composer.forward;
+    if let Some(user) = &ui.contact {
+        return contact(s, ui, user);
+    }
     let Some((channel, ts)) = &ui.message else {
         return ui
             .link
@@ -140,36 +183,62 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     window(ui, s, preview, title, &link.unwrap_or_default())
 }
 
+fn contact(s: &State, ui: &Ui, user: &Id) -> El {
+    let about = format!(
+        "When you share someone’s contact info, others can message them directly — even if they’re from another company. {} will see you’ve introduced them.",
+        s.user_name(user)
+    );
+    let about = text(about).font(theme::BODY).color(theme::body()).w_full();
+    ui::modal(
+        "share-contact",
+        "Share contact",
+        520.0,
+        vec![
+            about.wrap(),
+            to_field(s, ui),
+            super::note_view(s),
+            messages::contact(s, user).w_full(),
+        ],
+        vec![ok_button("Share", ui)],
+        leave,
+    )
+}
+
+fn to_field(s: &State, ui: &Ui) -> El {
+    let hint = "Search for channel or person";
+    place::view(s, &ui.to, "forward-to", hint, |s| {
+        &mut s.composer.forward.to
+    })
+}
+
+fn ok_button(label: &str, ui: &Ui) -> El {
+    let ok = ui::button("forward-ok", label, Look::Primary);
+    if ui.to.chosen.is_some() {
+        ok.on_press(send)
+    } else {
+        ui::off(ok)
+    }
+}
+
+fn leave(s: &mut State, tx: &mut Tx) {
+    super::take_note(s);
+    overlay::close(s, tx);
+}
+
 fn window(ui: &Ui, s: &State, preview: Option<El>, title: &str, link: &str) -> El {
-    let ready = ui.to.chosen.is_some();
     let (ok, title) = match ui.message {
         Some(_) => ("Forward", title.to_owned()),
         None => ("Share", format!("Share {title}")),
     };
-    let mut ok = ui::button("forward-ok", ok, Look::Primary);
     let link = link.to_owned();
-    ok = if ready {
-        ok.on_press(send)
-    } else {
-        ok.disabled(true).opacity(0.4)
-    };
     ui::modal(
         "forward",
         &title,
         520.0,
-        vec![
-            place::view(
-                s,
-                &ui.to,
-                "forward-to",
-                "Search for channel or person",
-                |s| &mut s.composer.forward.to,
-            ),
-            super::note_view(s),
-        ]
-        .into_iter()
-        .chain(preview)
-        .collect(),
+        [to_field(s, ui), super::note_view(s)]
+            .into_iter()
+            .chain(preview)
+            .collect(),
         vec![
             ui::button("forward-link", "Copy Link", Look::Plain).on_press(
                 move |s: &mut State, tx: &mut Tx| {
@@ -178,11 +247,8 @@ fn window(ui: &Ui, s: &State, preview: Option<El>, title: &str, link: &str) -> E
                 },
             ),
             spacer(),
-            ok,
+            ok_button(ok, ui),
         ],
-        |s: &mut State, tx: &mut Tx| {
-            super::take_note(s);
-            overlay::close(s, tx);
-        },
+        leave,
     )
 }

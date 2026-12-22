@@ -1009,7 +1009,7 @@ pub fn view(s: &State) -> El {
     let save_button = if ready {
         save_button.default_button().on_press(save)
     } else {
-        save_button.disabled(true).opacity(0.4)
+        ui::off(save_button)
     };
     ui::surface(col())
         .key("list-field")

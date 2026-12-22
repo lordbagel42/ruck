@@ -943,10 +943,14 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         "chat.postMessage" => {
             let channel = need("channel")?;
             let body = text("text");
-            if body.trim().is_empty() && text("blocks").is_empty() {
+            let attached: Value = serde_json::from_str(text("attachments")).unwrap_or_default();
+            if body.trim().is_empty() && text("blocks").is_empty() && attached[0].is_null() {
                 return Err("no_text");
             }
             let mut message = json!({"user": me, "text": body});
+            if attached[0].is_object() {
+                message["attachments"] = attached;
+            }
             if let Ok(blocks) = serde_json::from_str::<Value>(text("blocks")) {
                 message["blocks"] = blocks;
             }

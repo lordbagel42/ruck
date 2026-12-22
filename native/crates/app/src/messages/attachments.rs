@@ -1,6 +1,7 @@
 //! Link previews, quoted messages and what bots attach.
 
 use rune::{Cursor, El, Tx, col, el, row, text};
+use taut_slack::body::Block;
 use taut_slack::model::{Attachment, Message};
 
 use super::body::{self, Paint};
@@ -47,6 +48,10 @@ fn shows(s: &State, attachment: &Attachment) -> bool {
 }
 
 fn one(s: &State, spot: &Spot, message: &Message, attachment: &Attachment) -> El {
+    // The card of a person stands alone.
+    if let [Block::Contact(user)] = &attachment.body[..] {
+        return super::apps::contact(s, user);
+    }
     let bar = attachment
         .color
         .as_deref()

@@ -346,6 +346,8 @@ pub enum Block {
     },
     /// A block Taut cannot draw. Holds Slack's block type.
     Unsupported(String),
+    /// A person that somebody introduced.
+    Contact(Id),
 }
 
 pub type Body = Vec<Block>;
@@ -434,7 +436,11 @@ pub fn plain_text(body: &[Block], mut name: impl FnMut(&Inline) -> String) -> St
                 }
             }
             Block::Image { picture, .. } => out.push_str(&picture.alt),
-            Block::Controls(_) | Block::Input { .. } | Block::Divider | Block::Unsupported(_) => {}
+            Block::Controls(_)
+            | Block::Contact(_)
+            | Block::Input { .. }
+            | Block::Divider
+            | Block::Unsupported(_) => {}
         }
     }
     out.truncate(out.trim_end().len());
@@ -543,6 +549,7 @@ fn parse_block(block: &Value, out: &mut Body) {
             let cards = block["elements"].as_array().into_iter().flatten();
             out.push(Block::Cards(cards.map(card).collect()));
         }
+        "contact_card" => out.push(Block::Contact(Id::new(str_of(block, "contact_user_id")))),
         "alert" => out.push(Block::Alert {
             level: str_of(block, "level").to_owned(),
             text: text_object(&block["text"]),
@@ -1226,6 +1233,7 @@ pub fn to_mrkdwn(content: &[Block]) -> String {
             | Block::Controls(_)
             | Block::Input { .. }
             | Block::Cards(_)
+            | Block::Contact(_)
             | Block::Unsupported(_) => {}
         }
         to.end_line();

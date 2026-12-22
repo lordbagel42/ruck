@@ -3,6 +3,7 @@
 mod card;
 mod edit;
 pub mod group;
+mod hide;
 pub mod said;
 mod status;
 
@@ -15,6 +16,7 @@ use taut_slack::model::User;
 
 pub use card::{hover_avatar, hover_link, person, tick, view as card_view};
 pub use edit::{open as open_edit, view as edit_view};
+pub use hide::{unhide, view as hide_view};
 pub use status::{open_status, set_status_emoji, status_view};
 
 use crate::icons::Icon;
@@ -30,12 +32,22 @@ pub struct Ui {
     edit: edit::Ui,
     group: group::Ui,
     status: status::Ui,
+    /// Whose eyes the user looks through at the own profile.
+    pub seen_as: Option<Eyes>,
     /// The fields that the workspace added to profiles, in its order.
     fields: Vec<Field>,
     /// How each person says their name.
     said: FxHashMap<Id, said::Said>,
     /// What each person wrote in them.
     values: FxHashMap<Id, Value>,
+}
+
+/// Who else can look at the profile of the user.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Eyes {
+    Coworker,
+    /// Somebody from another company, in a shared channel.
+    Contact,
 }
 
 /// A field that a workspace adds to every profile.
@@ -218,14 +230,17 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
                 .child(text("Loading…").font(theme::BODY).color(theme::muted())),
         );
     };
-    let sections = col()
-        .w_full()
-        .pb(16.0)
-        .child(top(s, &user, cx))
-        .children(contact(&user))
-        .children(about(s, &user))
-        .children(plugins(s, &user));
-    pane.child(
+    let seen_as = s.profile.seen_as.filter(|_| user.id == s.store().me);
+    let mut sections = col().w_full().pb(16.0).child(top(s, &user, cx));
+    if seen_as == Some(Eyes::Contact) {
+        sections = sections.child(shared_channels());
+    } else {
+        sections = sections
+            .children(contact(&user))
+            .children(about(s, &user))
+            .children(plugins(s, &user));
+    }
+    pane.children(seen_as.map(preview_strip)).child(
         col()
             .key("profile-scroll")
             .w_full()
@@ -305,7 +320,10 @@ fn time_line(user: &User, cx: &mut Cx<State>) -> Option<El> {
 }
 
 fn top(s: &State, user: &User, cx: &mut Cx<State>) -> El {
-    let me = user.id == s.store().me;
+    let seen_as = s.profile.seen_as;
+    let me = user.id == s.store().me && seen_as.is_none();
+    let outside = user.id == s.store().me && seen_as == Some(Eyes::Contact);
+    let hidden = s.store().is_hidden(&user.id);
     let active = s.store().is_active(&user.id);
     let said = s.profile.said.get(&user.id);
     let sound = said.and_then(|said| said.sound.as_ref());
@@ -322,13 +340,17 @@ fn top(s: &State, user: &User, cx: &mut Cx<State>) -> El {
         .gap(8.0)
         .center_y()
         .child(
-            text(user.full_name())
-                .role("heading")
-                .font(theme::HEADING)
-                .color(theme::body())
-                .selectable(true)
-                .shrink()
-                .wrap(),
+            text(if hidden {
+                "Name hidden"
+            } else {
+                user.full_name()
+            })
+            .role("heading")
+            .font(theme::HEADING)
+            .color(theme::body())
+            .selectable(true)
+            .shrink()
+            .wrap(),
         )
         .children(sound.map(|file| said::button(s, file).ml(-4.0)))
         .children(kind(user))
@@ -353,26 +375,37 @@ fn top(s: &State, user: &User, cx: &mut Cx<State>) -> El {
         })
     };
     let title = quiet(&user.title, theme::SUBTITLE);
+    let dot = ui::presence_dot(active, 10.0);
     let presence = line(
-        ui::presence_dot(active, 10.0),
+        // Slack marks people of other companies with squares.
+        if outside { dot.radius(1.0) } else { dot },
         if active { "Active" } else { "Away" },
     );
-    let large = ui::avatar(&s.pictures, Some(user), 256.0).radius(8.0);
+    let large = if hidden {
+        el().size(256.0, 256.0)
+            .radius(8.0)
+            .center()
+            .fill(theme::surface())
+            .child(Icon::PersonOff.el(48.0, theme::muted()))
+    } else {
+        ui::avatar(&s.pictures, Some(user), 256.0).radius(8.0)
+    };
     col()
         .w_full()
         .padding(16.0)
         .child(
-            row()
-                .w_full()
-                .justify_center()
-                .child(el().child(large).children(me.then(|| {
-                    ui::small_button("profile-photo-here", "Upload Photo", Look::Plain)
-                        .fill(theme::bg())
-                        .h(26.0)
-                        .radius(4.0)
-                        .pin(None, Some(8.0), Some(8.0), None)
-                        .on_press(|_: &mut State, tx: &mut Tx| edit::choose_photo(tx))
-                }))),
+            row().w_full().justify_center().child(
+                el().child(large)
+                    .children(outside.then(|| company(s)))
+                    .children(me.then(|| {
+                        ui::small_button("profile-photo-here", "Upload Photo", Look::Plain)
+                            .fill(theme::bg())
+                            .h(26.0)
+                            .radius(4.0)
+                            .pin(None, Some(8.0), Some(8.0), None)
+                            .on_press(|_: &mut State, tx: &mut Tx| edit::choose_photo(tx))
+                    })),
+            ),
         )
         .child(
             col()
@@ -395,16 +428,120 @@ fn top(s: &State, user: &User, cx: &mut Cx<State>) -> El {
         .child(buttons(s, user, active))
 }
 
+/// The name of the workspace over the lower edge of the photo, as people outside see it.
+fn company(s: &State) -> El {
+    let team = s.store().team.clone();
+    row()
+        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .h(36.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .corners([0.0, 0.0, 8.0, 8.0])
+        .fill(theme::alpha(theme::BLACK, 0.85))
+        .child(crate::chrome::workspace_icon(
+            s,
+            &team.name,
+            team.icon.as_deref(),
+            16.0,
+        ))
+        .child(
+            text(team.name.clone())
+                .font(theme::LABEL_BOLD)
+                .color(theme::WHITE)
+                .shrink()
+                .truncate(),
+        )
+}
+
+fn shared_channels() -> El {
+    col()
+        .w_full()
+        .padding(16.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme::border())
+        .child(
+            text("Slack Connect Channels")
+                .font(theme::LABEL_BOLD)
+                .color(theme::muted()),
+        )
+        .child(text("None").font(theme::BODY).color(theme::body()))
+}
+
+/// Opens the choice of whose eyes to look through.
+fn choose_eyes(s: &mut State, button: &'static str, align: Align, tx: &mut Tx) {
+    let team = s.store().team.name.clone();
+    let now = s.profile.seen_as;
+    let rows = [
+        (
+            format!("A coworker at {team}"),
+            Icon::People,
+            Eyes::Coworker,
+        ),
+        (
+            "A contact from other organizations".to_owned(),
+            Icon::Connect,
+            Eyes::Contact,
+        ),
+    ];
+    let rows = rows.map(|(label, icon, eyes)| {
+        menus::Item::new(label, icon, move |s, _| s.profile.seen_as = Some(eyes))
+            .checked(now == Some(eyes))
+            .into()
+    });
+    menus::show(s, rows.into(), [0.0; 2], tx);
+    menus::width(s, 321.0);
+    menus::beside(s, button, Side::Bottom, align);
+}
+
+/// The strip over the own profile while the user sees it as somebody else does.
+fn preview_strip(eyes: Eyes) -> El {
+    let label = match eyes {
+        Eyes::Coworker => "Viewing as Coworker",
+        Eyes::Contact => "Viewing as External",
+    };
+    row()
+        .w_full()
+        .h(51.0)
+        .px(16.0)
+        .center_y()
+        .fill(theme::link_wash())
+        .child(
+            ui::small_button("profile-eyes", label, Look::Primary)
+                .fill(theme::selected())
+                .radius(4.0)
+                .gap(8.0)
+                .child(Icon::Down.el(14.0, theme::on_color()))
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    choose_eyes(s, "profile-eyes", Align::Start, tx);
+                }),
+        )
+        .child(spacer())
+        .child(
+            ui::small_button("profile-exit", "Exit Preview", Look::Primary)
+                .radius(4.0)
+                .on_press(|s: &mut State| s.profile.seen_as = None),
+        )
+}
+
 fn buttons(s: &State, user: &User, active: bool) -> El {
+    let own = user.id == s.store().me;
     let mut out = row().w_full().px(2.0).pt(20.0).gap(8.0);
-    if user.id == s.store().me {
+    if own && s.profile.seen_as.is_none() {
         out = out
             .child(
                 ui::button("profile-status", "Set a status", Look::Plain)
                     .grow(1.0)
                     .on_press(open_status),
             )
-            .child(presence_button(active).grow(1.0));
+            .child(
+                ui::button("profile-as", "View as", Look::Plain)
+                    .grow(1.0)
+                    .gap(8.0)
+                    .child(Icon::Down.el(14.0, theme::text()))
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        choose_eyes(s, "profile-as", Align::End, tx);
+                    }),
+            );
     } else if !user.deleted {
         let (dm, id) = (user.id.clone(), user.id.clone());
         out = out.child(
@@ -412,7 +549,7 @@ fn buttons(s: &State, user: &User, active: bool) -> El {
                 .grow(1.0)
                 .on_press(move |s: &mut State, _: &mut Tx| s.send(Cmd::OpenDm(vec![dm.clone()]))),
         );
-        if active && !user.is_bot {
+        if active && !user.is_bot && !own {
             out = out.child(
                 ui::icon_text_button("profile-huddle", Icon::Headphones, "Huddle")
                     .grow(1.0)
@@ -427,7 +564,7 @@ fn buttons(s: &State, user: &User, active: bool) -> El {
                     .on_press(move |s: &mut State, tx: &mut Tx| open_files(s, &id, tx)),
             );
         }
-        if can_be_vip(s, user) {
+        if can_be_vip(s, user) && !s.store().is_hidden(&user.id) {
             out = out.child(vip_button(s, &user.id, "profile-vip"));
         }
     }
@@ -440,8 +577,7 @@ fn buttons(s: &State, user: &User, active: bool) -> El {
             .px(0.0)
             .child(Icon::More.el(18.0, theme::text()))
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                menus::open(s, menus::Target::User(id.clone()), [0.0, 0.0], tx);
-                menus::beside(s, "profile-more", Side::Bottom, Align::End);
+                menus::profile(s, &id, "profile-more", tx);
             }),
     )
 }
@@ -457,16 +593,6 @@ fn vip_button(s: &State, id: &Id, key: &'static str) -> El {
     ui::icon_text_button(key, icon, "VIP")
         .help(help)
         .on_press(move |s: &mut State, tx: &mut Tx| set_vip(s, &id, !on, tx))
-}
-
-fn presence_button(active: bool) -> El {
-    let label = if active {
-        "Set as away"
-    } else {
-        "Set as active"
-    };
-    ui::button("profile-away", label, Look::Plain)
-        .on_press(move |s: &mut State, _: &mut Tx| s.send(Cmd::SetAway(active)))
 }
 
 fn section(title: &str) -> El {

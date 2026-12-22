@@ -324,6 +324,16 @@ impl Look {
     }
 }
 
+/// A main button that cannot be pressed yet.
+pub fn off(button: El) -> El {
+    let button = button.disabled(true);
+    if theme::is_light() {
+        button.opacity(0.4)
+    } else {
+        button.fill(theme::canvas())
+    }
+}
+
 fn face(key: impl IntoMemoKey, label: &str, look: Look) -> El {
     let button = row()
         .key(key)

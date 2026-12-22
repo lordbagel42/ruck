@@ -7,7 +7,7 @@ use crate::icons::Icon;
 use crate::overlay::{self, Overlay};
 use crate::state::{Pane, State, Tab};
 use crate::ui::{self, Look};
-use crate::{chrome, keys, settings, sidebar, theme};
+use crate::{chrome, settings, sidebar, theme};
 
 /// The zoom levels that Slack offers, from -3 to 5.
 pub const ZOOMS: [(i8, f32); 9] = [
@@ -209,11 +209,7 @@ fn top(s: &State) -> El {
                 )),
         )
         .child(button("create", "Create new", Icon::Plus).on_press(chrome::open_create_menu))
-        .child(
-            button("help", "Keyboard shortcuts", Icon::Help)
-                .help_keys([keys::name("/")])
-                .on_press(crate::shortcuts::toggle),
-        )
+        .child(button("help", "Help", Icon::Help).on_press(crate::help::toggle))
         .child(button("exit-simple", "Exit Simplified layout mode", Icon::Exit).on_press(stop))
 }
 
@@ -296,6 +292,7 @@ fn crumbs(s: &State) -> El {
             Pane::Group(_) => "User group",
             Pane::Canvas(_) => "Canvas",
             Pane::Shortcuts => "Keyboard shortcuts",
+            Pane::Help => "Help",
             Pane::Comments(_) => "Comments",
             Pane::Versions(_) => "Version history",
             Pane::Item { .. } => "Item",

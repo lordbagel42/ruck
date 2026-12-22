@@ -61,8 +61,7 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
         .child(tool("details", "More actions", Icon::More).on_press({
             let id = id.clone();
             move |s: &mut State, tx: &mut Tx| {
-                menus::open(s, menus::Target::Channel(id.clone()), [0.0, 0.0], tx);
-                menus::beside(s, "details", Side::Bottom, Align::End);
+                menus::header(s, &id, "details", tx);
             }
         }));
     head.child(bar)

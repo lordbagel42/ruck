@@ -440,3 +440,40 @@ fn three_dashes_draw_a_line() {
             )
     });
 }
+
+#[test]
+fn a_person_is_introduced_without_a_word() {
+    let mut window = window();
+    window.run(|s, tx| super::forward::open_contact(s, &"UROSA".into(), tx));
+    window.click("forward-to");
+    window.write("general");
+    window.press(Key::Enter);
+    window.click("forward-ok");
+    window.until("the card is in the channel", |s| {
+        let channel = s.shared.open.borrow().channel.clone().unwrap();
+        let store = s.store();
+        let last = store.timeline(&channel).unwrap().messages.last().unwrap();
+        let card = last.attachments.first();
+        last.user.as_ref() == Some(&store.me)
+            && last.body.is_empty()
+            && card.is_some_and(|card| card.body == [body::Block::Contact("UROSA".into())])
+    });
+}
+
+#[test]
+fn one_letter_reaches_an_action_inside_a_submenu() {
+    let mut window = window();
+    let pinned = |s: &State| {
+        let channel = s.shared.open.borrow().channel.clone().unwrap();
+        let store = s.store();
+        let messages = &store.timeline(&channel).unwrap().messages;
+        let last = messages.last().unwrap();
+        (channel, last.ts, last.pinned_by.is_some())
+    };
+    let (channel, ts, before) = pinned(&window.rt.state);
+    assert!(!before);
+    window.run(|s, tx| {
+        assert!(crate::menus::message_key(s, &channel, ts, "p", tx));
+    });
+    assert!(pinned(&window.rt.state).2);
+}

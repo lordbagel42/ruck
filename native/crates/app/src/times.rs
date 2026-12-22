@@ -275,7 +275,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let late = at(ask.day, ask.minute) <= now();
     let mut ok = ui::button("time-ok", ask.ok, Look::Primary).default_button();
     ok = if late {
-        ok.disabled(true).opacity(0.4)
+        ui::off(ok)
     } else {
         ok.on_press(|s: &mut State, tx: &mut Tx| {
             let Some(ask) = s.times.ask.take() else {

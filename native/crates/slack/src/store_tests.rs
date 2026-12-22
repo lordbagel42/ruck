@@ -494,3 +494,20 @@ fn people_are_found_by_the_start_of_a_word() {
     assert_eq!(find("sam o"), ["U2"]);
     assert_eq!(find("mund"), Vec::<String>::new());
 }
+
+#[test]
+fn a_hidden_person_goes_quiet_until_the_user_wants_them_back() {
+    let mut store = store();
+    let _ = store.set_pref("hidden_users", "U3");
+    let cmds = store.set_hidden(&"U2".into(), true);
+    assert!(store.is_hidden("U2") && store.is_hidden("U3"));
+    assert!(store.is_muted("D1"));
+    let saved = |cmds: &[Cmd], wanted: &str| {
+        let mut prefs = cmds.iter();
+        prefs.any(|cmd| matches!(cmd, Cmd::Pref { name: "hidden_users", value } if value == wanted))
+    };
+    assert!(saved(&cmds, "U3,U2"), "{cmds:?}");
+    let cmds = store.set_hidden(&"U2".into(), false);
+    assert!(saved(&cmds, "U3"), "{cmds:?}");
+    assert!(!store.is_hidden("U2") && !store.is_muted("D1"));
+}

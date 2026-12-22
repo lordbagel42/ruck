@@ -397,7 +397,7 @@ pub fn view(s: &State) -> El {
     let ok = if is_read && !ui.busy {
         ok.default_button().on_press(next)
     } else {
-        ok.disabled(true).opacity(0.4)
+        ui::off(ok)
     };
     let buttons = vec![
         row()

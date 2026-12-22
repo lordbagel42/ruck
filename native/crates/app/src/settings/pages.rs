@@ -1501,10 +1501,12 @@ const PRIVACY: &[Part] = &[
 ];
 
 fn hidden_people(s: &State, _: &mut Cx<State>) -> El {
-    let hidden: Vec<String> = {
+    let hidden: Vec<taut_slack::Id> = {
         let store = s.store();
         let ids = store.pref_text("hidden_users").split(',');
-        ids.filter(|id| !id.is_empty()).map(str::to_owned).collect()
+        ids.filter(|id| !id.is_empty())
+            .map(taut_slack::Id::new)
+            .collect()
     };
     if hidden.is_empty() {
         let none = text("You haven’t hidden anyone yet.")
@@ -1516,12 +1518,18 @@ fn hidden_people(s: &State, _: &mut Cx<State>) -> El {
         let name = text(s.user_name(id).to_string())
             .font(theme::BODY)
             .color(theme::text());
+        let user = id.clone();
         row()
-            .key(id.clone())
+            .key(id.to_string())
             .w_full()
             .center_y()
             .justify_between()
             .child(name)
+            .child(
+                ui::small_button(format!("unhide-{id}"), "Unhide", ui::Look::Plain).on_press(
+                    move |s: &mut State, tx: &mut Tx| crate::profile::unhide(s, &user, tx),
+                ),
+            )
     }))
 }
 

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use rune::{Align, Cx, El, Key, KeyEvent, Side, Tx, col, el, row, text};
 use taut_plugins::{self as plugins, Place};
 use taut_slack::engine::Cmd;
-use taut_slack::model::{Channel, Delivery, Message};
+use taut_slack::model::{Channel, Delivery, Message, User};
 use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
@@ -231,7 +231,12 @@ pub fn more_actions(s: &mut State, channel: &Id, ts: Ts, button: String, tx: &mu
 
 /// Runs the action of a message that has this key, such as `e` to edit it.
 pub fn message_key(s: &mut State, channel: &Id, ts: Ts, key: &str, tx: &mut Tx) -> bool {
-    let rows = message(s, channel, ts, true);
+    let mut rows = message(s, channel, ts, true);
+    let inner = rows.iter().find_map(|row| match row {
+        Row::Item(item) if item.label == "Organize" => item.more.clone(),
+        _ => None,
+    });
+    rows.extend(inner.into_iter().flat_map(|more| more(s)));
     let found = rows.into_iter().find_map(|row| match row {
         Row::Item(item) if item.has_key(key) => Some(item),
         _ => None,
@@ -399,6 +404,10 @@ fn row_key(depth: usize, at: usize) -> String {
     format!("menu-{depth}-{at}")
 }
 
+fn edge_key(depth: usize, at: usize) -> String {
+    format!("menu-edge-{depth}-{at}")
+}
+
 /// About how high a menu is.
 fn height(rows: &[Row]) -> f32 {
     let rows = rows.iter().map(|row| match row {
@@ -465,7 +474,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .key(format!("menu-{}", above + 1))
             .label("More actions")
             .w(240.0)
-            .anchored_fit(row_key(above, from), Side::Right, Align::Start, 0.0)
+            .anchored_fit(edge_key(above, from), Side::Right, Align::Start, 0.0)
             .child(list)
     });
     menu.children(deeper)
@@ -498,7 +507,7 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
         line = line.fill(if item.danger {
             theme::red()
         } else {
-            theme::selected()
+            theme::accent()
         });
     }
     if item.active {
@@ -549,7 +558,12 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
                 .children(item.detail.clone().map(|detail| quiet(detail).wrap())),
         );
     if item.more.is_some() {
-        line = line.child(Icon::Right.el(15.0, color));
+        // The first row of the menu that opens from here is as high as this row.
+        let edge =
+            el().key(edge_key(depth, at))
+                .h(1.0)
+                .pin(Some(0.0), Some(-13.0), Some(0.0), None);
+        line = line.child(Icon::Right.el(15.0, color)).child(edge);
     } else {
         line = line
             .children(item.keys.clone().map(quiet))
@@ -726,16 +740,6 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
             .into(),
         );
     }
-    if !message.is_system() {
-        let at = id.clone();
-        rows.push(
-            Item::new("Add to list…", Icon::CheckList, move |s, tx| {
-                crate::lists::keep::open(s, &at, ts, tx);
-            })
-            .keys("V")
-            .into(),
-        );
-    }
     if !rows.is_empty() {
         rows.push(Row::Line);
     }
@@ -750,30 +754,24 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
     );
     let copied = message.clone();
     rows.push(
-        Item::new("Copy message", Icon::Copy, move |s, tx| {
+        Item::new("Copy message", Icon::Letter, move |s, tx| {
             let text = messages::body::plain(s, &copied.body);
             copy(s, text, "the message", tx);
         })
         .keys(crate::keys::name("C"))
         .into(),
     );
-    if writable && !message.is_system() {
-        rows.push(Row::Line);
-        let (at, pinned) = (id.clone(), message.pinned_by.is_some());
-        let place = match (pinned, s.store().channel(&id).is_some_and(Channel::is_dm)) {
-            (true, false) => "Unpin from channel",
-            (true, true) => "Unpin from this conversation",
-            (false, false) => "Pin to channel",
-            (false, true) => "Pin to this conversation",
-        };
-        rows.push(
-            Item::new(place, Icon::Pin, move |s, _| {
-                let cmd = s.store_mut().pin(&at, ts, !pinned);
-                s.send(cmd);
-            })
-            .keys("P")
-            .into(),
-        );
+    rows.push(Row::Line);
+    if !message.is_system() {
+        let (at, pin) = (id.clone(), writable);
+        rows.push(Item::more("Organize", move |s| organize(s, &at, ts, pin)).into());
+    }
+    let on = Some((id.clone(), ts));
+    if writable && !blocks::action_rows(s, &on).is_empty() {
+        rows.push(Item::more("Connect to apps", move |s| blocks::action_rows(s, &on)).into());
+    }
+    if matches!(rows.last(), Some(Row::Line)) {
+        rows.pop();
     }
     if writable && (mine || admin) && !message.is_system() {
         rows.push(Row::Line);
@@ -797,12 +795,6 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
             .into(),
         );
     }
-    let on = Some((id.clone(), ts));
-    if writable && !blocks::action_rows(s, &on).is_empty() {
-        rows.push(Row::Line);
-        let more = Item::more("Connect to apps", move |s| blocks::action_rows(s, &on));
-        rows.push(more.icon(Icon::Apps).into());
-    }
     plugin_rows(
         s,
         &mut rows,
@@ -819,6 +811,77 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
         .into(),
     );
     rows
+}
+
+/// Keeps a message in other places.
+fn organize(s: &State, channel: &Id, ts: Ts, pin: bool) -> Vec<Row> {
+    let store = s.store();
+    let pinned = store.message(channel, ts);
+    let pinned = pinned.is_some_and(|message| message.pinned_by.is_some());
+    let direct = store.channel(channel).is_some_and(Channel::is_dm);
+    let mut rows: Vec<Row> = Vec::new();
+    if pin {
+        let place = match (pinned, direct) {
+            (true, false) => "Unpin from channel",
+            (true, true) => "Unpin from this conversation",
+            (false, false) => "Pin to channel",
+            (false, true) => "Pin to this conversation",
+        };
+        let at = channel.clone();
+        rows.push(
+            Item::new(place, Icon::Pin, move |s, _| {
+                let cmd = s.store_mut().pin(&at, ts, !pinned);
+                s.send(cmd);
+            })
+            .keys("P")
+            .into(),
+        );
+    }
+    let at = channel.clone();
+    rows.push(
+        Item::new("Add to list…", Icon::CheckList, move |s, tx| {
+            crate::lists::keep::open(s, &at, ts, tx);
+        })
+        .keys("V")
+        .into(),
+    );
+    rows
+}
+
+/// What the header of an open thread offers.
+pub fn thread(s: &mut State, channel: &Id, root: Ts, button: &str, tx: &mut Tx) {
+    let Some(first) = s.store().message(channel, root).cloned() else {
+        return;
+    };
+    let on = first.subscribed;
+    let (label, icon) = if on {
+        ("Turn off notifications for replies", Icon::BellOff)
+    } else {
+        ("Get notified about new replies", Icon::Bell)
+    };
+    let (at, opened) = (channel.clone(), channel.clone());
+    let (copied, shown) = (first.clone(), channel.clone());
+    let rows = vec![
+        Item::new(label, icon, move |s, _| {
+            let cmd = s.store_mut().follow(&at, root, !on);
+            s.send(cmd);
+        })
+        .into(),
+        Row::Line,
+        Item::new("Copy link", Icon::Link, move |s, tx| {
+            let link = link(s, &opened, Some(&copied));
+            copy(s, link, "the link", tx);
+        })
+        .keys("L")
+        .into(),
+        Item::new("Open in Slack", Icon::External, move |s, tx| {
+            let link = link(s, &shown, Some(&first));
+            s.open_url(&link, tx);
+        })
+        .into(),
+    ];
+    show(s, rows, [0.0; 2], tx);
+    beside(s, button, Side::Bottom, Align::End);
 }
 
 /// Asks, then deletes a message.
@@ -846,76 +909,55 @@ fn person(s: &State, id: &Id) -> Vec<Row> {
         return Vec::new();
     };
     let me = *id == s.store().me;
+    let hidden = s.store().is_hidden(id);
     let mut rows: Vec<Row> = Vec::new();
-    if me {
-        let active = s.store().is_active(id);
-        rows.extend([
-            Item::plain("Edit profile", profile::open_edit).into(),
-            Item::plain("Set a status", profile::open_status).into(),
-            Item::plain(
-                if active {
-                    "Set yourself as away"
-                } else {
-                    "Set yourself as active"
-                },
-                move |s, _| s.send(Cmd::SetAway(active)),
-            )
-            .into(),
-        ]);
-    } else if !user.deleted {
+    let opened = id.clone();
+    rows.push(Item::plain("View profile", move |s, tx| s.open_profile(&opened, tx)).into());
+    if !me && !user.deleted {
         let dm = id.clone();
+        let label = if hidden {
+            "Message".to_owned()
+        } else {
+            format!("Message {}", user.name())
+        };
+        rows.push(Item::plain(label, move |s, _| s.send(Cmd::OpenDm(vec![dm.clone()]))).into());
+    }
+    rows.push(Row::Line);
+    if !hidden {
+        let name = user.full_name().to_owned();
         rows.push(
-            Item::plain("Message", move |s, _| {
-                s.send(Cmd::OpenDm(vec![dm.clone()]));
+            Item::plain("Copy name", move |s, tx| {
+                copy(s, name.clone(), "the name", tx);
             })
             .into(),
         );
+        rows.push(copy_display_name(&user));
     }
-    let (opened, files) = (id.clone(), id.clone());
+    let linked = id.clone();
     rows.push(
-        Item::plain("View full profile", move |s, tx| {
-            s.open_profile(&opened, tx)
-        })
-        .into(),
-    );
-    rows.push(
-        Item::plain("View files", move |s, tx| {
-            profile::open_files(s, &files, tx)
-        })
-        .into(),
-    );
-    if profile::can_be_vip(s, &user) {
-        let (on, vip) = (profile::is_vip(s, id), id.clone());
-        let label = if on { "Remove from VIP" } else { "Add to VIP" };
-        rows.push(Item::plain(label, move |s, tx| profile::set_vip(s, &vip, !on, tx)).into());
-    }
-    rows.push(Row::Line);
-    let name = user.name().to_owned();
-    rows.push(
-        Item::plain("Copy display name", move |s, tx| {
-            copy(s, format!("@{name}"), "the name", tx);
-        })
-        .into(),
-    );
-    let (copied, linked) = (id.clone(), id.clone());
-    rows.push(
-        Item::plain("Copy member ID", move |s, tx| {
-            copy(s, copied.as_str(), "the member ID", tx);
-        })
-        .detail(id.to_string())
-        .into(),
-    );
-    rows.push(
-        Item::plain("Copy link to profile", move |s, tx| {
+        Item::plain("Copy link", move |s, tx| {
             copy(s, person_link(s, &linked), "the link", tx);
         })
         .into(),
     );
-    plugin_rows(s, &mut rows, Place::MemberMenu, &user, |user| {
+    person_end(s, rows, &user)
+}
+
+fn copy_display_name(user: &User) -> Row {
+    let name = format!("@{}", user.name());
+    Item::plain(format!("Copy display name: {name}"), move |s, tx| {
+        copy(s, name.clone(), "the name", tx);
+    })
+    .into()
+}
+
+/// What plugins add for a person, and the way to Slack.
+fn person_end(s: &State, mut rows: Vec<Row>, user: &User) -> Vec<Row> {
+    plugin_rows(s, &mut rows, Place::MemberMenu, user, |user| {
         plugins::Target::User(user)
     });
     rows.push(Row::Line);
-    let id = id.clone();
+    let id = user.id.clone();
     rows.push(
         Item::plain("Open in Slack", move |s, tx| {
             s.open_url(&person_link(s, &id), tx);
@@ -925,59 +967,196 @@ fn person(s: &State, id: &Id) -> Vec<Row> {
     rows
 }
 
-fn person_link(s: &State, id: &Id) -> String {
-    let engine = s.engine.as_ref();
-    let base = engine.map(|engine| engine.client().session().base_url.clone());
-    format!("{}/team/{id}", base.unwrap_or_default())
+/// Opens what the last button of a profile offers.
+pub fn profile(s: &mut State, id: &Id, button: &str, tx: &mut Tx) {
+    let rows = profile_rows(s, id);
+    show(s, rows, [0.0; 2], tx);
+    beside(s, button, Side::Bottom, Align::End);
 }
 
+fn profile_rows(s: &State, id: &Id) -> Vec<Row> {
+    let Some(user) = s.store().user(id).cloned() else {
+        return Vec::new();
+    };
+    let me = *id == s.store().me;
+    let hidden = s.store().is_hidden(id);
+    let files = id.clone();
+    let files = move |s: &mut State, tx: &mut Tx| profile::open_files(s, &files, tx);
+    let mut rows: Vec<Row> = Vec::new();
+    if !hidden {
+        rows.extend([copy_display_name(&user), Row::Line]);
+    }
+    if me {
+        let active = s.store().is_active(id);
+        let away = if active {
+            "Set yourself as away"
+        } else {
+            "Set yourself as active"
+        };
+        rows.extend([
+            Item::plain("View preferences", |s, _| {
+                crate::settings::open(s, "Notifications");
+            })
+            .into(),
+            Item::plain("Account settings", |s, tx| {
+                let link = format!("{}/account/settings", base(s));
+                s.open_url(&link, tx);
+            })
+            .into(),
+            Row::Line,
+            Item::plain("View your files", files).into(),
+            Item::plain(away, move |s, _| s.send(Cmd::SetAway(active))).into(),
+        ]);
+    } else {
+        if !user.is_bot && !user.deleted {
+            let shared = id.clone();
+            rows.push(
+                Item::plain("Share contact", move |s, tx| {
+                    composer::forward::open_contact(s, &shared, tx);
+                })
+                .into(),
+            );
+            rows.push(Row::Line);
+        }
+        rows.push(Item::plain("View files", files).into());
+    }
+    rows.push(Row::Line);
+    let (copied, linked) = (id.clone(), id.clone());
+    rows.push(
+        Item::plain("Copy member ID", move |s, tx| {
+            copy(s, copied.as_str(), "the member ID", tx);
+        })
+        .into(),
+    );
+    rows.push(
+        Item::plain("Copy link to profile", move |s, tx| {
+            copy(s, person_link(s, &linked), "the link", tx);
+        })
+        .into(),
+    );
+    if !me && !user.is_bot {
+        rows.extend([Row::Line, hide_row(s, &user)]);
+    }
+    person_end(s, rows, &user)
+}
+
+/// Hides a person, or shows them again.
+fn hide_row(s: &State, user: &User) -> Row {
+    let id = user.id.clone();
+    if s.store().is_hidden(&id) {
+        return Item::plain("Unhide", move |s, tx| profile::unhide(s, &id, tx)).into();
+    }
+    Item::plain(format!("Hide {}", user.name()), move |s, _| {
+        overlay::push(s, Overlay::Hide(id.clone()));
+    })
+    .danger()
+    .into()
+}
+
+fn vip_row(s: &State, user: &User) -> Option<Row> {
+    let id = user.id.clone();
+    if !profile::can_be_vip(s, user) || s.store().is_hidden(&id) {
+        return None;
+    }
+    let on = profile::is_vip(s, &id);
+    let label = if on { "Remove from VIP" } else { "Add to VIP" };
+    Some(Item::plain(label, move |s, tx| profile::set_vip(s, &id, !on, tx)).into())
+}
+
+fn base(s: &State) -> String {
+    let engine = s.engine.as_ref();
+    let base = engine.map(|engine| engine.client().session().base_url.clone());
+    base.unwrap_or_default()
+}
+
+fn person_link(s: &State, id: &Id) -> String {
+    format!("{}/team/{id}", base(s))
+}
+
+/// The name and the addresses of a conversation.
+fn copies(s: &State, channel: &Channel) -> Row {
+    let name = s.channel_name(&channel.id).to_string();
+    let mark = if channel.is_dm() { "" } else { "#" };
+    let (name, id) = (format!("{mark}{name}"), channel.id.clone());
+    Item::more("Copy", move |_| {
+        let (name, id, huddle) = (name.clone(), id.clone(), id.clone());
+        vec![
+            Item::plain("Copy name", move |s, tx| {
+                copy(s, name.clone(), "the name", tx);
+            })
+            .into(),
+            Item::plain("Copy link", move |s, tx| {
+                let link = link(s, &id, None);
+                copy(s, link, "the link", tx);
+            })
+            .into(),
+            Item::plain("Copy huddle link", move |s, tx| {
+                let link = crate::huddle::link(s, &huddle);
+                copy(s, link, "the link", tx);
+            })
+            .into(),
+        ]
+    })
+    .into()
+}
+
+fn move_row(channel: &Channel) -> Row {
+    let id = channel.id.clone();
+    let word = if channel.is_dm() {
+        "conversation"
+    } else {
+        "channel"
+    };
+    Item::more(format!("Move {word}"), move |s| sections::targets(s, &id)).into()
+}
+
+fn details_row(label: &str, id: &Id) -> Row {
+    let id = id.clone();
+    Item::plain(label, move |s, tx| {
+        details::open(s, &id, details::Tab::About, tx);
+    })
+    .into()
+}
+
+fn search_row(label: &str, id: &Id) -> Row {
+    let id = id.clone();
+    Item::plain(label, move |s, tx| {
+        let query = search::scope(s, &id);
+        switcher::open_search(s, &query, tx);
+    })
+    .into()
+}
+
+/// What plugins add for a conversation, and the way to Slack.
+fn conversation_end(s: &State, rows: &mut Vec<Row>, channel: &Channel) {
+    plugin_rows(s, rows, Place::ChannelMenu, channel, |channel| {
+        plugins::Target::Channel(channel)
+    });
+    rows.push(Row::Line);
+    let id = channel.id.clone();
+    rows.push(
+        Item::plain("Open in Slack", move |s, tx| {
+            let link = link(s, &id, None);
+            s.open_url(&link, tx);
+        })
+        .into(),
+    );
+}
+
+/// The menu of a conversation in the sidebar.
 fn conversation(s: &State, id: &Id) -> Vec<Row> {
     let Some(channel) = s.store().channel(id).cloned() else {
         return Vec::new();
     };
+    let user = channel.user.as_ref();
+    let user = user.and_then(|user| s.store().user(user).cloned());
     let direct = channel.is_dm();
     let word = if direct { "conversation" } else { "channel" };
-    let mut rows: Vec<Row> = Vec::new();
-    let opened = id.clone();
-    rows.push(match channel.user.clone() {
-        Some(user) => Item::plain("View profile", move |s, tx| s.open_profile(&user, tx)).into(),
-        None => Item::plain(format!("View {word} details"), move |s, tx| {
-            details::open(s, &opened, details::Tab::About, tx);
-        })
-        .into(),
-    });
-    let here = id.clone();
-    rows.push(
-        Item::plain(format!("Search in {word}"), move |s, tx| {
-            let query = search::scope(s, &here);
-            switcher::open_search(s, &query, tx);
-        })
-        .into(),
-    );
-    let (copied, name) = (id.clone(), channel.name.clone());
-    rows.push(
-        Item::more("Copy", move |_| {
-            let (id, name) = (copied.clone(), name.clone());
-            let mut rows = vec![
-                Item::plain("Copy link", move |s, tx| {
-                    let link = link(s, &id, None);
-                    copy(s, link, "the link", tx);
-                })
-                .into(),
-            ];
-            if !direct {
-                rows.insert(
-                    0,
-                    Item::plain("Copy name", move |s, tx| {
-                        copy(s, format!("#{name}"), "the name", tx);
-                    })
-                    .into(),
-                );
-            }
-            rows
-        })
-        .into(),
-    );
+    let mut rows = vec![
+        details_row(&format!("View {word} details"), id),
+        search_row(&format!("Search in {word}"), id),
+        copies(s, &channel),
+    ];
     if channel.is_member {
         rows.push(Row::Line);
         if s.store().is_unread(&channel) {
@@ -990,25 +1169,15 @@ fn conversation(s: &State, id: &Id) -> Vec<Row> {
                 .into(),
             );
         }
-        let id_ = id.clone();
-        rows.push(Item::more("Edit notifications", move |s| header::notify_rows(s, &id_)).into());
+        let id = id.clone();
+        rows.push(Item::more("Edit notifications", move |s| header::notify_rows(s, &id)).into());
+        rows.extend(user.iter().filter_map(|user| vip_row(s, user)));
         rows.push(Row::Line);
-        let id_ = id.clone();
-        rows.push(Item::more(format!("Move {word}"), move |s| sections::targets(s, &id_)).into());
+        rows.push(move_row(&channel));
     }
-    plugin_rows(s, &mut rows, Place::ChannelMenu, &channel, |channel| {
-        plugins::Target::Channel(channel)
-    });
-    rows.push(Row::Line);
-    let opened = id.clone();
-    rows.push(
-        Item::plain("Open in Slack", move |s, tx| {
-            let link = link(s, &opened, None);
-            s.open_url(&link, tx);
-        })
-        .icon(Icon::External)
-        .into(),
-    );
+    let person = user.filter(|user| !user.is_bot && user.id != s.store().me);
+    rows.extend(person.map(|user| hide_row(s, &user)));
+    conversation_end(s, &mut rows, &channel);
     if direct {
         let id = id.clone();
         rows.push(
@@ -1019,11 +1188,76 @@ fn conversation(s: &State, id: &Id) -> Vec<Row> {
         );
     } else if channel.is_member {
         rows.push(Row::Line);
-        rows.push(
-            Item::plain("Leave channel", move |s, _| leave(s, &channel))
-                .danger()
-                .into(),
-        );
+        rows.push(leave_row(&channel));
+    }
+    rows
+}
+
+fn leave_row(channel: &Channel) -> Row {
+    let channel = channel.clone();
+    Item::plain("Leave channel", move |s, _| leave(s, &channel))
+        .danger()
+        .into()
+}
+
+/// Opens what the last button of the header over a conversation offers.
+pub fn header(s: &mut State, id: &Id, button: &str, tx: &mut Tx) {
+    let rows = header_rows(s, id);
+    show(s, rows, [0.0; 2], tx);
+    beside(s, button, Side::Bottom, Align::End);
+}
+
+fn header_rows(s: &State, id: &Id) -> Vec<Row> {
+    let Some(channel) = s.store().channel(id).cloned() else {
+        return Vec::new();
+    };
+    let user = channel.user.as_ref();
+    let user = user.and_then(|user| s.store().user(user).cloned());
+    let mut rows = Vec::new();
+    if channel.is_dm() {
+        rows.push(details_row("Conversation details", id));
+        if let Some(user) = &user {
+            let user = user.id.clone();
+            rows.push(
+                Item::plain("View full profile", move |s, tx| s.open_profile(&user, tx)).into(),
+            );
+        }
+        rows.extend([Row::Line, copies(s, &channel)]);
+        if channel.is_member {
+            rows.push(move_row(&channel));
+        }
+        rows.extend(user.iter().filter_map(|user| vip_row(s, user)));
+        let person = user.filter(|user| !user.is_bot && user.id != s.store().me);
+        rows.extend(person.map(|user| hide_row(s, &user)));
+        conversation_end(s, &mut rows, &channel);
+        return rows;
+    }
+    let inner = id.clone();
+    rows.push(
+        Item::more("Channel details", move |_| {
+            vec![
+                details_row("Open channel details", &inner),
+                search_row("Search in channel", &inner),
+            ]
+        })
+        .into(),
+    );
+    rows.push(copies(s, &channel));
+    if channel.is_member {
+        let id = id.clone();
+        rows.extend([
+            move_row(&channel),
+            Row::Line,
+            Item::plain("Add a workflow", crate::workflows::add).into(),
+            Item::plain("Edit settings", move |s, tx| {
+                details::open(s, &id, details::Tab::Settings, tx);
+            })
+            .into(),
+        ]);
+    }
+    conversation_end(s, &mut rows, &channel);
+    if channel.is_member {
+        rows.extend([Row::Line, leave_row(&channel)]);
     }
     rows
 }

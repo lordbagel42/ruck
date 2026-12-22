@@ -50,10 +50,7 @@ fn header(s: &State, channel: &Id, root: Ts) -> El {
         channel: Some(channel.clone()),
         thread: Some(root),
     };
-    let target = menus::Target::Message {
-        channel: channel.clone(),
-        ts: root,
-    };
+    let id = channel.clone();
     row()
         .w_full()
         .h(50.0)
@@ -75,8 +72,7 @@ fn header(s: &State, channel: &Id, root: Ts) -> El {
         .child(
             ui::icon_button("thread-more", "More actions", Icon::More).on_press(
                 move |s: &mut State, tx: &mut Tx| {
-                    let at = tx.press_point().map_or([0.0; 2], |at| [at.x, at.y]);
-                    menus::open(s, target.clone(), at, tx);
+                    menus::thread(s, &id, root, "thread-more", tx);
                 },
             ),
         )

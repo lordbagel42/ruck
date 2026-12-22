@@ -32,6 +32,7 @@ use taut_slack::model::{Delivery, Message};
 use taut_slack::store::{Load, Timeline};
 use taut_slack::{Id, Store, Ts};
 
+pub use apps::contact;
 pub use list::view;
 pub use reactions::hint;
 pub use row::Spot;

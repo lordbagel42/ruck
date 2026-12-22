@@ -265,6 +265,9 @@ fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
         return false;
     }
     let author = message.user.as_deref().unwrap_or_default();
+    if store.is_hidden(author) {
+        return false;
+    }
     let vip = store
         .pref_text("vip_users")
         .split(',')

@@ -231,6 +231,7 @@ pub const SCENES: &[Scene] = &[
             s.open_profile(&me, tx);
         });
     }),
+    ("help", |s| s.scene = Some(crate::help::toggle)),
     ("profile-edit", |s| s.scene = Some(profile::open_edit)),
     ("video-clip", |s| s.scene = Some(composer::film::open_here)),
     ("status", |s| s.scene = Some(profile::open_status)),
@@ -430,6 +431,7 @@ pub fn pane(s: &State, pane: &Pane, cx: &mut Cx<State>) -> El {
         Pane::Group(id) => profile::group::view(s, id),
         Pane::Canvas(id) => canvas::pane(s, id, cx),
         Pane::Shortcuts => shortcuts::view(),
+        Pane::Help => crate::help::view(s),
         Pane::Comments(id) => canvas::comments::pane(s, id),
         Pane::Versions(id) => documents::history::pane(s, id),
         Pane::List(id) => lists::list_pane(s, id, cx),

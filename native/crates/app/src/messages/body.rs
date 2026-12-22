@@ -282,6 +282,7 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
             Block::Cards(cards) => out.push(apps::cards(s, cards, paint)),
             Block::Video(video) => out.push(apps::video(s, video, paint)),
             Block::Call(call) => out.push(apps::call(s, call)),
+            Block::Contact(user) => out.push(apps::contact(s, user)),
             Block::Unsupported(_) => out.push(apps::unknown()),
         }
     }

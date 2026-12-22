@@ -473,6 +473,13 @@ impl Store {
         self.muted.contains(channel)
     }
 
+    /// Whether the user hides what this person writes.
+    pub fn is_hidden(&self, user: &str) -> bool {
+        self.pref_text("hidden_users")
+            .split(',')
+            .any(|id| id == user)
+    }
+
     /// What a conversation tells the user about.
     pub fn level(&self, channel: &str) -> Level {
         if self.muted.contains(channel) {
@@ -831,6 +838,24 @@ impl Store {
             channel: channel.clone(),
             on,
         }
+    }
+
+    /// Hides what a person writes, or shows it again. Their direct messages close and go quiet.
+    pub fn set_hidden(&mut self, user: &Id, on: bool) -> Vec<Cmd> {
+        let mut out = Vec::new();
+        if let Some(direct) = self.dm_with(user) {
+            let is_open = self.channel(&direct).is_some_and(|channel| channel.is_open);
+            if on && is_open {
+                out.push(Cmd::Leave(direct.clone()));
+            }
+            out.push(self.set_muted(&direct, on));
+        }
+        let known = self.pref_text("hidden_users").split(',');
+        let known = known.filter(|id| !id.is_empty() && *id != user.as_str());
+        let people: Vec<&str> = known.chain(on.then_some(user.as_str())).collect();
+        let people = people.join(",");
+        out.push(self.set_pref("hidden_users", people));
+        out
     }
 
     pub fn set_level(&mut self, channel: &Id, level: Level) -> Vec<Cmd> {

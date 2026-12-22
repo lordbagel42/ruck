@@ -3304,7 +3304,13 @@ pub fn live_event(value: &Value) -> Option<Event> {
         | "list_contents_merged"
         | "activity"
         | "activity_clear_all_completed"
-        | "activity_views_updated" => Event::Other {
+        | "activity_views_updated"
+        | "saved_added"
+        | "saved_updated"
+        | "saved_due"
+        | "saved_deleted"
+        | "saved_clear"
+        | "saved_bulk_updated" => Event::Other {
             kind: kind.to_owned(),
             value: value.clone(),
         },

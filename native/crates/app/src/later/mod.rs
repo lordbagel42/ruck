@@ -60,6 +60,8 @@ pub struct Ui {
     on_card: bool,
     note: note::Ui,
     counted: f64,
+    /// The items whose change is on its way to Slack, once for each change.
+    sent: Vec<String>,
 }
 
 /// The two lists that Slack has.
@@ -139,6 +141,13 @@ pub fn count(s: &State) -> u32 {
 #[cfg(test)]
 pub fn is_loading(s: &State) -> bool {
     s.later.feeds[Of::Todos as usize].load != Load::Done
+}
+
+/// Whether Slack told the page about a message.
+#[cfg(test)]
+pub fn has(s: &State, channel: &taut_slack::Id, ts: Ts) -> bool {
+    let place = Some((channel.clone(), ts));
+    s.later.items.iter().any(|item| item.place() == place)
 }
 
 // ---- what Slack sends ----
@@ -325,6 +334,10 @@ pub fn landed(s: &mut State, event: &Event) {
         Event::Other { kind, value } => match kind.as_str() {
             "saved_added" | "saved_updated" | "saved_due" => {
                 if let Some(item) = Item::from_json(&value["saved"]) {
+                    // This can be the news of a change before the last one of the user.
+                    if s.later.sent.contains(&item.key()) {
+                        return;
+                    }
                     let old = s.later.item(&item.key()).cloned();
                     if old.is_some() || kind == "saved_added" {
                         s.later.recount(old.as_ref(), Some(&item));
@@ -547,11 +560,18 @@ fn change(s: &mut State, key: &str, change: Change, tx: &mut Tx) {
     } else {
         "saved.update"
     };
-    s.ask(method, params, |s, result, tx| match result {
-        Ok(found) => s.later.count(&found["counts"]),
-        Err(error) => {
-            s.toast(format!("Could not change this. {error}"), tx);
-            open(s);
+    s.later.sent.push(key.to_owned());
+    let sent = key.to_owned();
+    s.ask(method, params, move |s, result, tx| {
+        let at = s.later.sent.iter().position(|key| *key == sent);
+        at.map(|at| s.later.sent.remove(at));
+        match result {
+            Ok(_) if s.later.sent.contains(&sent) => {}
+            Ok(found) => s.later.count(&found["counts"]),
+            Err(error) => {
+                s.toast(format!("Could not change this. {error}"), tx);
+                open(s);
+            }
         }
     });
     let todos: (&str, Run) = ("View to-dos", Rc::new(|s, tx| s.open_tab(Tab::Later, tx)));

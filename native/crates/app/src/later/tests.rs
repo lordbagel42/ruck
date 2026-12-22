@@ -208,3 +208,38 @@ fn rows_open_beside_the_list_and_saved_ones_in_home() {
     assert_eq!((s.tab, &s.page), (Tab::Home, &Page::Saved));
     assert!(part(s, Kept::Saved).iter().all(|item| !item.gone));
 }
+
+#[test]
+fn news_of_another_device_shows() {
+    let mut window = window();
+    let item = part(&window.rt.state, Kept::Todo)[0].clone();
+    let count = super::count(&window.rt.state);
+    let mut saved = serde_json::json!({
+        "item_type": item.kind, "item_id": item.id, "ts": item.ts, "date_created": item.created,
+        "date_due": 0, "date_completed": 0, "todo_state": "saved",
+    });
+    let tell = |window: &mut Window, kind: &str, saved: &Value| {
+        let value = serde_json::json!({
+            "type": kind, "saved": saved, "counts": {"uncompleted_overdue_count": 0},
+        });
+        let kind = kind.to_owned();
+        window.run(move |s, _| super::landed(s, &taut_slack::Event::Other { kind, value }));
+    };
+    assert!(count > 0);
+    tell(&mut window, "saved_updated", &saved);
+    let kept = |window: &Window| {
+        window
+            .rt
+            .state
+            .later
+            .item(&item.key())
+            .map(|item| item.kept)
+    };
+    assert_eq!(kept(&window), Some(Kept::Saved));
+    assert_eq!(super::count(&window.rt.state), 0);
+    saved["todo_state"] = "completed".into();
+    tell(&mut window, "saved_updated", &saved);
+    assert_eq!(kept(&window), Some(Kept::Done));
+    tell(&mut window, "saved_deleted", &saved);
+    assert_eq!(kept(&window), None);
+}

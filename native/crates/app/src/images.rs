@@ -143,6 +143,7 @@ impl Pictures {
         let (cache, _) = cache.as_ref()?;
         let image = cache.fetch_keyed(self::key(&key.0), move |_| match source {
             Source::Bytes(bytes) => Ok(bytes),
+            Source::Snippet { .. } => Err(ImageError("a text has no picture".into())),
             Source::Path(path) => std::fs::read(path)
                 .map(Arc::from)
                 .map_err(|error| ImageError(error.to_string())),

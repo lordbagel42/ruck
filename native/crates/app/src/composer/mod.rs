@@ -4,7 +4,9 @@ mod complete;
 pub mod draft;
 pub mod forward;
 pub mod link;
+pub mod preview;
 pub mod rules;
+pub mod snippet;
 pub mod sync;
 mod upload;
 
@@ -43,6 +45,8 @@ pub struct Spot {
     pub channel: Id,
     pub thread: Option<Ts>,
     pub edit: Option<Ts>,
+    /// The words that go with something in a dialog, such as a forwarded message.
+    note: bool,
 }
 
 impl Spot {
@@ -51,7 +55,20 @@ impl Spot {
             channel: channel.clone(),
             thread,
             edit: None,
+            note: false,
         }
+    }
+
+    fn note(channel: &Id) -> Self {
+        Self {
+            note: true,
+            ..Self::new(channel, None)
+        }
+    }
+
+    /// Whether the text becomes a new message, which has a draft and which others can see coming.
+    fn is_new(&self) -> bool {
+        self.edit.is_none() && !self.note
     }
 
     fn open(&self) -> Open {
@@ -68,6 +85,10 @@ pub struct Draft {
     pub files: Vec<upload::Attached>,
     /// Also show the reply in the channel.
     pub broadcast: bool,
+    /// The addresses that the text links to.
+    links: Vec<String>,
+    /// The ones among them that get no preview.
+    without_preview: Vec<String>,
     /// The copy that Slack has.
     saved: Option<taut_slack::model::Draft>,
     /// When to look whether Slack needs a new copy.
@@ -82,6 +103,8 @@ impl Default for Draft {
             text: draft::blank(),
             files: Vec::new(),
             broadcast: false,
+            links: Vec::new(),
+            without_preview: Vec::new(),
             saved: None,
             due: None,
             touched: 0.0,
@@ -110,6 +133,9 @@ pub struct Ui {
     complete: complete::Ui,
     forward: forward::Ui,
     link: link::Ui,
+    pub snippet: snippet::Ui,
+    note: Option<Spot>,
+    preview: preview::Ui,
     upload: upload::Ui,
     sync: sync::Ui,
 }
@@ -125,6 +151,9 @@ impl Default for Ui {
             complete: complete::Ui::default(),
             forward: forward::Ui::default(),
             link: link::Ui::default(),
+            snippet: snippet::Ui::default(),
+            note: None,
+            preview: preview::Ui::default(),
             upload: upload::Ui::default(),
             sync: sync::Ui::default(),
         }
@@ -148,7 +177,7 @@ impl Ui {
     pub fn has_draft(&self, channel: &str) -> bool {
         self.drafts.iter().any(|(spot, draft)| {
             *spot.channel == *channel
-                && spot.edit.is_none()
+                && spot.is_new()
                 && (!draft.text.text.trim().is_empty() || !draft.files.is_empty())
         })
     }
@@ -156,6 +185,9 @@ impl Ui {
 
 /// The key of a box's text field.
 pub fn key(spot: &Spot) -> String {
+    if spot.note {
+        return "composer-note".to_owned();
+    }
     match (spot.thread, spot.edit) {
         (_, Some(ts)) => format!("composer-edit-{ts}"),
         (Some(root), _) => format!("composer-{root}"),
@@ -191,6 +223,9 @@ pub fn opened(s: &mut State, tx: &mut Tx) {
 
 /// The box to write in when nothing says which.
 fn current(s: &State) -> Option<Spot> {
+    if let Some(note) = &s.composer.note {
+        return Some(note.clone());
+    }
     let open = s.shared.open.borrow().clone();
     let channel = open.channel?;
     let last = s.composer.last.clone();
@@ -198,6 +233,42 @@ fn current(s: &State) -> Option<Spot> {
         spot.channel == channel && (spot.thread.is_none() || spot.thread == open.thread)
     });
     Some(shown.unwrap_or_else(|| Spot::new(&channel, None)))
+}
+
+/// Empties the box of [`note_view`]. `channel` says whose members the suggestions show first.
+pub fn start_note(s: &mut State, channel: &Id) {
+    take_note(s);
+    s.composer.note = Some(Spot::note(channel));
+}
+
+/// Ends the box of [`note_view`], and gives what the user wrote there.
+pub fn take_note(s: &mut State) -> Body {
+    s.composer.complete.close();
+    let Some(spot) = s.composer.note.take() else {
+        return Body::new();
+    };
+    let draft = s.composer.drafts.remove(&spot).unwrap_or_default();
+    written(s, &draft.text)
+}
+
+pub fn has_note(s: &State) -> bool {
+    s.composer.note.is_some()
+}
+
+pub fn focus_note(s: &State, tx: &mut Tx) {
+    if let Some(note) = &s.composer.note {
+        tx.focus(key(note), false);
+    }
+}
+
+/// The box in a dialog for the words that go with something.
+pub fn note_view(s: &State) -> El {
+    let spot = s.composer.note.as_ref();
+    let channel = spot.and_then(|spot| s.store().channel(&spot.channel).cloned());
+    match (spot, channel) {
+        (Some(spot), Some(channel)) => message_box(s, spot, &channel, 160.0),
+        _ => el(),
+    }
 }
 
 /// Puts text at the caret.
@@ -267,6 +338,7 @@ pub fn edit(s: &mut State, channel: &Id, ts: Ts, tx: &mut Tx) {
         channel: channel.clone(),
         thread: message.thread_ts.filter(|_| message.is_reply()),
         edit: Some(ts),
+        note: false,
     };
     let text = draft::fill(s, &message.body);
     let draft = Draft {
@@ -354,7 +426,7 @@ pub fn uploaded(s: &mut State, id: u64, progress: &Progress, _: &mut Tx) {
 /// Runs what waits for a time. Returns whether something visible changed.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     sync::tick(s, now, tx);
-    complete::tick(s, now)
+    preview::tick(s, now) | complete::tick(s, now)
 }
 
 // ---- typing ----
@@ -386,6 +458,7 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
             }
             None => {
                 rules::format(edit, markdown);
+                rules::address(edit);
                 if signs {
                     rules::symbols(edit);
                 }
@@ -395,8 +468,9 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
             }
         }
     }
+    rules::relink(s.composer.text_mut(spot));
     edited(s, spot, tx);
-    if spot.edit.is_none() && !s.composer.text_mut(spot).text.trim().is_empty() {
+    if spot.is_new() && !s.composer.text_mut(spot).text.trim().is_empty() {
         notify(s, spot, tx.clock());
     }
 }
@@ -432,6 +506,7 @@ fn emoticon(s: &mut State, spot: &Spot) {
 /// Call after each change to the text.
 fn edited(s: &mut State, spot: &Spot, tx: &mut Tx) {
     sync::touch(s, spot, tx);
+    preview::touch(s, spot, tx);
     changed(s, spot, tx);
 }
 
@@ -518,6 +593,10 @@ fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let mods = &event.mods;
     let command = mods.cmd || mods.ctrl;
+    if event.key == Key::Enter && command && mods.shift && spot.is_new() {
+        snippet::open(s, spot, tx);
+        return true;
+    }
     if let Some(format) = shortcut(event) {
         toggle(s, spot, format, tx);
         return true;
@@ -533,7 +612,7 @@ fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
     let edit = s.composer.text_mut(spot);
     // Whether Return writes a line here. Shift with it then does the other thing.
     let in_code = in_code_block(edit) && (code_lines || spot.edit.is_some());
-    let writes = !command && (new_line || in_code != mods.shift);
+    let writes = !command && (new_line || spot.note || in_code != mods.shift);
     match &event.key {
         Key::Enter if writes => {
             // The editor's own Return continues a list or a quote.
@@ -545,15 +624,12 @@ fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
             edited(s, spot, tx);
             true
         }
-        Key::Enter if !mods.alt => {
+        Key::Enter if !mods.alt && !spot.note => {
             submit(s, spot, tx);
             true
         }
         Key::Up
-            if !mods.shift
-                && spot.edit.is_none()
-                && edit.text.is_empty()
-                && (command || up_edits) =>
+            if !mods.shift && spot.is_new() && edit.text.is_empty() && (command || up_edits) =>
         {
             edit_last(s, spot, tx)
         }
@@ -568,7 +644,7 @@ fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
             edit.set_block(Line::Paragraph);
             true
         }
-        Key::Command('o') if !mods.shift => {
+        Key::Command('o') if !mods.shift && !spot.note => {
             upload::pick(spot.clone(), tx);
             true
         }
@@ -581,7 +657,7 @@ fn in_code_block(edit: &TextEdit) -> bool {
 }
 
 fn on_paste(s: &mut State, spot: &Spot, content: &rune::ClipboardContent, tx: &mut Tx) -> bool {
-    if spot.edit.is_none() {
+    if spot.is_new() {
         if !content.files().is_empty() {
             attach_paths(s, spot, content.files(), tx);
             return true;
@@ -787,7 +863,11 @@ pub fn send_draft(s: &mut State, draft: &taut_slack::model::Draft, tx: &mut Tx) 
         Outcome::Send(_) | Outcome::Ask { .. } => (written, Some(draft.body.clone())),
     };
     tx.instant();
-    upload::send_message(s, &spot, text, content, draft.broadcast, Vec::new());
+    let draft = Draft {
+        broadcast: draft.broadcast,
+        ..Draft::default()
+    };
+    upload::send_message(s, &spot, text, content, draft);
 }
 
 /// Gives the plugins their say, then sends.
@@ -828,7 +908,7 @@ fn deliver(s: &mut State, spot: &Spot, text: String, content: Option<Body>, tx: 
     sync::finished(s, spot, &mut draft);
     s.composer.typed = None;
     tx.instant();
-    upload::send_message(s, spot, text, content, draft.broadcast, draft.files);
+    upload::send_message(s, spot, text, content, draft);
     tx.focus(key(spot), false);
 }
 
@@ -1012,7 +1092,7 @@ fn message_box(s: &State, spot: &Spot, channel: &Channel, tallest: f32) -> El {
     }
     let field = field(s, spot, channel, edit, tallest);
     // A plugin can put the buttons beside the text.
-    let slim = spot.edit.is_none() && s.plugins.flag("composer.slim");
+    let slim = spot.is_new() && s.plugins.flag("composer.slim");
     let mut buttons = Some(footer(s, spot, draft, slim));
     surface = surface.child(if slim {
         let field = el().w(0.0).grow(1.0).child(field);
@@ -1028,6 +1108,7 @@ fn message_box(s: &State, spot: &Spot, channel: &Channel, tallest: f32) -> El {
     if let Some(draft) = draft.filter(|draft| !draft.files.is_empty()) {
         surface = surface.child(upload::files_view(s, spot, &draft.files));
     }
+    surface = surface.children(preview::view(s, spot));
     if spot.thread.is_some()
         && spot.edit.is_none()
         && !channel.is_hidden
@@ -1102,13 +1183,15 @@ fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, tallest: f3
         .placeholder(
             if spot.edit.is_some() {
                 "Edit message".to_owned()
+            } else if spot.note {
+                "Add a message, if you’d like.".to_owned()
             } else {
                 placeholder(s, spot, channel)
             },
             theme::faint(),
         )
         .w_full()
-        .min_h(39.5)
+        .min_h(if spot.note { 76.0 } else { 39.5 })
         .px(13.0)
         .pt(9.0)
         .pb(8.0)
@@ -1423,7 +1506,7 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
         line.w_full()
     };
     let at = |name: &str| format!("{}-{name}", key(spot));
-    if spot.edit.is_none() {
+    if spot.is_new() {
         line = line.child(plus(s, spot).mr(-2.0));
     }
     let shown = shows_format(s);
@@ -1468,6 +1551,11 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
             },
         );
         line = line.children(shows("mention").then_some(mention));
+    }
+    if spot.note {
+        return line;
+    }
+    if spot.edit.is_none() {
         let slashed = spot.clone();
         let mut slash = tool(at("slash"), "Shortcuts", Icon::Slash, false);
         // A command must be the whole message.
@@ -1568,7 +1656,13 @@ fn plus(s: &State, spot: &Spot) -> El {
         .child(icon.el(16.0, theme::muted()))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             let picked = spot.clone();
+            let written = spot.clone();
             let mut rows = vec![
+                Item::new("Text snippet", Icon::Snippet, move |s, tx| {
+                    snippet::open(s, &written, tx);
+                })
+                .keys("Ctrl+Shift+Enter")
+                .into(),
                 Item::new("Upload from your computer", Icon::Laptop, move |_, tx| {
                     upload::pick(picked.clone(), tx);
                 })
@@ -1695,5 +1789,7 @@ fn typing_text(names: &[String]) -> String {
     }
 }
 
+#[cfg(test)]
+mod speed;
 #[cfg(test)]
 mod tests;

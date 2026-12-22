@@ -7,7 +7,7 @@ use rune::{Cursor, El, FileDialogOptions, SurfaceFit, TextEdit, Tx, col, el, row
 use taut_slack::engine::{Cmd, Outgoing, Progress, Source};
 use taut_slack::{Id, Ts, body, store};
 
-use super::Spot;
+use super::{Draft, Spot};
 use crate::icons::Icon;
 use crate::overlay::{self, Overlay};
 use crate::state::State;
@@ -104,6 +104,12 @@ pub fn attach_picture(s: &mut State, spot: &Spot, png: &[u8], tx: &mut Tx) {
     attach(s, spot, vec![("image.png".to_owned(), source)], tx);
 }
 
+/// A file that the app itself wrote.
+pub fn made(s: &mut State, name: String, source: Source) -> Attached {
+    let id = s.composer.upload.next();
+    Attached { id, name, source }
+}
+
 pub fn pick(spot: Spot, tx: &mut Tx) {
     let options = FileDialogOptions {
         title: "Upload files".into(),
@@ -174,19 +180,19 @@ pub fn send_message(
     spot: &Spot,
     text: String,
     content: Option<body::Body>,
-    broadcast: bool,
-    files: Vec<Attached>,
+    draft: Draft,
 ) {
-    if !files.is_empty() {
-        return send(s, spot, files, text);
+    if !draft.files.is_empty() {
+        return send(s, spot, draft.files, text);
     }
     let cmd = s.store_mut().send(Outgoing {
         channel: spot.channel.clone(),
         thread: spot.thread,
         text,
         body: content,
-        broadcast,
+        broadcast: draft.broadcast,
         client_msg_id: store::client_msg_id(),
+        without_preview: draft.without_preview,
     });
     s.send(cmd);
 }

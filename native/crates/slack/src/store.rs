@@ -854,6 +854,7 @@ impl Store {
             body: Some(failed.body.clone()),
             broadcast: failed.is_broadcast(),
             client_msg_id: id,
+            ..Outgoing::default()
         }))
     }
 

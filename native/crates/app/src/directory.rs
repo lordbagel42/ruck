@@ -190,6 +190,12 @@ pub fn open_groups(s: &mut State, tx: &mut Tx) {
     pick(s, Tab::Groups, tx);
 }
 
+/// Shows the people of one user group.
+pub fn show_group(s: &mut State, id: &Id, tx: &mut Tx) {
+    pick(s, Tab::Groups, tx);
+    open_group(s, id);
+}
+
 fn pick(s: &mut State, tab: Tab, tx: &mut Tx) {
     if s.directory.tab != tab {
         s.directory.edit = TextEdit::default();

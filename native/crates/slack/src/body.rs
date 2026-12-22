@@ -8,6 +8,20 @@ use serde_json::{Value, json};
 use crate::emoji;
 use crate::id::Id;
 
+/// The addresses that a message links to, in its order.
+pub fn links(content: &[Block]) -> Vec<&str> {
+    let paragraphs = content.iter().flat_map(|block| match block {
+        Block::Text(items) | Block::Quote(items) => std::slice::from_ref(items),
+        Block::List { items, .. } => items,
+        _ => &[],
+    });
+    let links = paragraphs.flatten().filter_map(|item| match item {
+        Inline::Link { url, .. } if url.starts_with("http") => Some(url.as_str()),
+        _ => None,
+    });
+    links.collect()
+}
+
 /// Text style bits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

@@ -15,7 +15,7 @@ use super::{apps, files, look, when};
 use crate::blocks::{self, Host};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{menus, profile, search, theme, ui};
+use crate::{directory, menus, profile, search, theme, ui};
 
 /// More emoji than this in a message keep their usual size.
 const MAX_JUMBO: usize = 23;
@@ -677,9 +677,9 @@ impl Run<'_> {
                 let label = format!("#{label}");
                 self.mention(&label, format!("c:{id}"), *style, false);
             }
-            Inline::Usergroup { handle, .. } => {
+            Inline::Usergroup { id, handle } => {
                 let label = group_label(handle.as_deref());
-                self.mention(&label, String::new(), Style::default(), false);
+                self.mention(&label, format!("g:{id}"), Style::default(), false);
             }
             Inline::Broadcast(kind) => {
                 let label = format!("@{}", kind.name());
@@ -792,6 +792,7 @@ pub fn follow(s: &mut State, id: &str, tx: &mut Tx) {
     match id.split_at_checked(2) {
         Some(("u:", user)) => s.open_profile(&Id::new(user), tx),
         Some(("c:", channel)) => s.open_channel(&Id::new(channel), tx),
+        Some(("g:", group)) => directory::show_group(s, &Id::new(group), tx),
         _ => match permalink(s, id) {
             Some((channel, ts, Some(root))) if root != ts => s.open_reply(&channel, root, ts, tx),
             Some((channel, ts, _)) => s.open_message(&channel, ts, tx),

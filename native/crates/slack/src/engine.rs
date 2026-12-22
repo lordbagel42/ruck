@@ -14,7 +14,7 @@ use tokio_tungstenite::tungstenite;
 
 use crate::body::{self, Body};
 use crate::canvas::{self, Canvas, Change};
-use crate::client::{Client, Error, Fetch, Fetched, Session};
+use crate::client::{Client, Error, Fetch, Fetched, NewFile, Session};
 use crate::emoji;
 use crate::id::{Id, Ts};
 use crate::model::{
@@ -26,7 +26,7 @@ pub const PAGE: usize = 60;
 const USERS_PER_CALL: usize = 100;
 
 /// Text the user is sending.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Outgoing {
     pub channel: Id,
     pub thread: Option<Ts>,
@@ -38,6 +38,8 @@ pub struct Outgoing {
     /// Also show a reply in the channel.
     pub broadcast: bool,
     pub client_msg_id: String,
+    /// Links that get no preview, because the user took it away.
+    pub without_preview: Vec<String>,
 }
 
 /// Where an upload's bytes come from.
@@ -46,6 +48,11 @@ pub enum Source {
     Path(PathBuf),
     /// A picture from the clipboard.
     Bytes(Arc<[u8]>),
+    /// Text that the user wrote, and Slack's name for its kind where that is known.
+    Snippet {
+        text: Arc<str>,
+        kind: Option<String>,
+    },
 }
 
 impl Source {
@@ -53,6 +60,7 @@ impl Source {
         match self {
             Self::Bytes(bytes) => Ok(bytes.to_vec()),
             Self::Path(path) => tokio::fs::read(path).await,
+            Self::Snippet { text, .. } => Ok(text.as_bytes().to_vec()),
         }
     }
 }
@@ -1574,8 +1582,12 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
         } => {
             let mut read = Vec::with_capacity(files.len());
             for (name, source) in files {
+                let kind = match &source {
+                    Source::Snippet { kind, .. } => kind.clone(),
+                    _ => None,
+                };
                 match source.read().await {
-                    Ok(bytes) => read.push((name, bytes)),
+                    Ok(bytes) => read.push(NewFile { name, bytes, kind }),
                     Err(error) => {
                         let progress = Progress::Failed(Error::File(format!("{name}: {error}")));
                         return out.send(Event::Upload { id, progress });
@@ -1724,8 +1736,23 @@ async fn sender(client: Client, mut queue: UnboundedReceiver<Outgoing>, out: Out
             ("channel", message.channel.as_str()),
             ("text", message.text.as_str()),
             ("client_msg_id", message.client_msg_id.as_str()),
-            ("unfurl_links", "true"),
         ];
+        let parsed;
+        let content = match &message.body {
+            Some(body) => body,
+            None => {
+                parsed = body::mrkdwn(&message.text);
+                &parsed
+            }
+        };
+        // Slack makes previews for the links in this list only.
+        let links = body::links(content).into_iter();
+        let links = links.filter(|url| !message.without_preview.iter().any(|not| not == url));
+        let links: Vec<Value> = links.map(|url| json!({"url": url})).collect();
+        let links = Value::Array(links).to_string();
+        if links != "[]" {
+            params.push(("unfurl", &links));
+        }
         if let Some(blocks) = &blocks {
             params.push(("blocks", blocks));
         }

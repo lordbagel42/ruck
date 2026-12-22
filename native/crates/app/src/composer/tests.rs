@@ -1,11 +1,13 @@
 //! What the text field holds must reach Slack as it looks, and come back for editing.
 
-use rune::{Block as Line, Mark, MarkRange, TextEdit};
+use rune::{Block as Line, Key, Mark, MarkRange, TextEdit};
 use taut_slack::body::{self, mrkdwn, to_mrkdwn};
+use taut_slack::model::Delivery;
 
 use super::draft::{fill, read};
 use crate::launch::Launch;
 use crate::state::State;
+use crate::testing::Window;
 
 fn written(text: &str, marks: Vec<MarkRange>, lines: Vec<Line>) -> String {
     to_mrkdwn(&read(&TextEdit::from_parts(text, marks, lines)))
@@ -99,4 +101,131 @@ fn editing_keeps_the_content() {
 
 fn text(text: &str) -> body::Inline {
     body::Inline::Text(text.to_owned(), body::Style::default())
+}
+
+// ---- the whole box ----
+
+const CTRL: rune::Mods = rune::Mods {
+    cmd: true,
+    ..rune::Mods::NONE
+};
+
+fn window() -> Window {
+    let mut window = Window::new();
+    // Names come after the first page.
+    window.until("people have names", |s| {
+        !s.store().find_users("ada", 1, |_| 0).is_empty()
+    });
+    window.click("composer");
+    window
+}
+
+/// The newest message of the open conversation, as Slack has it.
+fn newest(s: &State) -> (String, Delivery) {
+    let channel = s.shared.open.borrow().channel.clone().unwrap();
+    let store = s.store();
+    let messages = &store.timeline(&channel).unwrap().messages;
+    let last = messages.last().unwrap();
+    (to_mrkdwn(&last.body), last.delivery.clone())
+}
+
+fn sends(window: &mut Window, text: &str) {
+    window.press(Key::Enter);
+    let wanted = (text.to_owned(), Delivery::Sent);
+    window.until(&format!("{text:?} is sent"), |s| newest(s) == wanted);
+}
+
+fn typed(window: &Window) -> String {
+    let s = &window.rt.state;
+    let spot = super::current(s).unwrap();
+    let text = s.composer.text(&spot);
+    text.map_or_else(String::new, |edit| edit.text.clone())
+}
+
+#[test]
+fn typed_formatting_and_mentions_reach_slack() {
+    let mut window = window();
+    window.write("*bold* & <b> @ada");
+    window.press(Key::Tab);
+    window.write("see ");
+    window.press_with(Key::Text("b".into()), CTRL);
+    window.write("now");
+    sends(&mut window, "*bold* &amp; &lt;b&gt; <@UADA> see *now*");
+    assert_eq!(typed(&window), "");
+}
+
+#[test]
+fn a_draft_stays_with_its_conversation() {
+    let mut window = window();
+    let first = window.rt.state.shared.open.borrow().channel.clone();
+    let first = first.unwrap();
+    window.write("not yet");
+    window.run(|s, tx| s.open_channel(&"C0004CODE".into(), tx));
+    assert_eq!(typed(&window), "");
+    window.write("other");
+    window.run(|s, tx| s.open_channel(&first, tx));
+    assert_eq!(typed(&window), "not yet");
+    sends(&mut window, "not yet");
+    window.run(|s, tx| s.open_channel(&"C0004CODE".into(), tx));
+    assert_eq!(typed(&window), "other");
+}
+
+#[test]
+fn up_edits_the_last_own_message() {
+    let mut window = window();
+    window.write("helo");
+    sends(&mut window, "helo");
+    window.press(Key::Up);
+    for _ in 0..5 {
+        window.frame();
+    }
+    window.press(Key::Backspace);
+    window.write("lo");
+    window.press(Key::Enter);
+    window.until("the edit is saved", |s| newest(s).0 == "hello");
+
+    // Escape leaves the message as it is.
+    window.press(Key::Up);
+    for _ in 0..5 {
+        window.frame();
+    }
+    window.write(" there");
+    window.press(Key::Escape);
+    for _ in 0..5 {
+        window.frame();
+    }
+    assert_eq!(newest(&window.rt.state).0, "hello");
+    window.write("next");
+    assert_eq!(typed(&window), "next");
+}
+
+#[test]
+fn a_poll_counts_the_votes() {
+    let mut window = window();
+    window.write("/poll \"Pizza?\" \"Yes\" \"No\"");
+    window.press(Key::Enter);
+    let poll = |s: &State| newest(s).0;
+    window.until("the poll is here", |s| poll(s).contains("Pizza?"));
+    for _ in 0..30 {
+        window.frame();
+    }
+    let vote = {
+        let s = &window.rt.state;
+        let channel = s.shared.open.borrow().channel.clone().unwrap();
+        let store = s.store();
+        let last = store.timeline(&channel).unwrap().messages.last().unwrap();
+        let mut controls = last.body.iter().filter_map(|block| match block {
+            body::Block::Aside { control, .. } => Some(control),
+            _ => None,
+        });
+        let second = controls.nth(1).unwrap();
+        format!(
+            "app/{channel}/{}/{}/{}",
+            last.ts,
+            second.block,
+            second.action()
+        )
+    };
+    window.click(&vote);
+    window.until("the vote shows", |s| poll(s).contains("<@U0ME>"));
 }

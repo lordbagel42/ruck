@@ -11,10 +11,10 @@ use crate::testing::Window;
 
 const MESSAGES: usize = 10_000;
 
-struct Times(Vec<f64>);
+pub(crate) struct Times(Vec<f64>);
 
 impl Times {
-    fn of(count: usize, mut run: impl FnMut(usize)) -> Self {
+    pub(crate) fn of(count: usize, mut run: impl FnMut(usize)) -> Self {
         let mut times: Vec<f64> = (0..count)
             .map(|at| {
                 let start = Instant::now();
@@ -30,7 +30,7 @@ impl Times {
         self.0[((self.0.len() - 1) as f64 * part).round() as usize]
     }
 
-    fn print(&self, what: &str) {
+    pub(crate) fn print(&self, what: &str) {
         println!(
             "{what:<34} p50 {:6.2}  p90 {:6.2}  p99 {:6.2}  max {:6.2} ms",
             self.at(0.5),

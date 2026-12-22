@@ -1,11 +1,10 @@
 //! The window that forwards a message to another conversation.
 
-use rune::{Cx, El, TextEdit, Tx, col, row, spacer, text};
+use rune::{Cx, El, Tx, col, row, spacer, text};
 use taut_slack::body::{self, Block, Inline, Style};
 use taut_slack::engine::Cmd;
 use taut_slack::{Id, Ts};
 
-use super::draft;
 use crate::overlay::{self, Overlay};
 use crate::place::{self, Place};
 use crate::state::State;
@@ -17,15 +16,14 @@ use crate::{menus, messages, theme};
 pub struct Ui {
     message: Option<(Id, Ts)>,
     to: Place,
-    note: TextEdit,
 }
 
 pub fn open(s: &mut State, channel: &Id, ts: Ts, tx: &mut Tx) {
     s.composer.forward = Ui {
         message: Some((channel.clone(), ts)),
-        note: draft::blank(),
         ..Ui::default()
     };
+    super::start_note(s, channel);
     tx.instant();
     overlay::push(s, Overlay::Forward);
 }
@@ -35,7 +33,7 @@ fn send(s: &mut State, tx: &mut Tx) {
     let (Some((channel, ts)), Some(to)) = (ui.message.clone(), ui.to.chosen.clone()) else {
         return;
     };
-    let mut content = draft::read(&ui.note);
+    let mut content = super::take_note(s);
     let message = s.store().message(&channel, ts).cloned();
     // Slack shows the message under a link to it. The link itself has a space for its text.
     content.push(Block::Text(vec![Inline::Link {
@@ -104,19 +102,6 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                 .color(theme::muted()),
             )
     });
-    let note = super::rich_input(s, &ui.note)
-        .key("forward-note")
-        .label("Add a message")
-        .placeholder("Add a message, if you’d like.", theme::faint())
-        .w_full()
-        .min_h(76.0)
-        .max_h(160.0)
-        .px(12.0)
-        .py(8.0)
-        .radius(8.0)
-        .fill(theme::raised())
-        .border(1.0, theme::input_edge())
-        .on_edit_opt(|s: &mut State| Some(&mut s.composer.forward.note));
     let link = message.map(|message| menus::link(s, channel, Some(&message)));
     let ready = ui.to.chosen.is_some();
     let mut ok = ui::button("forward-ok", "Forward", Look::Primary);
@@ -137,7 +122,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                 "Search for channel or person",
                 |s| &mut s.composer.forward.to,
             ),
-            note,
+            super::note_view(s),
         ]
         .into_iter()
         .chain(preview)
@@ -152,6 +137,9 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             spacer(),
             ok,
         ],
-        overlay::close,
+        |s: &mut State, tx: &mut Tx| {
+            super::take_note(s);
+            overlay::close(s, tx);
+        },
     )
 }

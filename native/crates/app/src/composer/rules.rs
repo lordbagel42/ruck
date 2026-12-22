@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use rune::{Block as Line, Mark, TextEdit};
+use taut_slack::body;
 
 /// The shortcode that the user just closed with a colon, and where it is.
 pub fn shortcode(edit: &TextEdit) -> Option<(Range<usize>, String)> {
@@ -136,6 +137,60 @@ pub fn format(edit: &mut TextEdit, markdown: bool) {
     close(edit, markdown);
 }
 
+/// Makes a link of the web address that a space or a new line ended just now.
+pub fn address(edit: &mut TextEdit) {
+    let caret = edit.focus;
+    if edit.anchor != caret || edit.active_block() == Line::Code {
+        return;
+    }
+    let before = &edit.text[..caret];
+    let typed = before.trim_end_matches([' ', '\n']);
+    if typed.len() + 1 != caret {
+        return;
+    }
+    let start = typed.rfind(char::is_whitespace).map_or(0, |at| at + 1);
+    let Some(end) = body::address_end(&typed[start..]) else {
+        return;
+    };
+    let range = start..start + end;
+    let marked = edit.marks().iter();
+    if marked.clone().any(|mark| {
+        let blocks = matches!(mark.mark, Mark::Link(_) | Mark::Code | Mark::Pill(_));
+        blocks && mark.start < range.end && range.start < mark.end
+    }) {
+        return;
+    }
+    link(edit, range.clone(), Some(&edit.text[range].to_owned()));
+}
+
+/// Keeps a link that shows its own address true while the user changes that address.
+pub fn relink(edit: &mut TextEdit) {
+    let caret = edit.focus;
+    let mut marks = edit.marks().iter();
+    let found = marks.find_map(|mark| match &mark.mark {
+        Mark::Link(url) if mark.start < caret && caret <= mark.end => {
+            Some((mark.start..mark.end, url.clone()))
+        }
+        _ => None,
+    });
+    let Some((range, url)) = found else { return };
+    let shown = edit.text[range.clone()].to_owned();
+    if shown == url || !shown.contains("://") {
+        return;
+    }
+    let whole = body::address_end(&shown) == Some(shown.len());
+    link(edit, range, whole.then_some(&shown));
+}
+
+fn link(edit: &mut TextEdit, range: Range<usize>, url: Option<&str>) {
+    let caret = edit.focus;
+    edit.undo_group(|edit| {
+        edit.set_selection(range.start, range.end);
+        edit.set_link(url);
+        edit.set_caret(caret);
+    });
+}
+
 /// Applies only the formats inside a line, such as `*bold*`.
 pub fn marks(edit: &mut TextEdit) {
     close(edit, false);
@@ -220,6 +275,27 @@ mod tests {
 
     fn mrkdwn(text: &str) -> String {
         taut_slack::body::to_mrkdwn(&draft::read(&typed(text)))
+    }
+
+    #[test]
+    fn a_typed_address_is_a_link_that_stays_true() {
+        let mut edit = draft::blank();
+        let write = |edit: &mut TextEdit, text: &str| {
+            for c in text.chars() {
+                edit.insert(c.encode_utf8(&mut [0; 4]));
+                format(edit, false);
+                address(edit);
+                relink(edit);
+            }
+        };
+        write(&mut edit, "see https://a.b/x, or");
+        let read = |edit: &TextEdit| body::to_mrkdwn(&draft::read(edit));
+        assert_eq!(edit.active_link(), None);
+        assert_eq!(edit.marks().len(), 1);
+        assert_eq!(read(&edit), "see <https://a.b/x>, or");
+        edit.set_caret("see https://a.b/x".len());
+        write(&mut edit, "yz");
+        assert_eq!(read(&edit), "see <https://a.b/xyz>, or");
     }
 
     #[test]

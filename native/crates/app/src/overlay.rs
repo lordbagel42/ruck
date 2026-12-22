@@ -57,6 +57,8 @@ pub enum Overlay {
     FileName,
     /// Sends a message on to another conversation.
     Forward,
+    /// Writes a text file.
+    Snippet,
     /// Asks for a day and a time.
     Time,
     /// The text of a message that waits for its time.
@@ -161,7 +163,12 @@ pub fn close(s: &mut State, tx: &mut Tx) {
 pub const POPUPS: &str = "popups";
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
-    let mut out: Vec<El> = composer::suggestions(s, cx).into_iter().collect();
+    let mut out = Vec::new();
+    let mut suggestions = composer::suggestions(s, cx);
+    // They lie over a dialog only where the user writes in one.
+    if !composer::has_note(s) {
+        out.extend(suggestions.take());
+    }
     out.extend(profile::card_view(s, cx));
     if let Some(top) = &s.overlay {
         let below = s.overlays.below.iter().chain([top]);
@@ -172,6 +179,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
                 .size(0.0, 0.0)
                 .overlay_target(POPUPS),
         );
+        out.extend(suggestions);
     }
     if !s.overlays.toasts.is_empty() {
         out.push(toasts(s));
@@ -203,6 +211,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Profile => profile::edit_view(s, cx),
         Overlay::FileName => composer::rename_view(s),
         Overlay::Forward => composer::forward::view(s, cx),
+        Overlay::Snippet => composer::snippet::view(s, cx),
         Overlay::Time => times::view(s, cx),
         Overlay::Scheduled => crate::drafts::edit_view(s),
         Overlay::Calendar => times::calendar_view(s),

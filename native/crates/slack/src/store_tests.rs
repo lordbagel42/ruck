@@ -65,6 +65,7 @@ fn a_sent_message_is_never_shown_twice() {
             body: None,
             broadcast: false,
             client_msg_id: String::new(),
+            ..Outgoing::default()
         }) else {
             panic!("not a send")
         };
@@ -104,6 +105,7 @@ fn a_failed_message_can_be_sent_again() {
         body: None,
         broadcast: false,
         client_msg_id: "id-1".into(),
+        ..Outgoing::default()
     };
     store.send(send);
     store.apply(

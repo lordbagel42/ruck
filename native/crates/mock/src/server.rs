@@ -836,6 +836,23 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 if !world.channels[channel].members.contains(me) {
                     return Err("not_in_channel");
                 }
+                // Slack's own client lists the links. Others leave it to Slack.
+                let listed: Value = serde_json::from_str(text("unfurl")).unwrap_or_default();
+                let listed: Vec<&str> = match listed.as_array() {
+                    Some(listed) => listed
+                        .iter()
+                        .filter_map(|one| one["url"].as_str())
+                        .collect(),
+                    None if text("unfurl_links") == "true" => links(text("text")).collect(),
+                    None => Vec::new(),
+                };
+                let seen = listed
+                    .into_iter()
+                    .filter_map(|url| quoted(world, url).or_else(|| unfurl(&state.base, url)));
+                let seen: Vec<Value> = seen.collect();
+                if !seen.is_empty() {
+                    message["attachments"] = seen.into();
+                }
                 world.post(channel, message)
             })?;
             tokio::spawn(answer(
@@ -845,6 +862,11 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 message.clone(),
             ));
             Ok(json!({"channel": channel, "ts": message["ts"], "message": message}))
+        }
+        "chat.unfurlLink" => {
+            let url = need("url")?;
+            let found = unfurl(&state.base, url).ok_or("cannot_unfurl_url")?;
+            Ok(json!({"attachments": {url: found}}))
         }
         "chat.update" => {
             let (channel, at) = (need("channel")?, at("ts")?);
@@ -1061,9 +1083,10 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         }
         "files.getUploadURLExternal" => {
             let name = need("filename")?;
+            let kind = text("snippet_type").to_owned();
             let id = state.change(|world| {
                 let id = format!("P{:06}", world.uploads.len() + 1);
-                world.uploads.insert(id.clone(), name.to_owned());
+                world.uploads.insert(id.clone(), (name.to_owned(), kind));
                 id
             });
             Ok(json!({"upload_url": format!("{}/upload/{id}", state.base), "file_id": id}))
@@ -1071,25 +1094,92 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         "files.completeUploadExternal" => {
             let done: Value =
                 serde_json::from_str(need("files")?).map_err(|_| "invalid_arguments")?;
-            let channel = need("channel_id")?;
+            let channel = text("channel_id").to_owned();
             state.change(|world| {
                 let mut files = Vec::new();
                 for file in done.as_array().into_iter().flatten() {
                     let id = file["id"].as_str().ok_or("invalid_arguments")?;
-                    let name = world.uploads.remove(id).ok_or("file_not_found")?;
+                    let (name, kind) = world.uploads.remove(id).ok_or("file_not_found")?;
                     let content = world.files.remove(id).ok_or("file_not_found")?;
-                    files.push(world.add_file(&name, mimetype(&name), content, &state.base));
+                    let preview: String = match &content {
+                        Content::Bytes(bytes) => {
+                            String::from_utf8_lossy(bytes).chars().take(400).collect()
+                        }
+                        Content::Scene { .. } => String::new(),
+                    };
+                    let mut added = world.add_file(&name, mimetype(&name), content, &state.base);
+                    if !kind.is_empty() {
+                        added["mode"] = "snippet".into();
+                        added["filetype"] = kind.into();
+                        added["preview"] = preview.into();
+                    }
+                    files.push(added);
+                }
+                if channel.is_empty() {
+                    return Ok(json!({"files": files}));
                 }
                 let mut message = json!({"user": me, "text": text("initial_comment"), "files": files, "upload": true});
                 if let Some(thread) = params.get("thread_ts") {
                     message["thread_ts"] = json!(thread);
                 }
-                world.post(channel, message)?;
+                world.post(&channel, message)?;
                 Ok(json!({"files": files}))
             })
         }
         _ => state.change(|world| world.page(me, method, params)),
     }
+}
+
+/// The addresses in a text of Slack.
+fn links(text: &str) -> impl Iterator<Item = &str> {
+    let parts = text.split('<').skip(1);
+    let parts = parts.filter_map(|part| part.split(['|', '>']).next());
+    parts.filter(|url| url.starts_with("http"))
+}
+
+/// The message that a link points at, as Slack shows it under the link.
+fn quoted(world: &World, url: &str) -> Option<Value> {
+    let (_, path) = url.split_once("/archives/")?;
+    let (channel, at) = path.split_once("/p")?;
+    let at: u64 = at.split('?').next()?.parse().ok()?;
+    let place = world.channels.get(channel)?;
+    let message = place.messages.get(&at)?;
+    let author = message["user"].as_str()?;
+    Some(json!({
+        "is_msg_unfurl": true, "is_share": true, "color": "D0D0D0", "from_url": url,
+        "channel_id": channel, "ts": message["ts"], "author_id": author,
+        "author_name": world.users.get(author)?["name"], "text": message["text"],
+        "footer": format!("Posted in #{}", place.info["name"].as_str().unwrap_or_default()),
+    }))
+}
+
+/// What Slack shows under a message about a page that it links to.
+fn unfurl(base: &str, url: &str) -> Option<Value> {
+    let host = url.split('/').nth(2)?;
+    if [".png", ".jpg", ".gif"]
+        .iter()
+        .any(|end| url.ends_with(end))
+    {
+        return Some(json!({
+            "from_url": url, "original_url": url, "fallback": "[no preview available]",
+            "image_url": format!("{base}/public/scene/{}", url.rsplit('/').next()?),
+            "image_width": 480, "image_height": 270, "image_bytes": 48_213,
+        }));
+    }
+    let page = url
+        .split('/')
+        .skip(3)
+        .last()
+        .filter(|page| !page.is_empty())?;
+    let title = page.replace('-', " ");
+    (host == "example.com").then(|| {
+        json!({
+            "from_url": url, "original_url": url, "title_link": url, "fallback": title,
+            "service_name": "Example Blog", "service_icon": format!("{base}/public/scene/icon.png"),
+            "title": title, "text": "A page that Slack looked at, and what it says about itself.",
+            "thumb_url": format!("{base}/public/scene/blog.png"), "thumb_width": 480, "thumb_height": 270,
+        })
+    })
 }
 
 fn push(list: &mut Value, item: Value) {

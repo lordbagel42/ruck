@@ -102,6 +102,14 @@ pub struct Client {
     edge: Arc<tokio::sync::Mutex<Option<(String, Instant)>>>,
 }
 
+/// A file to upload.
+pub struct NewFile {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    /// What Slack calls the kind of text in it, where that is known.
+    pub kind: Option<String>,
+}
+
 impl Client {
     pub fn new(mut session: Session) -> Result<Self, Error> {
         session.base_url = session.base_url.trim_end_matches('/').to_owned();
@@ -343,21 +351,18 @@ impl Client {
         channel: &str,
         thread_ts: Option<&str>,
         comment: &str,
-        files: Vec<(String, Vec<u8>)>,
+        files: Vec<NewFile>,
         report: impl Fn(f32) + Send + Sync + 'static,
     ) -> Result<(), Error> {
-        let total = files.iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
+        let total = files.iter().map(|file| file.bytes.len()).sum::<usize>();
         let report = Arc::new(report);
         let mut before = 0;
         let mut done = Vec::with_capacity(files.len());
-        for (name, bytes) in files {
+        for NewFile { name, bytes, kind } in files {
             let length = bytes.len().to_string();
-            let slot = self
-                .call(
-                    "files.getUploadURLExternal",
-                    &[("filename", &name), ("length", &length)],
-                )
-                .await?;
+            let mut params = vec![("filename", name.as_str()), ("length", &length)];
+            params.extend(kind.as_deref().map(|kind| ("snippet_type", kind)));
+            let slot = self.call("files.getUploadURLExternal", &params).await?;
             let url = slot["upload_url"].as_str().unwrap_or_default();
             let size = bytes.len();
             let report = report.clone();
@@ -380,7 +385,11 @@ impl Client {
             done.push(serde_json::json!({"id": slot["file_id"], "title": name}));
         }
         let files = Value::Array(done).to_string();
-        let mut params = vec![("files", files.as_str()), ("channel_id", channel)];
+        let mut params = vec![("files", files.as_str())];
+        // Without one, only the user sees the files.
+        if !channel.is_empty() {
+            params.push(("channel_id", channel));
+        }
         if !comment.is_empty() {
             params.push(("initial_comment", comment));
         }

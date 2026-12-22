@@ -5,7 +5,7 @@ use rune::{Align, Cursor, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, row, t
 use crate::icons::Icon;
 use crate::state::State;
 use crate::switcher::{self, Target};
-use crate::{overlay, theme, ui};
+use crate::{composer, overlay, theme, ui};
 
 const SHOWN: usize = 30;
 
@@ -17,6 +17,16 @@ pub struct Place {
     at: usize,
     /// The user closed the list.
     closed: bool,
+}
+
+impl Place {
+    /// A field with this choice.
+    pub fn of(target: Target) -> Self {
+        Self {
+            chosen: Some(target),
+            ..Self::default()
+        }
+    }
 }
 
 /// Finds the field in the state, for its handlers.
@@ -33,11 +43,13 @@ fn found(s: &State, place: &Place) -> Vec<Target> {
     found
 }
 
-fn choose(s: &mut State, of: Of, target: Target) {
+fn choose(s: &mut State, of: Of, target: Target, tx: &mut Tx) {
     let place = of(s);
     place.chosen = Some(target);
     place.query = TextEdit::default();
     place.at = 0;
+    // The words that go there are what the user writes next.
+    composer::focus_note(s, tx);
 }
 
 fn on_key(s: &mut State, of: Of, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -61,7 +73,7 @@ fn on_key(s: &mut State, of: Of, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Up => (at + found.len() - 1) % found.len(),
         Key::Enter => {
             let target = found[at.min(found.len() - 1)].clone();
-            choose(s, of, target);
+            choose(s, of, target, tx);
             return true;
         }
         Key::Escape => {
@@ -159,7 +171,9 @@ pub fn view(s: &State, place: &Place, key: &'static str, hint: &str, of: Of) -> 
                         .truncate(),
                 )
                 .on_pointer_move(move |s: &mut State, _| of(s).at = at)
-                .on_press(move |s: &mut State| choose(s, of, target.clone()))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    choose(s, of, target.clone(), tx);
+                })
         });
         ui::surface(col())
             .key("place-popup")

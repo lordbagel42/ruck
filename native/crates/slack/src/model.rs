@@ -464,7 +464,7 @@ pub struct Attachment {
 }
 
 impl Attachment {
-    fn from_json(value: &Value) -> Self {
+    pub fn from_json(value: &Value) -> Self {
         let some = |key: &str| {
             value[key]
                 .as_str()

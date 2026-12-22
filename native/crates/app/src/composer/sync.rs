@@ -39,7 +39,7 @@ pub struct Ui {
 
 /// The text of a box changed.
 pub fn touch(s: &mut State, spot: &Spot, tx: &mut Tx) {
-    if spot.edit.is_some() {
+    if !spot.is_new() {
         return;
     }
     let now = tx.clock();

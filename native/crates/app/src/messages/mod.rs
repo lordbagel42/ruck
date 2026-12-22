@@ -3,7 +3,7 @@
 mod apps;
 mod attachments;
 pub mod body;
-mod code;
+pub mod code;
 pub mod dates;
 pub mod files;
 mod list;
@@ -14,7 +14,7 @@ pub mod row;
 pub mod scenes;
 pub mod source;
 #[cfg(test)]
-mod speed;
+pub(crate) mod speed;
 #[cfg(test)]
 mod tests;
 pub mod thread;

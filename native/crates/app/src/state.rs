@@ -699,6 +699,7 @@ impl State {
             body: None,
             broadcast: false,
             client_msg_id: store::client_msg_id(),
+            ..Default::default()
         });
         self.send(cmd);
     }

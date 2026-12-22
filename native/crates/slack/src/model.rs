@@ -47,6 +47,9 @@ pub struct User {
     pub email: String,
     pub status_text: String,
     pub status_emoji: String,
+    /// When Slack clears the status, in Unix seconds. 0 keeps it.
+    #[serde(default)]
+    pub status_until: i64,
     pub avatar: Option<String>,
     pub avatar_large: Option<String>,
     pub tz_label: String,
@@ -90,6 +93,7 @@ impl User {
             email: text(profile, "email"),
             status_text: body::unescape(&text(profile, "status_text")),
             status_emoji: text(profile, "status_emoji").trim_matches(':').to_owned(),
+            status_until: profile["status_expiration"].as_i64().unwrap_or(0),
             avatar: some(profile, "image_72").or_else(|| some(profile, "image_48")),
             avatar_large: some(profile, "image_512").or_else(|| some(profile, "image_192")),
             tz_label: text(value, "tz_label"),
@@ -583,6 +587,43 @@ pub struct SearchHit {
     pub message: Arc<Message>,
 }
 
+/// A group of people that a message can mention, such as `@design`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Usergroup {
+    pub id: Id,
+    pub handle: String,
+    pub name: String,
+    pub count: u32,
+}
+
+impl Usergroup {
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
+        let count = &value["user_count"];
+        // Slack sends the count as a string or as a number.
+        let count = count.as_u64().or_else(|| count.as_str()?.parse().ok());
+        Some(Self {
+            id: Id::new(value["id"].as_str()?),
+            handle: text("handle"),
+            name: text("name"),
+            count: count.unwrap_or(0) as u32,
+        })
+        .filter(|group| !group.handle.is_empty() && value["date_delete"].as_u64().unwrap_or(0) == 0)
+    }
+}
+
+/// A slash command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Command {
+    /// With its slash.
+    pub name: String,
+    pub description: String,
+    /// What to write after it.
+    pub usage: String,
+    /// The app that owns it. Empty for Slack's own.
+    pub app: String,
+}
+
 /// Everything a session starts with.
 #[derive(Clone, Debug, Default)]
 pub struct Boot {
@@ -595,6 +636,9 @@ pub struct Boot {
     pub counts: Vec<Count>,
     pub threads_unread: bool,
     pub thread_mentions: u32,
+    pub emoji_use: FxHashMap<String, u32>,
+    /// 0 for the yellow skin, or Slack's 2 to 6.
+    pub skin_tone: u8,
 }
 
 /// Custom emoji: a picture URL, or `alias:other`.

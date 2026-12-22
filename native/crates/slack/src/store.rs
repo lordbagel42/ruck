@@ -9,13 +9,13 @@ use std::time::{Duration, Instant};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
-use crate::body::{Broadcast, Inline};
+use crate::body::{Body, Broadcast, Inline};
 use crate::client::Error;
 use crate::engine::{Cmd, Event, Outgoing};
 use crate::id::{Id, Ts};
 use crate::model::{
-    Boot, Channel, ChannelKind, CustomEmoji, Delivery, Message, Reaction, Section, Team,
-    ThreadPreview, User,
+    Boot, Channel, ChannelKind, Command, CustomEmoji, Delivery, Message, Reaction, Section, Team,
+    ThreadPreview, User, Usergroup,
 };
 
 /// How many conversations stay in memory after the user leaves them.
@@ -152,7 +152,17 @@ pub struct Store {
     pub threads_loaded: bool,
     pub threads_unread: bool,
     pub thread_mentions: u32,
+    pub usergroups: Vec<Usergroup>,
+    /// The slash commands, once a message box asked for them.
+    pub commands: Vec<Command>,
+    /// How often the user picked each emoji.
+    pub emoji_use: FxHashMap<String, u32>,
+    /// 0 for the yellow skin, or Slack's 2 to 6.
+    pub skin_tone: u8,
     users: FxHashMap<Id, Arc<User>>,
+    /// The lowercase names of each user, for suggestions while the user types.
+    directory: Vec<(Id, Box<str>)>,
+    directory_at: FxHashMap<Id, u32>,
     channels: FxHashMap<Id, Channel>,
     members: FxHashMap<Id, Vec<Id>>,
     timelines: FxHashMap<Id, Timeline>,
@@ -198,6 +208,46 @@ impl Store {
 
     pub fn users(&self) -> impl Iterator<Item = &Arc<User>> {
         self.users.values()
+    }
+
+    /// Finds people by the start of any word in their names, best first. `near` gives people who
+    /// matter more here a higher number.
+    pub fn find_users(&self, query: &str, limit: usize, near: impl Fn(&Id) -> u8) -> Vec<Id> {
+        let query = query.to_lowercase();
+        let mut found: Vec<(u8, u8, &str, &Id)> = self
+            .directory
+            .iter()
+            .filter_map(|(id, names)| Some((rank(names, &query)?, 255 - near(id), &**names, id)))
+            .collect();
+        if found.len() > limit {
+            found.select_nth_unstable(limit);
+            found.truncate(limit);
+        }
+        found.sort_unstable();
+        found.into_iter().map(|(.., id)| id.clone()).collect()
+    }
+
+    fn list_user(&mut self, user: &User) {
+        if user.deleted {
+            return;
+        }
+        let mut names = user.name().to_lowercase();
+        for name in [&user.real_name, &user.handle] {
+            let name = name.to_lowercase();
+            if !names.split('\n').any(|known| known == name) {
+                names.push('\n');
+                names.push_str(&name);
+            }
+        }
+        let names = names.into_boxed_str();
+        match self.directory_at.get(&user.id) {
+            Some(at) => self.directory[*at as usize].1 = names,
+            None => {
+                let at = self.directory.len() as u32;
+                self.directory_at.insert(user.id.clone(), at);
+                self.directory.push((user.id.clone(), names));
+            }
+        }
     }
 
     pub fn channel(&self, id: &str) -> Option<&Channel> {
@@ -597,7 +647,10 @@ impl Store {
             thread_ts: outgoing.thread,
             user: Some(self.me.clone()),
             text: outgoing.text.clone(),
-            body: crate::body::mrkdwn(&outgoing.text),
+            body: outgoing
+                .body
+                .clone()
+                .unwrap_or_else(|| crate::body::mrkdwn(&outgoing.text)),
             client_msg_id: Some(outgoing.client_msg_id.clone()),
             subtype: outgoing
                 .broadcast
@@ -619,6 +672,7 @@ impl Store {
             channel: channel.clone(),
             thread: failed.thread_ts,
             text: failed.text.clone(),
+            body: Some(failed.body.clone()),
             broadcast: failed.is_broadcast(),
             client_msg_id: id,
         }))
@@ -642,6 +696,30 @@ impl Store {
         {
             timeline.remove_pending(client_msg_id);
         }
+    }
+
+    /// Shows the new text of a message at once and returns the request that saves it.
+    pub fn edit_message(
+        &mut self,
+        channel: &Id,
+        ts: Ts,
+        text: String,
+        body: Option<Body>,
+    ) -> Option<Cmd> {
+        let before = self.message(channel, ts)?.clone();
+        self.edit(channel, ts, |message| {
+            message.text.clone_from(&text);
+            message.body = body
+                .clone()
+                .unwrap_or_else(|| crate::body::mrkdwn(&message.text));
+            message.edited = Some(Ts::now());
+        });
+        Some(Cmd::Edit {
+            channel: channel.clone(),
+            text,
+            body,
+            before,
+        })
     }
 
     /// Adds or removes the user's reaction at once and returns the request.
@@ -686,6 +764,36 @@ impl Store {
         })
     }
 
+    /// Marks a conversation read that may not be loaded.
+    pub fn mark_channel_read(&mut self, channel: &Id) -> Option<Cmd> {
+        if let Some(cmd) = self.mark_read(channel) {
+            return Some(cmd);
+        }
+        let state = self.channels.get_mut(channel)?;
+        state.last_read = state.last_read.max(state.latest);
+        state.has_unreads = false;
+        state.mentions = 0;
+        self.sidebar_version += 1;
+        Some(Cmd::Mark {
+            channel: channel.clone(),
+            ts: state.last_read,
+        })
+        .filter(|_| !state.last_read.is_zero())
+    }
+
+    /// The skin tone of the emoji that the user picks, from 2 to 6. 1 has none.
+    pub fn set_skin_tone(&mut self, tone: u8) -> Cmd {
+        self.skin_tone = tone;
+        Cmd::Pref {
+            name: "preferred_skin_tone",
+            value: if tone > 1 {
+                tone.to_string()
+            } else {
+                String::new()
+            },
+        }
+    }
+
     /// Marks a conversation unread from one message on.
     pub fn mark_unread(&mut self, channel: &Id, ts: Ts) -> Option<Cmd> {
         let state = self.channels.get_mut(channel)?;
@@ -695,6 +803,27 @@ impl Store {
         Some(Cmd::Mark {
             channel: channel.clone(),
             ts: state.last_read,
+        })
+    }
+
+    /// Marks a thread unread from one reply on.
+    pub fn mark_thread_unread(&mut self, channel: &Id, root: Ts, ts: Ts) -> Option<Cmd> {
+        self.message(channel, root)?;
+        let read = Ts(ts.0.saturating_sub(1));
+        self.edit(channel, root, |message| message.last_read = Some(read));
+        for thread in &mut self.threads {
+            if thread.channel == *channel && thread.root.ts == root {
+                let newer = |message: &&Arc<Message>| message.ts > read;
+                thread.unread = thread.replies.iter().filter(newer).count() as u32;
+            }
+        }
+        self.threads_unread = true;
+        self.sidebar_version += 1;
+        Some(Cmd::MarkThread {
+            channel: channel.clone(),
+            root,
+            ts: read,
+            read: false,
         })
     }
 
@@ -717,6 +846,7 @@ impl Store {
             channel: channel.clone(),
             root,
             ts: newest,
+            read: true,
         })
     }
 
@@ -935,8 +1065,16 @@ impl Store {
                     }
                 }
             },
+            Event::Usergroups(groups) => {
+                self.usergroups = groups;
+                self.names_version += 1;
+            }
+            Event::Commands(commands) => self.commands = commands,
+            Event::SkinTone(tone) => self.skin_tone = tone,
             Event::SignedOut(_)
             | Event::AllChannels(_)
+            | Event::Upload { .. }
+            | Event::Notice(_)
             | Event::Search { .. }
             | Event::DmOpened(_)
             | Event::Failed { .. }
@@ -951,6 +1089,8 @@ impl Store {
         self.team = boot.team;
         self.sections = boot.sections;
         self.muted = boot.muted.into_iter().collect();
+        self.emoji_use = boot.emoji_use;
+        self.skin_tone = boot.skin_tone;
         self.threads_unread = boot.threads_unread;
         self.thread_mentions = boot.thread_mentions;
         self.booted = true;
@@ -973,6 +1113,7 @@ impl Store {
         if known.is_some_and(|known| **known == user) {
             return;
         }
+        self.list_user(&user);
         self.users.insert(user.id.clone(), Arc::new(user));
         self.names_version += 1;
         self.sidebar_version += 1;
@@ -1256,6 +1397,9 @@ impl Store {
             .into_iter()
             .map(|user| (user.id.clone(), user))
             .collect();
+        for user in self.users.values().cloned().collect::<Vec<_>>() {
+            self.list_user(&user);
+        }
         self.channels = snapshot
             .channels
             .into_iter()
@@ -1294,6 +1438,28 @@ pub struct Snapshot {
     muted: Vec<Id>,
     emoji: CustomEmoji,
     messages: Vec<(Id, Vec<Arc<Message>>)>,
+}
+
+/// How well a query matches names that are in lowercase, one on each line. 0 is best: the whole
+/// name, then the start of the first name, then the start of any word.
+pub fn rank(names: &str, query: &str) -> Option<u8> {
+    let mut at = 0;
+    while let Some(found) = names[at..].find(query).map(|found| at + found) {
+        let word = names[..found].chars().next_back();
+        if word.is_none_or(|c| !c.is_alphanumeric()) {
+            let end = names[found + query.len()..].chars().next();
+            let first = found == 0;
+            let whole = end.is_none_or(|c| c == '\n') && word.is_none_or(|c| c == '\n');
+            return Some(match (whole, first) {
+                (true, true) => 0,
+                (_, true) => 1,
+                (true, _) => 2,
+                _ => 3,
+            });
+        }
+        at = found + names[found..].chars().next()?.len_utf8();
+    }
+    None
 }
 
 /// Channel order: without case, and `team-2` before `team-10`.

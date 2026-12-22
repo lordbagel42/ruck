@@ -226,10 +226,20 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         }
         "client.init" => {
             let world = state.lock();
+            let mut prefs = json!({
+                "emoji_use": "{\"+1\":42,\"tada\":31,\"eyes\":24,\"heart\":19,\"blob-yay\":12,\"joy\":9,\"rocket\":7,\"thinking_face\":5,\"wave\":3}",
+                "preferred_skin_tone": "",
+            });
+            if me == ME {
+                prefs["muted_channels"] = world.muted.join(",").into();
+                for (name, value) in &world.prefs {
+                    prefs[name] = value.clone();
+                }
+            }
             Ok(json!({
                 "self": world.users[me], "team": world.team, "teams": [world.team],
                 "default_workspace": world.team["id"], "slack_route": world.team["id"],
-                "prefs": {"muted_channels": if me == ME { world.muted.join(",") } else { String::new() }},
+                "prefs": prefs,
             }))
         }
         "client.channels" => {
@@ -534,6 +544,71 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 Ok(json!({}))
             })
         }
+        "conversations.close" => {
+            let channel = need("channel")?.to_owned();
+            state.change(|world| {
+                visible(world, &channel)?;
+                world.outbox.push(Broadcast {
+                    audience: Audience::User(me.into()),
+                    event: json!({"type": "im_close", "channel": channel, "user": me}),
+                });
+                Ok(json!({}))
+            })
+        }
+        "users.prefs.set" => {
+            let (name, value) = (need("name")?.to_owned(), need("value")?.to_owned());
+            state.change(|world| {
+                world.outbox.push(Broadcast {
+                    audience: Audience::User(me.into()),
+                    event: json!({"type": "pref_change", "name": name, "value": value}),
+                });
+                world.prefs.insert(name, value.into());
+            });
+            Ok(json!({}))
+        }
+        "usergroups.list" => Ok(json!({"usergroups": [
+            {"id": "S0DESIGN", "handle": "design", "name": "Design team", "user_count": 4, "date_delete": 0},
+            {"id": "S0ONCALL", "handle": "on-call", "name": "On-call engineers", "user_count": "2", "date_delete": 0},
+        ]})),
+        "commands.list" => Ok(json!({"commands": {
+            "/away": {"name": "/away", "desc": "Toggle your away status", "usage": "", "type": "core"},
+            "/invite": {"name": "/invite", "desc": "Invite someone to this channel", "usage": "@user", "type": "core"},
+            "/me": {"name": "/me", "desc": "Say what you do", "usage": "your message", "type": "core"},
+            "/remind": {"name": "/remind", "desc": "Set a reminder", "usage": "[@someone or #channel] [what] [when]", "type": "core"},
+            "/shrug": {"name": "/shrug", "desc": "Add \u{af}\\_(\u{30c4})_/\u{af} to your message", "usage": "your message", "type": "core"},
+            "/topic": {"name": "/topic", "desc": "Set the channel topic", "usage": "new topic", "type": "core"},
+            "/deploy": {"name": "/deploy", "desc": "Ship a service", "usage": "[service] [environment]", "type": "app", "app_name": "Deploy Bot"},
+            "/poll": {"name": "/poll", "desc": "Ask the channel", "usage": "\"question\" \"answer\" \"answer\"", "type": "app", "app_name": "Simple Poll"},
+        }})),
+        "chat.meMessage" => {
+            let channel = need("channel")?;
+            let message = json!({"user": me, "text": need("text")?, "subtype": "me_message"});
+            let message = state.change(|world| {
+                visible(world, channel)?;
+                world.post(channel, message)
+            })?;
+            Ok(json!({"channel": channel, "ts": message["ts"]}))
+        }
+        "chat.command" => match need("command")? {
+            "/away" => {
+                state.change(|world| world.set_presence(me, false));
+                Ok(json!({"response": "You are now marked as *away*."}))
+            }
+            "/topic" => {
+                let (channel, topic) = (need("channel")?, text("text").to_owned());
+                state.change(|world| {
+                    let state = world.channels.get_mut(channel).ok_or("channel_not_found")?;
+                    state.info["topic"] = json!({"value": topic, "creator": me, "last_set": 0});
+                    let line = json!({"user": me, "subtype": "channel_topic", "topic": topic, "text": format!("set the channel topic: {topic}")});
+                    world.post(channel, line)
+                })?;
+                Ok(json!({}))
+            }
+            "/deploy" | "/poll" | "/remind" | "/invite" => {
+                Ok(json!({"response": format!("{} heard: {}", need("command")?, text("text"))}))
+            }
+            _ => Err("unknown_command"),
+        },
         "conversations.open" => {
             let mut people: BTreeSet<String> =
                 need("users")?.split(',').map(str::to_owned).collect();
@@ -582,7 +657,8 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         }
         "chat.update" => {
             let (channel, at) = (need("channel")?, at("ts")?);
-            state.change(|world| world.edit(channel, at, me, text("text")))?;
+            let blocks = serde_json::from_str(text("blocks")).ok();
+            state.change(|world| world.edit(channel, at, me, text("text"), blocks))?;
             Ok(json!({"channel": channel, "ts": ts(at), "text": text("text")}))
         }
         "chat.delete" => {
@@ -1127,7 +1203,7 @@ async fn control(
         "edit" => {
             let at = micros(&text("ts")).unwrap_or(0);
             state
-                .change(|world| world.edit(&channel, at, &text("user"), &text("text")))
+                .change(|world| world.edit(&channel, at, &text("user"), &text("text"), None))
                 .map(|()| json!({}))
         }
         "delete" => {

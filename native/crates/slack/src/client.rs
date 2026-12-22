@@ -35,6 +35,8 @@ pub enum Error {
     /// Slack answered with this error code.
     Slack(String),
     Network(String),
+    /// A file on this computer cannot be read.
+    File(String),
 }
 
 impl Error {
@@ -52,6 +54,7 @@ impl fmt::Display for Error {
         match self {
             Self::Slack(code) => write!(f, "Slack refused: {}", code.replace('_', " ")),
             Self::Network(cause) => write!(f, "No connection to Slack: {cause}"),
+            Self::File(cause) => f.write_str(cause),
         }
     }
 }
@@ -75,6 +78,11 @@ pub const USER_AGENT: &str = concat!(
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36 Taut/",
     env!("CARGO_PKG_VERSION")
 );
+
+/// How long one file may take to upload.
+const UPLOAD_LIMIT: Duration = Duration::from_secs(60 * 60);
+/// How many bytes an upload sends between two reports.
+const PART: usize = 128 << 10;
 
 /// How often one call is retried after Slack rate-limits it.
 const MAX_RETRIES: u32 = 4;
@@ -222,7 +230,9 @@ impl Client {
         let mut result = self.call(method, params).await;
         match &mut result {
             Ok(value) => self.redact(value),
-            Err(Error::Slack(text) | Error::Network(text)) => self.redact_text(text),
+            Err(Error::Slack(text) | Error::Network(text) | Error::File(text)) => {
+                self.redact_text(text)
+            }
         }
         result
     }
@@ -279,14 +289,19 @@ impl Client {
         Ok(out)
     }
 
-    /// Uploads files and shares them as one message.
+    /// Uploads files and shares them as one message. `report` hears the part that is sent, from 0
+    /// to 1, on a network thread.
     pub async fn upload(
         &self,
         channel: &str,
         thread_ts: Option<&str>,
         comment: &str,
         files: Vec<(String, Vec<u8>)>,
+        report: impl Fn(f32) + Send + Sync + 'static,
     ) -> Result<(), Error> {
+        let total = files.iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
+        let report = Arc::new(report);
+        let mut before = 0;
         let mut done = Vec::with_capacity(files.len());
         for (name, bytes) in files {
             let length = bytes.len().to_string();
@@ -297,12 +312,24 @@ impl Client {
                 )
                 .await?;
             let url = slot["upload_url"].as_str().unwrap_or_default();
+            let size = bytes.len();
+            let report = report.clone();
+            // The connection takes a part when it has sent the one before.
+            let parts = (0..size).step_by(PART).map(move |at| {
+                report((before + at) as f32 / total.max(1) as f32);
+                Ok::<_, std::io::Error>(bytes[at..size.min(at + PART)].to_vec())
+            });
             self.http
                 .post(url)
-                .body(bytes)
+                .timeout(UPLOAD_LIMIT)
+                .header("Content-Length", size)
+                .body(reqwest::Body::wrap_stream(futures_util::stream::iter(
+                    parts,
+                )))
                 .send()
                 .await?
                 .error_for_status()?;
+            before += size;
             done.push(serde_json::json!({"id": slot["file_id"], "title": name}));
         }
         let files = Value::Array(done).to_string();

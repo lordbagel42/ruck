@@ -72,6 +72,7 @@ impl App {
             channel: channel.clone(),
             thread: None,
             text: text.into(),
+            body: None,
             broadcast: false,
             client_msg_id: String::new(),
         });
@@ -201,8 +202,9 @@ fn two_people_talk() {
 
     me.engine.send(Cmd::Edit {
         channel: general.clone(),
-        ts,
         text: "hello everyone".into(),
+        body: None,
+        before: std::sync::Arc::new(ada.last(&general).clone()),
     });
     let id = general.clone();
     ada.until("the edit arrives", move |app| {

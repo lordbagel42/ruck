@@ -53,6 +53,8 @@ pub struct World {
     pub emoji: BTreeMap<String, String>,
     pub sections: Value,
     pub muted: Vec<String>,
+    /// The settings that the user changed.
+    pub prefs: serde_json::Map<String, serde_json::Value>,
     pub active: BTreeSet<String>,
     /// `(user, channel)` to the last message read.
     pub reads: HashMap<(String, String), u64>,
@@ -187,6 +189,7 @@ impl World {
         at: u64,
         user: &str,
         text: &str,
+        blocks: Option<Value>,
     ) -> Result<(), &'static str> {
         let message = self.change(channel, at, |message| {
             if message["user"] != user {
@@ -194,8 +197,13 @@ impl World {
             }
             message["text"] = json!(text);
             message["edited"] = json!({"user": user, "ts": ts(now())});
-            if let Some(message) = message.as_object_mut() {
-                message.remove("blocks");
+            match blocks {
+                Some(blocks) => message["blocks"] = blocks,
+                None => {
+                    message
+                        .as_object_mut()
+                        .map(|message| message.remove("blocks"));
+                }
             }
             Ok(())
         })?;

@@ -61,6 +61,7 @@ fn a_sent_message_is_never_shown_twice() {
             channel: "C1".into(),
             thread: None,
             text: "yo".into(),
+            body: None,
             broadcast: false,
             client_msg_id: String::new(),
         }) else {
@@ -99,6 +100,7 @@ fn a_failed_message_can_be_sent_again() {
         channel: "C1".into(),
         thread: None,
         text: "yo".into(),
+        body: None,
         broadcast: false,
         client_msg_id: "id-1".into(),
     };
@@ -326,4 +328,35 @@ fn natural_order() {
     let mut names = ["team-10", "Team-2", "apple", "team-1b", "team-1"];
     names.sort_by(|a, b| natural(a, b));
     assert_eq!(names, ["apple", "team-1", "team-1b", "Team-2", "team-10"]);
+}
+
+#[test]
+fn people_are_found_by_the_start_of_a_word() {
+    let mut store = store();
+    let user = |id: &str, display: &str, real: &str, handle: &str| User {
+        id: id.into(),
+        display_name: display.into(),
+        real_name: real.into(),
+        handle: handle.into(),
+        ..User::default()
+    };
+    let users = vec![
+        user("U1", "Samantha", "Samantha Ray", "sray"),
+        user("U2", "Sam", "Sam Ortiz", "sam"),
+        user("U3", "Ray (she/her)", "Rachel Sampson", "rachel"),
+        user("U4", "Rosamund", "Rosamund Pike", "ros"),
+        User {
+            deleted: true,
+            ..user("U5", "Sam Gone", "Sam Gone", "gone")
+        },
+    ];
+    store.apply(Event::Users(users), Instant::now());
+    let find = |query: &str| {
+        let ids = store.find_users(query, 10, |id| u8::from(**id == *"U1"));
+        ids.iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(find("SAM"), ["U2", "U1", "U3"]);
+    assert_eq!(find("ray"), ["U3", "U1"]);
+    assert_eq!(find("sam o"), ["U2"]);
+    assert_eq!(find("mund"), Vec::<String>::new());
 }

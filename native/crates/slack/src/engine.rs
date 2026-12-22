@@ -12,12 +12,12 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::tungstenite;
 
-use crate::body;
+use crate::body::{self, Body};
 use crate::client::{Client, Error, Fetch, Fetched, Session};
 use crate::id::{Id, Ts};
 use crate::model::{
-    Boot, Channel, Count, CustomEmoji, Message, SearchHit, Section, Team, ThreadPreview, User,
-    decode_each,
+    Boot, Channel, Command, Count, CustomEmoji, Message, SearchHit, Section, Team, ThreadPreview,
+    User, Usergroup, decode_each,
 };
 
 pub const PAGE: usize = 60;
@@ -30,9 +30,29 @@ pub struct Outgoing {
     pub thread: Option<Ts>,
     /// Slack mrkdwn, already escaped.
     pub text: String,
+    /// The same content, where the user wrote it in the message box. It says more than `text`,
+    /// because mrkdwn cannot escape a `*`.
+    pub body: Option<Body>,
     /// Also show a reply in the channel.
     pub broadcast: bool,
     pub client_msg_id: String,
+}
+
+/// Where an upload's bytes come from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    Path(PathBuf),
+    /// A picture from the clipboard.
+    Bytes(Arc<[u8]>),
+}
+
+/// How far an upload got.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Progress {
+    /// From 0 to 1.
+    Sent(f32),
+    Done,
+    Failed(Error),
 }
 
 #[derive(Debug)]
@@ -86,8 +106,10 @@ pub enum Cmd {
     Send(Outgoing),
     Edit {
         channel: Id,
-        ts: Ts,
         text: String,
+        body: Option<Body>,
+        /// The message as it was. The store gets it back where the edit fails.
+        before: Arc<Message>,
     },
     Delete {
         channel: Id,
@@ -107,6 +129,7 @@ pub enum Cmd {
         channel: Id,
         root: Ts,
         ts: Ts,
+        read: bool,
     },
     Typing {
         channel: Id,
@@ -114,18 +137,37 @@ pub enum Cmd {
     },
     WatchPresence(Vec<Id>),
     Join(Id),
+    /// Leaves a channel, or takes a direct message out of the sidebar.
     Leave(Id),
+    /// Changes one of the user's own settings in Slack.
+    Pref {
+        name: &'static str,
+        value: String,
+    },
+    /// Loads the slash commands.
+    Commands,
+    /// Runs a slash command. `name` has its slash.
+    Run {
+        channel: Id,
+        thread: Option<Ts>,
+        name: String,
+        text: String,
+    },
     OpenDm(Vec<Id>),
     SetStatus {
         emoji: String,
         text: String,
+        /// When Slack clears it, in Unix seconds. 0 keeps it.
+        until: i64,
     },
     SetAway(bool),
+    /// Sends files as one message. [`Event::Upload`] reports on it.
     Upload {
+        id: u64,
         channel: Id,
         thread: Option<Ts>,
         comment: String,
-        files: Vec<(String, PathBuf)>,
+        files: Vec<(String, Source)>,
     },
     /// Any Web API method that changes something. Slack's own events bring the result, so only a
     /// failure is reported.
@@ -260,6 +302,15 @@ pub enum Event {
         result: Result<Found, Error>,
     },
     DmOpened(Id),
+    Usergroups(Vec<Usergroup>),
+    Commands(Vec<Command>),
+    SkinTone(u8),
+    Upload {
+        id: u64,
+        progress: Progress,
+    },
+    /// An answer to a slash command that only the user sees.
+    Notice(String),
     /// Something the user asked for did not happen.
     Failed {
         what: &'static str,
@@ -449,6 +500,12 @@ async fn boot(client: Client, out: Out, hurry: Arc<tokio::sync::Notify>) {
             .collect();
         out.send(Event::Emoji(emoji));
     }
+    let params = [("include_count", "true")];
+    if let Ok(value) = client.call("usergroups.list", &params).await {
+        let groups = value["usergroups"].as_array().into_iter().flatten();
+        let groups = groups.filter_map(Usergroup::from_json).collect();
+        out.send(Event::Usergroups(groups));
+    }
 }
 
 const COUNT_PARAMS: [(&str, &str); 4] = [
@@ -494,6 +551,13 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
     let prefs = &boot["prefs"];
     let mut muted = muted_list(&prefs["muted_channels"]);
     muted.extend(muted_prefs(&prefs["all_notifications_prefs"]).unwrap_or_default());
+    let emoji_use = json_text(&prefs["emoji_use"]);
+    let emoji_use = emoji_use
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, count)| Some((name.clone(), count.as_u64()? as u32)))
+        .collect();
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let team = &boot["team"];
     Ok(Boot {
@@ -511,6 +575,8 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
         users,
         sections: self::sections(&listed["sections"]),
         muted,
+        emoji_use,
+        skin_tone: skin_tone(&prefs["preferred_skin_tone"]),
         threads_unread: counts["threads"]["has_unreads"] == true,
         thread_mentions: counts["threads"]["mention_count"].as_u64().unwrap_or(0) as u32,
         counts: self::counts(counts),
@@ -528,6 +594,19 @@ fn muted_prefs(value: &Value) -> Option<Vec<Id>> {
     let channels = all["channels"].as_object()?;
     let muted = channels.iter().filter(|(_, prefs)| prefs["muted"] == true);
     Some(muted.map(|(id, _)| Id::new(id)).collect())
+}
+
+/// Reads a preference that Slack keeps as JSON inside a string.
+fn json_text(value: &Value) -> Value {
+    value
+        .as_str()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_default()
+}
+
+fn skin_tone(value: &Value) -> u8 {
+    let tone = value.as_u64().or_else(|| value.as_str()?.parse().ok());
+    tone.filter(|tone| (2..=6).contains(tone)).unwrap_or(0) as u8
 }
 
 fn channels(value: &Value) -> Vec<Channel> {
@@ -861,10 +940,23 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 result,
             });
         }
-        Cmd::Edit { channel, ts, text } => {
-            let ts = ts.to_string();
-            let params = [("channel", channel.as_str()), ("ts", &ts), ("text", &text)];
+        Cmd::Edit {
+            channel,
+            text,
+            body,
+            before,
+        } => {
+            let ts = before.ts.to_string();
+            let blocks = body.map(|body| body::to_blocks(&body).to_string());
+            let mut params = vec![("channel", channel.as_str()), ("ts", &ts), ("text", &text)];
+            if let Some(blocks) = &blocks {
+                params.push(("blocks", blocks));
+            }
             if let Err(error) = client.call("chat.update", &params).await {
+                out.send(Event::Changed {
+                    channel,
+                    message: before,
+                });
                 out.send(failed("edit the message", error));
             }
         }
@@ -905,13 +997,18 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             // The next mark repairs a lost one, so a failure needs no message.
             client.call("conversations.mark", &params).await.ok();
         }
-        Cmd::MarkThread { channel, root, ts } => {
+        Cmd::MarkThread {
+            channel,
+            root,
+            ts,
+            read,
+        } => {
             let (root, ts) = (root.to_string(), ts.to_string());
             let params = [
                 ("channel", channel.as_str()),
                 ("thread_ts", &root),
                 ("ts", &ts),
-                ("read", "true"),
+                ("read", if read { "true" } else { "false" }),
             ];
             client.call("subscriptions.thread.mark", &params).await.ok();
         }
@@ -929,11 +1026,52 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 Err(error) => out.send(failed("join the channel", error)),
             }
         }
+        Cmd::Pref { name, value } => {
+            let params = [("name", name), ("value", value.as_str())];
+            if let Err(error) = client.call("users.prefs.set", &params).await {
+                out.send(failed("save a setting", error));
+            }
+        }
+        Cmd::Commands => {
+            if let Ok(found) = client.call("commands.list", &[]).await {
+                out.send(Event::Commands(commands(&found["commands"])));
+            }
+        }
+        Cmd::Run {
+            channel,
+            thread,
+            name,
+            text,
+        } => {
+            let thread = thread.map(|ts| ts.to_string());
+            let mut params = vec![("channel", channel.as_str()), ("text", &text)];
+            let method = if name == "/me" {
+                "chat.meMessage"
+            } else {
+                params.extend([("command", name.as_str()), ("disp", &name)]);
+                if let Some(thread) = &thread {
+                    params.push(("thread_ts", thread));
+                }
+                "chat.command"
+            };
+            match client.call(method, &params).await {
+                Ok(answer) => {
+                    if let Some(text) = answer["response"].as_str().filter(|text| !text.is_empty())
+                    {
+                        let text = body::plain_text(&body::mrkdwn(text), |_| String::new());
+                        out.send(Event::Notice(text));
+                    }
+                }
+                Err(error) => out.send(failed("run the command", error)),
+            }
+        }
         Cmd::Leave(channel) => {
-            match client
-                .call("conversations.leave", &[("channel", &channel)])
-                .await
-            {
+            let method = if channel.starts_with('D') {
+                "conversations.close"
+            } else {
+                "conversations.leave"
+            };
+            match client.call(method, &[("channel", &channel)]).await {
                 Ok(_) => out.send(Event::ChannelGone(channel)),
                 Err(error) => out.send(failed("leave the channel", error)),
             }
@@ -955,13 +1093,13 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 Err(error) => out.send(failed("open the conversation", error)),
             }
         }
-        Cmd::SetStatus { emoji, text } => {
+        Cmd::SetStatus { emoji, text, until } => {
             let emoji = if emoji.is_empty() {
                 String::new()
             } else {
                 format!(":{emoji}:")
             };
-            let profile = json!({"status_emoji": emoji, "status_text": body::escape(&text), "status_expiration": 0});
+            let profile = json!({"status_emoji": emoji, "status_text": body::escape(&text), "status_expiration": until});
             let profile = profile.to_string();
             if let Err(error) = client
                 .call("users.profile.set", &[("profile", &profile)])
@@ -980,28 +1118,43 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             }
         }
         Cmd::Upload {
+            id,
             channel,
             thread,
             comment,
             files,
         } => {
             let mut read = Vec::with_capacity(files.len());
-            for (name, path) in files {
-                match tokio::fs::read(&path).await {
-                    Ok(bytes) => read.push((name, bytes)),
-                    Err(error) => {
-                        let error = Error::Network(format!("{}: {error}", path.display()));
-                        return out.send(failed("read the file", error));
-                    }
-                }
+            for (name, source) in files {
+                let bytes = match source {
+                    Source::Bytes(bytes) => bytes.to_vec(),
+                    Source::Path(path) => match tokio::fs::read(&path).await {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            let progress =
+                                Progress::Failed(Error::File(format!("{name}: {error}")));
+                            return out.send(Event::Upload { id, progress });
+                        }
+                    },
+                };
+                read.push((name, bytes));
             }
             let thread = thread.map(|ts| ts.to_string());
-            if let Err(error) = client
-                .upload(&channel, thread.as_deref(), &comment, read)
-                .await
-            {
-                out.send(failed("upload the file", error));
-            }
+            let report = {
+                let out = out.clone();
+                move |sent| {
+                    let progress = Progress::Sent(sent);
+                    out.send(Event::Upload { id, progress });
+                }
+            };
+            let result = client
+                .upload(&channel, thread.as_deref(), &comment, read, report)
+                .await;
+            let progress = match result {
+                Ok(()) => Progress::Done,
+                Err(error) => Progress::Failed(error),
+            };
+            out.send(Event::Upload { id, progress });
         }
         Cmd::Act {
             what,
@@ -1043,6 +1196,29 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
     }
 }
 
+/// Slack sends the commands as a map by name. A list works too.
+fn commands(value: &Value) -> Vec<Command> {
+    let by_name = value.as_object().into_iter().flatten().map(|(_, one)| one);
+    let mut out: Vec<Command> = value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(by_name)
+        .filter_map(|one| {
+            let text = |key: &str| one[key].as_str().unwrap_or_default().to_owned();
+            let name = one["name"].as_str()?.trim_start_matches('/');
+            Some(Command {
+                name: format!("/{name}"),
+                description: body::unescape(&text("desc")),
+                usage: body::unescape(&text("usage")),
+                app: text("app_name"),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
 fn next_cursor(page: &Value) -> String {
     page["response_metadata"]["next_cursor"]
         .as_str()
@@ -1054,12 +1230,19 @@ fn next_cursor(page: &Value) -> String {
 async fn sender(client: Client, mut queue: UnboundedReceiver<Outgoing>, out: Out) {
     while let Some(message) = queue.recv().await {
         let thread = message.thread.map(|ts| ts.to_string());
+        let blocks = message
+            .body
+            .as_ref()
+            .map(|body| body::to_blocks(body).to_string());
         let mut params = vec![
             ("channel", message.channel.as_str()),
             ("text", message.text.as_str()),
             ("client_msg_id", message.client_msg_id.as_str()),
             ("unfurl_links", "true"),
         ];
+        if let Some(blocks) = &blocks {
+            params.push(("blocks", blocks));
+        }
         if let Some(thread) = &thread {
             params.push(("thread_ts", thread));
             if message.broadcast {
@@ -1359,11 +1542,12 @@ pub fn live_event(value: &Value) -> Option<Event> {
             user: id("user")?,
             joined: kind == "member_joined_channel",
         },
-        "pref_change" => Event::Muted(match value["name"].as_str()? {
-            "muted_channels" => muted_list(&value["value"]),
-            "all_notifications_prefs" => muted_prefs(&value["value"])?,
+        "pref_change" => match value["name"].as_str()? {
+            "muted_channels" => Event::Muted(muted_list(&value["value"])),
+            "all_notifications_prefs" => Event::Muted(muted_prefs(&value["value"])?),
+            "preferred_skin_tone" => Event::SkinTone(skin_tone(&value["value"])),
             _ => return None,
-        }),
+        },
         "emoji_changed" if value["subtype"] == "add" => Event::Emoji(
             std::iter::once((
                 value["name"].as_str()?.to_owned(),

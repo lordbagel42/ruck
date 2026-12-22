@@ -3,7 +3,7 @@
 //! Parsing runs on the network threads. The UI only walks the result.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::emoji;
 use crate::id::Id;
@@ -31,13 +31,7 @@ impl Style {
     fn from_json(value: &Value) -> Self {
         let on = |name: &str| value[name].as_bool().unwrap_or(false);
         let mut style = Self::default();
-        for (name, bit) in [
-            ("bold", Self::BOLD),
-            ("italic", Self::ITALIC),
-            ("strike", Self::STRIKE),
-            ("code", Self::CODE),
-            ("underline", Self::UNDERLINE),
-        ] {
+        for (name, bit) in STYLES {
             if on(name) {
                 style = style.with(bit);
             }
@@ -45,6 +39,15 @@ impl Style {
         style
     }
 }
+
+/// Slack's names for the styles.
+const STYLES: [(&str, Style); 5] = [
+    ("bold", Style::BOLD),
+    ("italic", Style::ITALIC),
+    ("strike", Style::STRIKE),
+    ("code", Style::CODE),
+    ("underline", Style::UNDERLINE),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Broadcast {
@@ -710,10 +713,331 @@ fn tag(tag: &str, style: Style) -> Option<Inline> {
     })
 }
 
+// ---- writing ----
+
+/// Finds the web addresses in text that a person typed and makes them links.
+pub fn link_addresses(items: Vec<Inline>) -> Vec<Inline> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Inline::Text(text, style) = item else {
+            out.push(item);
+            continue;
+        };
+        if style.has(Style::CODE) || !text.contains("://") {
+            out.push(Inline::Text(text, style));
+            continue;
+        }
+        let mut plain = 0;
+        let mut at = 0;
+        while let Some(found) = text[at..].find("http").map(|found| at + found) {
+            at = found + 4;
+            let inside_word = text[..found]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric);
+            let Some(end) = address_end(&text[found..]).filter(|_| !inside_word) else {
+                continue;
+            };
+            if found > plain {
+                out.push(Inline::Text(text[plain..found].to_owned(), style));
+            }
+            out.push(Inline::Link {
+                url: text[found..found + end].to_owned(),
+                label: None,
+                style,
+            });
+            at = found + end;
+            plain = at;
+        }
+        if plain < text.len() {
+            out.push(Inline::Text(text[plain..].to_owned(), style));
+        }
+    }
+    out
+}
+
+/// The length of the web address at the start of `text`, without the punctuation after it.
+pub fn address_end(text: &str) -> Option<usize> {
+    let host = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))?;
+    if !host.starts_with(|c: char| c.is_alphanumeric() || c == '[') {
+        return None;
+    }
+    let mut end = text
+        .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | '|'))
+        .unwrap_or(text.len());
+    while let Some(last) = text[..end].chars().next_back() {
+        let url = &text[..end];
+        let closes = |open: char| url.matches(last).count() > url.matches(open).count();
+        let drop = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' | '_' | '~' => true,
+            ')' => closes('('),
+            ']' => closes('['),
+            '}' => closes('{'),
+            _ => false,
+        };
+        if !drop {
+            break;
+        }
+        end -= last.len_utf8();
+    }
+    Some(end)
+}
+
+/// Writes mrkdwn with the fewest markers. Slack needs a marker to touch a word, so space moves
+/// outside, and a style ends at each line break.
+#[derive(Default)]
+struct Writer {
+    out: String,
+    open: Vec<(Style, char)>,
+    space: String,
+}
+
+impl Writer {
+    const MARKERS: [(Style, char); 4] = [
+        (Style::BOLD, '*'),
+        (Style::ITALIC, '_'),
+        (Style::STRIKE, '~'),
+        (Style::CODE, '`'),
+    ];
+
+    /// Writes escaped content that holds no line break.
+    fn put(&mut self, content: &str, style: Style) {
+        while self.open.iter().any(|(open, _)| !style.has(*open)) {
+            let (_, marker) = self.open.pop().unwrap_or_default();
+            self.out.push(marker);
+        }
+        let inner = content.trim();
+        if inner.is_empty() {
+            self.space.push_str(content);
+            return;
+        }
+        let lead = content.len() - content.trim_start().len();
+        self.out.push_str(&self.space);
+        self.out.push_str(&content[..lead]);
+        for (bit, marker) in Self::MARKERS {
+            if style.has(bit) && !self.open.iter().any(|(open, _)| *open == bit) {
+                self.open.push((bit, marker));
+                self.out.push(marker);
+            }
+        }
+        self.out.push_str(inner);
+        self.space.clear();
+        self.space.push_str(&content[lead + inner.len()..]);
+    }
+
+    fn end_line(&mut self) {
+        while let Some((_, marker)) = self.open.pop() {
+            self.out.push(marker);
+        }
+        self.out.push_str(&self.space);
+        self.space.clear();
+    }
+
+    fn items(&mut self, items: &[Inline], new_line: &str) {
+        for item in items {
+            match item {
+                Inline::Text(text, style) => {
+                    for (index, line) in text.split('\n').enumerate() {
+                        if index > 0 {
+                            self.end_line();
+                            self.out.push('\n');
+                            self.out.push_str(new_line);
+                        }
+                        self.put(&escape(line), *style);
+                    }
+                }
+                Inline::Link { url, label, style } => {
+                    let url = escape(url).replace('|', "%7C");
+                    let tag = match label {
+                        Some(label) => format!("<{url}|{}>", escape(label).replace('\n', " ")),
+                        None => format!("<{url}>"),
+                    };
+                    self.put(&tag, *style);
+                }
+                Inline::User(user, style) => self.put(&format!("<@{user}>"), *style),
+                Inline::Channel { id, style, .. } => self.put(&format!("<#{id}>"), *style),
+                Inline::Usergroup { id, .. } => {
+                    self.put(&format!("<!subteam^{id}>"), Style::default());
+                }
+                Inline::Broadcast(kind) => {
+                    self.put(&format!("<!{}>", kind.name()), Style::default());
+                }
+                Inline::Emoji(name) => {
+                    // An emoji carries no style, but it does not end one either.
+                    let style = self.open.iter().fold(Style::default(), |all, (bit, _)| {
+                        if *bit == Style::CODE {
+                            all
+                        } else {
+                            all.with(*bit)
+                        }
+                    });
+                    self.put(&format!(":{name}:"), style);
+                }
+                Inline::Date {
+                    secs,
+                    format,
+                    fallback,
+                } => self.put(
+                    &format!("<!date^{secs}^{format}|{}>", escape(fallback)),
+                    Style::default(),
+                ),
+            }
+        }
+        self.end_line();
+    }
+}
+
+/// Writes content as Slack's mrkdwn, which [`mrkdwn`] reads back. Text that looks like a marker
+/// stays as it is, because mrkdwn cannot escape one. [`to_blocks`] keeps the difference.
+pub fn to_mrkdwn(content: &[Block]) -> String {
+    let mut to = Writer::default();
+    for block in content {
+        if !to.out.is_empty() {
+            to.out.push('\n');
+        }
+        match block {
+            Block::Text(items) | Block::Context { text: items, .. } => to.items(items, ""),
+            Block::Thumb { text, .. } => to.items(text, ""),
+            Block::Quote(items) => {
+                to.out.push_str("&gt; ");
+                to.items(items, "&gt; ");
+            }
+            Block::Code(code) => {
+                to.out.push_str("```");
+                to.out.push_str(&escape(code));
+                to.out.push_str("```");
+            }
+            Block::List {
+                ordered,
+                indent,
+                start,
+                items,
+            } => {
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        to.out.push('\n');
+                    }
+                    for _ in 0..*indent {
+                        to.out.push_str("    ");
+                    }
+                    if *ordered {
+                        to.out.push_str(&format!("{}. ", *start as usize + index));
+                    } else {
+                        to.out.push_str(["• ", "◦ ", "▪ "][*indent as usize % 3]);
+                    }
+                    to.items(item, "");
+                }
+            }
+            Block::Header(text) => to.put(&escape(text), Style::BOLD),
+            Block::Fields(fields) => {
+                for field in fields {
+                    to.items(field, "");
+                }
+            }
+            Block::Divider | Block::Image { .. } | Block::Buttons(_) | Block::Unsupported(_) => {}
+        }
+        to.end_line();
+    }
+    to.out
+}
+
+/// Writes content as the `rich_text` block that Slack's own message box makes.
+pub fn to_blocks(content: &[Block]) -> Value {
+    let section = |items: &[Inline]| {
+        let items: Vec<Value> = items.iter().map(write_inline).collect();
+        json!({"type": "rich_text_section", "elements": items})
+    };
+    let mut elements = Vec::new();
+    for block in content {
+        elements.push(match block {
+            Block::Text(items) => section(items),
+            Block::Quote(items) => {
+                let mut quote = section(items);
+                quote["type"] = json!("rich_text_quote");
+                quote
+            }
+            Block::Code(code) => json!({
+                "type": "rich_text_preformatted", "border": 0,
+                "elements": [{"type": "text", "text": code}],
+            }),
+            Block::List {
+                ordered,
+                indent,
+                start,
+                items,
+            } => {
+                let items: Vec<Value> = items.iter().map(|item| section(item)).collect();
+                let mut list = json!({
+                    "type": "rich_text_list", "border": 0, "indent": indent, "elements": items,
+                    "style": if *ordered { "ordered" } else { "bullet" },
+                });
+                if *ordered && *start > 1 {
+                    list["offset"] = json!(start - 1);
+                }
+                list
+            }
+            _ => continue,
+        });
+    }
+    json!([{"type": "rich_text", "elements": elements}])
+}
+
+fn write_inline(item: &Inline) -> Value {
+    let (mut value, style) = match item {
+        Inline::Text(text, style) => (json!({"type": "text", "text": text}), *style),
+        Inline::Link { url, label, style } => {
+            let mut link = json!({"type": "link", "url": url});
+            if let Some(label) = label {
+                link["text"] = json!(label);
+            }
+            (link, *style)
+        }
+        Inline::User(user, style) => (json!({"type": "user", "user_id": user}), *style),
+        Inline::Channel { id, style, .. } => (json!({"type": "channel", "channel_id": id}), *style),
+        Inline::Usergroup { id, .. } => (
+            json!({"type": "usergroup", "usergroup_id": id}),
+            Style::default(),
+        ),
+        Inline::Broadcast(kind) => (
+            json!({"type": "broadcast", "range": kind.name()}),
+            Style::default(),
+        ),
+        Inline::Emoji(shortcode) => {
+            let (name, tone) = match shortcode.split_once("::skin-tone-") {
+                Some((name, tone)) => (name, tone.parse::<u8>().ok()),
+                None => (shortcode.as_str(), None),
+            };
+            let mut emoji = json!({"type": "emoji", "name": name});
+            if let Some(tone) = tone {
+                emoji["skin_tone"] = json!(tone);
+            }
+            (emoji, Style::default())
+        }
+        Inline::Date {
+            secs,
+            format,
+            fallback,
+        } => (
+            json!({"type": "date", "timestamp": secs, "format": format, "fallback": fallback}),
+            Style::default(),
+        ),
+    };
+    if style != Style::default() {
+        let mut on = serde_json::Map::new();
+        for (name, bit) in STYLES {
+            if style.has(bit) {
+                on.insert(name.to_owned(), json!(true));
+            }
+        }
+        value["style"] = Value::Object(on);
+    }
+    value
+}
+
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     fn text(text: &str, style: Style) -> Inline {
@@ -829,5 +1153,126 @@ mod tests {
             parse(&blocks, "read me"),
             vec![Block::Text(vec![text("read me", Style::default())])]
         );
+    }
+
+    #[test]
+    fn written_mrkdwn_reads_back() {
+        let plain = Style::default();
+        let user = |style| Inline::User("U1".into(), style);
+        // (content, mrkdwn that Slack receives)
+        let cases = [
+            (
+                vec![Block::Text(vec![text("a < b && c > d", plain)])],
+                "a &lt; b &amp;&amp; c &gt; d",
+            ),
+            (
+                vec![Block::Text(vec![
+                    text("so ", plain),
+                    text("very", Style::BOLD),
+                    text(" ", plain),
+                    text("good", Style::BOLD.with(Style::ITALIC)),
+                    text(", ", plain),
+                    text("x < y", Style::CODE),
+                ])],
+                "so *very* *_good_*, `x &lt; y`",
+            ),
+            (
+                vec![Block::Text(vec![
+                    text("hey ", Style::BOLD),
+                    user(Style::BOLD),
+                    text(" ok", Style::BOLD),
+                    text(" ", plain),
+                    Inline::Emoji("wave::skin-tone-3".into()),
+                    text(" ", plain),
+                    Inline::Broadcast(Broadcast::Here),
+                ])],
+                "*hey <@U1> ok* :wave::skin-tone-3: <!here>",
+            ),
+            (
+                vec![
+                    Block::Text(vec![text("one\n\ntwo", plain)]),
+                    Block::Quote(vec![text("q1\nq2", plain)]),
+                    Block::Code("let a = b < c;\n  *no*".into()),
+                    Block::Text(vec![Inline::Link {
+                        url: "https://a.b/?x=1&y=2".into(),
+                        label: Some("a > b".into()),
+                        style: plain,
+                    }]),
+                ],
+                "one\n\ntwo\n&gt; q1\n&gt; q2\n```let a = b &lt; c;\n  *no*```\n<https://a.b/?x=1&amp;y=2|a &gt; b>",
+            ),
+        ];
+        for (content, expected) in cases {
+            assert_eq!(to_mrkdwn(&content), expected);
+            assert_eq!(mrkdwn(expected), content);
+        }
+    }
+
+    #[test]
+    fn markers_stay_on_words_and_lines() {
+        let content = vec![Block::Text(vec![
+            text("a ", Style::default()),
+            text(" b \n c ", Style::BOLD),
+            text("d", Style::default()),
+        ])];
+        assert_eq!(to_mrkdwn(&content), "a  *b* \n *c* d");
+    }
+
+    #[test]
+    fn written_blocks_read_back() {
+        let plain = Style::default();
+        let content = vec![
+            Block::Text(vec![
+                text("2*3*4 _is_ :not: <!here> & ", plain),
+                text("b", Style::BOLD.with(Style::STRIKE)),
+                Inline::User("U1".into(), plain),
+                Inline::Channel {
+                    id: "C1".into(),
+                    name: None,
+                    style: plain,
+                },
+                Inline::Usergroup {
+                    id: "S1".into(),
+                    handle: None,
+                },
+                Inline::Broadcast(Broadcast::Channel),
+                Inline::Emoji("wave::skin-tone-2".into()),
+                Inline::Link {
+                    url: "https://a.b".into(),
+                    label: None,
+                    style: Style::ITALIC,
+                },
+            ]),
+            Block::List {
+                ordered: true,
+                indent: 1,
+                start: 4,
+                items: vec![vec![text("x", plain)], vec![text("y", Style::CODE)]],
+            },
+            Block::Quote(vec![text("q\nr", plain)]),
+            Block::Code("a\n\nb".into()),
+        ];
+        assert_eq!(parse(&to_blocks(&content), ""), content);
+    }
+
+    #[test]
+    fn typed_addresses_become_links() {
+        let plain = Style::default();
+        let find = |typed: &str| {
+            link_addresses(vec![text(typed, plain)])
+                .into_iter()
+                .filter_map(|item| match item {
+                    Inline::Link { url, .. } => Some(url),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            find("see https://a.b/c_(d), (http://e.f/g) and https://h.i/?j=k&l."),
+            ["https://a.b/c_(d)", "http://e.f/g", "https://h.i/?j=k&l"]
+        );
+        assert_eq!(find("https:// xhttps://a.b http"), Vec::<String>::new());
+        let code = vec![text("https://a.b", Style::CODE)];
+        assert_eq!(link_addresses(code.clone()), code);
     }
 }

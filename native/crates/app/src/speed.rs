@@ -2,12 +2,14 @@
 
 use rune::{Key, Mods};
 use taut_slack::engine::Event;
-use taut_slack::model::Channel;
+use taut_slack::model::{Channel, User};
+use taut_slack::store::{Snapshot, Store};
 
 use crate::messages::speed::Times;
 use crate::testing::Window;
 
 const CHANNELS: usize = 5_000;
+const PEOPLE: usize = 20_000;
 
 /// A window on a workspace with thousands of channels, some with news.
 fn large() -> Window {
@@ -78,4 +80,39 @@ fn speed_of_a_large_workspace() {
         }
     })
     .print("a key in the switcher");
+}
+
+/// The window thread makes the copy, and the first frame waits until it is read.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn speed_of_a_large_copy() {
+    let window = large();
+    let people = (0..PEOPLE).map(|at| User {
+        id: format!("ULARGE{at:05}").as_str().into(),
+        handle: format!("person{at}"),
+        display_name: format!("Person {at}"),
+        real_name: format!("Person Number {at}"),
+        title: "Makes things".to_owned(),
+        avatar: Some(format!(
+            "https://avatars.slack-edge.com/2024-01-01/{at}_72.png"
+        )),
+        avatar_large: Some(format!(
+            "https://avatars.slack-edge.com/2024-01-01/{at}_512.png"
+        )),
+        ..User::default()
+    });
+    let mut store = window.rt.state.store_mut();
+    store.apply(Event::Users(people.collect()), std::time::Instant::now());
+    Times::of(20, |_| drop(store.snapshot())).print("take a copy of the workspace");
+    let copy = serde_json::to_vec(&store.snapshot()).unwrap();
+    println!("the copy is {:.1} MB", copy.len() as f64 / 1e6);
+    Times::of(20, |_| {
+        serde_json::from_slice::<Snapshot>(&copy).unwrap();
+    })
+    .print("read the copy");
+    Times::of(20, |_| {
+        let mut fresh = Store::default();
+        fresh.restore(serde_json::from_slice(&copy).unwrap());
+    })
+    .print("read and restore the copy");
 }

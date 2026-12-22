@@ -129,10 +129,15 @@ impl Start {
         self.said = true;
         let now = rune::process_age().unwrap_or_default();
         let say = |what: &str, age: Duration| println!("{what} {:.1}", age.as_secs_f64() * 1e3);
+        let mut full = now;
         for (what, at) in rune::marks::marks() {
-            say(what, now.saturating_sub(at.elapsed()));
+            let age = now.saturating_sub(at.elapsed());
+            say(what, age);
+            if what == "frame.first.presented" && !self.empty.get() {
+                full = age;
+            }
         }
-        say("full", now);
+        say("full", full);
         println!("empty-first {}", self.empty.get());
     }
 }

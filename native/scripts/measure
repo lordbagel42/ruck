@@ -24,6 +24,7 @@ app() {
 	Xvfb :97 -screen 0 1280x800x24 >"$dir/screen.log" 2>&1 & pids+=($!)
 	export DISPLAY=:97
 	unset WAYLAND_DISPLAY
+	until [ -e /tmp/.X11-unix/X97 ]; do sleep 0.1; done
 	sleep 1
 	mkdir "$dir/data"
 	jq -n --arg url "http://127.0.0.1:$port" '{active: "T0MOCK0001", list: [{id: "T0MOCK0001", name: "Test Workspace",
@@ -55,12 +56,18 @@ app() {
 
 	memory() { awk '/^Rss/ {rss = $2} /^Private/ {own += $2} END {printf "%.0f MB, %.0f MB of it private\n", rss / 1024, own / 1024}' /proc/$pid/smaps_rollup; }
 	cpu() { awk '{sub(/.*\) /, ""); print $12 + $13}' /proc/$pid/stat; }
+	cpu_over() {
+		before=$(cpu); sleep "$1"; after=$(cpu)
+		awk -v used=$((after - before)) -v rate="$(getconf CLK_TCK)" -v over="$1" 'BEGIN {printf "%.2f %%\n", used / rate / over * 100}'
+	}
 	open
 	sleep 10
+	# The conversation that opens has an emoji that moves. The next one has none.
+	row 'CPU with a moving emoji' "$(cpu_over 10)"
+	xdotool mousemove 800 300 click 1 key alt+Down
+	sleep 5
 	row 'memory at rest' "$(memory)"
-	before=$(cpu); sleep 20; after=$(cpu)
-	row 'CPU at rest, over 20 s' "$(awk -v used=$((after - before)) -v rate="$(getconf CLK_TCK)" 'BEGIN {printf "%.2f %%\n", used / rate / 20 * 100}')"
-	xdotool mousemove 800 300 click 1
+	row 'CPU at rest' "$(cpu_over 20)"
 	for _ in $(seq 50); do xdotool key alt+Down; sleep 0.15; done
 	sleep 5
 	row 'memory after 50 switches' "$(memory)"
@@ -69,7 +76,7 @@ app() {
 
 frames() {
 	cargo test -q --profile fast --features tooling -p taut speed -- --ignored --nocapture --test-threads 1 |
-		grep ' ms$'
+		grep -E ' (ms|MB)$'
 }
 
 [ "$what" = frames ] || app

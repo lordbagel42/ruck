@@ -206,6 +206,7 @@ impl State {
         let shared = Rc::new(Shared::new(Rc::default()));
         shared.storage.borrow_mut().data = files.storage();
         let pictures = Rc::new(Pictures::default());
+        rune::marks::mark("plugins");
         let plugins = Plugins::new(
             shared.clone(),
             saved.plugins,

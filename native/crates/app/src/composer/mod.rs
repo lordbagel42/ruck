@@ -238,7 +238,6 @@ fn in_code(edit: &TextEdit) -> bool {
 pub fn opened(s: &mut State, tx: &mut Tx) {
     s.composer.unsend = None;
     s.composer.complete.close();
-    clip::prepare(s);
     sync::flush(s, tx);
     if let Some(channel) = s.shared.open.borrow().channel.clone() {
         s.composer.last = Some(Spot::new(&channel, None));

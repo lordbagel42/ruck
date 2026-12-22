@@ -31,13 +31,6 @@ pub struct Ui {
     looked: bool,
 }
 
-/// Looks for a microphone once, so that the button for voice messages can show.
-pub fn prepare(s: &mut State) {
-    if !std::mem::replace(&mut s.composer.clip.looked, true) {
-        huddle::look_for_devices(s);
-    }
-}
-
 /// What the message box shows about a voice message.
 #[derive(Clone, Debug)]
 pub struct Info {
@@ -94,6 +87,12 @@ fn finish(s: &mut State, tx: &mut Tx) {
 
 /// Moves the waveform. Returns whether something visible changed.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    // The button for voice messages needs a microphone. The search for one uses much time of the
+    // processor, so the first frame goes first.
+    if !s.composer.clip.looked && s.store().booted {
+        s.composer.clip.looked = true;
+        huddle::look_for_devices(s);
+    }
     let Some(recording) = &s.composer.clip.recording else {
         return false;
     };

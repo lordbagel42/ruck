@@ -244,6 +244,10 @@ fn take(s: &mut State, draft: &model::Draft) {
     let differs = here.is_none_or(|here| {
         !here.extras.is_like(&draft.extras) || super::read(s, &here.text) != draft.body
     });
+    if busy && differs && here.is_some_and(|here| here.saved.is_none()) {
+        // The user writes something else here, and to save that as this draft would erase its words.
+        return;
+    }
     if !busy && differs {
         put(s, &spot, draft);
     }

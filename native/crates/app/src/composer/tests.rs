@@ -742,6 +742,8 @@ fn other_devices_show_the_draft_of_the_box() {
     let mock = window.rt.state.mock.as_ref().unwrap();
     mock.draft_elsewhere(taut_mock::ME, "C0001GENERAL", "from the phone");
     window.write("mine");
+    // It hears about the draft before it saves its own.
+    window.run(|s, _| s.send(taut_slack::engine::Cmd::Drafts));
     has(&mut window, "mine");
     let all = window.rt.state.mock.as_ref().unwrap().drafts();
     assert!(all.iter().any(|one| one.contains("from the phone")));

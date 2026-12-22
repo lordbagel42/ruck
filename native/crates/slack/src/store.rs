@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{self, AtomicU64};
 use std::time::{Duration, Instant};
@@ -185,6 +185,48 @@ impl Timeline {
     }
 }
 
+/// How long Slack can take to report a changed setting.
+const REPORT_LIMIT: Duration = Duration::from_secs(5);
+
+/// The settings that the user changed and that Slack did not report yet. Slack reports each
+/// change, so the report of an older one must not put its value back.
+#[derive(Default)]
+struct Chosen(FxHashMap<(Id, String), (VecDeque<Value>, Instant)>);
+
+impl Chosen {
+    /// A setting without a channel has an empty one.
+    fn add(&mut self, channel: &Id, name: &str, value: Value) {
+        let key = (channel.clone(), name.to_owned());
+        let fresh = || (VecDeque::new(), Instant::now());
+        let (values, since) = self.0.entry(key).or_insert_with(fresh);
+        values.push_back(value);
+        *since = Instant::now();
+    }
+
+    /// The user's last choice, where Slack reports an older value.
+    fn newer(&mut self, channel: &Id, name: &str, reported: &Value, now: Instant) -> Option<Value> {
+        let key = (channel.clone(), name.to_owned());
+        let (values, since) = self.0.get_mut(&key)?;
+        // Slack reports some values as text.
+        let text = |value: &Value| {
+            value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned)
+        };
+        if values
+            .front()
+            .is_some_and(|value| text(value) == text(reported))
+        {
+            values.pop_front();
+        }
+        if values.is_empty() || now.saturating_duration_since(*since) > REPORT_LIMIT {
+            self.0.remove(&key);
+            return None;
+        }
+        values.back().cloned()
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Typist {
     channel: Id,
@@ -261,6 +303,7 @@ pub struct Store {
     uncounted: Option<FxHashMap<Id, Vec<Ts>>>,
     /// The newest message that the counts include, where the socket did not bring it yet.
     counted: FxHashMap<Id, Ts>,
+    chosen: Chosen,
     muted: FxHashSet<Id>,
     /// The channels that tell the user about every message.
     channel_prefs: ChannelPrefs,
@@ -856,16 +899,21 @@ impl Store {
     // ---- what the user does ----
 
     pub fn set_muted(&mut self, channel: &Id, on: bool) -> Cmd {
-        if on {
-            self.muted.insert(channel.clone());
-        } else {
-            self.muted.remove(channel);
-        }
+        self.chosen.add(channel, "muted", on.into());
+        self.keep_muted(channel, on);
         self.order_version += 1;
         self.sidebar_version += 1;
         Cmd::Mute {
             channel: channel.clone(),
             on,
+        }
+    }
+
+    fn keep_muted(&mut self, channel: &Id, on: bool) {
+        if on {
+            self.muted.insert(channel.clone());
+        } else {
+            self.muted.remove(channel);
         }
     }
 
@@ -898,6 +946,7 @@ impl Store {
                 _ => "mentions_dms",
             };
             // The phone does the same as the computer until the user says otherwise.
+            self.chosen.add(channel, "mobile", value.into());
             self.keep_channel_pref(channel, "mobile", value.into());
             let mut cmd = self.set_channel_pref(channel, "desktop", value);
             if let Cmd::Act { params, .. } = &mut cmd {
@@ -908,10 +957,34 @@ impl Store {
         out
     }
 
-    fn keep_channel_pref(&mut self, channel: &Id, name: &'static str, value: Value) {
+    fn keep_channel_pref(&mut self, channel: &Id, name: &str, value: Value) {
         let prefs = self.channel_prefs.entry(channel.clone()).or_default();
         prefs.insert(name.into(), value);
         self.sidebar_version += 1;
+    }
+
+    /// Puts the user's newest choices back into the settings that Slack just reported.
+    fn keep_chosen(&mut self, now: Instant, reports: impl Fn(&Id, &str) -> bool) {
+        let keys = self.chosen.0.keys().cloned().collect::<Vec<_>>();
+        for (channel, name) in keys.into_iter().filter(|(id, name)| reports(id, name)) {
+            let reported = if name == "muted" {
+                self.muted.contains(&channel).into()
+            } else if channel.is_empty() {
+                self.settings[&name].clone()
+            } else {
+                self.channel_pref(&channel, &name).clone()
+            };
+            let Some(value) = self.chosen.newer(&channel, &name, &reported, now) else {
+                continue;
+            };
+            if name == "muted" {
+                self.keep_muted(&channel, value == true);
+            } else if channel.is_empty() {
+                self.put_pref(name, value);
+            } else {
+                self.keep_channel_pref(&channel, &name, value);
+            }
+        }
     }
 
     /// Changes one of the user's notification settings for one conversation.
@@ -925,6 +998,7 @@ impl Store {
         let sent = value
             .as_str()
             .map_or_else(|| value.to_string(), str::to_owned);
+        self.chosen.add(channel, name, value.clone());
         self.keep_channel_pref(channel, name, value);
         Cmd::Act {
             what: "change the notifications",
@@ -1284,6 +1358,7 @@ impl Store {
             Value::String(text) => text.clone(),
             value => value.to_string(),
         };
+        self.chosen.add(&Id::default(), name, value.clone());
         self.put_pref(name.to_owned(), value);
         Cmd::Pref { name, value: sent }
     }
@@ -1459,6 +1534,8 @@ impl Store {
             Event::Boot(boot) => self.boot(*boot),
             Event::Connected { first } => {
                 self.connected = true;
+                // What the socket missed never comes.
+                self.chosen.0.clear();
                 self.uncounted = Some(FxHashMap::default());
                 if !first {
                     for timeline in self.timelines.values_mut().chain(self.replies.values_mut()) {
@@ -1493,15 +1570,23 @@ impl Store {
             }
             Event::Muted(muted) => {
                 self.muted = muted.into_iter().collect();
+                self.keep_chosen(now, |_, name| name == "muted");
                 self.sidebar_version += 1;
             }
             Event::NotifyPrefs(prefs) => {
                 self.muted = prefs.muted.into_iter().collect();
                 self.channel_prefs = prefs.channels;
+                let global = Vec::from_iter(prefs.global.keys().cloned());
                 self.settings.extend(prefs.global);
+                self.keep_chosen(now, |channel, name| {
+                    !channel.is_empty() || global.iter().any(|known| known == name)
+                });
                 self.sidebar_version += 1;
             }
-            Event::Pref(name, value) => self.put_pref(name, value),
+            Event::Pref(name, value) => {
+                let newer = self.chosen.newer(&Id::default(), &name, &value, now);
+                self.put_pref(name, newer.unwrap_or(value));
+            }
             Event::ChannelGone(id) => {
                 if let Some(channel) = self.channels.get_mut(&id) {
                     if channel.is_dm() {

@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::engine::live_event;
+use crate::engine::{NotifyPrefs, live_event};
 
 fn message(ts: &str, user: &str, text: &str) -> Value {
     json!({"type": "message", "channel": "C1", "ts": ts, "user": user, "text": text})
@@ -269,6 +269,46 @@ fn counts_that_are_late_keep_newer_mentions() {
     store.apply(Event::Connected { first: false }, Instant::now());
     store.apply(count("3.0", 0), Instant::now());
     assert_eq!(mentions(&store), 0);
+}
+
+#[test]
+fn a_late_report_of_a_setting_keeps_the_newest_choice() {
+    let mut store = store();
+    let channel = Id::from("C1");
+    let pref = |value: &str| Event::Pref("time24".into(), value.into());
+    let notify = |muted: bool, desktop: &str| {
+        let mut prefs = NotifyPrefs::default();
+        prefs.muted.extend(muted.then(|| Id::from("C1")));
+        let one = json!({"desktop": desktop}).as_object().cloned();
+        prefs.channels.insert("C1".into(), one.unwrap());
+        Event::NotifyPrefs(prefs)
+    };
+    let now = Instant::now();
+
+    for value in [true, false, true] {
+        store.set_pref("time24", value);
+    }
+    for report in ["true", "false", "true"] {
+        store.apply(pref(report), now);
+        assert!(store.pref_on("time24", false), "after {report}");
+    }
+    // Another client of the user changes it.
+    store.apply(pref("false"), now);
+    assert!(!store.pref_on("time24", false));
+
+    store.set_channel_pref(&channel, "desktop", "nothing");
+    store.set_muted(&channel, true);
+    store.apply(notify(false, "nothing"), now);
+    assert!(store.is_muted("C1"));
+    store.apply(notify(true, "nothing"), now);
+    store.apply(notify(false, "everything"), now);
+    assert!(!store.is_muted("C1"));
+    assert_eq!(store.channel_pref("C1", "desktop"), "everything");
+
+    // Slack never reports this one, so what it says later is right.
+    store.set_pref("time24", true);
+    store.apply(pref("false"), now + Duration::from_secs(60));
+    assert!(!store.pref_on("time24", false));
 }
 
 #[test]

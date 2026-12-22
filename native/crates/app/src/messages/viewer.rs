@@ -42,7 +42,7 @@ pub fn open(s: &mut State, channel: &Id, ts: Ts, file: &Id, tx: &mut Tx) {
         return;
     };
     let look = look::get(s, channel, &message);
-    let time = when::short(ts.secs(), s.messages.hours_24.get());
+    let time = when::short(ts.secs(), s.store().prefs.hours_24);
     let place = s.channel_name(channel);
     let dm = s.store().channel(channel).is_some_and(|c| c.is_dm());
     let mark = if dm { "" } else { "#" };

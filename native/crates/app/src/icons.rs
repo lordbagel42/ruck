@@ -7,6 +7,8 @@ pub enum Icon {
     AddReaction,
     Alert,
     ArrowDown,
+    Forward,
+    Reply,
     Audio,
     Bookmark,
     Document,
@@ -122,6 +124,12 @@ impl Icon {
                 "M16.2 9.2A6.8 6.8 0 1 1 10.8 3.8M7 11.5a3.5 3.5 0 0 0 6 0M7.5 8v.5M12 8v.5M15.5 2.5v5M13 5h5"
             }
             Self::Alert => "M10 3L2.5 16.5h15zM10 8.5v3.5M10 14.3v.1",
+            Self::Forward => {
+                "M11.5 4l5.500 5-5.500 5v-3c-4.200 0-6.700 1.300-8.500 4.300.2-5 3.400-8 8.500-8.300z"
+            }
+            Self::Reply => {
+                "M10 3.300a6.500 6.500 0 1 1-3 12.200l-3.600.9 1-3.300A6.500 6.500 0 0 1 10 3.300zM7.200 8.500h5.800M7.200 11.400h4"
+            }
             Self::ArrowDown => "M10 4v12M5 11l5 5 5-5",
             Self::Audio => "M4 8.5v3M7 6v8M10 3.5v13M13 6v8M16 8.5v3",
             Self::Bookmark => "M5.5 3.5h9v13L10 13l-4.5 3.5z",
@@ -358,6 +366,9 @@ impl Icon {
         Some(match name {
             "add-reaction" => Self::AddReaction,
             "alert" => Self::Alert,
+            "arrow-up" => Self::ArrowUp,
+            "forward" => Self::Forward,
+            "reply" => Self::Reply,
             "arrow-down" => Self::ArrowDown,
             "audio" => Self::Audio,
             "bookmark" => Self::Bookmark,

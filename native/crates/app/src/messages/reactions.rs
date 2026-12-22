@@ -20,7 +20,8 @@ pub fn view(s: &State, place: &str, channel: &Id, message: &Message) -> El {
         .w_full()
         .flex_wrap()
         .gap(4.0)
-        .mb(8.0)
+        .mt(4.0)
+        .mb(4.0)
         .selection_enabled(false);
     for reaction in &message.reactions {
         bar = bar.child(one(s, channel, message, reaction, &me, extras));
@@ -31,7 +32,7 @@ pub fn view(s: &State, place: &str, channel: &Id, message: &Message) -> El {
         pill(anchor)
             .label("Add reaction…")
             .help("Add reaction…")
-            .child(Icon::AddReaction.el(18.0, theme::faint()))
+            .child(Icon::AddReaction.el(18.0, theme::muted()))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 let target = emoji_picker::Target::Reaction {
                     channel: channel.clone(),

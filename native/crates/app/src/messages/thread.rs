@@ -114,8 +114,7 @@ pub fn count_line(count: u32) -> El {
 }
 
 /// Every thread that the user follows.
-pub fn all(s: &State, cx: &mut Cx<State>) -> El {
-    s.messages.hours_24.set(cx.uses_24_hour_time());
+pub fn all(s: &State, _: &mut Cx<State>) -> El {
     let store = s.store();
     let mut page = col().key("threads").w_full().h_full().min_h(0.0).child(
         row()

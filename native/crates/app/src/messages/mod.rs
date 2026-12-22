@@ -12,7 +12,7 @@ pub mod thread;
 pub mod viewer;
 pub mod when;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -51,7 +51,6 @@ pub struct Ui {
     unfolded: FxHashSet<Id>,
     /// Messages whose link previews the reader asked for.
     released: FxHashSet<(Id, Ts)>,
-    hours_24: Cell<bool>,
     pictures_seen: u64,
     pub viewer: viewer::Ui,
 }
@@ -68,6 +67,12 @@ enum Goal {
     End,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Side {
+    Above,
+    Below,
+}
+
 /// The reader's place in one open list.
 struct Reading {
     spot: Spot,
@@ -77,8 +82,10 @@ struct Reading {
     far: bool,
     /// The newest message that was read before these. The "New" line comes after it.
     new_line: Option<Ts>,
-    /// The "New" line is above what shows.
-    new_above: bool,
+    /// Where the "New" line is while the reader has not reached it.
+    new_side: Option<Side>,
+    /// The day that floats over the list, as its first visible message.
+    day: Option<Ts>,
     /// The newest message that this client marked as read.
     read: Ts,
     /// The newest own message, to notice the next one.
@@ -93,7 +100,8 @@ impl Reading {
             at_bottom: false,
             far: false,
             new_line: None,
-            new_above: false,
+            new_side: None,
+            day: None,
             read: Ts::ZERO,
             sent: Ts::now(),
         }
@@ -274,7 +282,9 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
                 });
                 if let Some((key, at)) = place.filter(|_| spot.thread.is_none()) {
                     tx.scroll_key_to(key.clone(), *at);
-                } else if let Some(first) = first_new {
+                } else if let Some(first) = first_new
+                    && (store.prefs.start_at_oldest || spot.thread.is_some())
+                {
                     tx.scroll_key_to(spot.key(first.ts), NEW_FROM_TOP);
                 } else {
                     tx.scroll_to_bottom_instant(viewport);
@@ -282,6 +292,7 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
             }
         }
     }
+    let above = line.map(|_| Side::Above);
     let until = tx.clock() + MARK_SECS;
     if let Some(ts) = mark {
         s.messages.marked = Some((spot.clone(), ts, until));
@@ -289,6 +300,8 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
     }
     if let Some(reading) = s.messages.reading_mut(spot) {
         reading.goal = None;
+        // The list says when it shows the line. It starts at the end, so the line is above.
+        reading.new_side = above;
     }
 }
 
@@ -383,6 +396,7 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
                     && reading.new_line.is_none_or(|line| read > line)
                 {
                     reading.new_line = Some(read);
+                    reading.new_side = Some(Side::Below);
                 }
             }
         }
@@ -451,7 +465,11 @@ fn read(s: &mut State, spot: &Spot) -> bool {
         return false;
     };
     let (known, line) = (reading.read, reading.new_line);
-    let seen = s.window_focused && reading.at_bottom && reading.goal.is_none();
+    let at_once = spot.thread.is_some() || s.store().prefs.read_at_once;
+    let seen = s.window_focused
+        && reading.at_bottom
+        && reading.goal.is_none()
+        && (at_once || reading.new_side.is_none());
     if spot.thread.is_none() && !known.is_zero() {
         let last_read = s
             .store()
@@ -499,7 +517,7 @@ fn mark_read(s: &mut State, spot: &Spot) {
     s.send(cmd);
     if let Some(reading) = s.messages.reading_mut(spot) {
         reading.new_line = None;
-        reading.new_above = false;
+        reading.new_side = None;
     }
 }
 

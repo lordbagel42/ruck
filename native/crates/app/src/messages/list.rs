@@ -1,14 +1,14 @@
 //! The scrolling list of a channel or a thread, and what floats over it.
 
-use rune::{Cursor, Cx, El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
+use rune::{Cursor, Cx, El, GrowthSpec, ScrollSpec, Tx, VisibleRows, col, el, row, text};
 use taut_slack::engine::Cmd;
 use taut_slack::model::ChannelKind;
 use taut_slack::store::Load;
 use taut_slack::{Id, Ts};
 
-use super::row::Spot;
+use super::row::{Spot, is_empty_tombstone};
 use super::thread::count_line;
-use super::{timeline, to_end, when};
+use super::{Side, timeline, to_end, when};
 use crate::icons::Icon;
 use crate::state::State;
 use crate::{theme, ui};
@@ -30,8 +30,7 @@ pub fn rows_key(spot: &Spot) -> String {
     format!("rows-{}", viewport_key(spot))
 }
 
-pub fn view(s: &State, channel: &Id, cx: &mut Cx<State>) -> El {
-    s.messages.hours_24.set(cx.uses_24_hour_time());
+pub fn view(s: &State, channel: &Id, _: &mut Cx<State>) -> El {
     let spot = Spot {
         channel: channel.clone(),
         thread: None,
@@ -41,6 +40,7 @@ pub fn view(s: &State, channel: &Id, cx: &mut Cx<State>) -> El {
         .min_h(0.0)
         .items_stretch()
         .child(scroller(s, &spot))
+        .children(day_pill(s, &spot))
         .children(new_banner(s, &spot))
         .children(jump_button(s, &spot))
 }
@@ -101,7 +101,7 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
             },
         )
         .virtual_rows_version((version, more))
-        .on_visible_rows(move |s: &mut State, range| visible(s, &seen, range));
+        .on_visible_rows_detail(move |s: &mut State, rows| visible(s, &seen, &rows));
     // A list that does not reach the newest message must not follow what loads at its end.
     let follow = !timeline.detached;
     col()
@@ -121,7 +121,7 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
             }
             on
         })
-        .on_far_from_bottom(120.0, move |s: &mut State, on| {
+        .on_far_from_bottom(1500.0, move |s: &mut State, on| {
             if let Some(reading) = s.messages.reading_mut(&far) {
                 reading.far = on;
             }
@@ -130,7 +130,8 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
 }
 
 /// Loads pages before the reader gets to them. Returns whether the window changes.
-fn visible(s: &mut State, spot: &Spot, range: std::ops::Range<usize>) -> bool {
+fn visible(s: &mut State, spot: &Spot, rows: &VisibleRows) -> bool {
+    let range = rows.overlapping.clone();
     if spot.thread.is_none() {
         let older = (range.start < AHEAD)
             .then(|| s.store_mut().load_older(&spot.channel))
@@ -142,18 +143,63 @@ fn visible(s: &mut State, spot: &Spot, range: std::ops::Range<usize>) -> bool {
             s.send(newer);
         }
     }
-    let Some(line) = s.messages.new_line(spot) else {
+    let line = s.messages.new_line(spot);
+    let (side, day) = {
+        let store = s.store();
+        let Some(timeline) = timeline(&store, spot) else {
+            return false;
+        };
+        let messages = &timeline.messages;
+        let side = line.and_then(|line| {
+            let first_new = messages.partition_point(|m| m.ts <= line) + 1;
+            if first_new > messages.len() {
+                None
+            } else if first_new < range.start {
+                Some(Side::Above)
+            } else {
+                (first_new >= range.end).then_some(Side::Below)
+            }
+        });
+        // The first message says its day itself while all of it shows.
+        let top = range.start.saturating_sub(1);
+        let whole = rows.fully_visible.start == range.start;
+        let day_of = |at: usize| messages.get(at).map(|message| when::day(message.ts.secs()));
+        let says_day = range.start < 2 || day_of(top) != day_of(top - 1);
+        let day = messages.get(top).map(|message| message.ts);
+        (side, day.filter(|_| !(whole && says_day)))
+    };
+    let Some(reading) = s.messages.reading_mut(spot) else {
         return false;
     };
-    let above = {
-        let store = s.store();
-        timeline(&store, spot).is_some_and(|timeline| {
-            let first_new = timeline.messages.partition_point(|m| m.ts <= line) + 1;
-            first_new < range.start && first_new <= timeline.messages.len()
-        })
+    // Once the reader has seen the line, nothing has to lead there.
+    let side = reading.new_side.and(side);
+    let same_day = match (day, reading.day) {
+        (Some(a), Some(b)) => when::day(a.secs()) == when::day(b.secs()),
+        (a, b) => a.is_none() && b.is_none(),
     };
-    let reading = s.messages.reading_mut(spot);
-    reading.is_some_and(|reading| std::mem::replace(&mut reading.new_above, above) != above)
+    let changed = side != reading.new_side || !same_day;
+    reading.new_side = side;
+    reading.day = day;
+    changed
+}
+
+/// The day of the first message, while the line of that day is above.
+fn day_pill(s: &State, spot: &Spot) -> Option<El> {
+    let ts = s.messages.reading(spot)?.day?;
+    let day = when::divider(ts.secs(), when::today());
+    Some(over(
+        "over-day",
+        super::row::day_button(ts, &day).key("day-top"),
+    ))
+}
+
+/// Puts something over the top of the list, in the middle.
+fn over(key: &'static str, child: El) -> El {
+    row()
+        .key(key)
+        .pin(Some(0.0), Some(6.0), Some(0.0), None)
+        .justify_center()
+        .child(child)
 }
 
 /// Grey bars in place of messages that load.
@@ -229,7 +275,7 @@ fn lead(s: &State, spot: &Spot, has_more: bool) -> El {
     }
     if has_more {
         return el().w_full().h(48.0).center().child(
-            text("Loading older messages…")
+            text("Loading history…")
                 .font(theme::LABEL)
                 .color(theme::faint()),
         );
@@ -317,15 +363,15 @@ fn count_new(s: &State, spot: &Spot, line: Ts) -> usize {
         let from = timeline.messages.partition_point(|m| m.ts <= line);
         timeline.messages[from..]
             .iter()
-            .filter(|m| m.user.as_ref() != Some(&store.me))
+            .filter(|m| m.user.as_ref() != Some(&store.me) && !is_empty_tombstone(m))
             .count()
     })
 }
 
-/// `5 new messages since 9:41 AM`, while the first of them is above what shows.
+/// Leads to the first new message while it does not show.
 fn new_banner(s: &State, spot: &Spot) -> Option<El> {
     let reading = s.messages.reading(spot)?;
-    let line = reading.new_line.filter(|_| reading.new_above)?;
+    let (line, side) = (reading.new_line?, reading.new_side?);
     let count = count_new(s, spot, line);
     if count == 0 {
         return None;
@@ -334,24 +380,36 @@ fn new_banner(s: &State, spot: &Spot) -> Option<El> {
     let more = timeline(&s.store(), spot)
         .is_some_and(|t| t.has_more && t.messages.first().is_some_and(|m| m.ts > line));
     let more = if more { "+" } else { "" };
-    let since = when::short(line.secs(), s.messages.hours_24.get());
-    let since = since.strip_prefix("Today at ").unwrap_or(&since).to_owned();
     let (jump, done) = (spot.clone(), spot.clone());
+    let arrow = match side {
+        Side::Above => Icon::ArrowUp,
+        Side::Below => Icon::ArrowDown,
+    };
+    let white = theme::white(1.0);
     let banner = row()
         .key("new-banner")
         .h(28.0)
+        .mt(1.0)
         .radius(14.0)
         .fill(theme::accent())
         .shadow(4.0, 12.0, theme::shadow())
         .items_center()
         .child(
-            text(format!("{count}{more} new message{plural} since {since}"))
-                .font(theme::LABEL_BOLD)
-                .color(theme::white(1.0))
+            row()
                 .key("jump-new")
                 .role("button")
                 .cursor(Cursor::Pointer)
-                .px(12.0)
+                .h_full()
+                .pl(12.0)
+                .pr(12.0)
+                .gap(4.0)
+                .items_center()
+                .child(arrow.el(13.0, white))
+                .child(
+                    text(format!("{count}{more} new message{plural}"))
+                        .font(theme::LABEL_BOLD)
+                        .color(white),
+                )
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     let store = s.store();
                     let first = timeline(&store, &jump)
@@ -363,21 +421,20 @@ fn new_banner(s: &State, spot: &Spot) -> Option<El> {
                 }),
         )
         .child(
-            text("Mark as read (Esc)")
-                .font(theme::LABEL_BOLD)
-                .color(theme::white(1.0))
+            row()
                 .key("mark-read")
                 .role("button")
+                .label("Mark as read")
+                .help("Mark as read")
                 .cursor(Cursor::Pointer)
-                .px(12.0)
+                .h_full()
+                .pl(4.0)
+                .pr(8.0)
+                .items_center()
+                .child(Icon::Close.el(13.0, white))
                 .on_press(move |s: &mut State| super::mark_read(s, &done)),
         );
-    Some(
-        row()
-            .pin(Some(16.0), Some(14.0), Some(16.0), None)
-            .justify_center()
-            .child(banner),
-    )
+    Some(over("over-new", banner))
 }
 
 fn jump_button(s: &State, spot: &Spot) -> Option<El> {
@@ -386,17 +443,11 @@ fn jump_button(s: &State, spot: &Spot) -> Option<El> {
     if !reading.far && !detached {
         return None;
     }
-    let fresh = reading.new_line.map_or(0, |line| count_new(s, spot, line));
-    let label = match fresh {
-        0 => "Latest messages".to_owned(),
-        1 => "1 new message".to_owned(),
-        count => format!("{count} new messages"),
-    };
+    let label = "Latest messages";
     let target = spot.clone();
     let button = row()
         .key("jump-end")
         .role("button")
-        .label(label.clone())
         .cursor(Cursor::Pointer)
         .h(28.0)
         .pl(10.0)
@@ -404,11 +455,7 @@ fn jump_button(s: &State, spot: &Spot) -> Option<El> {
         .gap(6.0)
         .items_center()
         .radius(14.0)
-        .fill(if fresh > 0 {
-            theme::accent()
-        } else {
-            theme::raised()
-        })
+        .fill(theme::raised())
         .border(1.0, theme::border())
         .shadow(4.0, 12.0, theme::shadow())
         .child(Icon::ArrowDown.el(14.0, theme::text()))
@@ -416,6 +463,7 @@ fn jump_button(s: &State, spot: &Spot) -> Option<El> {
         .on_press(move |s: &mut State, tx: &mut Tx| to_end(s, &target, tx));
     Some(
         row()
+            .key("over-end")
             .pin(Some(16.0), None, Some(16.0), Some(8.0))
             .justify_center()
             .child(button),

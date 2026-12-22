@@ -55,7 +55,7 @@ struct Above {
 pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El {
     let message = &messages[at];
     let look = look::get(s, &spot.channel, message);
-    if look.decoration.hidden {
+    if look.decoration.hidden || is_empty_tombstone(message) {
         return el().h(0.0);
     }
     let mut above = above(s, spot, messages, at, &look);
@@ -75,11 +75,18 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
     ui.is_hovered(spot, message.ts).hash(&mut hash);
     ui.is_marked(spot, message.ts).hash(&mut hash);
     ui.folds().hash(&mut hash);
-    ui.hours_24.get().hash(&mut hash);
     s.pictures.changes().hash(&mut hash);
+    if let Some(latest) = message.latest_reply {
+        when::ago(latest.secs()).hash(&mut hash);
+    }
     memo(spot.key(message.ts), hash.finish(), || {
         build(s, spot, message, &look, &above)
     })
+}
+
+/// A deleted message only shows where it holds a thread.
+pub fn is_empty_tombstone(message: &Message) -> bool {
+    message.is_deleted() && message.reply_count == 0
 }
 
 fn above(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize, look: &Look) -> Above {
@@ -192,42 +199,22 @@ fn day_divider(ts: Ts, day: &str, new: bool) -> El {
     } else {
         theme::border()
     };
-    let pill = row()
-        .key(format!("day-{ts}"))
-        .role("button")
-        .label(format!("{day}. Jump to a date"))
-        .cursor(Cursor::Pointer)
-        .h(28.0)
-        .pl(16.0)
-        .pr(10.0)
-        .gap(4.0)
-        .items_center()
-        .radius(14.0)
-        .fill(theme::bg())
-        .border(1.0, theme::white(0.13))
-        .hover_fill(theme::raised())
-        .child(
-            text(day.to_owned())
-                .font(theme::LABEL_BOLD)
-                .color(theme::text()),
-        )
-        .child(Icon::Down.el(14.0, theme::muted()))
-        .on_press(move |s: &mut State, tx: &mut Tx| super::dates::open(s, ts, tx));
-    let mut out = el()
+    let pill = day_button(ts, day);
+    let mut out = col()
         .w_full()
-        .h(40.0)
-        .center()
+        .h(49.0)
+        .pt(13.0)
+        .items_center()
         .child(
-            el().pin(Some(0.0), Some(19.5), Some(0.0), None)
+            el().pin(Some(0.0), Some(28.0), Some(0.0), None)
                 .h(1.0)
                 .fill(color),
         )
         .child(pill);
     if new {
         out = out.child(
-            el().pin(None, Some(11.0), Some(0.0), None)
-                .pl(4.0)
-                .pr(20.0)
+            el().pin(None, Some(19.0), Some(15.0), None)
+                .px(4.0)
                 .fill(theme::bg())
                 .child(new_label()),
         );
@@ -235,22 +222,48 @@ fn day_divider(ts: Ts, day: &str, new: bool) -> El {
     out
 }
 
+/// The name of a day. It opens a menu that jumps to another one.
+pub fn day_button(ts: Ts, day: &str) -> El {
+    row()
+        .key(format!("day-{ts}"))
+        .role("button")
+        .label(format!("{day}. Jump to a date"))
+        .cursor(Cursor::Pointer)
+        .h(30.0)
+        .pl(17.0)
+        .pr(9.0)
+        .gap(4.0)
+        .items_center()
+        .radius(15.0)
+        .fill(theme::bg())
+        .border(1.0, theme::border())
+        .shadow(1.0, 2.0, theme::shadow())
+        .hover_fill(theme::raised())
+        .child(
+            text(day.to_owned())
+                .font(theme::LABEL_BOLD)
+                .color(theme::text()),
+        )
+        .child(Icon::Down.el(12.0, theme::text()))
+        .on_press(move |s: &mut State, tx: &mut Tx| super::dates::open(s, ts, tx))
+}
+
 fn new_label() -> El {
-    text("New").font(theme::SMALL_BOLD).color(theme::new_line())
+    text("New").font(theme::LABEL_BOLD).color(theme::new_line())
 }
 
 fn new_line() -> El {
     el().w_full()
-        .h(1.0)
+        .h(0.0)
         .role("separator")
         .label("New messages")
         .child(
             row()
-                .pin(Some(0.0), Some(-8.0), Some(0.0), None)
-                .h(16.0)
+                .pin(Some(0.0), Some(-9.0), Some(15.0), None)
+                .h(18.0)
                 .items_center()
                 .child(el().grow(1.0).h(1.0).fill(theme::new_line()))
-                .child(el().pl(4.0).pr(20.0).child(new_label())),
+                .child(el().px(4.0).child(new_label())),
         )
 }
 
@@ -265,7 +278,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
                 .center()
                 .radius(8.0)
                 .fill(theme::white(0.13))
-                .child(Icon::Trash.el(18.0, theme::muted())),
+                .child(Icon::Trash.el(18.0, theme::time())),
         )
     } else if !joined {
         let avatar = look.avatar(s, GUTTER);
@@ -279,24 +292,24 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
             None => avatar,
         })
     } else if hovered {
-        let time = when::clock(message.ts.secs(), s.messages.hours_24.get());
+        let time = when::clock(message.ts.secs(), s.store().prefs.hours_24);
         let time = time.split(' ').next().unwrap_or("").to_owned();
         gutter.child(
             text(time)
                 .font(theme::SMALL)
-                .color(theme::muted())
+                .color(theme::time())
                 .w_full()
-                .pt(7.0)
+                .pt(7.5)
                 .align(rune::Align::End)
-                .help(when::full(message.ts.secs(), s.messages.hours_24.get())),
+                .help(when::full(message.ts.secs(), s.store().prefs.hours_24)),
         )
     } else {
         gutter
     };
 
-    let mut content = col().grow(1.0).shrink().pt(4.0);
+    let mut content = col().grow(1.0).shrink().min_w(0.0).py(4.0);
     if !joined && !message.is_deleted() {
-        content = content.child(head(s, message, look));
+        content = content.child(head(s, message, look, spot.thread.is_some()));
     }
     content = content.children(contents(s, spot, message, look, &above.crowd));
 
@@ -314,7 +327,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         .w_full()
         .role("listitem")
         .pl(if spot.thread.is_some() { 16.0 } else { 20.0 })
-        .pr(if spot.thread.is_some() { 24.0 } else { 20.0 })
+        .pr(if spot.thread.is_some() { 16.0 } else { 20.0 })
         .hover_fill(theme::surface())
         .children(labels)
         .child(line)
@@ -354,7 +367,7 @@ fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::C
                 .child(
                     text(label)
                         .font(theme::LABEL)
-                        .color(theme::muted())
+                        .color(theme::time())
                         .shrink()
                         .truncate(),
                 ),
@@ -377,7 +390,7 @@ fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::C
     }
     if message.ephemeral {
         tint = Some(theme::surface());
-        add(Icon::Eye, theme::muted(), "Only visible to you".to_owned());
+        add(Icon::Eye, theme::time(), "Only visible to you".to_owned());
     }
     if spot.thread.is_some() && message.is_broadcast() {
         let dm = s
@@ -395,7 +408,7 @@ fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::C
 }
 
 /// The author's name, marks and the time.
-fn head(s: &State, message: &Message, look: &Look) -> El {
+fn head(s: &State, message: &Message, look: &Look, in_thread: bool) -> El {
     let name = look.name.to_string();
     let end = name.len();
     let mut span = Span::new(0, end);
@@ -416,9 +429,9 @@ fn head(s: &State, message: &Message, look: &Look) -> El {
             .on_link(|s: &mut State, id, tx| body::follow(s, id, tx))
             .on_link_secondary(|s: &mut State, id, at, tx| body::link_menu(s, id, at, tx));
     }
-    let hours_24 = s.messages.hours_24.get();
+    let hours_24 = s.store().prefs.hours_24;
     let secs = message.ts.secs();
-    let mut line = row().w_full().h(22.0).gap(8.0).items_center().child(label);
+    let mut line = row().w_full().h(22.5).gap(4.0).items_center().child(label);
     if look.is_app {
         line = line.child(
             el().h(14.0)
@@ -440,10 +453,16 @@ fn head(s: &State, message: &Message, look: &Look) -> El {
     line = line.children(look.tags.iter().map(look::tag));
     line = line.children(look.decoration.tags.iter().map(look::tag));
     line.child(
-        text(when::clock(secs, hours_24))
-            .font(theme::SMALL)
-            .color(theme::muted())
-            .help(when::full(secs, hours_24)),
+        text(if in_thread {
+            when::long(secs, hours_24)
+        } else {
+            when::clock(secs, hours_24)
+        })
+        .font(theme::SMALL)
+        .color(theme::time())
+        .ml(3.7)
+        .mt(1.0)
+        .help(when::full(secs, hours_24)),
     )
 }
 
@@ -464,7 +483,7 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]
     let sending = message.delivery != Delivery::Sent;
     let quiet = message.is_system() || sending;
     let paint = Paint {
-        color: if quiet { theme::muted() } else { theme::text() },
+        color: if quiet { theme::muted() } else { theme::body() },
         edited: message.edited.is_some(),
         ..Paint::default()
     };
@@ -475,7 +494,7 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]
         .unwrap_or(&message.body);
     if !message.is_deleted() && (!content.is_empty() || paint.edited) {
         let blocks = body::draw(s, content, paint);
-        out.push(col().w_full().pb(4.0).children(blocks));
+        out.extend(blocks);
     }
     out.extend(files::view(s, &spot.channel, message));
     let held = look.decoration.hold_previews.as_deref();
@@ -489,8 +508,7 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]
                 .font(theme::LABEL)
                 .color(theme::muted())
                 .w_full()
-                .wrap()
-                .pb(4.0),
+                .wrap(),
         );
     }
     if message.delivery == Delivery::Failed {
@@ -576,10 +594,9 @@ fn replies(s: &State, spot: &Spot, message: &Message) -> El {
         let user = s.store().user(user).cloned();
         faces = faces.child(ui::avatar(&s.pictures, user.as_deref(), 24.0));
     }
-    let hours_24 = s.messages.hours_24.get();
     let last = message
         .latest_reply
-        .map(|ts| format!("Last reply {}", lower(&when::short(ts.secs(), hours_24))))
+        .map(|ts| format!("Last reply {}", when::ago(ts.secs())))
         .unwrap_or_default();
     let words = if count == 1 { "reply" } else { "replies" };
     let quiet = |label: String| text(label).font(theme::LABEL).color(theme::muted());
@@ -595,9 +612,9 @@ fn replies(s: &State, spot: &Spot, message: &Message) -> El {
         .w_full()
         .max_w(600.0)
         .h(34.0)
-        .mb(4.0)
         .ml(-5.0)
-        .px(4.0)
+        .pl(5.0)
+        .pr(4.0)
         .items_center()
         .radius(6.0)
         .border(1.0, theme::white(0.0))
@@ -608,7 +625,7 @@ fn replies(s: &State, spot: &Spot, message: &Message) -> El {
             text(format!("{count} {words}"))
                 .font(theme::LABEL_BOLD)
                 .color(theme::link())
-                .ml(8.0),
+                .ml(7.0),
         )
         .child(
             el().ml(8.0)
@@ -621,19 +638,8 @@ fn replies(s: &State, spot: &Spot, message: &Message) -> El {
                         .group_opacity(0.0, 1.0),
                 ),
         )
-        .child(Icon::Right.el(16.0, theme::muted()).group_opacity(0.0, 1.0))
+        .child(Icon::Right.el(18.0, theme::time()).group_opacity(0.0, 1.0))
         .on_press(move |s: &mut State, tx: &mut Tx| s.open_thread(&channel, root, tx))
-}
-
-/// `Today at …` inside a sentence.
-fn lower(time: &str) -> String {
-    match time.strip_prefix("Today") {
-        Some(rest) => format!("today{rest}"),
-        None => match time.strip_prefix("Yesterday") {
-            Some(rest) => format!("yesterday{rest}"),
-            None => time.to_owned(),
-        },
-    }
 }
 
 /// The buttons over a hovered message.
@@ -643,11 +649,11 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
         .key(format!("{prefix}tools"))
         .role("toolbar")
         .label("Message actions")
-        .pin(None, Some(-16.0), Some(20.0), None)
-        .padding(3.0)
+        .pin(None, Some(-17.0), Some(16.0), None)
+        .padding(5.0)
         .radius(12.0)
         .fill(theme::bg())
-        .border(1.0, theme::white(0.13))
+        .border(1.0, theme::border())
         .shadow(1.0, 2.0, theme::shadow())
         .cursor(Cursor::Default);
     for name in QUICK {
@@ -662,7 +668,7 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
     let (channel, key) = (spot.channel.clone(), anchor.clone());
     bar = bar.child(
         tool(anchor, "Find another reaction")
-            .child(Icon::AddReaction.el(18.0, theme::muted()))
+            .child(Icon::AddReaction.el(18.0, theme::time()))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 let target = emoji_picker::Target::Reaction {
                     channel: channel.clone(),
@@ -675,7 +681,7 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
         let (channel, root) = (spot.channel.clone(), message.thread_ts.unwrap_or(ts));
         bar = bar.child(
             tool("reply".into(), "Reply in thread")
-                .child(Icon::Thread.el(18.0, theme::muted()))
+                .child(Icon::Reply.el(18.0, theme::time()))
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.open_thread(&channel, root, tx);
                 }),
@@ -701,7 +707,7 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
         let Some(icon) = &entry.icon else { continue };
         let face = match Icon::named(icon) {
             Some(icon) if entry.active => icon.el(18.0, theme::link()),
-            Some(icon) => icon.el(18.0, theme::muted()),
+            Some(icon) => icon.el(18.0, theme::time()),
             None => body::emoji(s, icon.trim_matches(':'), 18.0),
         };
         let (channel, message) = (spot.channel.clone(), message.clone());
@@ -721,7 +727,7 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
     };
     bar.child(
         tool("more".into(), "More actions")
-            .child(Icon::More.el(18.0, theme::muted()))
+            .child(Icon::More.el(18.0, theme::time()))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 let at = tx.press_point().map_or([0.0; 2], |at| [at.x, at.y]);
                 menus::open(s, target.clone(), at, tx);

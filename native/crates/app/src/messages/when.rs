@@ -100,6 +100,18 @@ pub fn short(secs: i64, hours_24: bool) -> String {
     format!("{day} at {clock}")
 }
 
+/// `Yesterday at 9:41 AM`, `Sunday at 9:41 AM` or `Mar 4th at 9:41 AM`, and only the time for today.
+pub fn long(secs: i64, hours_24: bool) -> String {
+    let clock = clock(secs, hours_24);
+    let day = match today() - day(secs) {
+        0 => return clock,
+        1 => "Yesterday".to_owned(),
+        2..7 => weekday(secs).to_owned(),
+        _ => month_day(secs),
+    };
+    format!("{day} at {clock}")
+}
+
 /// `Mar 4`, with the year where it is another one.
 pub fn month_day(secs: i64) -> String {
     let time = local(secs);

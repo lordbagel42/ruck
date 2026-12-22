@@ -108,7 +108,11 @@ fn build(s: &State, channel: &Id, message: &Message) -> Look {
     let user = decoration.user.clone().or_else(|| message.user.clone());
     let profile = user.as_ref().and_then(|id| s.store().user(id).cloned());
     let is_bot = message.bot_id.is_some() || message.subtype.as_deref() == Some("bot_message");
-    let is_app = is_bot || profile.as_ref().is_some_and(|user| user.is_bot);
+    let slackbot = message
+        .user
+        .as_ref()
+        .is_some_and(|user| &**user == "USLACKBOT");
+    let is_app = !slackbot && (is_bot || profile.as_ref().is_some_and(|user| user.is_bot));
     // A bot may post under any name and picture, but a person may not.
     let given = |own: &Option<String>| own.clone().filter(|_| is_bot && decoration.user.is_none());
     let name: Rc<str> = if let Some(name) = decoration.name.take() {

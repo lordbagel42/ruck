@@ -41,12 +41,13 @@ fn one(s: &State, channel: &Id, message: &Message, attachment: &Attachment) -> E
         .and_then(theme::color)
         .unwrap_or(theme::border());
     let quoted = attachment.quoted_ts.is_some() && attachment.quoted_channel.is_some();
-    let mut content = col().grow(1.0).shrink().px(12.0).items_start();
+    let mut content = col().grow(1.0).shrink().min_w(0.0).pl(12.0).items_start();
     content = content.children(author(s, attachment, quoted));
     if let Some(title) = &attachment.title {
         content = content.child(heading(title, attachment));
     }
     let paint = Paint {
+        color: theme::text(),
         jumbo: false,
         ..Paint::default()
     };
@@ -77,7 +78,8 @@ fn one(s: &State, channel: &Id, message: &Message, attachment: &Attachment) -> E
     let mut out = row()
         .w_full()
         .max_w(MAX_WIDTH)
-        .mb(8.0)
+        .mt(4.0)
+        .mb(4.0)
         .hover_group()
         .child(el().w(4.0).self_stretch().radius(8.0).fill(bar))
         .child(content);
@@ -114,15 +116,15 @@ fn author(s: &State, attachment: &Attachment, quoted: bool) -> Option<El> {
     let mut line = row().w_full().gap(8.0).items_center();
     let known = user.as_ref().and_then(|user| s.store().user(user).cloned());
     line = match (&attachment.author_icon, known) {
-        (_, Some(user)) => line.child(ui::avatar(&s.pictures, Some(&user), 20.0)),
+        (_, Some(user)) => line.child(ui::avatar(&s.pictures, Some(&user), 16.0)),
         (Some(icon), None) => line.child(files::square(s, icon, 16.0, 2.0)),
         _ => line,
     };
     let name = text(name)
-        .font(if quoted {
-            theme::NAME
-        } else {
+        .font(if attachment.author_icon.is_some() || quoted {
             theme::BODY_BOLD
+        } else {
+            theme::NAME
         })
         .color(theme::text())
         .shrink()
@@ -165,6 +167,7 @@ fn heading(title: &str, attachment: &Attachment) -> El {
 fn fields(s: &State, attachment: &Attachment) -> El {
     let mut grid = col().w_full().gap(8.0).my(4.0);
     let paint = Paint {
+        color: theme::text(),
         jumbo: false,
         ..Paint::default()
     };
@@ -203,7 +206,8 @@ fn footer(attachment: &Attachment) -> Option<El> {
             .color(theme::faint())
             .w_full()
             .wrap()
-            .pt(4.0),
+            .pt(5.0)
+            .pb(2.5),
     )
 }
 
@@ -213,15 +217,17 @@ fn quoted_footer(s: &State, attachment: &Attachment) -> Option<El> {
     let known = s.store().channel(&channel).cloned();
     let place = match &known {
         Some(known) if known.is_dm() => "Direct message".to_owned(),
-        Some(_) => format!("Posted in #{}", s.channel_name(&channel)),
+        Some(_) => format!("Posted in # {}", s.channel_name(&channel)),
         None => attachment.footer.clone().unwrap_or_default(),
     };
-    let part = |label: String| text(label).font(theme::LABEL).color(theme::muted());
+    let part = |label: String| text(label).font(theme::SMALL).color(theme::faint());
     let url = attachment.from_url.clone();
     let target = channel.clone();
     let line = row()
         .w_full()
-        .pt(4.0)
+        .pt(4.5)
+        .pb(2.0)
+        .gap(3.0)
         .items_center()
         .child(
             part(place)
@@ -235,11 +241,12 @@ fn quoted_footer(s: &State, attachment: &Attachment) -> Option<El> {
                     }
                 }),
         )
-        .child(part("|".into()).mx(6.0).color(theme::border()))
-        .child(part(when::month_day(ts.secs())))
-        .child(part("|".into()).mx(6.0).color(theme::border()))
+        .child(part("|".into()))
+        .child(part(when::short(ts.secs(), s.store().prefs.hours_24)))
+        .child(part("|".into()))
         .child(
             part("View message".into())
+                .color(theme::link())
                 .key("quoted-open")
                 .role("link")
                 .cursor(Cursor::Pointer)

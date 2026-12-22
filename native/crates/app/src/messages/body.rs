@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use rune::{
-    Color, El, InlineImage, Link, LinkPaint, PointerPress, Span, SurfaceFit, TextStyle, Tx, col,
-    el, rich, row, text,
+    Color, El, GridTrack, InlineImage, LineHeightMode, Link, LinkPaint, PointerPress, Span,
+    SpanBox, SurfaceFit, TextStyle, Tx, col, el, rich, row, text,
 };
 use taut_plugins::rules::clean_link;
 use taut_slack::body::{self, Block, Body, Inline, Style};
@@ -20,6 +20,8 @@ use crate::{menus, theme, ui};
 const MAX_JUMBO: usize = 23;
 const EMOJI: f32 = 22.0;
 const JUMBO: f32 = 32.0;
+/// How far each level of a list moves in.
+const LIST_STEP: f32 = 28.0;
 
 /// How the text of one body looks.
 #[derive(Clone, Copy)]
@@ -36,7 +38,7 @@ impl Default for Paint {
     fn default() -> Self {
         Self {
             style: theme::BODY,
-            color: theme::text(),
+            color: theme::body(),
             edited: false,
             jumbo: true,
         }
@@ -120,12 +122,22 @@ fn with_rules<'a>(s: &State, content: &'a Body) -> Cow<'a, Body> {
 pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
     let content = with_rules(s, content);
     let last = content.len().saturating_sub(1);
-    let jumbo = paint.jumbo && is_only_emoji(&content);
+    // The blocks of an app keep their distance. A person's words do not.
+    let app = content.iter().any(|block| {
+        matches!(
+            block,
+            Block::Header(_)
+                | Block::Fields(_)
+                | Block::Buttons(_)
+                | Block::Thumb { .. }
+                | Block::Context { .. }
+        )
+    });
+    let jumbo = paint.jumbo && s.store().prefs.jumbo_emoji && is_only_emoji(&content);
     let mut out = Vec::with_capacity(content.len() + 1);
     let mut marked = !paint.edited;
     for (at, block) in content.iter().enumerate() {
         let mark = paint.edited && at == last;
-        let first = at == 0;
         match block {
             Block::Text(items) => {
                 marked |= mark;
@@ -134,16 +146,17 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                     jumbo,
                     ..paint
                 };
-                out.push(run(s, items, paint));
+                let text = run(s, items, paint);
+                out.push(if app { text.mt(4.0).mb(8.0) } else { text });
             }
             Block::Header(title) => out.push(
                 text(title.clone())
-                    .font(theme::HEADER)
-                    .color(theme::text())
+                    .font(theme::NAME)
+                    .color(paint.color)
                     .w_full()
                     .wrap()
-                    .mt(if first { 0.0 } else { 8.0 })
-                    .mb(4.0)
+                    .mt(4.0)
+                    .mb(8.0)
                     .selectable(true),
             ),
             Block::Quote(items) => {
@@ -168,15 +181,16 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
             }
             Block::Divider => out.push(el().w_full().h(1.0).my(8.0).fill(theme::edge())),
             Block::Image { picture, title } => {
-                let mut image = col().w_full().gap(4.0).my(4.0);
+                let mut image = col().w_full().mt(8.0).mb(4.0);
                 if let Some(title) = title {
                     let title = emoji::replace_shortcodes(title);
                     image = image.child(
                         text(title)
                             .font(theme::LABEL)
-                            .color(theme::muted())
+                            .color(theme::time())
                             .w_full()
-                            .wrap(),
+                            .wrap()
+                            .mb(6.0),
                     );
                 }
                 out.push(image.child(files::picture(s, picture)));
@@ -184,11 +198,11 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
             Block::Context { icon, text } => {
                 let small = Paint {
                     style: theme::LABEL,
-                    color: theme::muted(),
+                    color: theme::time(),
                     edited: false,
                     jumbo: false,
                 };
-                let mut line = row().w_full().gap(8.0).items_start().my(4.0);
+                let mut line = row().w_full().gap(8.0).items_center().mt(8.0).mb(2.0);
                 if let Some(icon) = icon {
                     line =
                         line.child(files::square(s, &icon.url, 20.0, 2.0).help(icon.alt.clone()));
@@ -196,14 +210,11 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                 out.push(line.child(run(s, text, small).grow(1.0).shrink()));
             }
             Block::Fields(fields) => {
-                let mut grid = col().w_full().gap(8.0).my(4.0);
+                let mut grid = col().w_full().max_w(600.0).gap(8.0).mt(4.0).mb(8.0);
                 for pair in fields.chunks(2) {
-                    let mut line = row().w_full().gap(16.0).items_start();
+                    let mut line = row().w_full().items_start();
                     for field in pair {
-                        line = line.child(run(s, field, inner(paint)).grow(1.0).shrink());
-                    }
-                    if pair.len() == 1 {
-                        line = line.child(el().grow(1.0));
+                        line = line.child(run(s, field, inner(paint)).w_frac(0.5).pr(8.0));
                     }
                     grid = grid.child(line);
                 }
@@ -214,12 +225,13 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                     .w_full()
                     .gap(16.0)
                     .items_start()
-                    .my(4.0)
+                    .mt(4.0)
+                    .mb(8.0)
                     .child(run(s, text, inner(paint)).grow(1.0).shrink())
                     .child(files::square(s, &picture.url, 88.0, 8.0).label(picture.alt.clone())),
             ),
             Block::Buttons(buttons) => {
-                let mut line = row().w_full().flex_wrap().gap(8.0).my(4.0);
+                let mut line = row().w_full().flex_wrap().gap(8.0).mt(4.0).mb(8.0);
                 for (at, button) in buttons.iter().enumerate() {
                     line = line.child(action(at, button));
                 }
@@ -238,7 +250,7 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
         }
     }
     if !marked {
-        out.push(text("(edited)").font(theme::LABEL).color(theme::faint()));
+        out.push(text("(edited)").font(theme::LABEL).color(theme::edited()));
     }
     out
 }
@@ -273,14 +285,14 @@ pub fn pre(code: &str) -> El {
     el().hover_group()
         .w_full()
         .my(4.0)
-        .padding(8.0)
+        .padding(9.0)
         .radius(4.0)
-        .fill(theme::code_wash())
-        .border(1.0, theme::white(0.13))
+        .fill(theme::bg())
+        .border(1.0, theme::border())
         .child(
             text(code.to_owned())
                 .font(theme::CODE)
-                .color(theme::text())
+                .color(theme::body())
                 .w_full()
                 .wrap_anywhere()
                 .selectable(true),
@@ -303,30 +315,36 @@ fn list_item(
     item: &[Inline],
     paint: Paint,
 ) -> El {
-    let marker = if ordered {
-        match indent % 3 {
+    let (marker, sign) = if ordered {
+        let number = match indent % 3 {
             0 => format!("{number}."),
             1 => format!("{}.", letters(number)),
             _ => format!("{}.", roman(number)),
-        }
+        };
+        let label = text(number.clone())
+            .font(paint.style)
+            .color(paint.color)
+            .w(LIST_STEP - 12.0)
+            .mr(12.0)
+            .align(rune::Align::End);
+        (number, label)
     } else {
-        ["•", "◦", "▪"][usize::from(indent % 3)].to_owned()
+        // Drawn, because the dots of the font are smaller than Slack's.
+        let dot = el().size(6.0, 6.0).mt(paint.style.line_height / 2.0 - 2.0);
+        let dot = match indent % 3 {
+            0 => dot.radius(3.0).fill(paint.color),
+            1 => dot.radius(3.0).border(1.0, paint.color),
+            _ => dot.fill(paint.color),
+        };
+        let sign = ["•", "◦", "▪"][usize::from(indent % 3)];
+        (sign.to_owned(), dot.ml(8.0).mr(LIST_STEP - 14.0))
     };
-    let depth = f32::from(indent) * 28.0;
     let copied = format!("{}{marker} ", "    ".repeat(usize::from(indent)));
     row()
         .w_full()
         .items_start()
-        .child(
-            text(marker)
-                .font(paint.style)
-                .color(paint.color)
-                .w(28.0 - 6.0)
-                .ml(depth)
-                .mr(6.0)
-                .align(rune::Align::End)
-                .a11y_hidden(),
-        )
+        .pl(f32::from(indent) * LIST_STEP)
+        .child(sign.a11y_hidden())
         .child(
             run(s, item, inner(paint))
                 .grow(1.0)
@@ -377,40 +395,41 @@ fn roman(number: u32) -> String {
 
 fn table(s: &State, rows: &[Vec<Vec<Inline>>], paint: Paint) -> El {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let mut out = col()
-        .w_full()
-        .my(4.0)
-        .radius(8.0)
-        .border(1.0, theme::border())
-        .clip_rounded(8.0);
+    let mut grid = el()
+        .grid_columns(&vec![GridTrack::auto(); columns])
+        .role("table");
     for (at, cells) in rows.iter().enumerate() {
-        if at > 0 {
-            out = out.child(el().w_full().h(1.0).fill(theme::border()));
-        }
-        let mut line = row().w_full().items_stretch();
-        if at == 0 {
-            line = line.fill(theme::surface());
-        }
         for column in 0..columns {
-            if column > 0 {
-                line = line.child(el().w(1.0).self_stretch().fill(theme::border()));
-            }
             let mut paint = inner(paint);
             if at == 0 {
                 paint.style = theme::BODY_BOLD;
             }
             let cell = cells.get(column).map_or(&[][..], Vec::as_slice);
-            line = line.child(
-                el().grow(1.0)
-                    .shrink()
-                    .px(12.0)
-                    .py(6.0)
+            let edges = [
+                if at == 0 { 0.0 } else { 1.0 },
+                0.0,
+                0.0,
+                if column == 0 { 0.0 } else { 1.0 },
+            ];
+            grid = grid.child(
+                el().px(12.0)
+                    .pt(if at == 0 { 2.75 } else { 3.75 })
+                    .pb(1.75)
+                    .border_sides(edges, theme::border())
+                    .role(if at == 0 { "columnheader" } else { "cell" })
                     .child(run(s, cell, paint)),
             );
         }
-        out = out.child(line);
     }
-    out
+    el().self_start()
+        .max_w_full()
+        .my(4.0)
+        .padding(1.0)
+        .radius(4.0)
+        .fill(theme::bg())
+        .border(1.0, theme::border())
+        .scroll_x()
+        .child(grid)
 }
 
 fn action(at: usize, button: &body::Button) -> El {
@@ -455,6 +474,7 @@ struct Run<'a> {
     strikes: Vec<(usize, usize, Option<Color>)>,
     images: Vec<(Range<usize>, InlineImage)>,
     helps: Vec<(Range<usize>, String)>,
+    boxes: Vec<(Range<usize>, SpanBox)>,
 }
 
 impl Run<'_> {
@@ -483,11 +503,16 @@ impl Run<'_> {
             span = span.underline(self.paint.color);
         }
         if style.has(Style::CODE) {
-            span = span
-                .mono()
-                .size(theme::CODE.size)
-                .color(theme::code())
-                .bg(theme::code_wash(), 3.0);
+            span = span.mono().size(theme::CODE.size).color(theme::code());
+            self.boxes.push((
+                range.clone(),
+                SpanBox::new()
+                    .bg(theme::bg())
+                    .border(theme::border(), 1.0)
+                    .pad(4.0)
+                    .vpad(3.0)
+                    .radius(3.0),
+            ));
         }
         Some(span)
     }
@@ -502,7 +527,11 @@ impl Run<'_> {
         let span = self
             .styled(&range, style)
             .unwrap_or_else(|| Span::new(range.start, range.end));
-        self.spans.push(span.color(color).bg(bg, 2.0));
+        self.spans.push(span.color(color));
+        self.boxes.push((
+            range.clone(),
+            SpanBox::new().bg(bg).pad(2.0).vpad(1.0).radius(2.0),
+        ));
         if !id.is_empty() {
             let hover = if me {
                 theme::mention_wash()
@@ -576,7 +605,7 @@ impl Run<'_> {
             }
             Inline::Broadcast(kind) => {
                 let label = format!("@{}", kind.name());
-                self.mention(&label, String::new(), Style::default(), true);
+                self.mention(&label, String::new(), Style::BOLD, true);
             }
             Inline::Emoji(name) => self.emoji(name),
             Inline::Date {
@@ -584,7 +613,7 @@ impl Run<'_> {
                 format,
                 fallback,
             } => {
-                let hours_24 = self.s.messages.hours_24.get();
+                let hours_24 = self.s.store().prefs.hours_24;
                 let shown = when::format(*secs, format, hours_24);
                 let range = self.push(if shown.is_empty() { fallback } else { &shown });
                 self.helps.push((range, when::full(*secs, hours_24)));
@@ -604,6 +633,7 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
         strikes: Vec::new(),
         images: Vec::new(),
         helps: Vec::new(),
+        boxes: Vec::new(),
     };
     for item in items {
         run.item(item);
@@ -614,22 +644,23 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
         run.spans.push(
             Span::new(range.start, range.end)
                 .size(theme::LABEL.size)
-                .color(theme::faint()),
+                .color(theme::edited()),
         );
         uncopied = Some(range);
     }
     let mut style = paint.style;
     if paint.jumbo && !run.text.is_empty() {
-        style.line_height = JUMBO + 8.0;
+        style.line_height = JUMBO;
     }
     let has_url = run.links.iter().any(|link| link.href.is_some());
     let has_links = !run.links.is_empty();
+    let backwards = rune::Direction::of(&run.text) == Some(rune::Direction::Rtl);
     let mut out = rich(run.text, run.spans)
         .font(style)
         .color(paint.color)
         .w_full()
         .wrap_anywhere()
-        .dir_by_paragraph()
+        .line_height_mode(LineHeightMode::Absolute)
         .selectable(true);
     if !run.strikes.is_empty() {
         out = out.strikes(run.strikes);
@@ -639,6 +670,9 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
     }
     for (range, image) in run.images {
         out = out.inline_image(range, image);
+    }
+    if !run.boxes.is_empty() {
+        out = out.span_boxes(run.boxes);
     }
     for (range, help) in run.helps {
         out = out.text_help(range, help);
@@ -653,7 +687,12 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
             out = out.on_link_secondary(|s: &mut State, id, at, tx| link_menu(s, id, at, tx));
         }
     }
-    out
+    // Slack keeps such text at the left, though its words run from the right.
+    if backwards {
+        out.w_fit().max_w_full().self_start()
+    } else {
+        out
+    }
 }
 
 /// Goes where a link or mention points.

@@ -1,6 +1,6 @@
 //! Files and pictures in messages.
 
-use rune::{Cursor, El, SurfaceFit, Tx, col, el, row, text};
+use rune::{Cursor, El, Shape, SurfaceFit, Tx, canvas, col, el, row, text};
 use taut_slack::engine::Cmd;
 use taut_slack::model::{Attachment, File, Message};
 use taut_slack::{Id, Ts, body};
@@ -11,8 +11,10 @@ use crate::state::State;
 use crate::{theme, ui};
 
 /// The room a picture gets in a message.
-const MAX: [f32; 2] = [480.0, 360.0];
-const GROUP_HEIGHT: f32 = 200.0;
+const MAX: [f32; 2] = [600.0, 235.0];
+/// The height of a line of pictures.
+const GROUP_HEIGHT: f32 = 240.0;
+const GROUP_CARD: f32 = 328.0;
 const CARD: f32 = 426.0;
 /// Lines of a snippet that show before the reader asks for more.
 const SNIPPET_LINES: usize = 10;
@@ -94,64 +96,153 @@ pub fn of_attachment(s: &State, channel: &Id, ts: Ts, attachment: &Attachment) -
 }
 
 fn list(s: &State, channel: &Id, ts: Ts, files: &[File]) -> Vec<El> {
-    let mut out = Vec::new();
+    let Some(first) = files.first() else {
+        return Vec::new();
+    };
+    let folded = s.messages.folded.contains(&first.id);
+    let mut out = vec![title(files, folded)];
+    if folded {
+        return out;
+    }
     let images: Vec<&File> = files.iter().filter(|file| file.is_image()).collect();
     match images.as_slice() {
         [] => {}
-        [file] => out.push(named(s, file, thumbnail(s, channel, ts, file, MAX))),
+        [file] => out.push(row().w_full().child(thumbnail(s, channel, ts, file, MAX))),
         images => {
-            let mut group = row().w_full().flex_wrap().gap(8.0).mt(4.0).mb(4.0);
-            for file in images {
-                group = group.child(thumbnail(s, channel, ts, file, [360.0, GROUP_HEIGHT]));
+            for line in lines(images) {
+                let mut group = row().w_full().gap(8.0).mb(8.0);
+                for file in line {
+                    let shape = shape(file);
+                    group = group.child(
+                        thumbnail(s, channel, ts, file, [f32::MAX, f32::MAX])
+                            .w(0.0)
+                            .grow(shape)
+                            .shrink()
+                            .aspect_ratio(shape)
+                            .max_w(GROUP_HEIGHT * shape),
+                    );
+                }
+                out.push(group);
             }
-            out.push(group);
         }
     }
+    let mut cards = row().w_full().flex_wrap().gap(8.0);
+    let mut count = 0;
+    let width = if files.len() == 1 { CARD } else { GROUP_CARD };
     for file in files.iter().filter(|file| !file.is_image()) {
-        out.push(if file.is_deleted() {
-            gone(file)
-        } else if file.is_snippet() {
-            named(s, file, snippet(s, file))
+        if file.is_snippet() {
+            out.push(snippet(s, file));
+            continue;
+        }
+        count += 1;
+        cards = cards.child(if file.is_deleted() {
+            gone(file, width)
         } else {
-            card(s, file)
+            card(s, file, width)
         });
+    }
+    if count > 0 {
+        out.push(cards);
+    }
+    let last = out.pop();
+    out.extend(last.map(|last| last.mb(4.0)));
+    out
+}
+
+/// How wide a picture of a group is for its height. Panoramas are cropped.
+fn shape(file: &File) -> f32 {
+    let (width, height) = (file.original_w.max(1) as f32, file.original_h.max(1) as f32);
+    if file.original_w == 0 {
+        return 4.0 / 3.0;
+    }
+    (width / height).clamp(0.5, 4.0 / 3.0)
+}
+
+/// Splits pictures into lines that are about [`GROUP_HEIGHT`] high in a wide window.
+fn lines<'a>(images: &[&'a File]) -> Vec<Vec<&'a File>> {
+    let mut out: Vec<Vec<&File>> = vec![Vec::new()];
+    let mut width = 0.0;
+    for image in images {
+        let shape = shape(image);
+        if width + shape > 3.6 {
+            out.push(Vec::new());
+            width = 0.0;
+        }
+        width += shape;
+        if let Some(line) = out.last_mut() {
+            line.push(image);
+        }
     }
     out
 }
 
-/// A file under its name, which folds it away.
-fn named(s: &State, file: &File, content: El) -> El {
-    let folded = s.messages.folded.contains(&file.id);
-    let id = file.id.clone();
-    let icon = if folded { Icon::Right } else { Icon::Down };
-    let title = row()
-        .key(format!("fold-{}", file.id))
-        .role("button")
-        .label(if folded {
-            "Show the file"
-        } else {
-            "Hide the file"
-        })
-        .cursor(Cursor::Pointer)
-        .items_center()
-        .gap(2.0)
-        .mb(4.0)
-        .max_w_full()
-        .child(
-            text(file.label().to_owned())
-                .font(theme::LABEL)
-                .color(theme::muted())
-                .shrink()
-                .truncate(),
-        )
-        .child(icon.el(14.0, theme::muted()))
-        .on_press(move |s: &mut State| {
-            if !s.messages.folded.remove(&id) {
-                s.messages.folded.insert(id.clone());
-            }
-        });
-    let out = col().w_full().items_start().mb(4.0).child(title);
-    if folded { out } else { out.child(content) }
+/// The name of a file, or how many there are, over the files. It folds them away.
+fn title(files: &[File], folded: bool) -> El {
+    let label = match files {
+        [file] => file.label().to_owned(),
+        files => format!("{} attachments", files.len()),
+    };
+    let id = files[0].id.clone();
+    let mut line = row().w_full().h(19.5).mt(5.0).mb(6.0).items_center().child(
+        row()
+            .key(format!("fold-{id}"))
+            .role("button")
+            .label(if folded { "Show files" } else { "Hide files" })
+            .cursor(Cursor::Pointer)
+            .items_center()
+            .gap(4.0)
+            .shrink()
+            .child(
+                text(label)
+                    .font(theme::LABEL)
+                    .color(theme::time())
+                    .shrink()
+                    .truncate(),
+            )
+            .child(triangle(folded))
+            .on_press(move |s: &mut State| {
+                if !s.messages.folded.remove(&id) {
+                    s.messages.folded.insert(id.clone());
+                }
+            }),
+    );
+    if files.len() > 1 {
+        let all: Vec<(String, String)> = files
+            .iter()
+            .filter(|file| !file.is_deleted())
+            .map(|file| (file.url_private.clone(), file.name.clone()))
+            .collect();
+        line = line
+            .child(el().w(1.0).h(13.0).mx(7.5).fill(theme::edge()))
+            .child(
+                row()
+                    .key(format!("save-all-{}", files[0].id))
+                    .role("button")
+                    .cursor(Cursor::Pointer)
+                    .items_center()
+                    .px(4.0)
+                    .gap(4.0)
+                    .child(Icon::Download.el(13.0, theme::time()))
+                    .child(text("Download all").font(theme::LABEL).color(theme::time()))
+                    .on_press(move |s: &mut State| {
+                        for (url, name) in &all {
+                            save(s, url, name, false);
+                        }
+                    }),
+            );
+    }
+    line
+}
+
+/// The mark of something that folds.
+pub fn triangle(folded: bool) -> El {
+    let path = if folded {
+        "M7.5 5.5v9l6-4.5z"
+    } else {
+        "M5.5 7.5h9L10 13.5z"
+    };
+    let shape = Shape::new().view_box(20.0, 20.0);
+    canvas(shape.fill_svg(path, theme::muted())).size(20.0, 20.0)
 }
 
 fn thumbnail(s: &State, channel: &Id, ts: Ts, file: &File, max: [f32; 2]) -> El {
@@ -211,18 +302,18 @@ fn kind(file: &File) -> (rune::Color, Icon) {
     let color = |name| theme::color(name).unwrap_or(theme::selected());
     match file.filetype.as_str() {
         "pdf" => (color("#e01e5a"), Icon::Document),
-        "doc" | "docx" | "gdoc" | "odt" | "rtf" | "pages" => (color("#1264a3"), Icon::Document),
+        "doc" | "docx" | "gdoc" | "odt" | "rtf" | "pages" => (color("#1d9bd1"), Icon::Document),
         "xls" | "xlsx" | "csv" | "gsheet" | "ods" | "numbers" => (color("#2bac76"), Icon::Table),
         "ppt" | "pptx" | "gpres" | "odp" | "key" => (color("#e8912d"), Icon::Image),
         "zip" | "gz" | "tar" | "7z" | "rar" => (color("#616061"), Icon::Archive),
-        _ if file.is_video() => (color("#1264a3"), Icon::Play),
-        _ if file.is_audio() => (color("#1264a3"), Icon::Audio),
-        _ if file.mimetype.starts_with("text/") => (color("#616061"), Icon::Document),
-        _ => (color("#616061"), Icon::File),
+        _ if file.is_video() => (color("#1d9bd1"), Icon::Play),
+        _ if file.is_audio() => (color("#1d9bd1"), Icon::Audio),
+        _ if file.is_image() => (color("#1d9bd1"), Icon::Image),
+        _ => (color("#1d9bd1"), Icon::File),
     }
 }
 
-fn card(s: &State, file: &File) -> El {
+fn card(s: &State, file: &File, width: f32) -> El {
     let (color, icon) = kind(file);
     let (url, name) = (file.url_private.clone(), file.name.clone());
     let kind = if file.pretty_type.is_empty() {
@@ -248,14 +339,14 @@ fn card(s: &State, file: &File) -> El {
                 .child(
                     text(file.label().to_owned())
                         .font(theme::BODY_BOLD)
-                        .color(theme::text())
+                        .color(theme::body())
                         .w_full()
                         .truncate(),
                 )
                 .child(
                     text(kind)
                         .font(theme::LABEL)
-                        .color(theme::muted())
+                        .color(theme::time())
                         .w_full()
                         .truncate(),
                 ),
@@ -266,11 +357,11 @@ fn card(s: &State, file: &File) -> El {
         .label(format!("Open {}", file.label()))
         .cursor(Cursor::Pointer)
         .hover_group()
-        .w(CARD)
+        .w(width)
         .max_w_full()
-        .my(4.0)
         .padding(12.0)
         .radius(12.0)
+        .fill(theme::bg())
         .border(1.0, theme::border())
         .hover_border(theme::edge())
         .child(head);
@@ -291,16 +382,15 @@ fn card(s: &State, file: &File) -> El {
     .child(actions(file).group_opacity(0.0, 1.0))
 }
 
-fn gone(file: &File) -> El {
+fn gone(file: &File, width: f32) -> El {
     let label = if file.name.is_empty() {
         "This file was deleted.".to_owned()
     } else {
         format!("{} was deleted.", file.name)
     };
     row()
-        .w(CARD)
+        .w(width)
         .max_w_full()
-        .my(4.0)
         .padding(12.0)
         .gap(12.0)
         .items_center()
@@ -352,8 +442,8 @@ fn snippet(s: &State, file: &File) -> El {
         .key(format!("snippet-{}", file.id))
         .hover_group()
         .w_full()
-        .max_w(600.0)
-        .radius(8.0)
+        .radius(12.0)
+        .fill(theme::bg())
         .border(1.0, theme::border())
         .child(code);
     let hidden = total - lines.len();

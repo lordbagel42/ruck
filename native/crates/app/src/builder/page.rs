@@ -115,10 +115,10 @@ fn status(flow: &Flow) -> String {
 /// The picture of the workflow.
 pub fn mark(s: &State, flow: &Flow, size: f32) -> El {
     match &flow.icon {
-        Some(url) => ui::picture(&s.pictures, url, size).radius(size / 4.5),
+        Some(url) => ui::picture(&s.pictures, url, size).radius(ui::corner(size)),
         None => el()
             .size(size, size)
-            .radius(size / 4.5)
+            .radius(ui::corner(size))
             .center()
             .fill(theme::surface())
             .child(Icon::Bolt.el(size / 2.0, theme::muted())),

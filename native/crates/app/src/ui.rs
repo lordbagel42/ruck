@@ -13,10 +13,15 @@ use crate::images::Pictures;
 use crate::state::State;
 use crate::{lang, theme};
 
+/// How round a picture of a person, an app or a workspace is.
+pub fn corner(size: f32) -> f32 {
+    (size * 2.0 / 9.0).clamp(4.0, 12.0)
+}
+
 pub fn avatar(pictures: &Pictures, user: Option<&User>, size: f32) -> El {
     let square = el()
         .size(size, size)
-        .radius(size * 0.22)
+        .radius(corner(size))
         .fill(theme::raised())
         .a11y_hidden();
     let url = user.and_then(|user| {
@@ -170,8 +175,8 @@ pub fn dialog(
                 .max_w_frac(0.94)
                 .max_h_frac(0.88)
                 .min_h(0.0)
-                .radius(12.0)
-                .clip_rounded(12.0)
+                .radius(8.0)
+                .clip_rounded(8.0)
                 .fill(theme::bg())
                 .border(1.0, theme::border())
                 .shadow(8.0, 40.0, theme::shadow())
@@ -264,7 +269,7 @@ pub fn popover(key: &'static str, label: &str, anchor: &str, side: Side, align: 
         .modal(true, |s: &mut State| s.overlay = None)
         .anchored(anchor, side, align, 6.0)
         .py(12.0)
-        .radius(8.0)
+        .radius(4.0)
         .fill(theme::raised())
         .border(1.0, theme::border())
         .shadow(4.0, 24.0, theme::shadow())
@@ -352,7 +357,7 @@ pub fn icon_button(key: impl IntoMemoKey, label: &str, icon: Icon) -> El {
         .cursor(Cursor::Pointer)
         .size(28.0, 28.0)
         .center()
-        .radius(6.0)
+        .radius(8.0)
         .hover_fill(theme::hover())
         .press_fill(theme::press())
         .child(icon.el(18.0, theme::muted()))
@@ -489,6 +494,7 @@ pub fn small_button(key: impl IntoMemoKey, label: &str, look: Look) -> El {
     face(key, label, look)
         .h(28.0)
         .min_w(56.0)
+        .radius(4.0)
         .child(text(label).font(theme::LABEL_BOLD).color(look.text()))
 }
 
@@ -975,7 +981,7 @@ pub fn loading(label: &str) -> El {
 pub fn picture(pictures: &Pictures, url: &str, size: f32) -> El {
     let square = el()
         .size(size, size)
-        .radius(size * 0.22)
+        .radius(corner(size))
         .fill(theme::raised())
         .a11y_hidden();
     match pictures.get(url) {

@@ -446,7 +446,7 @@ fn org_icon(s: &State, icon: Option<&str>, size: f32) -> El {
         Some(url) => ui::picture(&s.pictures, url, size),
         None => el()
             .size(size, size)
-            .radius(size * 0.22)
+            .radius(ui::corner(size))
             .center()
             .fill(theme::raised())
             .child(Icon::Building.el(size * 0.55, theme::muted())),

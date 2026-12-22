@@ -451,7 +451,7 @@ fn tab_button(s: &State, key: &'static str, label: &'static str, icon: Icon, her
 }
 
 pub fn workspace_icon(s: &State, name: &str, url: Option<&str>, size: f32) -> El {
-    let square = el().size(size, size).radius(size * 0.22).a11y_hidden();
+    let square = el().size(size, size).radius(ui::corner(size)).a11y_hidden();
     match url.and_then(|url| s.pictures.get(url)) {
         Some(image) => square.pixels_fit(image.pixels(), SurfaceFit::Fill),
         None => {
@@ -715,8 +715,8 @@ fn head(picture: El, name: &str, detail: El) -> El {
                 .shrink()
                 .child(
                     text(name.to_owned())
-                        .font(theme::NAME)
-                        .color(theme::text())
+                        .font(theme::BODY_BOLD)
+                        .color(theme::body())
                         .truncate(),
                 )
                 .child(detail),
@@ -891,7 +891,7 @@ pub fn open_create_menu(s: &mut State, tx: &mut Tx) {
         Row::from(Item::new(title, icon, run).detail(detail).tint(tint))
     };
     let mut rows = vec![
-        Row::View(|_| menu_title("Create")),
+        Row::View(|_| menu_title("Create").px(16.0).h(44.0).align_y(Align::Center)),
         big(
             Icon::Compose,
             theme::aubergine_plate(),

@@ -657,7 +657,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
         }))
     });
-    let face = || ui::surface(col()).role("menu").py(12.0).min_h(0.0);
+    // A menu of large choices is a card.
+    let card = open.levels.first().is_some_and(|level| {
+        let tinted = |row: &Row| matches!(row, Row::Item(item) if item.tint.is_some());
+        level.rows.iter().any(tinted)
+    });
+    let face = || {
+        let (corner, above) = if card { (12.0, 0.0) } else { (4.0, 12.0) };
+        ui::surface(col())
+            .role("menu")
+            .radius(corner)
+            .py(above)
+            .min_h(0.0)
+    };
     let menu = face().key("menu").label("Actions").w(open.width);
     let menu = match &open.anchor {
         Some((key, side, align)) => {
@@ -794,7 +806,7 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool, large: b
         .disabled(item.off)
         .w_full()
         .min_h(28.0)
-        .px(24.0)
+        .px(if item.tint.is_some() { 16.0 } else { 24.0 })
         .gap(if large { 16.0 } else { 10.0 })
         .center_y()
         .cursor(rune::Cursor::Pointer)
@@ -820,6 +832,11 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool, large: b
                     .pin(Some(4.0), Some(6.0), None, None),
             );
     }
+    let faint = if item.tint.is_some() && !active {
+        theme::body()
+    } else {
+        faint
+    };
     let quiet = |label: String| text(label).font(theme::LABEL).color(faint);
     if let Some(on) = item.tick {
         line = line

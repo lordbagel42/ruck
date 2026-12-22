@@ -224,7 +224,7 @@ pub fn card(s: &State, channel: &Id, message: &Message, size: f32) -> Option<Car
     let mark = el()
         .size(size, size)
         .center()
-        .radius(size * 0.22)
+        .radius(ui::corner(size))
         .fill(if live {
             theme::active()
         } else {

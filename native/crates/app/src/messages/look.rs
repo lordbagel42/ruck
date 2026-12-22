@@ -227,7 +227,7 @@ impl Look {
             Face::Url(url) => {
                 let square = el()
                     .size(size, size)
-                    .radius(size * 0.22)
+                    .radius(ui::corner(size))
                     .fill(theme::raised());
                 match s.pictures.get(url) {
                     Some(image) => square.pixels_fit(image.pixels(), SurfaceFit::Fill),
@@ -242,7 +242,7 @@ impl Look {
             Face::Sign(icon) => el()
                 .size(size, size)
                 .center()
-                .radius(size * 0.22)
+                .radius(ui::corner(size))
                 .fill(if self.veiled {
                     theme::surface()
                 } else {
@@ -252,7 +252,7 @@ impl Look {
             Face::Letter(letter) => el()
                 .size(size, size)
                 .center()
-                .radius(size * 0.22)
+                .radius(ui::corner(size))
                 .fill(theme::selected())
                 .child(text(letter.clone()).font(theme::NAME).color(theme::text())),
         }

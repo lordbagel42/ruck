@@ -505,9 +505,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .w(362.0)
         // The huddle's window can be low.
         .h(room.min(470.0))
-        .radius(8.0)
+        .radius(6.0)
         .fill(theme::bg())
-        .clip_rounded(8.0);
+        .clip_rounded(6.0);
     if ui.target == Target::Huddle {
         let low = cx.window_height() < 500.0;
         return crate::huddle::moods::picker(s, picker, low, || {

@@ -205,6 +205,8 @@ export default {
   'profile-card': (page) => page.hover(qa('message_sender_name')),
   dms: click('tab_rail_dms_button'),
   activity: click('tab_rail_activity_button'),
+  // Only with the experiment `silent_sidebar`.
+  'focus-mode': click('silent-sidebar-trigger'),
   files: click('tab_rail_files_button'),
   more: click('tab_rail_browse_button'),
   create: (page) => page.click('[aria-label="Create new"]'),

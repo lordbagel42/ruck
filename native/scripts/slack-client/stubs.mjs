@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 const MOCK = process.env.MOCK ?? 'http://127.0.0.1:4040',
   ME = 'U0ME',
   TEAM = 'T0MOCK0001'
@@ -249,27 +250,34 @@ export default {
       ),
     }
   },
-  // `EXPERIMENTS=external_huddles,other` turns parts on that Slack still tries out.
-  'experiments.getByUser': () => ({
-    ok: true,
-    assignments: Object.fromEntries(
-      (process.env.EXPERIMENTS ?? '')
-        .split(',')
-        .filter(Boolean)
-        .map((name, id) => [
+  // `EXPERIMENTS=external_huddles,other` turns parts on that Slack still tries out. The name of a
+  // JSON file, `{name: {group}}`, gives the client the parts that a real person has.
+  'experiments.getByUser': () => {
+    const chosen = process.env.EXPERIMENTS ?? ''
+    const groups = chosen.endsWith('.json')
+      ? Object.entries(JSON.parse(fs.readFileSync(chosen, 'utf8')))
+      : chosen
+          .split(',')
+          .filter(Boolean)
+          .map((name) => [name, { group: 'on' }])
+    return {
+      ok: true,
+      assignments: Object.fromEntries(
+        groups.map(([name, { group }], id) => [
           name,
           {
             experiment_id: String(id + 1),
             type: 'user',
-            group: 'on',
+            group,
             trigger: 'finished',
             schedule_ts: 1,
             log_exposures: false,
             exposure_id: 0,
           },
         ])
-    ),
-  }),
+      ),
+    }
+  },
   'api.features': () => ({ ok: true, features: {} }),
   'features.access.policies.list': () => ({ ok: true, feature_policies: {} }),
   'client.shouldReload': () => ({

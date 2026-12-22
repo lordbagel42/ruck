@@ -2,10 +2,11 @@
 // No request reaches Slack's API and no cookie leaves this machine: only static files from the CDN
 // and the client's HTML page load from the network.
 //
-//   slack-client [--light] [--size WxH] [--css SELECTOR] [--tree SELECTOR] [--steps FILE.mjs] [--log] [--calls REGEX] OUT_DIR [SCENE...]
+//   slack-client [--light] [--mac] [--size WxH] [--css SELECTOR] [--tree SELECTOR] [--steps FILE.mjs] [--log] [--calls REGEX] OUT_DIR [SCENE...]
 //   slack-client --acts FILE.json OUT_DIR [ACT...]
 //
 // Without a scene it takes all of them. --css prints the computed style and box of each match.
+// --mac is Slack on macOS 26, which has rounder cards.
 // --tree prints what a match holds: the box, fill, border, corners and text of each element.
 // --steps runs the file's default function with the Playwright page.
 // --calls prints the parameters of every call to a method that fits.
@@ -29,6 +30,7 @@ const {
   allowPositionals: true,
   options: {
     light: { type: 'boolean' },
+    mac: { type: 'boolean' },
     acts: { type: 'string' },
     log: { type: 'boolean' },
     size: { type: 'string', default: '1280x800' },
@@ -105,8 +107,7 @@ const context = await browser.newContext({
   viewport: { width, height },
   deviceScaleFactor: 2,
   colorScheme: opt.light ? 'light' : 'dark',
-  userAgent:
-    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36',
+  userAgent: `Mozilla/5.0 (${opt.mac ? 'Macintosh; Intel Mac OS X 10_15_7' : 'X11; Linux x86_64'}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36`,
   serviceWorkers: 'block',
 })
 await context.addCookies([
@@ -120,6 +121,13 @@ await context.addCookies([
     secure: true,
   },
 ])
+if (opt.mac)
+  await context.addInitScript(() => {
+    navigator.userAgentData.getHighEntropyValues = async () => ({
+      platform: 'macOS',
+      platformVersion: '26.0.0',
+    })
+  })
 const seen = {}
 const tokens = new Set()
 await context.addInitScript(

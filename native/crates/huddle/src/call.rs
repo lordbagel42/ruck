@@ -220,7 +220,7 @@ impl Shared {
                 self.film = None;
                 (self.event)(Event::Film(match end {
                     Ok(()) => Filming::Ended,
-                    Err(error) => Filming::Failed(error.to_string()),
+                    Err(error) => error.into(),
                 }));
             }
         }

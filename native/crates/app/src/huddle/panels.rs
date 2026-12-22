@@ -271,7 +271,7 @@ fn camera(s: &State, scale: f32) -> El {
         .iter()
         .find(|camera| Some(&camera.id) == preview.camera.as_ref())
         .or(known.cameras.first())
-        .map_or("System default", |camera| camera.name.as_str());
+        .map_or("No cameras found", |camera| camera.name.as_str());
     let side = 216.0;
     let film = preview
         .place

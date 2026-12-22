@@ -94,7 +94,7 @@ impl Recorder {
                 });
             }
             News::Ended(Ok(())) => news(Filming::Ended),
-            News::Ended(Err(error)) => news(Filming::Failed(error.to_string())),
+            News::Ended(Err(error)) => news(error.into()),
         })?;
         recorder.studio = Some(Arc::new(studio));
         Ok(recorder)

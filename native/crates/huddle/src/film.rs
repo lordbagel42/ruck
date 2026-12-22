@@ -213,6 +213,18 @@ fn open(film: &Film) -> Box<dyn Source> {
     }
 }
 
+/// Why there are no pictures of a camera: there is none, or the user may not use it.
+#[derive(Debug)]
+pub struct Missing;
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("No cameras found")
+    }
+}
+
+impl std::error::Error for Missing {}
+
 /// The cameras of this machine. Asking the system can take a while.
 pub fn cameras() -> Vec<crate::Device> {
     #[cfg(target_os = "linux")]

@@ -17,6 +17,7 @@ mod video;
 mod window;
 
 pub use video::{Place, own_film};
+pub use window::TOOLBAR;
 
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};

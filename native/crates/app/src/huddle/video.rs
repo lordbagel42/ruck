@@ -292,6 +292,17 @@ impl Videos {
 }
 
 /// The made-up picture of the user.
+const NO_CAMERA: &str = "No cameras found. Make sure your camera is connected and that you’ve \
+    granted permission to share video with Taut.";
+
+/// What to do about a camera that does not start.
+fn busy(why: &str) -> String {
+    format!(
+        "Your camera is unavailable. Try closing other apps that may be using it, or switching to \
+         a different camera. ({why})"
+    )
+}
+
 const FACE: Scene = Scene::Person([74, 98, 116]);
 
 /// Whether to show made-up pictures in place of a camera and a screen.
@@ -388,8 +399,13 @@ pub fn look_at(s: &mut State, id: Option<String>) {
     let waker = s.waker.clone();
     let film = camera(id.clone(), &place);
     let film = taut_huddle::preview(film, move |event| {
-        if let Filming::Failed(why) = event {
-            let _ = sender.send(why);
+        let problem = match event {
+            Filming::Missing => Some(NO_CAMERA.to_owned()),
+            Filming::Failed(why) => Some(busy(&why)),
+            Filming::Runs(..) | Filming::Ended => None,
+        };
+        if let Some(problem) = problem {
+            let _ = sender.send(problem);
             if let Some(waker) = &waker {
                 waker();
             }
@@ -479,9 +495,13 @@ pub fn filmed(s: &mut State, news: Filming, tx: &mut Tx) {
     match news {
         Filming::Runs(..) => {}
         Filming::Ended => live.videos.camera = None,
+        Filming::Missing => {
+            live.videos.camera = None;
+            s.toast(NO_CAMERA.to_owned(), tx);
+        }
         Filming::Failed(why) => {
             live.videos.camera = None;
-            s.toast(format!("Could not turn on your video. {why}"), tx);
+            s.toast(busy(&why), tx);
         }
     }
 }

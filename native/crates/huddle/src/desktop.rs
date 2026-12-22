@@ -19,7 +19,7 @@ use xcap::{FrameBufferPool, Monitor, VideoRecorderOptions};
 use crate::{
     audio::Device,
     codec::Error,
-    film::{Feed, Film, Input, Source},
+    film::{Feed, Film, Input, Missing, Source},
     pixels::{Layout, convert},
 };
 
@@ -93,7 +93,7 @@ fn ask(feed: &Feed) -> Result<bool, Error> {
         match told.recv_timeout(LOOK) {
             Ok(true) => return Ok(true),
             Err(RecvTimeoutError::Timeout) => {}
-            _ => return Err("Taut has no permission to use the camera".into()),
+            _ => return Err(Missing.into()),
         }
     }
     Ok(false)
@@ -130,7 +130,7 @@ fn camera(wanted: Option<&str>, film: &Film, feed: &Arc<Feed>) -> Result<(), Err
         .iter()
         .position(|info| Some(id(info).as_str()) == wanted);
     if cameras.is_empty() {
-        return Err("There is no camera".into());
+        return Err(Missing.into());
     }
     if !ask(feed)? {
         return Ok(());

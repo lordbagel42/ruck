@@ -78,7 +78,18 @@ pub enum Filming {
     Runs(usize, usize),
     /// They ended by themselves, for example because the user stopped the share on the desktop.
     Ended,
+    /// There is no camera, or the user may not use it.
+    Missing,
     Failed(String),
+}
+
+impl From<codec::Error> for Filming {
+    fn from(error: codec::Error) -> Self {
+        match error.is::<film::Missing>() {
+            true => Self::Missing,
+            false => Self::Failed(error.to_string()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -171,7 +182,7 @@ pub fn preview(film: Film, news: impl Fn(Filming) + Send + 'static) -> std::io::
     let studio = film::Studio::new(film, move |told| match told {
         film::News::Runs(width, height) => news(Filming::Runs(width, height)),
         film::News::Ended(Ok(())) => news(Filming::Ended),
-        film::News::Ended(Err(error)) => news(Filming::Failed(error.to_string())),
+        film::News::Ended(Err(error)) => news(error.into()),
         film::News::Frame(_) => {}
     });
     studio.map(Preview)

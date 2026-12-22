@@ -112,6 +112,13 @@ pub fn camera(s: &mut State, tx: &mut Tx) {
     });
 }
 
+/// The computer has no camera.
+pub fn no_camera(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, tx| {
+        video::filmed(s, taut_huddle::Filming::Missing, tx)
+    });
+}
+
 pub fn plain(s: &mut State, tx: &mut Tx) {
     then(s, tx, |_, _| {});
 }

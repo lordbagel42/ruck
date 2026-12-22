@@ -17,7 +17,7 @@ use crate::state::State;
 use crate::{composer, emoji_picker, settings, theme, ui};
 
 const TITLE: f32 = 31.0;
-const TOOLBAR: f32 = 56.0;
+pub const TOOLBAR: f32 = 56.0;
 const PANE: f32 = 360.0;
 /// Slack keeps this much free under the grid, where reactions rise.
 const CLEAR: f32 = 61.0;

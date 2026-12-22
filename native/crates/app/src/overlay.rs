@@ -334,46 +334,49 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
 }
 
 fn toasts(s: &State) -> El {
-    col()
-        .key("toasts")
-        .pin(None, None, Some(24.0), Some(24.0))
-        .gap(8.0)
-        .items_end()
-        .children(s.overlays.toasts.iter().map(|toast| {
-            let id = toast.id;
-            let button = toast.button.clone().map(|(label, run)| {
-                ui::small_button("toast-button", label, Look::Plain).on_press(
-                    move |s: &mut State, tx: &mut Tx| {
+    let toasts = col().key("toasts").gap(8.0);
+    // The toolbar of a huddle stays free, because its window is small.
+    let toasts = if s.overlays.in_huddle {
+        let low = huddle::TOOLBAR + 12.0;
+        toasts.pin(Some(12.0), None, None, Some(low)).items_start()
+    } else {
+        toasts.pin(None, None, Some(24.0), Some(24.0)).items_end()
+    };
+    toasts.children(s.overlays.toasts.iter().map(|toast| {
+        let id = toast.id;
+        let button = toast.button.clone().map(|(label, run)| {
+            ui::small_button("toast-button", label, Look::Plain).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    s.overlays.toasts.retain(|toast| toast.id != id);
+                    run(s, tx);
+                },
+            )
+        });
+        ui::surface(row())
+            .key(format!("toast-{id}"))
+            .role("status")
+            .max_w(380.0)
+            .pl(14.0)
+            .pr(6.0)
+            .py(6.0)
+            .gap(8.0)
+            .center_y()
+            .child(
+                text(toast.text.clone())
+                    .font(theme::LABEL)
+                    .color(theme::text())
+                    .shrink()
+                    .wrap(),
+            )
+            .children(button)
+            .child(
+                ui::icon_button("toast-close", "Dismiss", crate::icons::Icon::Close).on_press(
+                    move |s: &mut State, _: &mut Tx| {
                         s.overlays.toasts.retain(|toast| toast.id != id);
-                        run(s, tx);
                     },
-                )
-            });
-            ui::surface(row())
-                .key(format!("toast-{id}"))
-                .role("status")
-                .max_w(380.0)
-                .pl(14.0)
-                .pr(6.0)
-                .py(6.0)
-                .gap(8.0)
-                .center_y()
-                .child(
-                    text(toast.text.clone())
-                        .font(theme::LABEL)
-                        .color(theme::text())
-                        .shrink()
-                        .wrap(),
-                )
-                .children(button)
-                .child(
-                    ui::icon_button("toast-close", "Dismiss", crate::icons::Icon::Close).on_press(
-                        move |s: &mut State, _: &mut Tx| {
-                            s.overlays.toasts.retain(|toast| toast.id != id);
-                        },
-                    ),
-                )
-        }))
+                ),
+            )
+    }))
 }
 
 fn confirm_view(s: &State, confirm: &Confirm, cancel: &str, never: Option<&Never>) -> El {

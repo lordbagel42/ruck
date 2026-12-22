@@ -5,6 +5,7 @@ use std::{
     cell::{Cell, RefCell},
     io::Cursor,
     os::fd::OwnedFd,
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -42,7 +43,7 @@ use pipewire::{
 use crate::{
     Device,
     codec::Error,
-    film::{Feed, Film, Input, Source},
+    film::{Feed, Film, Input, Missing, Source},
     pixels::{self, Layout, Part},
 };
 
@@ -57,7 +58,6 @@ pub struct Capture(pub Film);
 
 impl Source for Capture {
     fn run(self: Box<Self>, feed: &Arc<Feed>) -> Result<(), Error> {
-        pipewire::init();
         match &self.0.input {
             Input::Screen(_) => {
                 let runtime = tokio::runtime::Builder::new_current_thread()
@@ -71,13 +71,16 @@ impl Source for Capture {
                 wire.film(node, any_formats(&self.0), &self.0, feed)
             }
             Input::Camera(id) => {
+                if !is_there() {
+                    return Err(Missing.into());
+                }
                 let wire = Wire::new(None)?;
                 let nodes = wire.cameras();
                 let node = nodes
                     .iter()
                     .find(|camera| Some(&camera.device.id) == id.as_ref())
                     .or_else(|| nodes.first())
-                    .ok_or("No camera found")?;
+                    .ok_or(Missing)?;
                 let formats = wire.best_formats(node, &self.0);
                 wire.film(node.id, formats, &self.0, feed)
             }
@@ -88,10 +91,25 @@ impl Source for Capture {
 
 /// The cameras of this machine. Asking the system can take a while.
 pub fn cameras() -> Vec<Device> {
-    pipewire::init();
+    if !is_there() {
+        return Vec::new();
+    }
     let found = Wire::new(None).map(|wire| wire.cameras());
     let cameras = found.unwrap_or_default().into_iter();
     cameras.map(|camera| camera.device).collect()
+}
+
+/// Whether PipeWire runs. The library complains on the terminal when it finds nothing, so it does
+/// not start for a computer without PipeWire.
+fn is_there() -> bool {
+    let own = ["PIPEWIRE_RUNTIME_DIR", "XDG_RUNTIME_DIR"];
+    let own = own.into_iter().find_map(std::env::var_os);
+    let mut places = own
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(["/run/pipewire".into()]);
+    std::env::var_os("PIPEWIRE_REMOTE").is_some()
+        || places.any(|place| place.join("pipewire-0").exists())
 }
 
 type Cast = (Screencast, OwnedFd, u32);
@@ -157,6 +175,7 @@ struct Wire {
 
 impl Wire {
     fn new(remote: Option<OwnedFd>) -> Result<Self, Error> {
+        pipewire::init();
         let main = MainLoopRc::new(None)?;
         let context = ContextRc::new(&main, None)?;
         let core = match remote {

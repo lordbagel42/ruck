@@ -411,6 +411,7 @@ impl State {
                 None => String::new(),
             },
             Page::Canvas(id) => self.canvas.title(id).unwrap_or("Canvas").to_owned(),
+            Page::List(id) => self.lists.title(id).unwrap_or("List").to_owned(),
             Page::Threads => "Threads".to_owned(),
             Page::Search => "Search".to_owned(),
             Page::Browse => "Directories".to_owned(),

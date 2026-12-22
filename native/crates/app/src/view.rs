@@ -10,8 +10,8 @@ use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
     canvas, channel_tabs, chrome, compose, composer, details, directory, drafts, files, header,
-    messages, overlay, plugin_ui, profile, search, settings, sidebar, sign_in, switcher, theme, ui,
-    unreads,
+    lists, messages, overlay, plugin_ui, profile, search, settings, sidebar, sign_in, switcher,
+    theme, ui, unreads,
 };
 
 /// States for `--scene NAME --snap FILE`, reached from a loaded workspace. Use `--mock --quiet`.
@@ -155,6 +155,21 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     }),
     ("profile-edit", |s| s.scene = Some(profile::open_edit)),
     ("status", |s| s.scene = Some(profile::open_status)),
+    ("list", |s| s.scene = Some(lists::scenes::table)),
+    ("list-board", |s| s.scene = Some(lists::scenes::board)),
+    ("list-groups", |s| s.scene = Some(lists::scenes::groups)),
+    ("list-item", |s| s.scene = Some(lists::scenes::item)),
+    ("list-comments", |s| s.scene = Some(lists::scenes::comments)),
+    ("list-views", |s| s.scene = Some(lists::scenes::views)),
+    ("list-filters", |s| s.scene = Some(lists::scenes::filters)),
+    ("list-filter", |s| s.scene = Some(lists::scenes::filter)),
+    ("list-field", |s| s.scene = Some(lists::scenes::field)),
+    ("list-column-menu", |s| {
+        s.scene = Some(lists::scenes::column_menu);
+    }),
+    ("list-select", |s| s.scene = Some(lists::scenes::select)),
+    ("list-text", |s| s.scene = Some(lists::scenes::text)),
+    ("list-todo", |s| s.scene = Some(lists::scenes::todo)),
     ("thread", |s| s.scene = Some(messages::scenes::thread)),
     ("threads", |s| {
         s.scene = Some(|s, tx| s.open_threads(tx));
@@ -255,6 +270,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
             Pane::Profile(user) => profile::view(s, user, cx),
             Pane::Canvas(id) => canvas::pane(s, id, cx),
+            Pane::Item { list, record } => lists::pane(s, list, record, cx),
         };
         let edge = chrome::edge(
             "pane-edge",
@@ -355,6 +371,7 @@ fn page(s: &State, cx: &mut Cx<State>) -> El {
             composer::drop_zone(s, page, channel, None)
         }
         Page::Canvas(id) => page.children(canvas::page(s, id, cx)),
+        Page::List(id) => page.children(lists::page(s, id, cx)),
         Page::Threads => page
             .child(ui::page_header("Threads"))
             .child(messages::thread::all(s, cx)),

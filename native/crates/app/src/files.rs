@@ -11,7 +11,7 @@ use crate::menus::{self, Item, Row};
 use crate::messages::{self, when};
 use crate::overlay;
 use crate::state::{Page, State};
-use crate::{canvas, sidebar, theme, ui};
+use crate::{canvas, lists, sidebar, theme, ui};
 
 struct Entry {
     file: File,
@@ -39,15 +39,17 @@ enum Kind {
     #[default]
     All,
     Canvases,
+    Lists,
     Images,
     Documents,
     Media,
 }
 
 impl Kind {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::All,
         Self::Canvases,
+        Self::Lists,
         Self::Images,
         Self::Documents,
         Self::Media,
@@ -57,6 +59,7 @@ impl Kind {
         match self {
             Self::All => "All files",
             Self::Canvases => "Canvases",
+            Self::Lists => "Lists",
             Self::Images => "Images",
             Self::Documents => "Documents",
             Self::Media => "Audio and video",
@@ -67,6 +70,7 @@ impl Kind {
         match self {
             Self::All => Icon::Files,
             Self::Canvases => Icon::Canvas,
+            Self::Lists => Icon::CheckList,
             Self::Images => Icon::Image,
             Self::Documents => Icon::Document,
             Self::Media => Icon::Play,
@@ -78,8 +82,9 @@ impl Kind {
         match self {
             Self::All => true,
             Self::Canvases => is_canvas(file),
+            Self::Lists => is_list(file),
             Self::Images => file.is_image(),
-            Self::Documents => !media && !file.is_image() && !is_canvas(file),
+            Self::Documents => !media && !file.is_image() && !is_canvas(file) && !is_list(file),
             Self::Media => media,
         }
     }
@@ -109,6 +114,10 @@ impl Sort {
             Self::Size => "Largest",
         }
     }
+}
+
+fn is_list(file: &File) -> bool {
+    file.filetype == "list"
 }
 
 fn is_canvas(file: &File) -> bool {
@@ -359,12 +368,16 @@ fn draw(s: &State, entry: &Entry) -> El {
         )
 }
 
-fn show(s: &mut State, file: &File, tx: &mut Tx) {
+/// Opens a file here, or in the program for its kind.
+pub fn show(s: &mut State, file: &File, tx: &mut Tx) {
     if is_canvas(file) {
         canvas::open_page(s, &file.id, tx);
+    } else if is_list(file) {
+        lists::open_page(s, &file.id, tx);
     } else if file.url_private.is_empty() {
         s.open_url(&file.permalink, tx);
     } else {
+        s.toast(format!("Opening {}…", file.name), tx);
         messages::files::save(s, &file.url_private, &file.name, true);
     }
 }

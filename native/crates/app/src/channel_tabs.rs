@@ -4,6 +4,7 @@ use rune::{Align, Cursor, Cx, El, Side, TextEdit, Tx, col, el, row, text};
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use taut_slack::Id;
+use taut_slack::engine::Cmd;
 use taut_slack::model::Channel;
 
 use crate::icons::Icon;
@@ -12,7 +13,7 @@ use crate::messages::body;
 use crate::overlay::{self, Overlay};
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{canvas, cards, theme};
+use crate::{canvas, cards, lists, theme};
 
 #[derive(Default)]
 pub struct Ui {
@@ -98,7 +99,8 @@ pub fn show(s: &mut State, tab: Tab, tx: &mut Tx) {
     let channel = s.tabs.channel.clone();
     s.tabs.open.insert(channel.clone(), tab.clone());
     match tab {
-        Tab::Messages | Tab::List(_) => {}
+        Tab::Messages => {}
+        Tab::List(id) => lists::load(s, &id),
         Tab::Canvas(id) => canvas::load(s, &id),
         Tab::Files => {
             let params = vec![("channel", channel.to_string()), ("count", "60".into())];
@@ -130,7 +132,7 @@ fn known(channel: &Channel) -> Vec<(Tab, String, Icon)> {
             ("canvas" | "channel_canvas", Some(id)) => {
                 (Tab::Canvas(id.clone()), "Canvas", Icon::Canvas)
             }
-            ("list", Some(id)) => (Tab::List(id.clone()), "List", Icon::Table),
+            ("list", Some(id)) => (Tab::List(id.clone()), "List", Icon::CheckList),
             ("files", _) => (Tab::Files, "Files", Icon::Files),
             ("pins", _) => (Tab::Pins, "Pins", Icon::Pin),
             _ => continue,
@@ -227,6 +229,7 @@ pub fn view(s: &State, channel: &Channel) -> El {
             .cursor(Cursor::Pointer)
             .shrink()
             .h(28.0)
+            .mt(4.0)
             .max_w(180.0)
             .px(8.0)
             .gap(5.0)
@@ -270,7 +273,21 @@ pub fn view(s: &State, channel: &Channel) -> El {
 }
 
 fn add_menu(s: &mut State, tx: &mut Tx) {
+    let known = s.store().channel(&s.tabs.channel).cloned();
+    let known = known.and_then(|channel| channel.canvas);
     let rows = vec![
+        Item::new("Canvas", Icon::Canvas, move |s, tx| match &known {
+            Some(canvas) => show(s, Tab::Canvas(canvas.clone()), tx),
+            None => s.send(Cmd::NewCanvas {
+                channel: Some(s.tabs.channel.clone()),
+                title: String::new(),
+            }),
+        })
+        .into(),
+        Item::new("List", Icon::CheckList, |s, _| {
+            lists::create(s, Some(s.tabs.channel.clone()));
+        })
+        .into(),
         Item::new("Files", Icon::Files, |s, tx| show(s, Tab::Files, tx)).into(),
         Item::new("Pins", Icon::Pin, |s, tx| show(s, Tab::Pins, tx)).into(),
         menus::Row::Line,
@@ -364,11 +381,7 @@ pub fn page(s: &State, channel: &Id, cx: &mut Cx<State>) -> Option<El> {
     let list = match here(s, channel) {
         Tab::Messages => return None,
         Tab::Canvas(id) => return Some(canvas::view(s, &id, cx)),
-        Tab::List(_) => ui::notice(
-            Icon::Table,
-            "Lists are not ready yet",
-            "Open this list in Slack for now.",
-        ),
+        Tab::List(id) => return Some(lists::view(s, &id, cx)),
         Tab::Files => s.tabs.files.view(
             s,
             "No files yet",

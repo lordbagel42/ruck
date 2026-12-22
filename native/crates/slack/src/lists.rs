@@ -191,6 +191,7 @@ pub struct Shown {
     pub column: String,
     pub visible: bool,
     pub width: Option<f32>,
+    pub wrap: bool,
     pub position: String,
 }
 
@@ -515,6 +516,7 @@ impl View {
                         column: column(shown, "id", "key")?,
                         visible: shown["visible"] != false,
                         width: shown["width"].as_f64().map(|width| width as f32),
+                        wrap: shown["should_wrap_text"] == true,
                         position: string(&shown["position"]),
                     })
                 })

@@ -700,6 +700,23 @@ pub fn open_create_menu(s: &mut State, tx: &mut Tx) {
             crate::compose::open,
         ),
         big(
+            Icon::Canvas,
+            "Canvas",
+            "Create and share content",
+            |s, _| {
+                s.send(Cmd::NewCanvas {
+                    channel: None,
+                    title: String::new(),
+                });
+            },
+        ),
+        big(
+            Icon::CheckList,
+            "List",
+            "Track and manage projects",
+            |s, _| crate::lists::create(s, None),
+        ),
+        big(
             Icon::Hash,
             "Channel",
             "Start a group conversation by topic",

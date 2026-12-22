@@ -147,6 +147,9 @@ pub struct Channel {
     pub is_open: bool,
     /// Only some members can post.
     pub is_read_only: bool,
+    /// Holds the comments of a list, and is no place to go.
+    #[serde(default)]
+    pub is_hidden: bool,
     pub is_thread_only: bool,
     /// The channel's own canvas.
     #[serde(default)]
@@ -250,6 +253,7 @@ impl Channel {
             is_shared: flag("is_ext_shared") || flag("is_org_shared") || flag("is_shared"),
             is_open: value["is_open"].as_bool().unwrap_or(true),
             is_read_only: flag("is_read_only"),
+            is_hidden: flag("is_file") || flag("is_list"),
             is_thread_only: flag("is_thread_only"),
             canvas: value["properties"]["canvas"]["file_id"]
                 .as_str()

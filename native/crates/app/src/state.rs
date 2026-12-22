@@ -22,8 +22,8 @@ use crate::overlay::Overlay;
 use crate::persist::{self, Files, Prefs, Workspaces};
 use crate::{
     activity, canvas, channel_tabs, compose, composer, create, details, directory, dms, drafts,
-    emoji_picker, files, invite, later, menus, messages, notify, overlay, plugin_ui, profile,
-    search, sections, settings, sidebar, sign_in, switcher, times, unreads,
+    emoji_picker, files, invite, later, lists, menus, messages, notify, overlay, plugin_ui,
+    profile, search, sections, settings, sidebar, sign_in, switcher, times, unreads,
 };
 
 /// What the middle of the window shows.
@@ -41,6 +41,7 @@ pub enum Page {
     /// The files that the sidebar's list names.
     Files,
     Canvas(Id),
+    List(Id),
     /// Every unread message, by conversation.
     Unreads,
     /// Nothing is picked yet in a tab's list.
@@ -61,9 +62,17 @@ pub enum Tab {
 /// What the side pane shows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pane {
-    Thread { channel: Id, root: Ts },
+    Thread {
+        channel: Id,
+        root: Ts,
+    },
     Profile(Id),
     Canvas(Id),
+    /// An item of a list.
+    Item {
+        list: Id,
+        record: String,
+    },
 }
 
 pub struct State {
@@ -98,6 +107,7 @@ pub struct State {
     pub drafts: drafts::Ui,
     pub files_page: files::Ui,
     pub later: later::Ui,
+    pub lists: lists::Ui,
     pub invite: invite::Ui,
     pub sections: sections::Ui,
     pub tabs: channel_tabs::Ui,
@@ -202,6 +212,7 @@ impl State {
             drafts: drafts::Ui::default(),
             files_page: files::Ui::default(),
             later: later::Ui::default(),
+            lists: lists::Ui::default(),
             invite: invite::Ui::default(),
             sections: sections::Ui::default(),
             tabs: channel_tabs::Ui::default(),
@@ -335,6 +346,7 @@ impl State {
         changed |= overlay::tick(self, now, tx);
         changed |= composer::tick(self, now, tx);
         changed |= canvas::tick(self, now, tx);
+        changed |= lists::tick(self);
         let expiry = {
             let mut store = self.store_mut();
             store.expire_typing(Instant::now())
@@ -402,6 +414,7 @@ impl State {
         messages::landed(self, &notice, tx);
         canvas::landed(self, &notice, tx);
         composer::sync::landed(self, &notice);
+        lists::landed(self, &notice);
         notify::landed(self, &notice);
         activity::landed(self, &notice, tx);
         self.plugins.notice(&notice);

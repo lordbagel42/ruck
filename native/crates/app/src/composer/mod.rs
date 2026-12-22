@@ -971,7 +971,11 @@ fn message_box(s: &State, spot: &Spot, channel: &Channel, tallest: f32) -> El {
     if let Some(draft) = draft.filter(|draft| !draft.files.is_empty()) {
         surface = surface.child(upload::files_view(s, spot, &draft.files));
     }
-    if spot.thread.is_some() && spot.edit.is_none() && broadcast_place(s) == "checkbox" {
+    if spot.thread.is_some()
+        && spot.edit.is_none()
+        && !channel.is_hidden
+        && broadcast_place(s) == "checkbox"
+    {
         surface = surface.child(broadcast(
             s,
             spot,

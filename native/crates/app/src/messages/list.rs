@@ -11,7 +11,7 @@ use super::thread::count_line;
 use super::{Side, timeline, to_end, when};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{theme, ui};
+use crate::{lists, theme, ui};
 
 /// Loads the next page when this few messages are left above what shows.
 const AHEAD: usize = 60;
@@ -89,7 +89,10 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
                 match at.checked_sub(1) {
                     None => lead(s, &rows, timeline.has_more).no_scroll_anchor(),
                     Some(at) if at < timeline.messages.len() => {
-                        let row = super::row::view(s, &rows, &timeline.messages, at);
+                        let root = rows.thread.filter(|_| at == 0);
+                        let item = root.and_then(|root| lists::talk_head(s, &rows.channel, root));
+                        let row = item
+                            .unwrap_or_else(|| super::row::view(s, &rows, &timeline.messages, at));
                         let replies = timeline.messages.len() as u32 - 1;
                         if at == 0 && rows.thread.is_some() && replies > 0 {
                             return col().w_full().child(row).child(count_line(replies));

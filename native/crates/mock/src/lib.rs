@@ -88,6 +88,13 @@ impl Mock {
         self.state.lock().canvases.get(id).map(canvas::Canvas::html)
     }
 
+    /// Changes cells of a list, as if somebody else did it.
+    pub fn set_cells(&self, user: &str, list: &str, cells: &serde_json::Value) {
+        self.state
+            .change(|world| world.set_cells(user, list, cells))
+            .expect("the cells change");
+    }
+
     /// Another person replaces the section of a canvas that holds this text.
     pub fn edit_canvas(&self, id: &str, text: &str, markdown: &str) {
         let section = self

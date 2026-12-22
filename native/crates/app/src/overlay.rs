@@ -9,8 +9,8 @@ use taut_slack::Ts;
 use crate::state::State;
 use crate::ui::{self, Look};
 use crate::{
-    chrome, composer, details, emoji_picker, menus, messages, profile, settings, switcher, theme,
-    times,
+    chrome, composer, details, emoji_picker, lists, menus, messages, profile, settings, switcher,
+    theme, times,
 };
 
 /// How many seconds a toast stays.
@@ -58,6 +58,12 @@ pub enum Overlay {
     Calendar,
     /// The menu on a day line.
     Dates(Ts),
+    /// Chooses labels, people or channels for a list.
+    ListPick,
+    /// The views, filters and sorts of a list.
+    ListMenu,
+    /// Makes or changes a field of a list.
+    ListField,
     /// A picture over the whole window.
     Viewer,
     /// The words of a recording.
@@ -190,6 +196,9 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Scheduled => crate::drafts::edit_view(s),
         Overlay::Calendar => times::calendar_view(s),
         Overlay::Dates(ts) => messages::dates::view(s, *ts),
+        Overlay::ListPick => lists::pick_view(s, cx),
+        Overlay::ListMenu => lists::menu_view(s, cx),
+        Overlay::ListField => lists::field_view(s),
         Overlay::Viewer => messages::viewer::view(s),
         Overlay::Words => messages::media::words(s),
         Overlay::Plugin { plugin, modal } => plugin_view(s, plugin, modal),

@@ -25,6 +25,7 @@ mod invite;
 mod keys;
 mod later;
 mod launch;
+mod lists;
 mod looks;
 mod menus;
 mod messages;

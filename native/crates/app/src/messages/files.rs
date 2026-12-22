@@ -416,6 +416,8 @@ fn kind(file: &File) -> (rune::Color, Icon) {
         "doc" | "docx" | "gdoc" | "odt" | "rtf" | "pages" => (color("#1d9bd1"), Icon::Document),
         "xls" | "xlsx" | "csv" | "gsheet" | "ods" | "numbers" => (color("#2bac76"), Icon::Table),
         "ppt" | "pptx" | "gpres" | "odp" | "key" => (color("#e8912d"), Icon::Image),
+        "list" => (color("#e8912d"), Icon::CheckList),
+        "quip" => (color("#1d9bd1"), Icon::Canvas),
         "zip" | "gz" | "tar" | "7z" | "rar" => (color("#616061"), Icon::Archive),
         _ if file.is_video() => (color("#1d9bd1"), Icon::Play),
         _ if file.is_audio() => (color("#1d9bd1"), Icon::Audio),
@@ -434,7 +436,7 @@ fn kind_name(file: &File) -> String {
 
 fn card(s: &State, file: &File, width: f32) -> El {
     let (color, icon) = kind(file);
-    let (url, name) = (file.url_private.clone(), file.name.clone());
+    let opened = file.clone();
     let head = row()
         .w_full()
         .padding(12.0)
@@ -494,11 +496,8 @@ fn card(s: &State, file: &File, width: f32) -> El {
                 .child(page),
         );
     }
-    card.on_press(move |s: &mut State, tx: &mut Tx| {
-        s.toast(format!("Opening {name}…"), tx);
-        save(s, &url, &name, true);
-    })
-    .child(actions(file, None).group_opacity(0.0, 1.0))
+    card.on_press(move |s: &mut State, tx: &mut Tx| crate::files::show(s, &opened, tx))
+        .child(actions(file, None).group_opacity(0.0, 1.0))
 }
 
 fn gone(file: &File, width: f32) -> El {

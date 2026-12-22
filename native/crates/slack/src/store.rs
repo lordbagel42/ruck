@@ -280,7 +280,7 @@ impl Store {
     }
 
     pub fn channels(&self) -> impl Iterator<Item = &Channel> {
-        self.channels.values()
+        self.channels.values().filter(|channel| !channel.is_hidden)
     }
 
     pub fn members(&self, channel: &str) -> Option<&[Id]> {
@@ -448,6 +448,7 @@ impl Store {
         let mut placed: FxHashSet<&Id> = FxHashSet::default();
         let visible = |channel: &Channel| {
             !channel.is_archived
+                && !channel.is_hidden
                 && channel.is_member
                 && (!channel.is_dm() || channel.is_open || channel.mentions > 0)
         };

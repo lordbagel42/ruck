@@ -763,7 +763,13 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]
     }
     if !message.is_deleted() && (!content.is_empty() || paint.edited) {
         let blocks = body::draw(s, content, paint);
-        out.extend(blocks);
+        if is_tall(&message.text) {
+            // The marks go a little over the text, and not over other messages.
+            let within = col().w_full().padding(4.0).mx(-4.0).my(-4.0);
+            out.push(within.clip_rounded(0.0).children(blocks));
+        } else {
+            out.extend(blocks);
+        }
     }
     out.extend(files::view(s, spot, message));
     let held = look.decoration.hold_previews.as_deref();
@@ -785,6 +791,19 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]
     }
     out.extend(extras(s, spot, message));
     out
+}
+
+/// Whether letters have so many marks over and under them that they cover other lines.
+fn is_tall(words: &str) -> bool {
+    if words.is_ascii() {
+        return false;
+    }
+    let mut marks = 0;
+    words.chars().any(|letter| {
+        let is_mark = matches!(letter, '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}');
+        marks = if is_mark { marks + 1 } else { 0 };
+        marks > 3
+    })
 }
 
 /// The files and previews of a message, for a card outside its conversation.

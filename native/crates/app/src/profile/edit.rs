@@ -1,6 +1,7 @@
 //! The window that changes the user's own profile.
 
 use rune::{Align, Cx, El, FileDialogOptions, Side, TextEdit, Tx, col, row, text, text_input};
+use rustc_hash::FxHashMap;
 use serde_json::{Map, Value, json};
 use taut_slack::engine::Source;
 
@@ -15,8 +16,8 @@ use crate::{settings, theme};
 pub struct Ui {
     /// The parts of every profile, in the order of [`PARTS`].
     parts: [TextEdit; 5],
-    /// The parts that the workspace added, in the order of its fields.
-    fields: Vec<TextEdit>,
+    /// The parts that the workspace added and the user changed here, by their place in [`fields`].
+    fields: FxHashMap<usize, TextEdit>,
     /// A photo is on its way.
     sends_photo: bool,
 }
@@ -104,20 +105,14 @@ fn fields(s: &State) -> impl Iterator<Item = &Field> {
 
 /// The text of a field: what the user typed, or what Slack has.
 fn typed(s: &State, at: usize, field: &Field) -> TextEdit {
-    let typed = s.profile.edit.fields.get(at).cloned();
+    let typed = s.profile.edit.fields.get(&at).cloned();
     typed.unwrap_or_else(|| TextEdit::new(value(s, field)))
 }
 
 fn edit_field(s: &mut State, at: usize) -> Option<&mut TextEdit> {
-    // The fields can arrive after the window opened.
-    if s.profile.edit.fields.len() <= at {
-        let all: Vec<TextEdit> = fields(s)
-            .enumerate()
-            .map(|(at, field)| typed(s, at, field))
-            .collect();
-        s.profile.edit.fields = all;
-    }
-    s.profile.edit.fields.get_mut(at)
+    let field = fields(s).nth(at)?;
+    let now = typed(s, at, field);
+    Some(s.profile.edit.fields.entry(at).or_insert(now))
 }
 
 /// Sends what changed, because Slack refuses a change of a locked part.
@@ -132,12 +127,10 @@ fn save(s: &mut State, tx: &mut Tx) {
         }
     }
     let mut own = Map::new();
-    if !s.profile.edit.fields.is_empty() {
-        for (at, field) in fields(s).enumerate() {
-            let typed = typed(s, at, field).text.trim().to_owned();
-            if typed != value(s, field) {
-                own.insert(field.id.clone(), json!({"value": typed, "alt": ""}));
-            }
+    for (at, field) in fields(s).enumerate() {
+        let typed = typed(s, at, field).text.trim().to_owned();
+        if typed != value(s, field) {
+            own.insert(field.id.clone(), json!({"value": typed, "alt": ""}));
         }
     }
     if !own.is_empty() {
@@ -336,4 +329,37 @@ fn choose(s: &mut State, at: usize, key: &str, tx: &mut Tx) {
     });
     menus::show(s, rows.collect(), [0.0, 0.0], tx);
     menus::beside(s, key.to_owned(), Side::Bottom, Align::Start);
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testing::Window;
+
+    #[test]
+    fn changes_reach_slack() {
+        let mut window = Window::new();
+        window.run(super::open);
+        window.until("the fields of the workspace come", |s| {
+            super::fields(s).any(|field| field.kind == "text")
+        });
+        let field = |s: &crate::state::State| {
+            let mut fields = super::fields(s);
+            fields.find(|field| field.kind == "text").cloned()
+        };
+        let field = field(&window.rt.state).unwrap();
+        window.click("profile-title");
+        window.write("ing");
+        window.rt.update(|s, _| {
+            let at = super::fields(s).position(|known| known.id == field.id);
+            if let Some(edit) = super::edit_field(s, at.unwrap()) {
+                *edit = rune::TextEdit::new("a <b>");
+            }
+        });
+        window.click("profile-save");
+        window.until("Slack has the changes", |s| {
+            let store = s.store();
+            let me = store.user(&store.me).unwrap();
+            me.title == "Testering" && super::value(s, &field) == "a <b>"
+        });
+    }
 }

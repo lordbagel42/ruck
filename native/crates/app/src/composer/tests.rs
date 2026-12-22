@@ -193,6 +193,22 @@ fn a_draft_stays_with_its_conversation() {
 }
 
 #[test]
+fn a_message_goes_out_when_its_time_comes() {
+    let mut window = window();
+    window.write("later");
+    window.run(|s, tx| {
+        let spot = super::current(s).unwrap();
+        super::schedule(s, &spot, crate::times::now() + 4, tx);
+    });
+    assert_eq!(typed(&window), "");
+    assert_ne!(newest(&window.rt.state).0, "later");
+    window.until("it is posted", |s| newest(s).0 == "later");
+    window.until("it does not wait any more", |s| {
+        s.store().drafts.iter().all(|draft| draft.at == 0)
+    });
+}
+
+#[test]
 fn up_edits_the_last_own_message() {
     let mut window = window();
     window.write("helo");

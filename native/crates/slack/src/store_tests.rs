@@ -234,6 +234,31 @@ fn a_failed_message_can_be_sent_again() {
 }
 
 #[test]
+fn counts_that_are_late_keep_newer_mentions() {
+    let count = |latest: &str, mentions: u32| {
+        Event::Counts(vec![crate::model::Count {
+            id: "C1".into(),
+            last_read: Ts::parse("1.0").unwrap(),
+            latest: Ts::parse(latest).unwrap(),
+            mention_count: mentions,
+            has_unreads: mentions > 0,
+        }])
+    };
+    let mut store = store();
+    let mentions = |store: &Store| store.channel("C1").unwrap().mentions;
+    for (latest, counted, all) in [("3.0", 2, 3), ("4.0", 3, 3)] {
+        store.apply(Event::Connected { first: true }, Instant::now());
+        live(&mut store, &message("4.0", "U2", "<@UME> look"));
+        store.apply(count(latest, counted), Instant::now());
+        assert_eq!(mentions(&store), all);
+    }
+    // Without a message since the socket opened, Slack is right.
+    store.apply(Event::Connected { first: false }, Instant::now());
+    store.apply(count("3.0", 0), Instant::now());
+    assert_eq!(mentions(&store), 0);
+}
+
+#[test]
 fn unread_state_follows_messages_and_marks() {
     let mut store = store();
     live(&mut store, &message("5.0", "U2", "hello"));

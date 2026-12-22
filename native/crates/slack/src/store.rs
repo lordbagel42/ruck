@@ -256,6 +256,9 @@ pub struct Store {
     /// Messages that a search found, so that the user can act on them without their conversation.
     found: FxHashMap<(Id, Ts), Arc<Message>>,
     sections: Vec<Section>,
+    /// The conversations with new messages since the socket opened, and how many of these name the
+    /// user, while the counts are on their way.
+    uncounted: Option<FxHashMap<Id, u32>>,
     muted: FxHashSet<Id>,
     /// The channels that tell the user about every message.
     channel_prefs: ChannelPrefs,
@@ -1454,6 +1457,7 @@ impl Store {
             Event::Boot(boot) => self.boot(*boot),
             Event::Connected { first } => {
                 self.connected = true;
+                self.uncounted = Some(FxHashMap::default());
                 if !first {
                     for timeline in self.timelines.values_mut().chain(self.replies.values_mut()) {
                         timeline.stale = true;
@@ -1831,8 +1835,20 @@ impl Store {
     }
 
     fn count(&mut self, counts: Vec<crate::model::Count>) {
+        let uncounted = self.uncounted.take().unwrap_or_default();
         for count in counts {
             if let Some(channel) = self.channels.get_mut(&count.id) {
+                // The socket was faster than this answer, which misses the newest messages.
+                if let Some(new) = uncounted.get(&count.id)
+                    && channel.latest > count.latest
+                {
+                    if channel.last_read <= count.last_read {
+                        channel.last_read = count.last_read;
+                        channel.mentions = count.mention_count + new;
+                        channel.has_unreads |= count.has_unreads;
+                    }
+                    continue;
+                }
                 channel.last_read = count.last_read;
                 channel.latest = channel.latest.max(count.latest);
                 channel.mentions = count.mention_count;
@@ -1965,6 +1981,9 @@ impl Store {
             } else if !message.is_system() {
                 state.has_unreads = true;
                 state.mentions += u32::from(mentions);
+            }
+            if let Some(uncounted) = &mut self.uncounted {
+                *uncounted.entry(channel.clone()).or_default() += u32::from(mentions && !mine);
             }
             self.sidebar_version += 1;
         } else if !shows && !mine {

@@ -19,11 +19,10 @@ const REST: f64 = 3.0;
 const PATIENCE: f64 = 15.0;
 
 /// What to do with a new draft once Slack gave it a name.
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Fate {
     Keep,
-    /// It stays in Slack, but not in the box.
-    Stash,
+    /// It stays in Slack with these words, but not in the box.
+    Stash(Body, Extras),
     /// The user sent it in the meantime.
     Drop,
 }
@@ -33,7 +32,7 @@ pub struct Ui {
     /// New drafts that Slack did not name yet, and when to stop the wait.
     saving: FxHashMap<Spot, (Fate, f64)>,
     dropped: FxHashSet<String>,
-    /// Drafts that the user took out of the box.
+    /// Drafts that the user took out of the box, until Slack says so, too.
     stashed: FxHashSet<String>,
 }
 
@@ -123,6 +122,7 @@ fn save(s: &mut State, spot: &Spot, now: f64, tx: &mut Tx) {
         broadcast: draft.broadcast,
         body,
         extras,
+        loose: false,
         ..draft.saved.clone().unwrap_or_default()
     }));
     s.send(cmd);
@@ -173,23 +173,25 @@ pub fn landed(s: &mut State, event: &Event) {
             s.composer.sync.dropped.remove(&draft.id);
             take(s, draft);
         }
-        Event::DraftGone(id) => {
-            let mut boxes = s.composer.drafts.iter();
-            let here = boxes.find(|(_, draft)| {
-                let saved = draft.saved.as_ref();
-                saved.is_some_and(|saved| saved.id == *id)
-            });
-            let Some(spot) = here.map(|(spot, _)| spot.clone()) else {
-                return;
-            };
-            let draft = s.composer.draft_mut(&spot);
-            draft.saved = None;
-            // Another device sent or deleted it. What the user writes here now stays.
-            if draft.due.is_none() && !draft.carries() {
-                s.composer.drafts.remove(&spot);
-            }
-        }
+        Event::DraftGone(id) => leave(s, id),
         _ => {}
+    }
+}
+
+/// Another device sent, deleted or put away a draft. What the user writes here now stays.
+fn leave(s: &mut State, id: &str) {
+    let mut boxes = s.composer.drafts.iter();
+    let here = boxes.find(|(_, draft)| {
+        let saved = draft.saved.as_ref();
+        saved.is_some_and(|saved| saved.id == id)
+    });
+    let Some(spot) = here.map(|(spot, _)| spot.clone()) else {
+        return;
+    };
+    let draft = s.composer.draft_mut(&spot);
+    draft.saved = None;
+    if draft.due.is_none() && !draft.carries() {
+        s.composer.drafts.remove(&spot);
     }
 }
 
@@ -198,7 +200,11 @@ fn take(s: &mut State, draft: &model::Draft) {
         s.store_mut().drafts.retain(|known| known.id != draft.id);
         return;
     }
-    if draft.at > 0 || draft.channel.is_empty() || s.composer.sync.stashed.contains(&draft.id) {
+    if draft.loose || draft.at > 0 {
+        s.composer.sync.stashed.remove(&draft.id);
+        return leave(s, &draft.id);
+    }
+    if draft.channel.is_empty() || s.composer.sync.stashed.contains(&draft.id) {
         return;
     }
     let spot = Spot::new(s, &draft.channel, draft.thread);
@@ -209,9 +215,15 @@ fn take(s: &mut State, draft: &model::Draft) {
     };
     match fate.map(|(fate, _)| fate) {
         Some(Fate::Drop) => return remove(s, draft.clone()),
-        Some(Fate::Stash) => {
-            s.composer.sync.stashed.insert(draft.id.clone());
-            return;
+        Some(Fate::Stash(body, extras)) => {
+            return put_away(
+                s,
+                model::Draft {
+                    body,
+                    extras,
+                    ..draft.clone()
+                },
+            );
         }
         Some(Fate::Keep) => {
             if let Some(here) = s.composer.drafts.get_mut(&spot) {
@@ -253,7 +265,7 @@ fn put(s: &mut State, spot: &Spot, draft: &model::Draft) {
 /// Opens the conversation of a draft, with the draft in the box.
 pub fn show(s: &mut State, draft: &model::Draft, tx: &mut Tx) {
     let spot = Spot::new(s, &draft.channel, draft.thread);
-    swap(s, &spot, Some(draft), tx);
+    swap(s, &spot, Some(draft));
     match draft.thread {
         Some(root) => s.open_thread(&draft.channel, root, tx),
         None => s.open_channel(&draft.channel, tx),
@@ -262,29 +274,59 @@ pub fn show(s: &mut State, draft: &model::Draft, tx: &mut Tx) {
 }
 
 /// Takes what is in the box out of it, and puts another draft there.
-fn swap(s: &mut State, spot: &Spot, next: Option<&model::Draft>, tx: &mut Tx) {
+fn swap(s: &mut State, spot: &Spot, next: Option<&model::Draft>) {
     let id = |draft: &Draft| draft.saved.as_ref().map(|saved| saved.id.clone());
     let here = s.composer.drafts.get(spot).and_then(id);
     if next.is_some_and(|next| here.as_ref() == Some(&next.id)) {
         return;
     }
-    save(s, spot, tx.clock(), tx);
     if let Some(old) = s.composer.drafts.remove(spot) {
-        match old.saved {
-            Some(saved) => {
-                s.composer.sync.stashed.insert(saved.id);
+        let (body, extras) = (super::read(s, &old.text), old.extras);
+        let waits = s.composer.sync.saving.get_mut(spot);
+        if body.is_empty() && extras.is_empty() {
+            if let Some(saved) = old.saved {
+                remove(s, saved);
+            } else if let Some((fate, _)) = waits {
+                *fate = Fate::Drop;
             }
-            None => {
-                if let Some((fate, _)) = s.composer.sync.saving.get_mut(spot) {
-                    *fate = Fate::Stash;
-                }
-            }
+        } else if let (None, Some((fate, _))) = (&old.saved, waits) {
+            *fate = Fate::Stash(body, extras);
+        } else {
+            let old = model::Draft {
+                channel: spot.channel.clone(),
+                thread: spot.thread,
+                broadcast: old.broadcast,
+                body,
+                extras,
+                ..old.saved.unwrap_or_default()
+            };
+            put_away(s, old);
         }
     }
     if let Some(next) = next {
         s.composer.sync.stashed.remove(&next.id);
-        put(s, spot, next);
+        let next = model::Draft {
+            loose: false,
+            ..next.clone()
+        };
+        put(s, spot, &next);
+        s.send(Cmd::SaveDraft(Box::new(next)));
     }
+}
+
+/// Keeps a draft in Slack beside the message box.
+fn put_away(s: &mut State, draft: model::Draft) {
+    let draft = model::Draft {
+        loose: true,
+        ..draft
+    };
+    if !draft.id.is_empty() {
+        s.composer.sync.stashed.insert(draft.id.clone());
+        let mut store = s.store_mut();
+        store.drafts.retain(|known| known.id != draft.id);
+        store.drafts.insert(0, draft.clone());
+    }
+    s.send(Cmd::SaveDraft(Box::new(draft)));
 }
 
 /// The menu of the button with the pencil: the drafts of this conversation.
@@ -337,7 +379,7 @@ pub fn menu(s: &mut State, spot: &Spot, anchor: String, tx: &mut Tx) {
         let label = line(s, &other.body, &other.extras);
         rows.push(
             Item::plain(label, move |s, tx| {
-                swap(s, &spot, Some(&other), tx);
+                swap(s, &spot, Some(&other));
                 tx.focus(key(&spot), false);
             })
             .into(),
@@ -348,7 +390,7 @@ pub fn menu(s: &mut State, spot: &Spot, anchor: String, tx: &mut Tx) {
         rows.push(Row::Line);
         rows.push(
             Item::plain("Save as draft", move |s, tx| {
-                swap(s, &spot, None, tx);
+                swap(s, &spot, None);
                 tx.focus(key(&spot), false);
             })
             .into(),

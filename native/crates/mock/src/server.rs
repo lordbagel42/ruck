@@ -982,6 +982,18 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 if !new {
                     newer_draft(world, &key, text("client_last_updated_ts"))?;
                 }
+                // Slack keeps one draft of a conversation in its message box.
+                let loose = text("is_from_composer") == "true";
+                let place = |to: &Value| (to[0]["channel_id"].clone(), to[0]["thread_ts"].clone());
+                let in_box = |(known, draft): (&(String, String), &Value)| {
+                    known.0 == me
+                        && known.1 != id
+                        && draft["is_from_composer"] == false
+                        && place(&draft["destinations"]) == place(&to)
+                };
+                if !loose && world.drafts.iter().any(in_box) {
+                    return Err("attached_draft_exists");
+                }
                 let draft = json!({
                     "id": id, "user_id": me, "team_id": world.team["id"], "blocks": blocks,
                     "client_msg_id": text("client_msg_id"), "destinations": to,
@@ -989,7 +1001,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                     "file_permissions": parse("file_permissions").unwrap_or(json!([])),
                     "date_created": (crate::world::now() / 1_000_000) as i64, "date_scheduled": due,
                     "attachments": parse("attachments").unwrap_or(json!([])),
-                    "last_updated_ts": ts(crate::world::now()), "is_from_composer": true,
+                    "last_updated_ts": ts(crate::world::now()), "is_from_composer": loose,
                     "is_deleted": false, "is_sent": false,
                 });
                 world.drafts.insert(key.clone(), draft.clone());

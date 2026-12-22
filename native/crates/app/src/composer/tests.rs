@@ -658,3 +658,43 @@ fn a_sent_draft_does_not_come_back_after_a_conflict() {
     });
     assert_eq!(typed(&window), "from the phone");
 }
+
+#[test]
+fn other_devices_show_the_draft_of_the_box() {
+    let mut window = window();
+    let boxed = |window: &Window| window.rt.state.mock.as_ref().unwrap().boxed_drafts();
+    let has = |window: &mut Window, words: &str| {
+        for _ in 0..500 {
+            window.frame();
+            if matches!(&boxed(window)[..], [one] if one.contains(words)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("other devices show {:?}, not {words}", boxed(window));
+    };
+    // Another device has a draft here, which this one did not hear about.
+    let mock = window.rt.state.mock.as_ref().unwrap();
+    mock.draft_elsewhere(taut_mock::ME, "C0001GENERAL", "from the phone");
+    window.write("mine");
+    has(&mut window, "mine");
+    let all = window.rt.state.mock.as_ref().unwrap().drafts();
+    assert!(all.iter().any(|one| one.contains("from the phone")));
+
+    // The other one goes into the box, and this one beside it.
+    let other = |s: &State| {
+        let store = s.store();
+        let mut drafts = store.drafts.iter();
+        let phone = drafts.find(|one| crate::messages::body::plain(s, &one.body) != "mine");
+        phone.cloned()
+    };
+    window.until("the other draft is known", |s| other(s).is_some());
+    window.run(|s, tx| {
+        let draft = other(s).unwrap();
+        super::sync::show(s, &draft, tx);
+    });
+    has(&mut window, "from the phone");
+    assert_eq!(typed(&window), "from the phone");
+    let all = window.rt.state.mock.as_ref().unwrap().drafts();
+    assert!(all.iter().any(|one| one.contains("mine")));
+}

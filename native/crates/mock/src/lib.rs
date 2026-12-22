@@ -237,6 +237,27 @@ impl Mock {
         drafts.map(|draft| draft["blocks"].to_string()).collect()
     }
 
+    /// The words of the drafts that other devices show in a message box.
+    pub fn boxed_drafts(&self) -> Vec<String> {
+        let world = self.state.lock();
+        let drafts = world.drafts.values();
+        let boxed = drafts.filter(|draft| draft["is_from_composer"] == false);
+        boxed.map(|draft| draft["blocks"].to_string()).collect()
+    }
+
+    /// Another device has a draft in the message box of a conversation. No event tells about it.
+    pub fn draft_elsewhere(&self, user: &str, channel: &str, words: &str) {
+        let id = "DrELSEWHERE";
+        let draft = serde_json::json!({
+            "id": id, "destinations": [{"channel_id": channel}], "is_from_composer": false,
+            "last_updated_ts": crate::world::ts(crate::world::now()), "date_scheduled": 0,
+            "blocks": [{"type": "rich_text", "elements": [
+                {"type": "rich_text_section", "elements": [{"type": "text", "text": words}]}]}],
+        });
+        let key = (user.to_owned(), id.to_owned());
+        self.state.lock().drafts.insert(key, draft);
+    }
+
     /// Another person replaces the section of a canvas that holds this text.
     pub fn edit_canvas(&self, id: &str, text: &str, markdown: &str) {
         let section = self

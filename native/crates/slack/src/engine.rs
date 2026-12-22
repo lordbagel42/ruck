@@ -818,9 +818,10 @@ impl Cmd {
             {
                 "file sections".to_owned()
             }
-            Self::SaveDraft(draft) | Self::DropDraft(draft) if !draft.id.is_empty() => {
-                format!("draft {}", draft.id)
-            }
+            Self::SaveDraft(draft) | Self::DropDraft(draft) => match draft.thread {
+                Some(root) => format!("drafts {} {root}", draft.channel),
+                None => format!("drafts {}", draft.channel),
+            },
             _ => return None,
         })
     }
@@ -1207,18 +1208,68 @@ async fn change_draft(
     client.call(method, &params).await
 }
 
-fn is_conflict(error: &Error) -> bool {
-    matches!(error, Error::Slack(code) if code == "draft_has_conflict")
+/// Gives Slack a new draft, or a change of one.
+async fn put_draft(client: &Client, draft: &Draft) -> Result<Value, Error> {
+    let mut to = json!({"channel_id": draft.channel});
+    if let Some(root) = draft.thread {
+        to["thread_ts"] = json!(root.to_string());
+        to["broadcast"] = json!(draft.broadcast);
+    }
+    let to = json!([to]).to_string();
+    let blocks = body::to_blocks(&draft.body).to_string();
+    let extras = &draft.extras;
+    let attachments = Value::from(extras.attachments.clone()).to_string();
+    let files = Value::from_iter(extras.files.iter().map(|(id, _)| id.as_str()));
+    let (files, grants) = (files.to_string(), extras.grants());
+    let (at, request) = (draft.at.to_string(), crate::store::client_msg_id());
+    let loose = draft.loose || draft.at > 0;
+    let stashed = if loose { Ts::now().0 / 1000 } else { 0 }.to_string();
+    let mut params = vec![
+        ("blocks", blocks.as_str()),
+        ("destinations", &to),
+        ("attachments", &attachments),
+        ("file_ids", &files),
+        ("is_from_composer", if loose { "true" } else { "false" }),
+    ];
+    if grants != "[]" {
+        params.push(("file_permissions", &grants));
+    }
+    if draft.at > 0 {
+        params.push(("date_scheduled", &at));
+    } else {
+        params.push(("date_stashed", &stashed));
+    }
+    if draft.id.is_empty() {
+        params.push(("client_msg_id", &request));
+        return client.call("drafts.create", &params).await;
+    }
+    params.push(("draft_id", &draft.id));
+    // The user writes in it now, so it is newer than what Slack has.
+    match change_draft(client, "drafts.update", &params, None).await {
+        Err(error) if is(&error, "draft_has_conflict") => match newest(client, &draft.id).await {
+            Ok(Some(newest)) => change_draft(client, "drafts.update", &params, Some(&newest)).await,
+            _ => Err(error),
+        },
+        saved => saved,
+    }
+}
+
+/// Whether Slack refused with this code.
+fn is(error: &Error, refusal: &str) -> bool {
+    matches!(error, Error::Slack(code) if code == refusal)
+}
+
+async fn drafts(client: &Client) -> Result<Vec<Draft>, Error> {
+    let params = [("is_active", "true"), ("limit", "100")];
+    let found = client.call("drafts.list", &params).await?;
+    let drafts = found["drafts"].as_array().into_iter().flatten();
+    Ok(drafts.filter_map(Draft::from_json).collect())
 }
 
 /// A draft as Slack has it now.
 async fn newest(client: &Client, id: &str) -> Result<Option<Draft>, Error> {
-    let params = [("is_active", "true"), ("limit", "100")];
-    let found = client.call("drafts.list", &params).await?;
-    let mut drafts = found["drafts"].as_array().into_iter().flatten();
-    Ok(drafts
-        .find(|draft| draft["id"] == id)
-        .and_then(Draft::from_json))
+    let mut drafts = drafts(client).await?.into_iter();
+    Ok(drafts.find(|draft| draft.id == id))
 }
 
 async fn execute(client: Client, cmd: Cmd, out: Out) {
@@ -1748,59 +1799,31 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             }
         }
         Cmd::Drafts => {
-            let params = [("is_active", "true"), ("limit", "100")];
-            if let Ok(found) = client.call("drafts.list", &params).await {
-                let drafts = found["drafts"].as_array().into_iter().flatten();
-                out.send(Event::Drafts(drafts.filter_map(Draft::from_json).collect()));
+            if let Ok(drafts) = drafts(&client).await {
+                out.send(Event::Drafts(drafts));
             }
         }
         Cmd::SaveDraft(draft) => {
-            let mut to = json!({"channel_id": draft.channel});
-            if let Some(root) = draft.thread {
-                to["thread_ts"] = json!(root.to_string());
-                to["broadcast"] = json!(draft.broadcast);
-            }
-            let to = json!([to]).to_string();
-            let blocks = body::to_blocks(&draft.body).to_string();
-            let extras = &draft.extras;
-            let attachments = Value::from(extras.attachments.clone()).to_string();
-            let files = Value::from_iter(extras.files.iter().map(|(id, _)| id.as_str()));
-            let (files, grants) = (files.to_string(), extras.grants());
-            let (at, request) = (draft.at.to_string(), crate::store::client_msg_id());
-            let mut params = vec![
-                ("blocks", blocks.as_str()),
-                ("destinations", &to),
-                ("attachments", &attachments),
-                ("file_ids", &files),
-                ("is_from_composer", "true"),
-            ];
-            if grants != "[]" {
-                params.push(("file_permissions", &grants));
-            }
-            let method = if draft.id.is_empty() {
-                params.push(("client_msg_id", &request));
-                "drafts.create"
-            } else {
-                params.push(("draft_id", &draft.id));
-                "drafts.update"
-            };
-            if draft.at > 0 {
-                params.push(("date_scheduled", &at));
-            }
-            let saved = if draft.id.is_empty() {
-                client.call(method, &params).await
-            } else {
-                // The user writes in it now, so it is newer than what Slack has.
-                match change_draft(&client, method, &params, None).await {
-                    Err(error) if is_conflict(&error) => match newest(&client, &draft.id).await {
-                        Ok(Some(newest)) => {
-                            change_draft(&client, method, &params, Some(&newest)).await
+            let mut saved = put_draft(&client, &draft).await;
+            if saved
+                .as_ref()
+                .is_err_and(|error| is(error, "attached_draft_exists"))
+            {
+                // Another device has one in the box, so that one goes beside it.
+                for other in drafts(&client).await.unwrap_or_default() {
+                    let same = other.channel == draft.channel && other.thread == draft.thread;
+                    if same && !other.loose && other.id != draft.id {
+                        let other = Draft {
+                            loose: true,
+                            ..other
+                        };
+                        if put_draft(&client, &other).await.is_ok() {
+                            out.send(Event::Draft(Box::new(other)));
                         }
-                        _ => Err(error),
-                    },
-                    saved => saved,
+                    }
                 }
-            };
+                saved = put_draft(&client, &draft).await;
+            }
             match saved {
                 Ok(saved) => {
                     if let Some(draft) = Draft::from_json(&saved["draft"]) {
@@ -1818,7 +1841,10 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
         Cmd::DropDraft(draft) => {
             let params = [("draft_id", draft.id.as_str())];
             let mut done = change_draft(&client, "drafts.delete", &params, None).await;
-            if done.as_ref().is_err_and(is_conflict) {
+            if done
+                .as_ref()
+                .is_err_and(|error| is(error, "draft_has_conflict"))
+            {
                 done = match newest(&client, &draft.id).await {
                     Ok(None) => return,
                     // Another device wrote something else in it, which nobody sent.
@@ -1832,7 +1858,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 };
             }
             if let Err(error) = done
-                && !matches!(&error, Error::Slack(code) if code == "draft_not_found")
+                && !is(&error, "draft_not_found")
             {
                 out.send(Event::Draft(draft));
                 out.send(failed("delete the draft", error));

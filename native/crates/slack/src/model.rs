@@ -1310,6 +1310,9 @@ pub struct Draft {
     pub body: Body,
     /// When Slack sends it, in Unix seconds. 0 for a plain draft.
     pub at: i64,
+    /// It waits beside the message box, as after "Save as draft". Slack shows only one draft of a
+    /// conversation in the box, on all devices.
+    pub loose: bool,
     pub extras: Extras,
     /// When Slack last took a change, in seconds.
     pub updated: String,
@@ -1333,6 +1336,7 @@ impl Draft {
             broadcast: to["broadcast"] == true,
             body: body::parse(&value["blocks"], ""),
             at: value["date_scheduled"].as_i64().unwrap_or(0),
+            loose: value["is_from_composer"] == true,
             extras: Extras {
                 files: (value["file_ids"].as_array().into_iter().flatten())
                     .filter_map(Value::as_str)

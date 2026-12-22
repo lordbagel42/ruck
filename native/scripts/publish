@@ -5,10 +5,13 @@
 #
 # PLATFORM is linux-x86_64, macos-aarch64 or macos-x86_64, and ARCHIVE is the .tar.gz for it. On
 # macOS, scripts/package must have found Taut's certificate, else users lose their permissions.
-# Needs what scripts/update needs, pnpm, and access to Cloudflare (CLOUDFLARE_API_KEY and
-# CLOUDFLARE_EMAIL, or CLOUDFLARE_API_TOKEN).
+# A .dmg of the same name beside ARCHIVE goes to builds/Taut-Native-BUILD.dmg, for new users.
+#
+# .github/workflows/native.yml runs this for each push to main. Needs what scripts/update needs, and
+# access to Cloudflare: pnpm with CLOUDFLARE_API_KEY and CLOUDFLARE_EMAIL, or TAUT_R2_KEY=ID:SECRET,
+# an S3 key for the bucket alone.
 set -euo pipefail
-[ $# = 2 ] && [ -f "$2" ] || { sed -n '2,9s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+[ $# = 2 ] && [ -f "$2" ] || { sed -n '2,13s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 platform=$1 archive=$2
 here=$(cd "$(dirname "$0")" && pwd)
 export CLOUDFLARE_ACCOUNT_ID=2fa4104b17af8808577f12883fa657b1
@@ -18,7 +21,14 @@ offer=$(mktemp)
 news=$(mktemp)
 trap 'rm -f "$offer" "$news"' EXIT
 
-put() { pnpm dlx wrangler@4 r2 object put "taut-native/$1" --remote --file "$2" --content-type "$3"; }
+put() {
+	if [ -n "${TAUT_R2_KEY:-}" ]; then
+		curl -fsS --aws-sigv4 aws:amz:auto:s3 --user "$TAUT_R2_KEY" -H "Content-Type: $3" -T "$2" \
+			"https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com/taut-native/${1//+/%2B}"
+	else
+		pnpm dlx wrangler@4 r2 object put "taut-native/$1" --remote --file "$2" --content-type "$3"
+	fi
+}
 
 "$here/update" sign "$platform" "$archive" "$server/builds/$name" >"$offer"
 # An app takes only a build with a higher number, so an older one would reach nobody.
@@ -29,6 +39,12 @@ put "builds/$name" "$archive" application/gzip
 # The apps hear about it only when everybody can load it.
 sum=$(curl -fsS "$server/builds/$name" | openssl dgst -sha256 -r | cut -d' ' -f1)
 [ "$sum" = "$(jq -r .sha256 "$offer")" ] || { echo "$server/builds/$name is not this archive" >&2; exit 1; }
+dmg=${archive%.tar.gz}.dmg
+if [ -f "$dmg" ]; then
+	image=builds/Taut-Native-$(jq .build "$offer").dmg
+	put "$image" "$dmg" application/x-apple-diskimage
+	echo "$server/$image"
+fi
 put "latest/$platform.json" "$offer" application/json
 # What's new in the app shows the commits that a user notices.
 git -C "$here" log -300 --format='%ct %s' -- .. |

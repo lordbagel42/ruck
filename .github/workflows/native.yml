@@ -1,0 +1,121 @@
+name: Taut Native
+
+# Checks Taut Native, and gives every push to main to all of its users as an update.
+# Pull requests are built too, but not signed or published.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - native/**
+      - '!native/server/**'
+      - '!native/**/*.md'
+      - assets/icons/**
+      - .github/workflows/native.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Releases go out one after another. While one runs, only the newest of the later pushes waits.
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash # with pipefail
+    working-directory: native
+
+jobs:
+  check:
+    name: Lint & test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      # as in .agents/setup, and GStreamer for the tests with video
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake nasm clang pkg-config libasound2-dev libpipewire-0.3-dev libssl-dev \
+            gstreamer1.0-{plugins-base,plugins-good,plugins-bad,libav,alsa}
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets
+      - run: cargo test --locked --workspace --no-fail-fast
+
+  package:
+    name: Package (macOS)
+    runs-on: xcode-27
+    # its secrets are for main only
+    environment: ${{ github.ref == 'refs/heads/main' && 'native-release' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install nasm
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+
+      # with another certificate, macOS asks every user for the camera, microphone and screen again
+      - name: Import Taut's certificate
+        if: github.ref == 'refs/heads/main'
+        env:
+          P12: ${{ secrets.TAUT_MAC_P12_B64 }}
+          P12_PASSWORD: ${{ secrets.TAUT_MAC_P12_PASSWORD }}
+        run: |
+          [ -n "$P12" ] || { echo "::error::TAUT_MAC_P12_B64 is not set in the environment native-release"; exit 1; }
+          keychain="$RUNNER_TEMP/taut.keychain-db"
+          password="$(openssl rand -hex 24)"
+          base64 --decode <<<"$P12" >"$RUNNER_TEMP/taut.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/taut.p12" -P "$P12_PASSWORD" -f pkcs12 -k "$keychain" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/taut.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+
+      - run: scripts/package
+
+      - name: Verify the signature
+        run: |
+          app="target/package/Taut/Taut Native.app"
+          codesign --verify --deep --strict "$app"
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            codesign -dvv "$app" 2>&1 | grep -x 'Authority=Taut'
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-aarch64
+          path: |
+            native/target/package/*.tar.gz
+            native/target/package/*.dmg
+          compression-level: 0
+          retention-days: 7
+
+  # apart from the build, so that no dependency's build script runs beside the key of the updates
+  publish:
+    name: Publish to tn.raygen.dev
+    needs: [check, package]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: native-release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # What's new comes from the commits
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-aarch64
+          path: native/target/package
+      - env:
+          TAUT_UPDATE_KEY: ${{ secrets.TAUT_UPDATE_KEY }}
+          TAUT_R2_KEY: ${{ secrets.TAUT_R2_KEY }}
+        run: scripts/publish macos-aarch64 target/package/*.tar.gz | tee -a "$GITHUB_STEP_SUMMARY"

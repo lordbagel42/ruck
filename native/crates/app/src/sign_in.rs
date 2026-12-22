@@ -13,7 +13,7 @@ use crate::icons::Icon;
 use crate::persist::Workspace;
 use crate::state::State;
 use crate::ui::{Look, button};
-use crate::{desktop, settings, theme, ui};
+use crate::{desktop, keys, settings, theme, ui};
 
 #[derive(Default)]
 pub struct Ui {
@@ -721,7 +721,8 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             row()
                 .w_full()
                 .h(44.0)
-                .px(12.0)
+                // The buttons of the window are here on a Mac.
+                .pl(if keys::MAC { 86.0 } else { 12.0 })
                 .center_y()
                 .window_drag()
                 .children(adding.then(|| {

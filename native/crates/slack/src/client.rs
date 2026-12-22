@@ -429,7 +429,16 @@ impl Client {
         let bad = |_| Error::Slack("cannot_be_sent".into());
         let pass = self.pass();
         if let Some(kept) = &pass.key {
-            let key = self.key.get_or_try_init(|| Key::load(kept.clone())).await?;
+            let load = async || {
+                let (key, moved) = Key::load(kept.clone()).await?;
+                if moved.is_some() {
+                    let mut pass = self.pass.lock().unwrap_or_else(PoisonError::into_inner);
+                    pass.key = moved;
+                    self.changed.notify_one();
+                }
+                Ok::<_, Error>(key)
+            };
+            let key = self.key.get_or_try_init(load).await?;
             let proof = key.prove(method, url, false)?;
             head.insert(proof::HEADER, HeaderValue::from_str(&proof).map_err(bad)?);
         }

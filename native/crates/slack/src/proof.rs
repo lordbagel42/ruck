@@ -124,20 +124,28 @@ impl Key {
         .await
     }
 
-    pub(crate) async fn load(kept: Kept) -> Result<Self, Error> {
+    /// Also gives the new place of a key that has to move. An older Taut kept keys in the Keychain
+    /// of a Mac, which would ask again after each update.
+    pub(crate) async fn load(kept: Kept) -> Result<(Self, Option<Kept>), Error> {
         away(move || {
+            let mut moved = None;
             let text = match kept {
-                Kept::System(name) => store(&name)
-                    .and_then(|entry| entry.get_password())
-                    .map_err(missing)?,
+                Kept::System(name) => {
+                    let text = store(&name)
+                        .and_then(|entry| entry.get_password())
+                        .map_err(missing)?;
+                    moved = cfg!(target_os = "macos").then(|| Kept::Here(text.clone()));
+                    text
+                }
                 Kept::Enclave(text) => {
                     let sealed = BASE64.decode(text).map_err(missing)?;
                     let sealed = taut_enclave::Key::open(sealed).ok_or(()).map_err(missing)?;
-                    return Ok(Self::sealed(sealed));
+                    return Ok((Self::sealed(sealed), None));
                 }
                 Kept::Here(text) => text,
             };
-            Self::read(&BASE64.decode(text).map_err(missing)?)
+            let key = Self::read(&BASE64.decode(text).map_err(missing)?)?;
+            Ok((key, moved))
         })
         .await
     }
@@ -252,7 +260,7 @@ mod tests {
     async fn the_system_keeps_a_key_until_taut_forgets_it() {
         let (key, kept) = Key::make(true).await.unwrap();
         assert!(!matches!(kept, Kept::Here(_)), "this system can do more");
-        let again = Key::load(kept.clone()).await.unwrap();
+        let (again, _) = Key::load(kept.clone()).await.unwrap();
         assert_eq!(key.public().unwrap(), again.public().unwrap());
         let start = std::time::Instant::now();
         for _ in 0..100 {

@@ -317,7 +317,7 @@ fn is_gif(url: &str) -> bool {
 
 fn key(url: &str) -> [u8; 32] {
     let mut key = [0; 32];
-    for (part, seed) in key.chunks_exact_mut(8).zip(0_u64..) {
+    for (part, seed) in key.as_chunks_mut::<8>().0.iter_mut().zip(0_u64..) {
         let mut hasher = FxHasher::default();
         (seed, url).hash(&mut hasher);
         part.copy_from_slice(&hasher.finish().to_le_bytes());

@@ -721,7 +721,7 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
         let marks = search::matches(s.search.query(), &run.text);
         let mark = SpanBox::new().bg(theme::mention_wash()).radius(2.0);
         run.boxes
-            .extend(marks.into_iter().map(|range| (range, mark.clone())));
+            .extend(marks.into_iter().map(|range| (range, mark)));
     }
     let mut uncopied = None;
     if paint.edited {

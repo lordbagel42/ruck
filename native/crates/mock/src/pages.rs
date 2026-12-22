@@ -5,14 +5,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 
-use crate::world::{Audience, Channel, World, micros, now, ts};
+use crate::world::{Audience, Channel, World, micros, now};
 
 pub type Params = HashMap<String, String>;
 
 #[derive(Default)]
 pub struct Pages {
-    /// The state and the reminder of saved messages: `(state, date_due, date_created)`.
-    pub later: BTreeMap<(String, u64), (String, i64, i64)>,
     pub bookmarks: BTreeMap<String, Vec<Value>>,
     pub activity: crate::activity::Activity,
     /// When the pause of notifications ends.
@@ -73,6 +71,7 @@ impl World {
             | "conversations.ignoreInvite"
             | "conversations.revokeSharedInvite"
             | "team.info" => self.connect_call(me, method, params),
+            _ if method.starts_with("saved.") => self.saved_call(me, method, params),
             _ if method.starts_with("activity.") => self.activity_call(me, method, params),
             "channels.prefs.get"
             | "channels.prefs.set"
@@ -432,76 +431,6 @@ impl World {
                     .unwrap_or(25);
                 let items: Vec<Value> = mine.into_iter().take(count).map(|(_, one)| one).collect();
                 Ok(json!({"items": items, "pagination": {"next_cursor": ""}}))
-            }
-            "saved.list" => {
-                let filter = match text("filter") {
-                    "" | "saved" => "in_progress",
-                    other => other,
-                }
-                .to_owned();
-                let mut items = Vec::new();
-                let mut counts = [0; 3];
-                for (user, channel, at) in &self.saved {
-                    if user != me {
-                        continue;
-                    }
-                    let (state, due, created) = self
-                        .pages
-                        .later
-                        .get(&(channel.clone(), *at))
-                        .cloned()
-                        .unwrap_or(("in_progress".into(), 0, (*at / 1_000_000) as i64));
-                    match state.as_str() {
-                        "archived" => counts[1] += 1,
-                        "completed" => counts[2] += 1,
-                        _ => counts[0] += 1,
-                    }
-                    if state == filter {
-                        items.push(json!({"item_id": channel, "item_type": "message", "ts": ts(*at), "date_created": created, "date_due": due,
-                            "date_completed": 0, "is_archived": state == "archived", "state": state}));
-                    }
-                }
-                items.sort_by_key(|item| std::cmp::Reverse(item["ts"].as_str().map(str::to_owned)));
-                Ok(
-                    json!({"saved_items": items, "counts": {"uncompleted_count": counts[0], "archived_count": counts[1], "completed_count": counts[2]}}),
-                )
-            }
-            "saved.update" => {
-                let key = (
-                    need("item_id")?,
-                    micros(&need("ts")?).ok_or("invalid_arguments")?,
-                );
-                let created = (now() / 1_000_000) as i64;
-                let entry =
-                    self.pages
-                        .later
-                        .entry(key)
-                        .or_insert(("in_progress".into(), 0, created));
-                if let Some(due) = params.get("date_due") {
-                    entry.1 = due.parse().map_err(|_| "invalid_arguments")?;
-                }
-                match text("mark") {
-                    "" => {}
-                    "completed" => entry.0 = "completed".into(),
-                    "archived" => entry.0 = "archived".into(),
-                    "uncompleted" | "unarchived" => entry.0 = "in_progress".into(),
-                    _ => return Err("invalid_arguments"),
-                }
-                Ok(json!({}))
-            }
-            "saved.clearCompleted" => {
-                let done: Vec<_> = self
-                    .pages
-                    .later
-                    .iter()
-                    .filter(|(_, (state, ..))| state == "completed")
-                    .map(|(key, _)| key.clone())
-                    .collect();
-                for (channel, at) in done {
-                    self.saved.remove(&(me.to_owned(), channel.clone(), at));
-                    self.pages.later.remove(&(channel, at));
-                }
-                Ok(json!({}))
             }
             _ => Err("unknown_method"),
         }

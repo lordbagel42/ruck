@@ -538,17 +538,14 @@ impl World {
             let item = json!({"key": one.key(), "feed_ts": ts(one.at), "is_unread": true, "item": one.item});
             out.push((one.at, item));
         }
-        for (user, channel, at) in &self.saved {
-            let due = self
-                .pages
-                .later
-                .get(&(channel.clone(), *at))
-                .map_or(0, |one| one.1);
+        for ((user, channel, at), saved) in &self.saved {
+            let due = saved.reminds();
             let when = due.max(0) as u64 * 1_000_000;
-            if user == me && due > 0 && when <= now() {
+            let is_open = saved.completed == 0 && saved.kind == "message";
+            if user == me && is_open && due > 0 && when <= now() {
                 out.push((when, json!({"key": format!("reminder-{channel}-{at}-{due}"), "feed_ts": ts(when), "is_unread": true,
                     "item": {"type": "saved_reminder", "linked_item_id": format!("{channel}-{at}"),
-                        "saved_reminder_payload": {"item_id": channel, "item_type": "message", "item_id_2": ts(*at), "date_due": due}}})));
+                        "saved_reminder_payload": {"item_id": channel, "item_type": "message", "item_id_2": at, "date_due": due}}})));
             }
         }
         out.sort_by_key(|(at, _)| std::cmp::Reverse(*at));

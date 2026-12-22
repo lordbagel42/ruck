@@ -10,7 +10,7 @@ type Params = HashMap<String, String>;
 
 #[derive(Default)]
 pub struct Records {
-    records: Vec<Value>,
+    pub records: Vec<Value>,
     next: u32,
     /// Who hears of changes, by record.
     followers: HashMap<String, Vec<String>>,

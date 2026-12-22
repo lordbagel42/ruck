@@ -425,6 +425,8 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             let mut prefs = json!({
                 "preferred_skin_tone": "",
                 "jumbomoji": true,
+                // The page of saved items is only there for a user who saved something once.
+                "has_starred_item": true,
                 "user_customized_quick_reactions_display_feature": 1,
             });
             if me == world.me {
@@ -1301,25 +1303,6 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         "pins.add" | "pins.remove" => {
             let (channel, at) = (need("channel")?, at("timestamp")?);
             state.change(|world| world.pin(channel, at, me, method == "pins.add"))?;
-            Ok(json!({}))
-        }
-        "saved.add" | "saved.update" | "saved.delete" => {
-            let (channel, at) = (need("item_id")?.to_owned(), at("ts")?);
-            let due = params.get("date_due").and_then(|due| due.parse().ok());
-            state.change(|world| {
-                if method == "saved.add" {
-                    let created = (now() / 1_000_000) as i64;
-                    let entry = ("in_progress".into(), due.unwrap_or(0), created);
-                    world.pages.later.insert((channel.clone(), at), entry);
-                }
-                let key = (me.to_owned(), channel, at);
-                let changed = match method {
-                    "saved.add" => world.saved.insert(key),
-                    "saved.delete" => world.saved.remove(&key),
-                    _ => world.saved.contains(&key),
-                };
-                if changed { Ok(()) } else { Err("already_done") }
-            })?;
             Ok(json!({}))
         }
         "chat.deleteAttachment" => {
@@ -2306,10 +2289,7 @@ fn search(world: &World, me: &str, query: &str, params: &Params) -> Value {
             };
             let fits = filters.iter().all(|(name, value)| match (*name, *value) {
                 ("is", "dm") => channel.info["is_im"] == true || channel.info["is_mpim"] == true,
-                ("is", "saved") => world
-                    .saved
-                    .iter()
-                    .any(|(user, channel, ts)| user == me && channel == id && ts == at),
+                ("is", "saved") => world.saved_message(me, id, *at).is_some(),
                 ("hasmy", value) => {
                     let list = message["reactions"].as_array().into_iter().flatten();
                     list.into_iter().any(|one| {

@@ -1854,7 +1854,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                     "saved.update"
                 }
                 Todo::Keep => {
-                    params.push(("date_due", "0"));
+                    params.extend([("date_due", "0"), ("todo_state", "saved")]);
                     "saved.update"
                 }
                 Todo::Clear => "saved.delete",

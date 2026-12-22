@@ -1223,38 +1223,125 @@ fn keep(world: &mut World, now: u64) {
         within("Bk00005", "Release text", "https://example.com/text"),
     ];
     world.pages.bookmarks.insert(ship.clone(), links);
-    // One for each list of the Later page, one that is due soon and one that is late.
-    let states = [
-        ("in_progress", 0),
-        ("in_progress", 45),
-        ("completed", 0),
-        ("archived", 0),
-        ("in_progress", -95),
-    ];
-    let mut names = ["general", "code", "hardware", "infra", "music"].into_iter();
-    for (state, due) in states {
-        let id = named(world, names.next().unwrap_or("general"));
-        let Some((at, _)) = world.channels[&id]
-            .messages
-            .iter()
-            .rev()
-            .filter(|(_, message)| message["subtype"].is_null() && message["user"] != ME)
-            .nth(2)
-        else {
-            continue;
-        };
-        let at = *at;
-        world.saved.insert((ME.into(), id.clone(), at));
-        let seconds = |micros: u64| (micros / 1_000_000) as i64;
-        let due = if due == 0 { 0 } else { seconds(now) + due * 60 };
-        let entry = (state.to_owned(), due, seconds(at));
-        world.pages.later.insert((id, at), entry);
-    }
+    keep_items(world, now);
     let first = world.channels[&ship].messages.keys().nth_back(6).copied();
     if let Some(at) = first {
         world.pin(&ship, at, "UADA", true).ok();
     }
     world.outbox.clear();
+}
+
+/// To-dos and saved items of each kind: late, due soon, without a reminder, done and archived.
+fn keep_items(world: &mut World, now: u64) {
+    const HOUR: i64 = 3600;
+    let now = (now / 1_000_000) as i64;
+    // The channel or the words, when it was kept, when it is due, and what became of it.
+    let messages = [
+        ("general", 2, 0, "to_do"),
+        ("code", 5, HOUR * 3 / 4, "to_do"),
+        ("music", 30, -HOUR * 8 / 5, "to_do"),
+        ("rust", 60, -26 * HOUR, "to_do"),
+        ("hardware", 90, 0, "completed"),
+        ("infra", 120, 0, "archived"),
+        ("design", 7, 0, "saved"),
+        ("random", 50, 0, "saved"),
+    ];
+    for (name, ago, due, state) in messages {
+        let of_name = |(_, one): &(&String, &crate::world::Channel)| one.info["name"] == name;
+        let Some(id) = world
+            .channels
+            .iter()
+            .find(of_name)
+            .map(|(id, _)| id.clone())
+        else {
+            continue;
+        };
+        let said = world.channels[&id].messages.iter().rev();
+        let by_others = said.filter(|(_, one)| one["subtype"].is_null() && one["user"] != ME);
+        let Some(at) = by_others.map(|(at, _)| *at).nth(2) else {
+            continue;
+        };
+        keep_one(
+            world,
+            ("message", &id, &ts(at)),
+            now - ago * HOUR,
+            due,
+            state,
+            "",
+        );
+    }
+    let notes = [
+        ("Book the train to Hamburg", 1, 28 * HOUR, "to_do"),
+        ("Water the plants in the office", 20, 0, "to_do"),
+        ("Send the invoice", 100, 0, "completed"),
+    ];
+    for (nth, (words, ago, due, state)) in notes.into_iter().enumerate() {
+        let id = format!("Sa0NOTE{nth}");
+        keep_one(
+            world,
+            ("reminder", &id, ""),
+            now - ago * HOUR,
+            due,
+            state,
+            words,
+        );
+    }
+    let files = world.file_info.values();
+    let snippet = files
+        .filter(|file| file["filetype"] == "rust")
+        .find_map(|file| Some(file["id"].as_str()?.to_owned()));
+    if let Some(id) = snippet {
+        keep_one(world, ("file", &id, ""), now - 9 * HOUR, 0, "to_do", "");
+    }
+    let task = world.lists.iter().find_map(|(list, items)| {
+        let id = items.records.get(3)?["id"].as_str()?;
+        Some((list.clone(), id.to_owned()))
+    });
+    if let Some((list, id)) = task {
+        keep_one(
+            world,
+            ("list_record", &list, &id),
+            now - 11 * HOUR,
+            0,
+            "to_do",
+            "",
+        );
+    }
+}
+
+fn keep_one(
+    world: &mut World,
+    item: (&str, &str, &str),
+    created: i64,
+    due: i64,
+    state: &str,
+    words: &str,
+) {
+    let (kind, id, detail) = item;
+    let now = (crate::world::now() / 1_000_000) as i64;
+    let is_todo = matches!(state, "to_do" | "completed");
+    let text = json!([{"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [{"type": "text", "text": words}]}]}]);
+    let saved = crate::saved::Saved {
+        kind: kind.into(),
+        description: if words.is_empty() { Value::Null } else { text },
+        due: match due {
+            0 if is_todo => created,
+            0 => 0,
+            due => now + due,
+        },
+        created,
+        updated: created,
+        completed: if state == "completed" {
+            created + 3600
+        } else {
+            0
+        },
+        is_archived: state == "archived",
+        is_todo,
+    };
+    world
+        .saved
+        .insert((ME.into(), id.into(), detail.into()), saved);
 }
 
 fn merge(into: &mut Value, from: Value) {

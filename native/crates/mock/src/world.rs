@@ -76,8 +76,8 @@ pub struct World {
     /// `(user, channel)` to the last message read.
     pub reads: HashMap<(String, String), u64>,
     pub subscriptions: BTreeMap<(String, String, u64), Subscription>,
-    /// `(user, channel, message)` that somebody keeps for later.
-    pub saved: BTreeSet<(String, String, u64)>,
+    /// The to-dos and the saved items of everybody.
+    pub saved: BTreeMap<crate::saved::Key, crate::saved::Saved>,
     pub pages: crate::pages::Pages,
     pub apps: crate::apps::Apps,
     pub workflows: crate::workflows::Workflows,
@@ -481,17 +481,9 @@ impl World {
     pub fn personal(&self, user: &str, channel: &str, message: &Value) -> Value {
         let mut message = message.clone();
         if let Some(at) = message["ts"].as_str().and_then(micros)
-            && self
-                .saved
-                .contains(&(user.to_owned(), channel.to_owned(), at))
+            && let Some(saved) = self.saved_message(user, channel, at)
         {
-            let known = self.pages.later.get(&(channel.to_owned(), at));
-            let (state, due, created) = known
-                .map_or(("in_progress", 0, 0), |(state, due, created)| {
-                    (state.as_str(), *due, *created)
-                });
-            let done = if state == "completed" { created } else { 0 };
-            message["saved"] = json!({"state": state, "is_archived": state == "archived", "date_completed": done, "date_due": due, "date_created": created, "todo_state": if state == "completed" { "completed" } else { "to_do" }});
+            message["saved"] = saved.json();
         }
         if message["reply_count"].as_u64().unwrap_or(0) > 0
             && let Some(root) = message["ts"].as_str().and_then(micros)

@@ -11,7 +11,7 @@ use taut_slack::body;
 use super::flow::{BRANCHES, FORM, Flow, Kind, Step};
 use super::{
     branch, copy_step, create, delete_step, form, label, library, load, move_step, open, pick,
-    plate, publish, question, runs, start, token,
+    plate, publish, question, runs, start, token, transfer,
 };
 use crate::cards::Load;
 use crate::icons::Icon;
@@ -21,7 +21,7 @@ use crate::messages::when;
 use crate::state::{Page, State};
 use crate::ui::{self, Look};
 use crate::workflows::words;
-use crate::{messages, sidebar as rows, theme, times};
+use crate::{messages, overlay, sidebar as rows, theme, times};
 
 const WIDTH: f32 = 800.0;
 const CARD: f32 = 61.0;
@@ -134,10 +134,15 @@ fn head(s: &State, flow: &Flow) -> El {
             .radius(8.0)
             .fill(theme::on_color())
     }));
-    let button = if ready && (!flow.published || flow.changes > 0) {
+    let ready = ready && (!flow.published || flow.changes > 0);
+    let button = if ready {
         button.on_press(publish::start)
     } else {
         ui::off(button)
+    };
+    let button = match hint(s, ready && !flow.published) {
+        Some(hint) => el().child(button).portal(overlay::POPUPS, hint),
+        None => button,
     };
     let edit = flow.clone();
     row()
@@ -194,20 +199,23 @@ fn actions(s: &State) -> Vec<Row> {
     let link = s.builder.trigger.as_ref().map(|one| one.url.clone());
     let link = link.filter(|link| !link.is_empty());
     let (copy, share) = (link.clone().unwrap_or_default(), link.clone());
-    let mut out: Vec<Row> = vec![
-        Item::new("Copy workflow link", Icon::Link, move |s, tx| {
-            menus::copy(s, copy.clone(), "the link", tx);
-        })
-        .off(link.is_none())
-        .into(),
-        Item::new("Share workflow", Icon::Upload, move |s, tx| {
-            if let Some(link) = &share {
-                publish::share(s, link, tx);
-            }
-        })
-        .off(link.is_none())
-        .into(),
-    ];
+    let mut out: Vec<Row> = Vec::new();
+    if flow.published && link.is_some() {
+        out.push(
+            Item::new("Copy workflow link", Icon::Link, move |s, tx| {
+                menus::copy(s, copy.clone(), "the link", tx);
+            })
+            .into(),
+        );
+        out.push(
+            Item::new("Share workflow", Icon::Upload, move |s, tx| {
+                if let Some(link) = &share {
+                    publish::share(s, link, tx);
+                }
+            })
+            .into(),
+        );
+    }
     let id = flow.id.clone();
     out.push(
         Item::new("Copy workflow ID", Icon::Badge, move |s, tx| {
@@ -222,6 +230,7 @@ fn actions(s: &State) -> Vec<Row> {
         Item::new("Activity log", Icon::History, move |s, tx| {
             runs::open(s, &id, tx)
         })
+        .off(flow.published_at == 0 && !flow.published)
         .into(),
     );
     out.push(Row::Line);
@@ -235,18 +244,76 @@ fn actions(s: &State) -> Vec<Row> {
         .into(),
     );
     out.push(Item::plain("Create new workflow", create).into());
+    let import = || Item::plain("Import workflow", transfer::choose);
+    out.push(if s.store().team.exports_workflows && !empty {
+        let both = move |_: &State| {
+            vec![
+                import().into(),
+                Item::plain("Export workflow", transfer::export).into(),
+            ]
+        };
+        Item::more("Workflow import/export", both).into()
+    } else {
+        import().into()
+    });
     out.push(Row::Line);
-    out.push(
-        Item::plain("Unpublish workflow", publish::unpublish)
-            .off(!flow.published)
-            .into(),
-    );
+    if flow.published && flow.changes > 0 {
+        let count = flow.changes;
+        let label = format!("Undo {}", ui::count(count as usize, "unpublished change"));
+        let undo = Item::plain(label, move |s, tx| transfer::undo(s, count, tx));
+        out.push(undo.danger().into());
+    }
+    if flow.published {
+        out.push(Item::plain("Unpublish workflow", publish::unpublish).into());
+    }
     out.push(
         Item::plain("Delete workflow", publish::delete)
             .danger()
             .into(),
     );
     out
+}
+
+const SEEN_HINT: &str = "seen_wb_publish_coachmark";
+
+/// Slack's advice below the green button, until the user closes it.
+fn hint(s: &State, ready: bool) -> Option<El> {
+    if !ready || s.overlay.is_some() || s.store().pref_on(SEEN_HINT, false) {
+        return None;
+    }
+    let line = |words: &str, font| {
+        text(words.to_owned())
+            .font(font)
+            .color(theme::on_color())
+            .w_full()
+            .wrap()
+    };
+    let ok = ui::small_button("publish-hint-ok", "", Look::Plain)
+        .label("Got It")
+        .fill(theme::on_color())
+        .hover_fill(theme::on_color())
+        .child(
+            text("Got It")
+                .font(theme::LABEL_BOLD)
+                .color(theme::accent()),
+        )
+        .on_press(|s: &mut State| crate::settings::set(s, SEEN_HINT, "true"));
+    let hint = col()
+        .key("publish-hint")
+        .role("dialog")
+        .label("Ready to publish?")
+        .anchored("workflow-finish", Side::Bottom, Align::End, 10.0)
+        .w(300.0)
+        .padding(16.0)
+        .gap(8.0)
+        .items_start()
+        .radius(8.0)
+        .fill(theme::accent())
+        .shadow(4.0, 12.0, theme::shadow())
+        .child(line("Ready to publish?", theme::BODY_BOLD))
+        .child(line("When you’re done building your workflow, publish it to make it available to use in Slack.", theme::BODY))
+        .child(ok.mt(4.0));
+    Some(hint)
 }
 
 // ---- cards ----

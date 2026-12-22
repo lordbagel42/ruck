@@ -315,3 +315,30 @@ fn a_deleted_workflow_leaves_its_page() {
     window.until("the page is gone", |s| s.page == Page::Workflows);
     assert!(window.rt.state.builder.recent.is_empty());
 }
+
+#[test]
+fn a_file_brings_a_workflow_back() {
+    let mut window = Window::sized(1280.0, 1600.0);
+    window.run(|s, tx| super::open(s, "Wf0GOODMORNING", tx));
+    window.until("the workflow is here", |s| s.builder.load == Load::Done);
+    let steps = steps(&window.rt.state);
+    let path = std::env::temp_dir().join(format!("taut-flow-{}.json", std::process::id()));
+    let file = path.clone();
+    window.run(move |s, _| {
+        let params = vec![("workflow_id", s.builder.id.clone())];
+        s.ask("functions.workflows.export", params, move |_, found, _| {
+            std::fs::write(&file, found.unwrap().to_string()).unwrap();
+        });
+    });
+    window.until("the file is here", |_| path.exists());
+    let file = path.clone();
+    window.run(move |s, tx| super::transfer::read(s, &file, tx));
+    window.until("the copy is here", |s| {
+        s.builder.id != "Wf0GOODMORNING" && s.builder.load == Load::Done
+    });
+    std::fs::remove_file(&path).ok();
+    let flow = window.rt.state.builder.flow.as_ref().unwrap();
+    assert_eq!(flow.title, "Say good morning");
+    assert!(!flow.published);
+    assert_eq!(flow.steps.len(), steps);
+}

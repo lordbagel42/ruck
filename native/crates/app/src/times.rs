@@ -461,7 +461,7 @@ pub fn calendar_view(s: &State, cx: &Cx<State>) -> El {
             } else {
                 cell = cell.hover_fill(theme::hover());
                 if between {
-                    cell = cell.fill(theme::blue_wash());
+                    cell = cell.fill(theme::link_wash());
                 }
                 if day == today {
                     cell = cell.border(1.0, theme::input_edge());

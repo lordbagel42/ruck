@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use super::flow::{Flow, Trigger};
 use super::{
-    Frame, REQUIRED, Window, cancel, change, close, failed, frame, main_button, open, page::mark,
-    pick, question, quiet, show, start, taken, titled,
+    Frame, REQUIRED, Window, cancel, change, close, failed, frame, icon, main_button, open,
+    page::mark, pick, question, quiet, show, start, taken, titled,
 };
 use crate::icons::Icon;
 use crate::overlay::{self, Confirm};
@@ -566,7 +566,17 @@ fn name_fields(s: &State) -> El {
         Some(&mut s.builder.finish.about)
     })
     .label("Description");
-    let picture = s.builder.flow.as_ref().map(|flow| mark(s, flow, 72.0));
+    let window = match s.overlay {
+        Some(overlay::Overlay::Builder(window)) => window,
+        _ => Window::Details,
+    };
+    let picture = s.builder.flow.as_ref().map(|flow| {
+        col()
+            .w(72.0)
+            .gap(6.0)
+            .child(mark(s, flow, 72.0))
+            .child(icon::button(window).w_full())
+    });
     row()
         .w_full()
         .gap(24.0)

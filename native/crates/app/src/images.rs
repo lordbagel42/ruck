@@ -140,19 +140,33 @@ impl Pictures {
         }
         let source = source.clone();
         let cache = self.cache.borrow();
-        let (cache, _) = cache.as_ref()?;
-        let image = cache.fetch_keyed(self::key(&key.0), move |_| match source {
-            Source::Bytes(bytes) => Ok(bytes),
-            Source::Snippet { .. } | Source::Clip(_) | Source::Name(_) | Source::Film(_) => {
-                Err(ImageError("this file has no picture".into()))
+        let (cache, waker) = cache.as_ref()?;
+        let state = Arc::new(Progress::default());
+        let (progress, changes, waker) = (state.clone(), self.changes.clone(), waker.clone());
+        let image = cache.fetch_keyed(self::key(&key.0), move |_| {
+            let bytes: Arc<[u8]> = match source {
+                Source::Bytes(bytes) => bytes,
+                Source::Snippet { .. } | Source::Clip(_) | Source::Name(_) | Source::Film(_) => {
+                    return Err(ImageError("this file has no picture".into()));
+                }
+                Source::Path(path) => std::fs::read(path)
+                    .map(Arc::from)
+                    .map_err(|error| ImageError(error.to_string()))?,
+            };
+            let size = rune::probe_raster(&bytes, ImageLimits::new());
+            let end = size
+                .map(|size| size.encoded_size)
+                .map_err(|_| Instant::now());
+            progress.end.set(end).ok();
+            if progress.awaited.load(Ordering::Relaxed) {
+                changes.fetch_add(1, Ordering::Relaxed);
+                waker();
             }
-            Source::Path(path) => std::fs::read(path)
-                .map(Arc::from)
-                .map_err(|error| ImageError(error.to_string())),
+            Ok(bytes)
         });
         let picture = Picture {
             pixels: image.pixels().clone(),
-            state: Arc::default(),
+            state,
         };
         picture.state.moving.set(image).ok();
         let entry = Entry {

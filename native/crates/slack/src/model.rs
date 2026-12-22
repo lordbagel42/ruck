@@ -49,6 +49,8 @@ pub struct Team {
     /// The workspace permits Slack's GIF search.
     #[serde(default)]
     pub gifs: bool,
+    /// Whether people can take a workflow out as a file.
+    pub exports_workflows: bool,
     /// The workspace shows who reports to whom.
     #[serde(default)]
     pub org_chart: bool,
@@ -109,6 +111,7 @@ impl Team {
             no_audio_clips: value["prefs"]["allow_audio_clips"] == false,
             no_video_clips: value["prefs"]["allow_video_clips"] == false,
             gifs: value["prefs"]["allow_native_gif_picker"] == true,
+            exports_workflows: value["prefs"]["allow_workflow_export"] == true,
             org_chart: value["prefs"]["atlas_profiles_access"] == "everyone"
                 && value["prefs"]["atlas_org_charts_access"] == "everyone_except_guest_external",
             workspace: Id::default(),

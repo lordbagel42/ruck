@@ -42,6 +42,34 @@ impl Runs {
         self.log.iter().rev().filter(fits).collect()
     }
 
+    /// What happened with "Say good morning" before the start.
+    pub fn seed(&mut self, me: &str) {
+        let past = [
+            (3 * 86_400, "UADA", "EXPIRED", "", (0, 0)),
+            (26 * 3_600, me, "SUCCESS", "", (3, 1)),
+            (5 * 3_600, "ULEO", "ERROR", "channel_not_found", (0, 0)),
+            (2 * 3_600, me, "SUCCESS", "", (0, 0)),
+        ];
+        for (ago, who, status, last, (clicks, wrong)) in past {
+            let (log, at) = (self.log.len(), now() / 1_000_000 - ago);
+            let channel = [("channel", "CHANNEL", "C0001GENERAL")];
+            let start = said(
+                "Started by {user} from a link in {channel}",
+                &[("user", "USER", who), channel[0]],
+            );
+            let (step, outcome) = match status {
+                "SUCCESS" => ("SUCCESS", said("Message sent to {channel}", &channel)),
+                "ERROR" => ("ERROR", said("The message was not sent", &[])),
+                _ => ("PENDING", said("Nobody answered in time", &[])),
+            };
+            self.log.push(json!({"workflow_id": "Wf0GOODMORNING", "workflow_run_id": format!("Wr{log:07}"), "workflow_execution_id": format!("Wx{log:07}"),
+                "trace_id": format!("Tr{log:07}"), "workflow_instance_status": status, "workflow_status": status, "actor_id": who, "started": at - 60,
+                "last_updated": at, "last_activity": last, "trigger_message": start,
+                "step_events": [{"step_execution_id": format!("Sx{log:07}"), "function_id": "Fn0102", "step_status": step, "last_updated": at * 1_000, "outcome_message": outcome}],
+                "child_execution_details": {"total_count": clicks, "error_count": wrong}}));
+        }
+    }
+
     pub fn event(&self, workflow: &str, run: &str) -> Option<&Value> {
         let mut runs = self.list(workflow, &Value::Null).into_iter();
         runs.find(|one| one["workflow_execution_id"] == run)

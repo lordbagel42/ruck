@@ -533,7 +533,7 @@ fn past_huddles(world: &mut World, now: u64) {
 /// A small workspace with other people, for a client that has two of them.
 /// The settings of a workspace that change what a client offers.
 fn prefs() -> Value {
-    json!({"allow_video_clips": true, "allow_audio_clips": true, "allow_media_transcriptions": true,
+    json!({"allow_workflow_export": true, "allow_video_clips": true, "allow_audio_clips": true, "allow_media_transcriptions": true,
         "allow_native_gif_picker": true, "atlas_profiles_access": "everyone",
         "atlas_org_charts_access": "everyone_except_guest_external", "workflow_builder_enabled": true, "who_can_create_workflows": {"type": ["regular"]}})
 }

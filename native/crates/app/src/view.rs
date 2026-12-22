@@ -205,6 +205,9 @@ pub const SCENES: &[Scene] = &[
     ("workflow-builder", |s| {
         s.scene = Some(|s, tx| builder::open(s, "Wf0GOODMORNING", tx));
     }),
+    ("workflow-runs", |s| {
+        s.scene = Some(|s, tx| builder::runs::open(s, "Wf0GOODMORNING", tx));
+    }),
     ("compose", |s| {
         s.scene = Some(compose::open);
     }),

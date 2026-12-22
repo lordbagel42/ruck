@@ -6,16 +6,18 @@ mod branch;
 mod button;
 mod flow;
 mod form;
+mod icon;
 mod library;
 mod page;
 mod pick;
 mod publish;
 mod question;
-mod runs;
+pub mod runs;
 mod schedule;
 mod start;
 #[cfg(test)]
 mod tests;
+pub mod transfer;
 
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::rc::Rc;
@@ -60,6 +62,14 @@ pub enum Window {
     Details,
     /// Names a copy of the workflow.
     Copy,
+    /// Which runs the activity log shows.
+    Filter,
+    /// The picture of the workflow, from a file.
+    Icon,
+    /// Where a workflow from a file starts.
+    Channels,
+    /// A workflow from a file is here.
+    Imported,
 }
 
 #[derive(Default)]
@@ -82,6 +92,8 @@ pub struct Ui {
     start: start::Ui,
     pick: Option<pick::Pick>,
     finish: publish::Ui,
+    icon: icon::Ui,
+    transfer: transfer::Ui,
     runs: runs::Ui,
     /// The card that the pointer is on, and the place where a dragged step would go.
     over: Option<String>,
@@ -519,6 +531,10 @@ pub fn window(s: &State, window: Window, cx: &mut rune::Cx<State>) -> El {
         Window::Permissions => publish::permissions_view(s),
         Window::Details => publish::details_view(s),
         Window::Copy => publish::copy_view(s),
+        Window::Filter => runs::filter_view(s),
+        Window::Icon => icon::view(s),
+        Window::Channels => transfer::channels_view(s),
+        Window::Imported => transfer::done_view(s),
     }
 }
 

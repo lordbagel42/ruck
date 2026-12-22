@@ -350,6 +350,8 @@ pub struct Flow {
     pub icon: Option<String>,
     pub managers: Vec<Id>,
     pub published: bool,
+    /// Slack's name for the version that people have.
+    pub version: String,
     /// When people got the last version, in Unix seconds.
     pub published_at: i64,
     /// How often the user changed it since then.
@@ -376,6 +378,7 @@ impl Flow {
                 .map(Id::new)
                 .collect(),
             published: value["is_published"] == true,
+            version: word(value, "last_published_version_id"),
             published_at: value["last_published_date"].as_i64().unwrap_or(0),
             changes: changes.as_u64().unwrap_or(0),
             steps: list(&value["steps"]).filter_map(Step::read).collect(),

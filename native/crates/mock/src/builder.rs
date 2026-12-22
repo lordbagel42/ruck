@@ -600,9 +600,14 @@ impl World {
             inputs = inputs.replace(old, &new);
         }
         let read = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_default();
+        let steps = read(&steps);
+        let steps = steps.as_array().into_iter().flatten();
+        let steps: Vec<Value> = steps
+            .map(|step| self.step(step))
+            .collect::<Result<_, _>>()?;
         let builder = &mut self.workflows.builder;
         let workflow = builder.made.get_mut(&id).ok_or("internal_error")?;
-        workflow["steps"] = read(&steps);
+        workflow["steps"] = steps.into();
         workflow["input_parameters"] = read(&inputs);
         let is_ready = |step: &Value| {
             let all = step["function"]["input_parameters"].as_array();
@@ -749,6 +754,7 @@ impl World {
         builder
             .out
             .insert("Wf0GOODMORNING".into(), workflow.clone());
+        builder.runs.seed(ME);
         builder.made.insert("Wf0GOODMORNING".into(), workflow);
         let about = &known()["trigger_types"][0]["available_data"];
         let url = crate::workflows::url("Ft0GOODMORNING");

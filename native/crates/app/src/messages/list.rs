@@ -68,7 +68,7 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
     let list = col()
         .key(rows_key(spot))
         .w_full()
-        .pb(if spot.thread.is_some() { 0.0 } else { 16.0 })
+        .pb(if spot.thread.is_some() { 12.0 } else { 16.0 })
         .growth(GrowthSpec::default())
         .virtual_rows_key_with(
             count,
@@ -104,12 +104,16 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
         .on_visible_rows_detail(move |s: &mut State, rows| visible(s, &seen, &rows));
     // A list that does not reach the newest message must not follow what loads at its end.
     let follow = !timeline.detached;
-    col()
-        .key(viewport_key(spot))
+    let place = col().key(viewport_key(spot));
+    let place = if spot.thread.is_some() {
+        place.shrink()
+    } else {
+        place.grow(1.0)
+    };
+    place
         .role("list")
         .label("Messages")
         .w_full()
-        .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec {
             stick_bottom: follow,
@@ -271,7 +275,7 @@ fn failed(spot: &Spot, error: &str) -> El {
 /// The row above the oldest message: older ones load, or this is where it began.
 fn lead(s: &State, spot: &Spot, has_more: bool) -> El {
     if spot.thread.is_some() {
-        return el().h(4.0);
+        return el().h(10.0);
     }
     if has_more {
         return el().w_full().h(48.0).center().child(

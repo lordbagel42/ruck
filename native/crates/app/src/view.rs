@@ -104,6 +104,13 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("canvas-pane", |s| {
         s.scene = Some(|s, tx| canvas::open(s, &canvas::first(s), tx));
     }),
+    ("thread", |s| s.scene = Some(messages::scenes::thread)),
+    ("threads", |s| {
+        s.scene = Some(|s, tx| s.open_threads(tx));
+    }),
+    ("picture", |s| s.scene = Some(messages::scenes::picture)),
+    ("edit", |s| s.scene = Some(messages::scenes::edit)),
+    ("dates", |s| s.scene = Some(messages::scenes::dates)),
     ("offline", |s| {
         s.scene = Some(|s, _| s.link.offline = true);
     }),

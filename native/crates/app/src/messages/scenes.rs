@@ -1,0 +1,55 @@
+//! States of the message views for snapshots. See `view::SCENES`.
+
+use std::sync::Arc;
+
+use rune::Tx;
+use taut_slack::Id;
+use taut_slack::model::Message;
+
+use super::{dates, viewer};
+use crate::composer;
+use crate::state::State;
+
+/// The newest message of the open channel that fits.
+fn find(s: &State, fits: impl Fn(&Message) -> bool) -> Option<(Id, Arc<Message>)> {
+    let channel = s.shared.open.borrow().channel.clone()?;
+    let store = s.store();
+    let messages = &store.timeline(&channel)?.messages;
+    let found = messages.iter().rev().find(|message| fits(message))?.clone();
+    Some((channel, found))
+}
+
+pub fn thread(s: &mut State, tx: &mut Tx) {
+    if let Some((channel, root)) = find(s, |message| message.reply_count > 0) {
+        s.open_thread(&channel, root.ts, tx);
+    }
+}
+
+pub fn picture(s: &mut State, tx: &mut Tx) {
+    let images = |message: &Message| message.files.iter().filter(|file| file.is_image()).count();
+    if let Some((channel, message)) = find(s, |message| images(message) > 1) {
+        viewer::open(s, &channel, message.ts, &message.files[0].id, tx);
+    }
+}
+
+pub fn dates(s: &mut State, tx: &mut Tx) {
+    let today = super::when::today();
+    let first = |message: &Message| super::when::day(message.ts.secs()) == today;
+    let found = {
+        let channel = s.shared.open.borrow().channel.clone();
+        let store = s.store();
+        channel
+            .and_then(|channel| store.timeline(&channel))
+            .and_then(|timeline| timeline.messages.iter().find(|m| first(m)).map(|m| m.ts))
+    };
+    if let Some(ts) = found {
+        dates::open(s, ts, tx);
+    }
+}
+
+pub fn edit(s: &mut State, tx: &mut Tx) {
+    let me = s.store().me.clone();
+    if let Some((channel, message)) = find(s, |message| message.user.as_ref() == Some(&me)) {
+        composer::edit(s, &channel, message.ts, tx);
+    }
+}

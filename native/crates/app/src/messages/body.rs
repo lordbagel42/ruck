@@ -185,19 +185,7 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
             }
             Block::Divider => out.push(el().w_full().h(1.0).my(8.0).fill(theme::edge())),
             Block::Image { picture, title } => {
-                let mut image = col().w_full().mt(8.0).mb(4.0);
-                if let Some(title) = title {
-                    let title = emoji::replace_shortcodes(title);
-                    image = image.child(
-                        text(title)
-                            .font(theme::LABEL)
-                            .color(theme::time())
-                            .w_full()
-                            .wrap()
-                            .mb(6.0),
-                    );
-                }
-                out.push(image.child(files::picture(s, picture)));
+                out.push(files::block(s, picture, title.as_deref()));
             }
             Block::Context { icon, text } => {
                 let small = Paint {
@@ -444,7 +432,9 @@ fn action(at: usize, button: &body::Button) -> El {
     } else {
         ui::Look::Plain
     };
-    let out = ui::button(format!("action-{at}"), &button.label, look);
+    let out = ui::small_button(format!("action-{at}"), &button.label, look)
+        .px(8.0)
+        .radius(4.0);
     match button.url.clone() {
         Some(url) => out
             .help(url.clone())

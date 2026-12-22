@@ -9,29 +9,25 @@ use super::reactions::join;
 use super::row::{self as message_row, Spot};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{composer, theme, ui};
-
-const WIDTH: f32 = 400.0;
+use crate::{composer, menus, theme, ui};
 
 pub fn view(s: &State, channel: &Id, root: Ts, cx: &mut Cx<State>) -> El {
     let spot = Spot {
         channel: channel.clone(),
         thread: Some(root),
     };
-    let first = s.store().message(channel, root).cloned();
-    let followed = first.as_ref().is_some_and(|root| root.subscribed);
     col()
         .key("thread")
         .role("complementary")
         .label("Thread")
-        .w(WIDTH)
+        .w_full()
         .h_full()
         .min_h(0.0)
-        .border_sides([0.0, 0.0, 0.0, 1.0], theme::border())
-        .child(header(s, channel, root, followed))
+        .child(header(s, channel, root))
+        // The box follows the last reply, and stays at the end once the replies fill the pane.
         .child(
             el().w_full()
-                .grow(1.0)
+                .shrink()
                 .min_h(0.0)
                 .items_stretch()
                 .child(list::scroller(s, &spot)),
@@ -44,51 +40,40 @@ pub fn show(s: &mut State, channel: &Id, root: Ts, reply: Ts, tx: &mut Tx) {
     super::show_reply(s, channel, root, reply, tx);
 }
 
-fn header(s: &State, channel: &Id, root: Ts, followed: bool) -> El {
-    let dm = s.store().channel(channel).is_some_and(|c| c.is_dm());
-    let mark = if dm { "" } else { "# " };
-    let place = format!("{mark}{}", s.channel_name(channel));
-    let (open, follow) = (channel.clone(), channel.clone());
-    let label = if followed {
-        "Turn off notifications for replies"
-    } else {
-        "Get notified about new replies"
+fn header(s: &State, channel: &Id, root: Ts) -> El {
+    let open = taut_plugins::Open {
+        channel: Some(channel.clone()),
+        thread: Some(root),
     };
-    let icon = if followed { Icon::Bell } else { Icon::BellOff };
+    let target = menus::Target::Message {
+        channel: channel.clone(),
+        ts: root,
+    };
     row()
         .w_full()
-        .h(49.0)
+        .h(50.0)
         .pl(16.0)
-        .pr(12.0)
-        .gap(8.0)
+        .pr(8.0)
+        .gap(4.0)
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
         .child(
-            row()
+            text("Thread")
+                .role("heading")
+                .font(theme::TITLE)
+                .color(theme::text())
                 .grow(1.0)
                 .shrink()
-                .gap(8.0)
-                .items_baseline()
-                .child(text("Thread").font(theme::TITLE).color(theme::text()))
-                .child(
-                    text(place)
-                        .key("thread-channel")
-                        .role("button")
-                        .font(theme::LABEL)
-                        .color(theme::muted())
-                        .cursor(Cursor::Pointer)
-                        .shrink()
-                        .truncate()
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            s.open_message(&open, root, tx);
-                        }),
-                ),
+                .truncate(),
         )
+        .children(s.plugins.thread_header::<State>(&open))
         .child(
-            ui::icon_button("follow", label, icon).on_press(move |s: &mut State| {
-                let cmd = s.store_mut().follow(&follow, root, !followed);
-                s.send(cmd);
-            }),
+            ui::icon_button("thread-more", "More actions", Icon::More).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    let at = tx.press_point().map_or([0.0; 2], |at| [at.x, at.y]);
+                    menus::open(s, target.clone(), at, tx);
+                },
+            ),
         )
         .child(
             ui::icon_button("close-thread", "Close", Icon::Close)
@@ -105,8 +90,8 @@ pub fn count_line(count: u32) -> El {
     row()
         .w_full()
         .h(24.0)
-        .my(8.0)
         .pl(16.0)
+        .pr(20.0)
         .items_center()
         .gap(8.0)
         .child(text(label).font(theme::LABEL).color(theme::muted()))
@@ -116,15 +101,7 @@ pub fn count_line(count: u32) -> El {
 /// Every thread that the user follows.
 pub fn all(s: &State, _: &mut Cx<State>) -> El {
     let store = s.store();
-    let mut page = col().key("threads").w_full().h_full().min_h(0.0).child(
-        row()
-            .w_full()
-            .h(49.0)
-            .px(20.0)
-            .items_center()
-            .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-            .child(text("Threads").font(theme::TITLE).color(theme::text())),
-    );
+    let page = col().key("threads").w_full().grow(1.0).min_h(0.0);
     if store.threads.is_empty() {
         let (title, words) = if store.threads_loaded {
             (
@@ -148,7 +125,7 @@ pub fn all(s: &State, _: &mut Cx<State>) -> El {
     for thread in &store.threads {
         cards = cards.child(card(s, thread));
     }
-    page = page.child(
+    page.child(
         col()
             .key("threads-list")
             .w_full()
@@ -157,8 +134,7 @@ pub fn all(s: &State, _: &mut Cx<State>) -> El {
             .fill(theme::raised())
             .scroll(ScrollSpec::default())
             .child(cards),
-    );
-    page
+    )
 }
 
 fn card(s: &State, thread: &ThreadPreview) -> El {

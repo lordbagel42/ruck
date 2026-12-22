@@ -158,7 +158,31 @@ impl Look {
         self.user == other.user && self.name == other.name
     }
 
+    /// The author's picture, with who else had a part in the message on its corner.
     pub fn avatar(&self, s: &State, size: f32) -> El {
+        let face = self.face(s, size);
+        let Some(badge) = &self.decoration.badge else {
+            return face;
+        };
+        let small = size * 0.45;
+        let picture = match (&badge.image, &badge.user) {
+            (Some(url), _) => super::files::square(s, url, small, 4.0),
+            (None, user) => {
+                let user = user.as_ref().and_then(|id| s.store().user(id).cloned());
+                ui::avatar(&s.pictures, user.as_deref(), small)
+            }
+        };
+        el().size(size, size).child(face).child(
+            el().pin(None, None, Some(-4.0), Some(-4.0))
+                .padding(1.5)
+                .radius(5.0)
+                .fill(theme::bg())
+                .child(picture)
+                .help(badge.label.clone()),
+        )
+    }
+
+    fn face(&self, s: &State, size: f32) -> El {
         match &self.face {
             Face::User(user) => {
                 let user = s.store().user(user).cloned();

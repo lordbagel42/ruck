@@ -28,24 +28,24 @@ fn fit([width, height]: [u32; 2], max: [f32; 2]) -> [f32; 2] {
 
 /// A picture in its place, which has the right size before the picture arrives.
 fn image(s: &State, url: &str, size: [u32; 2], max: [f32; 2], radius: f32) -> El {
-    let picture = s.pictures.get(url);
     let known = size[0] > 0 && size[1] > 0;
     let size = if known {
         size
     } else {
-        picture
-            .as_ref()
+        s.pictures
+            .get(url)
             .and_then(|picture| picture.size())
             .unwrap_or([360, 240])
     };
     let [width, height] = fit(size, max);
-    let mut out = el()
-        .w(width)
-        .max_w_full()
-        .aspect_ratio(width / height)
-        .radius(radius)
-        .fill(theme::surface());
-    match picture {
+    let place = el().w(width).max_w_full().aspect_ratio(width / height);
+    paint(s, url, place, radius)
+}
+
+/// Fills a place with a picture and an edge.
+fn paint(s: &State, url: &str, place: El, radius: f32) -> El {
+    let mut out = place.radius(radius).fill(theme::surface());
+    match s.pictures.get(url) {
         Some(picture) if picture.failed() => {
             out = out.center().child(Icon::Image.el(24.0, theme::faint()));
         }
@@ -115,27 +115,39 @@ fn list(s: &State, channel: &Id, ts: Ts, files: &[File]) -> Vec<El> {
         return Vec::new();
     };
     let folded = s.messages.folded.contains(&first.id);
-    let mut out = vec![title(files, folded)];
+    let mut out = vec![files_title(files, folded)];
     if folded {
         return out;
     }
     let images: Vec<&File> = files.iter().filter(|file| file.is_image()).collect();
     match images.as_slice() {
         [] => {}
-        [file] => out.push(row().w_full().child(thumbnail(s, channel, ts, file, MAX))),
+        [file] => {
+            let size = [file.original_w, file.original_h];
+            let picture = image(s, file.picture_url(), size, MAX, 8.0);
+            out.push(row().w_full().child(thumbnail(channel, ts, file, picture)));
+        }
         images => {
             for line in lines(images) {
-                let mut group = row().w_full().gap(8.0).mb(8.0);
+                if let [file] = line.as_slice() {
+                    let size = [file.original_w, file.original_h];
+                    let picture = image(s, file.picture_url(), size, MAX, 8.0);
+                    let picture = thumbnail(channel, ts, file, picture);
+                    out.push(row().w_full().mb(8.0).child(picture));
+                    continue;
+                }
+                let shapes: f32 = line.iter().map(|file| shape(file)).sum();
+                let mut group = row()
+                    .w_full()
+                    .max_w(GROUP_HEIGHT * shapes)
+                    .aspect_ratio(shapes)
+                    .gap(8.0)
+                    .mb(8.0)
+                    .items_stretch();
                 for file in line {
-                    let shape = shape(file);
-                    group = group.child(
-                        thumbnail(s, channel, ts, file, [f32::MAX, f32::MAX])
-                            .w(0.0)
-                            .grow(shape)
-                            .shrink()
-                            .aspect_ratio(shape)
-                            .max_w(GROUP_HEIGHT * shape),
-                    );
+                    let place = el().w(0.0).grow(shape(file));
+                    let picture = paint(s, file.picture_url(), place, 8.0);
+                    group = group.child(thumbnail(channel, ts, file, picture));
                 }
                 out.push(group);
             }
@@ -192,35 +204,12 @@ fn lines<'a>(images: &[&'a File]) -> Vec<Vec<&'a File>> {
 }
 
 /// The name of a file, or how many there are, over the files. It folds them away.
-fn title(files: &[File], folded: bool) -> El {
+fn files_title(files: &[File], folded: bool) -> El {
     let label = match files {
         [file] => file.label().to_owned(),
         files => format!("{} attachments", files.len()),
     };
-    let id = files[0].id.clone();
-    let mut line = row().w_full().h(19.5).mt(5.0).mb(6.0).items_center().child(
-        row()
-            .key(format!("fold-{id}"))
-            .role("button")
-            .label(if folded { "Show files" } else { "Hide files" })
-            .cursor(Cursor::Pointer)
-            .items_center()
-            .gap(4.0)
-            .shrink()
-            .child(
-                text(label)
-                    .font(theme::LABEL)
-                    .color(theme::time())
-                    .shrink()
-                    .truncate(),
-            )
-            .child(triangle(folded))
-            .on_press(move |s: &mut State| {
-                if !s.messages.folded.remove(&id) {
-                    s.messages.folded.insert(id.clone());
-                }
-            }),
-    );
+    let mut line = fold(&files[0].id, label, folded).mt(5.0);
     if files.len() > 1 {
         let all: Vec<(String, String)> = files
             .iter()
@@ -249,8 +238,50 @@ fn title(files: &[File], folded: bool) -> El {
     line
 }
 
+/// A line of small text that folds away what is below it.
+fn fold(id: &Id, label: String, folded: bool) -> El {
+    let id = id.clone();
+    row().w_full().h(19.5).mb(6.0).items_center().child(
+        row()
+            .key(format!("fold-{id}"))
+            .role("button")
+            .label(if folded { "Show" } else { "Hide" })
+            .cursor(Cursor::Pointer)
+            .items_center()
+            .gap(4.0)
+            .shrink()
+            .child(
+                text(label)
+                    .font(theme::LABEL)
+                    .color(theme::time())
+                    .shrink()
+                    .truncate(),
+            )
+            .child(triangle(folded))
+            .on_press(move |s: &mut State| {
+                if !s.messages.folded.remove(&id) {
+                    s.messages.folded.insert(id.clone());
+                }
+            }),
+    )
+}
+
+/// A picture of an app's message under its title.
+pub fn block(s: &State, shown: &body::Picture, title: Option<&str>) -> El {
+    let out = col().w_full().mt(8.0).mb(4.0);
+    let id = Id::new(&shown.url);
+    let folded = s.messages.folded.contains(&id);
+    let title = title.map_or_else(|| "Image".to_owned(), taut_slack::emoji::replace_shortcodes);
+    let out = out.child(fold(&id, title, folded));
+    if folded {
+        out
+    } else {
+        out.child(picture(s, shown))
+    }
+}
+
 /// The mark of something that folds.
-pub fn triangle(folded: bool) -> El {
+fn triangle(folded: bool) -> El {
     let path = if folded {
         "M7.5 5.5v9l6-4.5z"
     } else {
@@ -260,10 +291,10 @@ pub fn triangle(folded: bool) -> El {
     canvas(shape.fill_svg(path, theme::muted())).size(20.0, 20.0)
 }
 
-fn thumbnail(s: &State, channel: &Id, ts: Ts, file: &File, max: [f32; 2]) -> El {
+/// Makes the picture of a file open large.
+fn thumbnail(channel: &Id, ts: Ts, file: &File, picture: El) -> El {
     let (channel, id) = (channel.clone(), file.id.clone());
-    let size = [file.original_w, file.original_h];
-    image(s, file.picture_url(), size, max, 8.0)
+    picture
         .key(format!("image-{}", file.id))
         .role("button")
         .label(file.label().to_owned())

@@ -505,10 +505,17 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]
         ..Paint::default()
     };
     let words = traffic(message).map(|joined| traffic_words(s, spot, joined, crowd));
-    let content = words
+    let mut content = words
         .as_ref()
         .or(look.body.as_ref())
         .unwrap_or(&message.body);
+    let short;
+    if look.decoration.hide_footer
+        && let Some((Block::Context { .. }, rest)) = content.split_last()
+    {
+        short = rest.to_vec();
+        content = &short;
+    }
     if !message.is_deleted() && (!content.is_empty() || paint.edited) {
         let blocks = body::draw(s, content, paint);
         out.extend(blocks);

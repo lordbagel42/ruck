@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use rune::{Align, El, Side, TextEdit, Tx, col, el, row, spacer, text, text_input};
 use serde_json::{Value, json};
+use taut_slack::model::View;
 
 use super::flow::short;
 use super::form::{items, set_items};
@@ -607,6 +608,11 @@ fn block(question: &Value) -> Value {
         _ => json!({"type": "number_input", "is_decimal_allowed": true}),
     };
     element["action_id"] = "preview".into();
+    match kind_of(question) {
+        3 | 4 | 7..=10 => element["placeholder"] = plain("Select an option"),
+        11 => element["placeholder"] = plain("Select a date"),
+        _ => {}
+    }
     let mut out = json!({"type": "input", "block_id": question["name"], "element": element, "optional": question["is_required"] != true,
         "label": plain(question["title"].as_str().unwrap_or_default())});
     if let Some(hint) = question["description"]
@@ -622,13 +628,19 @@ pub fn preview(s: &State) -> El {
     let blocks: Value = s.builder.step.step.questions().map(block).collect();
     let content = taut_slack::body::parse(&blocks, "");
     let title = super::form::as_words(&super::form::now(s)["title"]["value"]);
+    // No app has this window, and its fields tell nobody what the user chooses.
+    let view = View {
+        id: format!("preview-{}", s.builder.step.step.id),
+        ..View::default()
+    };
+    let host = || Some(blocks::Host::View(&view));
     let fields = content.iter().filter_map(|block| match block {
         taut_slack::body::Block::Input {
             label,
             hint,
             optional,
             control,
-        } => Some(blocks::input(s, None, (label, hint, *optional), control)),
+        } => Some(blocks::input(s, host(), (label, hint, *optional), control)),
         _ => None,
     });
     let back = |s: &mut State, tx: &mut Tx| show(s, Window::Step, tx);

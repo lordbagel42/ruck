@@ -327,8 +327,7 @@ pub fn devices(s: &State) -> Devices {
     Devices {
         input: s.prefs.microphone.clone(),
         output: s.prefs.speaker.clone(),
-        fake: None,
-        only_records: false,
+        ..Devices::default()
     }
 }
 
@@ -552,6 +551,8 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
             }
         }
         Heard::Reconnecting => live.link = Link::Broken,
+        // The window has no place for videos yet.
+        Heard::Videos(_) | Heard::Film(_) => {}
         Heard::People(people) => {
             let mut list: Vec<Person> = Vec::with_capacity(people.len());
             for person in people {

@@ -1216,7 +1216,7 @@ fn focus_mode_is_quiet_until_it_ends() {
         "user": "UADA", "text": format!("<@{ME}> look"), "ts": "1999999999.000100",
     });
     let mention = Message::from_json(&json).unwrap();
-    let wanted = |s: &State| crate::notify::wanted(s, &"C0004CODE".into(), &mention);
+    let wanted = |s: &State| crate::notify::refused(s, &"C0004CODE".into(), &mention).is_none();
     let ends = crate::focus::ends;
     assert!(wanted(&window.rt.state));
     let numbers = |window: &Window| texts(window).iter().filter(|it| *it == "2").count();

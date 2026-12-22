@@ -59,7 +59,7 @@ pub fn on() -> bool {
 }
 
 /// Whether the server takes the traces of this device.
-pub(crate) fn trusted() -> bool {
+pub fn trusted() -> bool {
     STATE.load(Ordering::Relaxed) == ON
 }
 
@@ -199,6 +199,12 @@ impl Serialize for Context {
 impl Span {
     pub fn none() -> Self {
         Self(None)
+    }
+
+    pub fn rename(&mut self, name: &'static str) {
+        if let Some(open) = &mut self.0 {
+            open.name = name.into();
+        }
     }
 
     pub fn context(&self) -> Context {
@@ -385,7 +391,7 @@ fn unescape(text: &str) -> String {
 fn clean(mut text: String) -> String {
     const HIDDEN: &str = "[hidden]";
     static LOOKS: LazyLock<Vec<(Regex, bool)>> = LazyLock::new(|| {
-        let name = r"[\w.\-]*(?:token|secret|password|passwd|cookie|credential|proof|crumb|api_?key|private_?key|signature)";
+        let name = r"[\w.\-]*(?:token|secret|password|passwd|cookie|credential|proof|crumb|authorization|-auth|api[_-]?key|private_?key|signature)";
         [
             // Slack's tokens, those of its files, and signed ones of others.
             (
@@ -393,13 +399,13 @@ fn clean(mut text: String) -> String {
                 false,
             ),
             (r"eyJ[\w\-]{8,}\.[\w\-]+(?:\.[\w\-]*)?".to_owned(), false),
-            // A field with such a name, also in JSON that is a text in JSON.
+            // A field with such a name, also in JSON or `Debug` that is a text in JSON.
             (
                 format!(r#"(?i)("{name}"\s*:\s*")(?:[^"\\]|\\.)+"#),
                 true,
             ),
             (
-                format!(r#"(?i)(\\+"{name}\\+"\s*:\s*\\+")[^"\\]+"#),
+                format!(r#"(?i)(\\+"{name}\\+"\s*[:,]\s*\\+")[^"\\]+"#),
                 true,
             ),
             // A part of an address.

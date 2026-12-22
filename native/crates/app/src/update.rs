@@ -19,6 +19,7 @@ use base64::prelude::BASE64_STANDARD;
 use ring::{digest, signature};
 use rune::{AppHandle, El, Tx, text};
 use serde::Deserialize;
+use taut_slack::otel;
 use taut_slack::trace::{self, What};
 
 use crate::launch::Launch;
@@ -56,6 +57,9 @@ impl fmt::Display for Fault {
 
 impl Fault {
     fn tell(&self) {
+        otel::event("update", |span| {
+            span.fail(self);
+        });
         trace::note(What::Error {
             source: "update",
             place: self.0.to_owned(),

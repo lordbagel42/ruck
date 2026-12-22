@@ -31,13 +31,17 @@ struct Pace {
 /// How long after a press or a key its work can still begin.
 const ACTION: Duration = Duration::from_secs(1);
 
+/// A view that takes longer misses a frame on a screen with 60 of them a second.
+const SLOW: Duration = Duration::from_millis(16);
+/// No window that shows waits so long for its next view.
+const HIDDEN: Duration = Duration::from_secs(1);
 const MOST_UNSEEN: usize = 200;
 
 thread_local! {
     /// The last thing that the user did, and when.
     static ACTED: Cell<Option<(Context, Instant)>> = const { Cell::new(None) };
     /// What the next view shows for the first time.
-    static UNSEEN: RefCell<Vec<Span>> = const { RefCell::new(Vec::new()) };
+    static UNSEEN: RefCell<Vec<(Span, Instant)>> = const { RefCell::new(Vec::new()) };
     static PACE: RefCell<Pace> = RefCell::new(Pace {
         since: Instant::now(),
         views: 0,
@@ -123,14 +127,26 @@ pub fn change<T>(cause: Context, work: impl FnOnce() -> T) -> T {
         if unseen.len() == MOST_UNSEEN {
             unseen.clear();
         }
-        unseen.push(span);
+        unseen.push((span, start));
     });
     done
 }
 
 /// Runs after each view with the time that it took.
 pub fn drew(s: &State, took: Duration) {
-    UNSEEN.with_borrow_mut(Vec::clear);
+    if took > SLOW {
+        otel::event("slow view", |span| {
+            span.set("ms", ms(took));
+        });
+    }
+    UNSEEN.with_borrow_mut(|unseen| {
+        for (mut span, since) in unseen.drain(..) {
+            // The next view comes at once, but a window that nobody can see draws none.
+            if since.elapsed().saturating_sub(took) > HIDDEN {
+                span.rename("window was hidden");
+            }
+        }
+    });
     PACE.with_borrow_mut(|pace| {
         pace.views += 1;
         pace.total += took;

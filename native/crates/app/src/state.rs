@@ -12,7 +12,7 @@ use rustc_hash::FxHashMap;
 use taut_mock::Mock;
 use taut_plugins::{Action, Open, Plugins, Shared};
 use taut_slack::engine::{Cmd, Event, Outgoing, Source};
-use taut_slack::{Engine, Id, Store, Ts, store};
+use taut_slack::{Engine, Id, Store, Ts, otel, store};
 
 use crate::connection::{Kept, Link};
 use crate::images::Pictures;
@@ -620,6 +620,12 @@ impl State {
 
     /// Does what a plugin asked for.
     fn act(&mut self, plugin: &Rc<str>, action: Action, tx: &mut Tx) {
+        // A request has a span of its own.
+        if !matches!(action, Action::Slack { .. } | Action::Fetch { .. }) {
+            otel::event("plugin", |span| {
+                span.set("plugin", &**plugin).debug("action", &action);
+            });
+        }
         match action {
             Action::Toast(text) => self.toast(text, tx),
             Action::Copy(text) => tx.copy(text),

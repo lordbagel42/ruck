@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use rune::{Cx, El, Tx, col, el, row, text};
 use taut_plugins::Modal;
-use taut_slack::{Id, Ts};
+use taut_slack::{Id, Ts, otel};
 
 use crate::state::State;
 use crate::ui::{self, Look};
@@ -206,6 +206,9 @@ pub fn offline_toast(s: &mut State, text: String, tx: &mut Tx) {
 
 /// Shows news with a button.
 pub fn toast_with(s: &mut State, text: String, button: Option<(&'static str, Run)>, tx: &mut Tx) {
+    otel::event("toast", |span| {
+        span.set("text", &text);
+    });
     let ui = &mut s.overlays;
     // The same news twice is one toast that stays longer.
     ui.toasts.retain(|toast| toast.text != text);

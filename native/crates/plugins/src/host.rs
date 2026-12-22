@@ -1,6 +1,7 @@
 //! The native side of the `taut` module: what a plugin registers and what it can ask for.
 
 use std::cell::{Cell, RefCell};
+use std::fmt;
 use std::rc::Rc;
 
 use rune::TextEdit;
@@ -144,6 +145,12 @@ pub struct Choice {
     pub run: JsFn,
 }
 
+impl fmt::Debug for Choice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.label)
+    }
+}
+
 /// A window a plugin opened over the app.
 #[derive(Clone)]
 pub struct Modal {
@@ -154,7 +161,14 @@ pub struct Modal {
     pub on_submit: Option<JsFn>,
 }
 
+impl fmt::Debug for Modal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.title)
+    }
+}
+
 /// Something a plugin asked the app to do.
+#[derive(Debug)]
 pub enum Action {
     Toast(String),
     Copy(String),

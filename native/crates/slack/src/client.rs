@@ -1014,6 +1014,8 @@ impl Client {
             let size = bytes.len();
             let bytes = Arc::new(bytes);
             let mut again = AGAIN.into_iter();
+            let mut span = otel::span("upload");
+            span.set("name", &name).set("bytes", size);
             // Nobody sees the file before the last step, so all of it can go out again.
             loop {
                 let (report, bytes) = (report.clone(), bytes.clone());
@@ -1031,6 +1033,10 @@ impl Client {
                     .multipart(Form::new().part("file", part));
                 let end = self.send(sent, false).await.map_err(|(_, error)| error);
                 let status = end.as_ref().map_or(StatusCode::OK, |got| got.status());
+                match &end {
+                    Ok(_) => span.set("status", status.as_u16()),
+                    Err(error) => span.fail(error),
+                };
                 match (end, again.next()) {
                     (Ok(_), _) if status.is_success() => break,
                     (_, Some(wait)) if !status.is_client_error() => tokio::time::sleep(wait).await,
@@ -1052,6 +1058,18 @@ impl Client {
 
     /// A request a plugin makes to a host other than Slack. Never carries Slack credentials.
     pub async fn fetch(&self, request: Fetch) -> Result<Fetched, Error> {
+        let mut span = otel::span("fetch");
+        span.set("method", &request.method).set("url", &request.url);
+        span.set("body", &request.body);
+        let end = otel::within(span.context(), self.fetch_plain(request)).await;
+        match &end {
+            Ok(got) => span.set("status", got.status).debug("answer", &got.body),
+            Err(error) => span.fail(error),
+        };
+        end
+    }
+
+    async fn fetch_plain(&self, request: Fetch) -> Result<Fetched, Error> {
         let method = request
             .method
             .parse::<reqwest::Method>()

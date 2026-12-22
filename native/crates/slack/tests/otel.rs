@@ -70,6 +70,13 @@ fn a_run_is_traced_from_the_command_to_its_result_without_credentials() {
             attachments: Vec::new(),
         }));
     });
+    // A plugin can bring a credential of its own.
+    engine.send(Cmd::Call {
+        id: 1,
+        plugin: true,
+        method: "api.test".into(),
+        params: vec![("X-Api-Key".into(), "swordfish".into())],
+    });
     drop(press);
     let (mut sent, mut came) = (false, false);
     until("the message is there", &mut |event| {
@@ -121,7 +128,15 @@ fn a_run_is_traced_from_the_command_to_its_result_without_credentials() {
     assert!(written.contains("example.com/a?access_token="));
     assert!(written.contains("&page=3"));
     let (cookie, token) = (Mock::cookie(ME), Mock::token(ME));
-    for secret in [&cookie, &token, &key, "xox", "hunter2", "correct horse"] {
+    for secret in [
+        &cookie,
+        &token,
+        &key,
+        "xox",
+        "hunter2",
+        "correct horse",
+        "swordfish",
+    ] {
         let at = written.find(secret);
         let near = at.map(|at| &written[at.saturating_sub(100)..at + secret.len()]);
         assert!(at.is_none(), "{secret} is in {near:?}");

@@ -2731,7 +2731,19 @@ async fn socket(client: Client, mut frames: UnboundedReceiver<Signal>, out: Out)
     let mut watched = Watched::default();
     loop {
         let opened = Instant::now();
-        let result = listen(&client, &mut frames, &mut watched, &out, &mut first).await;
+        // It ends with the connection. The messages of the socket are traces of their own.
+        let mut span = otel::root("connection");
+        let result = otel::within(
+            span.context(),
+            listen(&client, &mut frames, &mut watched, &out, &mut first),
+        )
+        .await;
+        match &result {
+            Ok(end) => span.debug("end", end),
+            Err(error) => span.fail(error),
+        };
+        span.set("tries_again_ms", wait.as_millis() as u64);
+        drop(span);
         if let Err(error) = &result
             && error.is_signed_out()
         {
@@ -2808,6 +2820,7 @@ async fn refresh_huddles(client: Client, out: Out) {
 }
 
 /// Why a socket ended without an error.
+#[derive(Debug)]
 enum End {
     /// Slack or the app closed it.
     Closed,
@@ -2872,7 +2885,13 @@ async fn listen(
         network(error)
     })?;
     client.learn(response.headers());
-    let text = |frame: Value| tungstenite::Message::text(frame.to_string());
+    otel::event("socket opened", |_| {});
+    let text = |frame: Value| {
+        otel::event("to the socket", |span| {
+            span.set("message", &frame);
+        });
+        tungstenite::Message::text(frame.to_string())
+    };
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut people = tokio::time::interval(ASK_FOR_PEOPLE_EVERY);
     people.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

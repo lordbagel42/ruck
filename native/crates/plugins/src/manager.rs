@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use taut_slack::engine::Event;
 use taut_slack::model::{Channel, Message, Reaction, User};
-use taut_slack::{Id, trace};
+use taut_slack::{Id, otel, trace};
 
 use crate::host::{
     self, Action, Choice, Hook, Item, Open, Outgoing, Owner, Place, Registry, Shared, Shortcut,
@@ -192,6 +192,9 @@ impl Plugin {
                 self.strikes.set(self.strikes.get() + weight);
                 eprintln!("[{}] {}", self.id, error.message);
                 trace::error("plugin", &self.id);
+                otel::event("plugin", |span| {
+                    span.set("plugin", &*self.id).fail(&error.message);
+                });
                 if self.strikes.get() >= MAX_STRIKES {
                     *self.error.borrow_mut() = Some(error.message.clone());
                 }
@@ -545,6 +548,9 @@ impl Plugins {
         let mut late = false;
         if let Some(error) = script.error() {
             trace::error("plugin", &plugin.id);
+            otel::event("plugin", |span| {
+                span.set("plugin", &*plugin.id).fail(&error.message);
+            });
             late = error.kind == ErrorKind::Timeout;
             *plugin.error.borrow_mut() = Some(error.message);
         } else if plugin.enabled && (hack_club || !plugin.meta.hack_club_only) {

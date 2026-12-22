@@ -24,7 +24,7 @@ use serde_json::Value;
 
 use crate::client::{self, Error, Pass, Session};
 use crate::proof::{self, Key};
-use crate::report;
+use crate::{otel, report};
 
 const METHOD: &str = "auth.loginMagicBulk";
 /// Slack took the link, but its page does not know the user.
@@ -151,7 +151,12 @@ fn by_query(url: &Url) -> Option<Vec<Set>> {
 /// Exchanges a link for sessions. `local` is the test workspace where the sign-in started, because
 /// a link can only name Slack.
 pub async fn exchange(link: &Link, local: Option<&str>) -> Result<SignedIn, Error> {
-    let result = take(link, local).await;
+    // The link and what it brings are credentials, so only the end is here.
+    let mut span = otel::root("sign in");
+    let result = otel::within(span.context(), take(link, local)).await;
+    if let Err(error) = &result {
+        span.fail(error);
+    }
     if let Err(Error::Slack(code)) = &result {
         report::note(METHOD, code);
     }

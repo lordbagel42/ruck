@@ -10,7 +10,7 @@ use rune::{Cursor, El, FileDialogOptions, Tx, col, el, row, text};
 use serde::{Deserialize, Serialize};
 use taut_slack::client::Client;
 use taut_slack::model::File;
-use taut_slack::{Id, engine::Waker};
+use taut_slack::{Id, engine::Waker, otel};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
 
@@ -415,6 +415,12 @@ fn find(s: &mut State, id: u64) -> Option<&mut Item> {
 
 fn ended(s: &mut State, id: u64, end: Result<(), String>, path: Option<PathBuf>) {
     if let Some(item) = find(s, id) {
+        otel::event("download", |span| {
+            span.set("name", &item.name).set("url", &item.url);
+            if let Err(error) = &end {
+                span.fail(error);
+            }
+        });
         item.path = path;
         item.stage = match end {
             Ok(()) => Stage::Done,

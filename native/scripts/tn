@@ -416,7 +416,7 @@ def full_report(id_):
 def report(args, db):
     id_ = full_report(args.id)
     one = json.loads(ask(f"reports/{id_}"))
-    if args.screenshot:
+    if args.screenshot and one["screenshot"]:
         pathlib.Path(args.screenshot).write_bytes(ask(f"reports/{id_}/screenshot"))
     until = moment(one["until"])
     since = until - args.range
@@ -435,8 +435,8 @@ def report(args, db):
     for element in more:
         print(f"{'and':9} {short(element, 300)}")
     print(f"snapshot  {short(sorted(one['snapshot'] or {}), 300)} (--json shows it)")
-    if one["screenshot"] and not args.screenshot:
-        print("picture   --screenshot FILE.png saves it")
+    saved = f"in {args.screenshot}" if args.screenshot else "--screenshot FILE.png saves it"
+    print(f"picture   {saved if one['screenshot'] else 'none'}")
     print(f"\nThe {args.range} seconds before it, {len(rows)} spans:" if rows else
           "\nThere are no traces of this time, so here is the short log:")
     for row in rows:

@@ -9,7 +9,7 @@ use rune::{
 };
 use taut_slack::client::Client;
 use taut_slack::model::File;
-use taut_slack::{Id, Ts, trace};
+use taut_slack::{Id, Ts, otel, trace};
 
 use super::film::Film;
 use super::{Spot, files, when};
@@ -226,6 +226,9 @@ pub fn toggle(s: &mut State, spot: &Spot, ts: Ts, file: &File) {
     let Some((url, ext)) = others.pop() else {
         return;
     };
+    otel::event("play", |span| {
+        span.set("url", &url).debug("file", file);
+    });
     let film = fetch(s, url, &ext);
     s.messages.media.playing = Some(Playing {
         spot: spot.clone(),
@@ -344,6 +347,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 player.set_muted(muted);
                 player.set_rate(playing.speed);
                 player.play();
+                otel::event("player", |span| {
+                    span.set("file", &playing.file.id)
+                        .set("complete", end.is_some());
+                });
                 playing.player = Some(player);
                 playing.version += 1;
                 changed = true;
@@ -390,6 +397,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         trace::note(trace::What::Problem {
             what: "player".into(),
             code: playing.file.filetype.clone(),
+        });
+        otel::event("player", |span| {
+            span.fail(&why).debug("file", &playing.file);
+            span.set("other_places", &playing.others);
         });
         if let Some((url, ext)) = playing.others.pop()
             && let film = fetch(s, url, &ext)

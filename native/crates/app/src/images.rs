@@ -14,7 +14,10 @@ use rustc_hash::{FxHashMap, FxHasher};
 use taut_slack::Engine;
 use taut_slack::client::Client;
 use taut_slack::engine::Source;
+use taut_slack::otel::{self, Span};
 use tokio::sync::Semaphore;
+
+use crate::log;
 
 /// Decoded pictures may take this much memory. Those on screen stay in any case.
 const BUDGET: usize = 96 << 20;
@@ -120,6 +123,8 @@ struct Job {
     url: String,
     side: u32,
     picture: Picture,
+    /// From the moment when a view asked for it.
+    span: Span,
     /// Where a picture that moves waits for its bytes.
     decoder: Option<mpsc::Sender<Vec<u8>>>,
 }
@@ -337,9 +342,12 @@ impl Pictures {
             (Pixels::new(), None)
         };
         let picture = Picture { pixels, state };
+        let mut span = otel::child(log::cause(), "picture");
+        span.set("url", url).debug("detail", &detail);
         let job = Job {
             url: url.to_owned(),
             side: detail.side(),
+            span,
             picture: picture.clone(),
             decoder,
         };
@@ -349,7 +357,9 @@ impl Pictures {
             jobs.push(job);
             if jobs.len() > MAX_WAITING {
                 // Its view asks again if it comes back.
-                jobs.remove(0).picture.state.end.set(Err(None)).ok();
+                let mut old = jobs.remove(0);
+                old.span.fail("too many newer pictures wait");
+                old.picture.state.end.set(Err(None)).ok();
             }
         }
         let (network, cache) = (network.clone(), cache.clone());
@@ -413,15 +423,26 @@ impl Known {
     }
 }
 
-async fn run(client: &Client, cache: &ImageCache, job: Job) -> Result<[u32; 2], Instant> {
-    let failed = |_| Instant::now();
+async fn run(client: &Client, cache: &ImageCache, mut job: Job) -> Result<[u32; 2], Instant> {
+    let mut span = std::mem::replace(&mut job.span, Span::none());
+    let end = otel::within(span.context(), draw(client, cache, job)).await;
+    match &end {
+        Ok(size) => span.set("size", size),
+        Err(error) => span.fail(error),
+    };
+    end.map_err(|_| Instant::now())
+}
+
+async fn draw(client: &Client, cache: &ImageCache, job: Job) -> Result<[u32; 2], String> {
+    let failed = |error: ImageError| error.0;
     let bytes = client
         .download(&job.url, MAX_ENCODED)
         .await
-        .map_err(|_| Instant::now())?;
+        .map_err(|error| error.to_string())?;
     if let Some(decoder) = job.decoder {
         let size = rune::probe_raster(&bytes, ImageLimits::new()).map_err(failed)?;
-        decoder.send(bytes).map_err(|_| Instant::now())?;
+        let gone = "nobody waits for it any more";
+        decoder.send(bytes).map_err(|_| gone.to_owned())?;
         return Ok(size.encoded_size);
     }
     let limits = ImageLimits::new();

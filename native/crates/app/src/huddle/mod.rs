@@ -35,7 +35,7 @@ use taut_huddle::{Call, Command, Credentials, Device, Devices, End, Fake, Voice}
 use taut_plugins::huddle_json;
 use taut_slack::engine::{Cmd, Event};
 use taut_slack::huddles::{self, Entry, Huddle, Peer, ReactionKind, Transcript};
-use taut_slack::{Id, Ts};
+use taut_slack::{Id, Ts, otel};
 
 pub use panels::{Panel, view as panel_view};
 pub use parts::{bar, card, faces, header_button, invites, sidebar_mark};
@@ -820,6 +820,11 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
     let Some(live) = &mut s.huddle.live else {
         return false;
     };
+    if !matches!(event, Heard::Levels(_) | Heard::Heard(_)) {
+        otel::event("huddle", |span| {
+            span.set("room", &live.room).debug("event", &event);
+        });
+    }
     match event {
         Heard::Connected => {
             let first = live.status_at.is_infinite();

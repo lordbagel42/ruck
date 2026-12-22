@@ -21,8 +21,8 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 
 use crate::client::{Client, http};
-use crate::report;
 use crate::store::client_msg_id as uuid;
+use crate::{otel, report};
 
 /// The version of the JSON. A change that an older server cannot read makes it larger.
 pub const VERSION: u32 = 1;
@@ -211,7 +211,7 @@ impl Report {
         done: impl FnOnce(Result<String, String>) + Send + 'static,
     ) {
         self.screenshot = picture.is_some();
-        crate::otel::hurry();
+        otel::hurry();
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -386,7 +386,30 @@ pub fn server(client: Option<&Client>) -> String {
 }
 
 pub fn note(what: What) {
+    tell(&what);
     log().add(now(), what);
+}
+
+/// Says the same in the traces, with what it belongs to. A request has a span there already.
+fn tell(what: &What) {
+    let name = match what {
+        What::Request { .. } => return,
+        What::Problem { .. } => "problem",
+        What::Page(_) => "page",
+        What::Error { .. } => "error",
+        What::Measure { .. } => "measure",
+    };
+    otel::event(name, |span| match what {
+        What::Problem { what, code } => {
+            span.set("what", what).fail(code);
+        }
+        What::Error { source, place } => {
+            span.set("source", source).fail(place);
+        }
+        other => {
+            span.set("about", other);
+        }
+    });
 }
 
 pub fn measure(name: &'static str, value: f64) {
@@ -403,7 +426,7 @@ pub fn error(source: &'static str, place: &str) {
 pub fn share(on: bool) {
     let before = SHARED.swap(on, Ordering::Relaxed);
     if !on {
-        crate::otel::stop();
+        otel::stop();
     }
     if before && !on {
         let folder = log().folder.clone();
@@ -459,7 +482,7 @@ async fn send_log(http: &reqwest::Client, to: &str, folder: Option<PathBuf>) {
         let rest = log().rest();
         if let Some((last, body)) = rest
             // The traces say all of this and more.
-            && (crate::otel::trusted() || post(body).await)
+            && (otel::trusted() || post(body).await)
         {
             log().sent = last;
         }
@@ -470,13 +493,14 @@ async fn send_log(http: &reqwest::Client, to: &str, folder: Option<PathBuf>) {
 /// Keeps the rest of the log for the next run, when the app closes.
 pub fn finish() {
     log().save();
-    crate::otel::save();
+    otel::save();
 }
 
 /// Tells where the user is now.
 pub fn page(page: Page) {
     let mut log = log();
     if log.page != page {
+        tell(&What::Page(page));
         log.page = page;
         log.add(now(), What::Page(page));
     }
@@ -512,10 +536,10 @@ pub fn watch_panics() {
             log.add(now(), What::Error { source, place });
             log.save();
         }
-        crate::otel::event("panic", |span| {
+        otel::event("panic", |span| {
             span.fail(info);
         });
-        crate::otel::save();
+        otel::save();
         before(info);
     }));
 }

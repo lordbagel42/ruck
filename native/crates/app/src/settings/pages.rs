@@ -1860,7 +1860,7 @@ const ADVANCED: &[Part] = &[
             },
         ),
         label: "Send a log to the people who make Taut Native",
-        note: "It has the names of Slack’s methods, error codes, times, sizes, the kind of page that is open, and where Taut Native failed. It has no messages, names, IDs, tokens or cookies.",
+        note: "It has the names of Slack’s methods, error codes, times, sizes, the kind of page that is open, and where Taut Native failed. It has no messages, names, IDs, tokens or cookies. Only the devices of Taut Native’s owner also send messages, names and IDs.",
         default: true,
         indent: false,
     }),

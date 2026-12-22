@@ -12,7 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use taut_banner::Banner;
 use taut_slack::engine::Event;
 use taut_slack::model::Message;
-use taut_slack::{Id, Store, Ts};
+use taut_slack::{Id, Store, Ts, otel};
 
 use crate::menus::{Item, Row};
 use crate::messages::body;
@@ -317,8 +317,8 @@ pub fn is_paused(s: &State, now: i64) -> bool {
     s.link.paused > now || is_quiet(&s.store(), now) || crate::focus::is_on(s)
 }
 
-/// Whether a message deserves a notification.
-pub(crate) fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
+/// Why a message deserves no notification.
+pub(crate) fn refused(s: &State, channel: &Id, message: &Message) -> Option<&'static str> {
     let store = s.store();
     let level = store.push_level(channel, "desktop");
     let own = store
@@ -326,13 +326,13 @@ pub(crate) fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
         .as_bool();
     let on = own.unwrap_or_else(|| store.pref_on("global_desktop_push_enabled", true));
     if !on || level == "nothing" {
-        return false;
+        return Some("the channel sends none");
     }
     if !s.prefs.notifications || message.is_system() || message.ephemeral || message.is_deleted() {
-        return false;
+        return Some("they are off, or this is no message of a person");
     }
     if message.user.as_ref() == Some(&store.me) {
-        return false;
+        return Some("the user wrote it");
     }
     let muted = store.is_muted(channel);
     let thread = message.thread_ts.filter(|_| message.is_reply());
@@ -343,11 +343,11 @@ pub(crate) fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
             .is_some_and(|root| root.subscribed)
     });
     if on_screen {
-        return false;
+        return Some("it is on the screen");
     }
     let author = message.user.as_deref().unwrap_or_default();
     if store.is_hidden(author) {
-        return false;
+        return Some("the user hides its author");
     }
     let vip = store
         .pref_text("vip_users")
@@ -355,7 +355,7 @@ pub(crate) fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
         .any(|id| id == author);
     let now = times::now();
     if is_paused(s, now) && !(vip && store.pref_on("priority_dnd_override", false)) {
-        return false;
+        return Some("notifications are paused");
     }
     let every_thread = *store.channel_pref(channel, "follow_all_threads") == true;
     let deserves = store.mentions_me(channel, message)
@@ -364,7 +364,11 @@ pub(crate) fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
                 || thread.is_some() && every_thread
                 || thread.is_none() && level == "everything"
                 || has_keyword(&store, &body::plain(s, &message.body)));
-    deserves && s.plugins.allow_notification(channel, message)
+    if !deserves {
+        return Some("it is not for the user");
+    }
+    let allowed = s.plugins.allow_notification(channel, message);
+    (!allowed).then_some("a plugin stopped it")
 }
 
 /// How long a notification waits for the name of a person that Taut does not know yet.
@@ -372,12 +376,15 @@ const PATIENCE: Duration = Duration::from_secs(3);
 
 /// Something arrived and is in the store.
 pub fn landed(s: &mut State, event: &Event) {
-    if let Event::Message { channel, message } = event
-        && wanted(s, channel, message)
-    {
-        s.link
-            .unnamed
-            .push((channel.clone(), message.clone(), Instant::now()));
+    if let Event::Message { channel, message } = event {
+        let refused = refused(s, channel, message);
+        otel::event("notification", |span| {
+            span.set("not_because", refused);
+        });
+        if refused.is_none() {
+            let waits = (channel.clone(), message.clone(), Instant::now());
+            s.link.unnamed.push(waits);
+        }
     }
     if let Event::Message { channel, message } = event
         && s.is_watched(channel, None)

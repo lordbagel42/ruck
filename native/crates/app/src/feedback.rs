@@ -11,6 +11,7 @@ use rune::{
     PointerEvent, SurfaceFit, TextEdit, Tx, col, el, row, spacer, text, text_input,
 };
 use taut_slack::engine::Source;
+use taut_slack::otel;
 use taut_slack::trace::{self, Element, Entry, Report, Snapshot, What};
 
 use crate::composer::upload::{self, Attached};
@@ -736,10 +737,14 @@ fn summary(entries: &[Entry]) -> String {
     let requests = requests.count();
     let others = entries.len() - requests;
     format!(
-        "Sends the last {} seconds ({} and {}) and the layout at your click, without messages or names.",
+        "Sends the last {} seconds ({} and {}) and the layout at your click, {}.",
         trace::RECENT.as_secs(),
         ui::count(requests, "request"),
         ui::count(others, "other event"),
+        match otel::trusted() {
+            true => "with the messages and names in them",
+            false => "without messages or names",
+        },
     )
 }
 

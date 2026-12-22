@@ -2720,14 +2720,20 @@ async fn log(Shared(state): Shared<State>, Json(batch): Json<Value>) -> StatusCo
     StatusCode::NO_CONTENT
 }
 
-/// Takes a bug report, as Taut's own server does.
-async fn report(Shared(state): Shared<State>, Json(report): Json<Value>) -> Response {
+/// Takes a bug report, as Taut's own server does. Keeps the key of the device with it.
+async fn report(
+    Shared(state): Shared<State>,
+    headers: HeaderMap,
+    Json(mut report): Json<Value>,
+) -> Response {
     let Some(id) = report["id"].as_str().filter(|_| report["v"] == 1) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let answer = json!({"id": id});
+    let (id, answer) = (id.to_owned(), json!({"id": id}));
+    let key = headers.get("Taut-Key").and_then(|key| key.to_str().ok());
+    report["key"] = key.into();
     let mut reports = state.reports.lock().unwrap_or_else(|p| p.into_inner());
-    reports.entry(id.to_owned()).or_default().0 = report.clone();
+    reports.entry(id).or_default().0 = report;
     (StatusCode::ACCEPTED, Json(answer)).into_response()
 }
 

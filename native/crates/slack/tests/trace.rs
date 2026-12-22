@@ -13,7 +13,9 @@ fn send(report: &Report, server: &str, picture: Option<&[u8]>) -> Result<String,
     let (tx, rx) = mpsc::channel();
     let picture = picture.map(<[u8]>::to_vec);
     let report = report.clone();
-    report.send(server.to_owned(), picture, move |end| tx.send(end).unwrap());
+    report.send(server.to_owned(), trace::key(), picture, move |end| {
+        tx.send(end).unwrap()
+    });
     rx.recv_timeout(Duration::from_secs(20)).unwrap()
 }
 

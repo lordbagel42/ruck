@@ -237,6 +237,10 @@ fn send(s: &mut State, _: &mut Tx) {
     }
     form.error = None;
     form.report.describe(&words);
+    if s.prefs.report_key.is_empty() {
+        s.prefs.report_key = trace::key();
+    }
+    let key = s.prefs.report_key.clone();
     // The same report again keeps its ID, so the server can tell that it is one.
     let report = form.report.clone();
     let picture = form.picture.as_ref().filter(|_| form.attach);
@@ -247,7 +251,7 @@ fn send(s: &mut State, _: &mut Tx) {
     // To pack a large picture takes longer than a frame.
     std::thread::spawn(move || {
         let png = picture.and_then(|shot| shot.to_png());
-        report.send(server, png, move |answer| {
+        report.send(server, key, png, move |answer| {
             // The user can close the form first.
             let _ = sender.send(answer);
             if let Some(waker) = waker {
@@ -627,9 +631,14 @@ mod tests {
         window.write("It is broken");
         // The first try finds no server.
         let (sender, answer) = channel();
-        report.send("http://127.0.0.1:1".into(), None, move |answer| {
-            sender.send(answer).expect("the test waits");
-        });
+        report.send(
+            "http://127.0.0.1:1".into(),
+            trace::key(),
+            None,
+            move |answer| {
+                sender.send(answer).expect("the test waits");
+            },
+        );
         window
             .rt
             .state
@@ -652,6 +661,9 @@ mod tests {
             panic!("{} reports", reports.len());
         };
         assert_eq!(report["id"], id);
+        // The server starts an agent only for a device that it knows again.
+        let key = &window.rt.state.prefs.report_key;
+        assert_eq!((report["key"].as_str(), key.len()), (Some(&key[..]), 64));
         assert_eq!(report["description"], "It is broken");
         assert_eq!(report["element"]["role"], "button");
         assert_eq!((&report["screenshot"], picture.len()), (&false.into(), 0));

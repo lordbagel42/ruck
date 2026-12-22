@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 
 use crate::client::{Client, http};
@@ -166,12 +167,14 @@ impl Report {
         self.description = words.trim().chars().take(LONGEST).collect();
     }
 
-    /// Sends the report on another thread. `picture` is a PNG. `done` runs on that thread, with
+    /// Sends the report on another thread. `key` is the [`key`] of this device, and `picture` is a
+    /// PNG. `done` runs on that thread, with
     /// the ID of the report or with what to tell the user. The same report can go again after a
     /// failure: the server keeps it once.
     pub fn send(
         mut self,
         server: String,
+        key: String,
         picture: Option<Vec<u8>>,
         done: impl FnOnce(Result<String, String>) + Send + 'static,
     ) {
@@ -181,13 +184,18 @@ impl Report {
                 .enable_all()
                 .build();
             done(match runtime {
-                Ok(runtime) => runtime.block_on(self.deliver(&server, picture)),
+                Ok(runtime) => runtime.block_on(self.deliver(&server, &key, picture)),
                 Err(error) => Err(error.to_string()),
             });
         });
     }
 
-    async fn deliver(self, server: &str, picture: Option<Vec<u8>>) -> Result<String, String> {
+    async fn deliver(
+        self,
+        server: &str,
+        key: &str,
+        picture: Option<Vec<u8>>,
+    ) -> Result<String, String> {
         if picture.as_ref().is_some_and(|png| png.len() > LARGEST) {
             return Err("The screenshot is too large".into());
         }
@@ -209,6 +217,7 @@ impl Report {
         let body = serde_json::to_vec(&self).map_err(|error| error.to_string())?;
         let sent = http
             .post(reports)
+            .header("Taut-Key", key)
             .header("Content-Type", "application/json");
         let answer = sent.body(body).send().await.map_err(failed)?;
         answer.error_for_status().map_err(failed)?;
@@ -219,6 +228,17 @@ impl Report {
 impl Default for Report {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// A new secret that names this device in its bug reports. The server knows only its hash, and
+/// starts an agent only for the devices that it trusts. Empty where the system gives nothing
+/// random, and the server then trusts nobody.
+pub fn key() -> String {
+    let mut bytes = [0; 32];
+    match SystemRandom::new().fill(&mut bytes) {
+        Ok(()) => bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+        Err(_) => String::new(),
     }
 }
 

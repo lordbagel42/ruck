@@ -10,7 +10,7 @@ use super::{Spot, files, look, media, when};
 use crate::icons::Icon;
 use crate::overlay::Overlay;
 use crate::state::State;
-use crate::{downloads, theme, ui};
+use crate::{downloads, keys, theme, ui};
 
 const MAX_ZOOM: f32 = 8.0;
 
@@ -322,7 +322,9 @@ pub fn view(s: &State) -> El {
     let header = row()
         .w_full()
         .h(64.0)
-        .px(20.0)
+        // The buttons of the window are here on a Mac.
+        .pl(if keys::MAC { 86.0 } else { 20.0 })
+        .pr(20.0)
         .gap(8.0)
         .items_center()
         .child(

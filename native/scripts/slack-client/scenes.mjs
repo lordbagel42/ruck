@@ -34,7 +34,7 @@ const listCell =
       .click({ clickCount: times })
   }
 const mock = (action, body) =>
-  fetch(`http://127.0.0.1:4040/mock/${action}`, {
+  fetch(`${process.env.MOCK ?? 'http://127.0.0.1:4040'}/mock/${action}`, {
     method: 'POST',
     body: JSON.stringify(body),
   })

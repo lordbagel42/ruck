@@ -458,6 +458,16 @@ fn run(s: &mut State, tx: &mut Tx) {
     run(s, tx);
 }
 
+/// Runs the item of the last menu whose label starts so, or opens the menu that it leads to.
+#[cfg(test)]
+pub fn pick(s: &mut State, label: &str, tx: &mut Tx) {
+    let level = s.menus.levels.last_mut().expect("a menu is open");
+    let starts = |row: &Row| matches!(row, Row::Item(item) if item.label.starts_with(label));
+    level.active = level.rows.iter().position(starts);
+    assert!(level.active.is_some(), "the menu has no {label:?}");
+    run(s, tx);
+}
+
 /// Opens the menu that the active item of the last menu leads to.
 fn unfold(s: &mut State) {
     let last = s.menus.levels.last();
@@ -1032,8 +1042,8 @@ fn organize(s: &State, channel: &Id, ts: Ts, pin: bool) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     if pin {
         let place = match (pinned, direct) {
-            (true, false) => "Unpin from channel",
-            (true, true) => "Unpin from this conversation",
+            (true, false) => "Un-pin from channel",
+            (true, true) => "Un-pin from this conversation",
             (false, false) => "Pin to channel",
             (false, true) => "Pin to this conversation",
         };

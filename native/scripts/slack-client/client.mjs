@@ -3,17 +3,20 @@
 // and the client's HTML page load from the network.
 //
 //   slack-client [--light] [--size WxH] [--css SELECTOR] [--tree SELECTOR] [--steps FILE.mjs] [--log] [--calls REGEX] OUT_DIR [SCENE...]
+//   slack-client --acts FILE.json OUT_DIR [ACT...]
 //
 // Without a scene it takes all of them. --css prints the computed style and box of each match.
 // --tree prints what a match holds: the box, fill, border, corners and text of each element.
 // --steps runs the file's default function with the Playwright page.
 // --calls prints the parameters of every call to a method that fits.
+// --acts does what acts.mjs says, and writes the requests of each act.
 
 import { execSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { chromium } from 'playwright-core'
+import acts from './acts.mjs'
 import scenes from './scenes.mjs'
 import stubs from './stubs.mjs'
 
@@ -24,6 +27,7 @@ const {
   allowPositionals: true,
   options: {
     light: { type: 'boolean' },
+    acts: { type: 'string' },
     log: { type: 'boolean' },
     size: { type: 'string', default: '1280x800' },
     css: { type: 'string' },
@@ -33,26 +37,28 @@ const {
   },
 })
 const [width, height] = opt.size.split('x').map(Number)
-const jobs = opt.steps
-  ? [
-      [
-        path.basename(opt.steps, '.mjs'),
-        (await import(path.resolve(opt.steps))).default,
-      ],
-    ]
-  : (names.length ? names : opt.css ? ['main'] : Object.keys(scenes)).map(
-      (n) => [
-        n,
-        scenes[n] ??
-          (() => {
-            throw Error(
-              `no scene ${n}; scenes: ${Object.keys(scenes).join(' ')}`
-            )
-          }),
+const jobs = opt.acts
+  ? []
+  : opt.steps
+    ? [
+        [
+          path.basename(opt.steps, '.mjs'),
+          (await import(path.resolve(opt.steps))).default,
+        ],
       ]
-    )
+    : (names.length ? names : opt.css ? ['main'] : Object.keys(scenes)).map(
+        (n) => [
+          n,
+          scenes[n] ??
+            (() => {
+              throw Error(
+                `no scene ${n}; scenes: ${Object.keys(scenes).join(' ')}`
+              )
+            }),
+        ]
+      )
 fs.mkdirSync(outDir, { recursive: true })
-const MOCK = 'http://127.0.0.1:4040',
+const MOCK = process.env.MOCK ?? 'http://127.0.0.1:4040',
   TEAM = 'T0MOCK0001',
   ME = 'U0ME'
 // Answers name the mock's address, which the page must see as Slack's.
@@ -180,19 +186,24 @@ await context.route('**/*', async (route) => {
     if (opt.calls && new RegExp(opt.calls).test(method))
       console.log('CALL', method, JSON.stringify({ ...form, token: undefined }))
     form.token = 'xoxc-mock-' + ME
-    const real = await fetch(`${MOCK}/api/${method}`, {
+    // A form with files goes on as it is.
+    const kind = req.headers()['content-type'] ?? ''
+    const files = kind.includes('form-data') && body.includes('filename="')
+    const real = await fetch(`${MOCK}/api/${method}${url.search}`, {
       method: 'POST',
       headers: {
         cookie: 'd=xoxd-mock-' + ME,
         authorization: 'Bearer xoxc-mock-' + ME,
-        'content-type': 'application/x-www-form-urlencoded',
+        'content-type': files ? kind : 'application/x-www-form-urlencoded',
       },
-      body: new URLSearchParams(
-        Object.entries(form).map(([k, v]) => [
-          k,
-          typeof v === 'string' ? v : JSON.stringify(v),
-        ])
-      ),
+      body: files
+        ? req.postDataBuffer()
+        : new URLSearchParams(
+            Object.entries(form).map(([k, v]) => [
+              k,
+              typeof v === 'string' ? v : JSON.stringify(v),
+            ])
+          ),
     })
     let json = await real.json().catch(() => ({ ok: false }))
     const known = json.ok && !stubs[method]
@@ -222,7 +233,11 @@ await context.route('**/*', async (route) => {
       body = JSON.parse(req.postData() ?? '{}')
     } catch {}
     if (opt.calls && new RegExp(opt.calls).test('~' + what))
-      console.log('CALL', '~' + what, JSON.stringify({ ...body, token: undefined }))
+      console.log(
+        'CALL',
+        '~' + what,
+        JSON.stringify({ ...body, token: undefined })
+      )
     body.token = 'xoxc-mock-' + ME
     let json = await fetch(`${MOCK}/cache/${TEAM}/${what}`, {
       method: 'POST',
@@ -247,6 +262,18 @@ await context.route('**/*', async (route) => {
       body: out(JSON.stringify(json)),
     })
   }
+  if (url.pathname.startsWith('/upload/')) {
+    const r = await fetch(MOCK + url.pathname, {
+      method: 'POST',
+      headers: { 'content-type': req.headers()['content-type'] ?? '' },
+      body: req.postDataBuffer(),
+    })
+    return route.fulfill({
+      status: r.status,
+      headers: { 'access-control-allow-origin': '*' },
+      body: 'OK',
+    })
+  }
   if (/^\/(files|public)\//.test(url.pathname)) {
     return asset(url.pathname)
   }
@@ -257,9 +284,11 @@ await context.route('**/*', async (route) => {
   return route.fulfill({ status: 200, body: '' })
 })
 await context.routeWebSocket(/slack\.com/, (ws) => {
-  const real = new WebSocket(
-    `${MOCK.replace('http', 'ws')}/rtm?token=xoxc-mock-${ME}`
-  )
+  const params = new URL(ws.url()).searchParams
+  params.set('token', 'xoxc-mock-' + ME)
+  const real = new WebSocket(`${MOCK.replace('http', 'ws')}/rtm?${params}`, {
+    headers: { cookie: 'd=xoxd-mock-' + ME },
+  })
   const queue = []
   real.onopen = () => {
     for (const m of queue.splice(0)) real.send(m)
@@ -273,7 +302,7 @@ await context.routeWebSocket(/slack\.com/, (ws) => {
 const errors = new Map()
 const err = (s) =>
   errors.set(s.slice(0, 260), (errors.get(s.slice(0, 260)) ?? 0) + 1)
-async function shoot([name, steps]) {
+async function open() {
   const page = await context.newPage()
   page.on(
     'console',
@@ -281,17 +310,21 @@ async function shoot([name, steps]) {
   )
   page.on('pageerror', (e) => err('PAGE ' + (e.stack ?? e.message)))
   page.setDefaultTimeout(8000)
+  await page.goto(`https://app.slack.com/client/${TEAM}/C0001GENERAL`, {
+    waitUntil: 'domcontentloaded',
+  })
+  await page.waitForSelector('[data-qa="channel_sidebar_name_random"]', {
+    timeout: 40000,
+  })
+  await page.waitForSelector('[data-qa="message_container"]', {
+    timeout: 20000,
+  })
+  await page.waitForTimeout(2500)
+  return page
+}
+async function shoot([name, steps]) {
+  const page = await open()
   try {
-    await page.goto(`https://app.slack.com/client/${TEAM}/C0001GENERAL`, {
-      waitUntil: 'domcontentloaded',
-    })
-    await page.waitForSelector('[data-qa="channel_sidebar_name_random"]', {
-      timeout: 40000,
-    })
-    await page.waitForSelector('[data-qa="message_container"]', {
-      timeout: 20000,
-    })
-    await page.waitForTimeout(2500)
     await steps(page)
     await page.waitForTimeout(1500)
   } catch (e) {
@@ -305,6 +338,66 @@ async function shoot([name, steps]) {
   if (opt.tree) console.log(await page.evaluate(tree, opt.tree))
   await page.close()
 }
+const requests = () =>
+  fetch(`${MOCK}/mock/requests`, { method: 'POST' })
+    .then((r) => r.json())
+    .then((r) => r.requests)
+// Does each act in one window, one after the other. A picture shows what an act left behind.
+async function perform(file) {
+  await requests()
+  let page = await open()
+  // With names, only those acts change in the file.
+  const done =
+    names.length && fs.existsSync(file)
+      ? JSON.parse(fs.readFileSync(file, 'utf8'))
+      : []
+  const order = ['start', ...acts.map(([name]) => name)]
+  // Slack's client adds these to every request.
+  const always = (name) => /^(_x_.*|fp|slack_route)$/.test(name)
+  const keep = async (name, starts) => {
+    await page.waitForTimeout(1800)
+    const seen = (await requests()).map(({ method, params }) => ({
+      method,
+      params: Object.fromEntries(
+        Object.entries(params).filter(([name]) => !always(name))
+      ),
+    }))
+    const once = new Map(seen.map((one) => [JSON.stringify(one), one]))
+    // What a start asks anyway says nothing about the act.
+    if (starts)
+      for (const one of done.find((one) => one.act === 'start')?.requests ?? [])
+        once.delete(JSON.stringify(one))
+    const old = done.findIndex((one) => one.act === name)
+    const act = { act: name, requests: [...once.values()] }
+    if (old >= 0) done[old] = act
+    else done.push(act)
+    done.sort((a, b) => order.indexOf(a.act) - order.indexOf(b.act))
+    // One line for each request, which reads well in a diff.
+    const lines = done.map(
+      ({ act, requests }) =>
+        `{"act": "${act}", "requests": [\n${requests.map((one) => '  ' + JSON.stringify(one)).join(',\n')}\n]}`
+    )
+    fs.writeFileSync(file, `[\n${lines.join(',\n')}\n]\n`)
+    await page.screenshot({ path: `${outDir}/${name}.png` })
+  }
+  if (!names.length || names.includes('start')) await keep('start')
+  for (const [name, act, before, starts] of acts) {
+    if (names.length && !names.includes(name)) continue
+    try {
+      await before?.(page)
+      await page.waitForTimeout(1500)
+      await requests()
+      await act(page)
+      await keep(name, starts)
+    } catch (e) {
+      console.log(name, 'FAILED', e.message.split('\n').slice(0, 4).join(' '))
+      await page.screenshot({ path: `${outDir}/${name}-failed.png` })
+    }
+    await page.close()
+    page = await open()
+  }
+}
+if (opt.acts) await perform(opt.acts)
 // Only what differs from a plain element of the same kind.
 function css(selector) {
   return [...document.querySelectorAll(selector)].slice(0, 8).map((e) => {

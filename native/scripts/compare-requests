@@ -1,0 +1,19 @@
+#!/bin/sh
+# Compares the requests of Taut with those of Slack's own client for the same actions.
+#
+#   compare-requests [ACT...]            does the acts in Taut and prints what differs
+#   compare-requests --record [ACT...]   records Slack's client first, on a mock of its own
+#
+# The acts are in slack-client/acts.mjs and, for Taut, in crates/app/src/requests.rs.
+set -e
+cd "$(dirname "$0")/.."
+if [ "$1" = --record ]; then
+  shift
+  cargo build -p taut-mock
+  target/debug/taut-mock --port 4050 --quiet & mock=$!
+  trap 'kill $mock' EXIT
+  sleep 2
+  MOCK=http://127.0.0.1:4050 scripts/slack-client/slack-client \
+    --acts crates/app/src/requests/slack.json target/acts "$@"
+fi
+ACTS=$(IFS=,; echo "$*") cargo test -p taut --lib -- --ignored requests_are_like --nocapture

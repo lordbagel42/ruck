@@ -51,6 +51,8 @@ mod picker;
 mod place;
 mod plugin_ui;
 mod profile;
+#[cfg(test)]
+mod requests;
 mod search;
 mod section_share;
 mod sections;

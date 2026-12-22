@@ -2,5 +2,5 @@
 # Photographs Slack's real client on the local mock. See client.mjs.
 cd "$(dirname "$0")" && dir=$PWD && cd - >/dev/null
 [ -d "$dir/node_modules" ] || npm install --silent --no-package-lock --prefix "$dir"
-curl -s -o /dev/null http://127.0.0.1:4040/ || { echo 'start the mock first: amp orb services ensure, or cargo run -p taut-mock -- --port 4040 --quiet' >&2; exit 1; }
+curl -s -o /dev/null "${MOCK:-http://127.0.0.1:4040}/" || { echo 'start the mock first: amp orb services ensure, or cargo run -p taut-mock -- --port 4040 --quiet' >&2; exit 1; }
 exec node "$dir/client.mjs" "$@"

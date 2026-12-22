@@ -1,4 +1,4 @@
-const MOCK = 'http://127.0.0.1:4040',
+const MOCK = process.env.MOCK ?? 'http://127.0.0.1:4040',
   ME = 'U0ME',
   TEAM = 'T0MOCK0001'
 const call = (method, args = {}) =>
@@ -6,6 +6,8 @@ const call = (method, args = {}) =>
     method: 'POST',
     headers: {
       cookie: 'd=xoxd-mock-' + ME,
+      // The client did not ask this.
+      'x-mock-unseen': '1',
       authorization: 'Bearer xoxc-mock-' + ME,
       'content-type': 'application/x-www-form-urlencoded',
     },
@@ -134,6 +136,11 @@ export default {
       channels: all.map(channel).filter((c) => ids.includes(c.id)),
       unchanged_channel_ids: [],
     }
+  },
+  // The status dialog breaks without these.
+  'calendar.getInstalledCalendars': () => {
+    const none = { is_installed: false, is_manageable_by_user: false }
+    return { ok: true, gcal: none, ocal: none }
   },
   'users.prefs.get': () => ({ ok: true, prefs }),
   'users.emailtoken.get': () => ({ ok: true, email_forwarding_addresses: [] }),

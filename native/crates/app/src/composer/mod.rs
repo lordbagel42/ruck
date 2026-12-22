@@ -282,6 +282,13 @@ pub fn take_note(s: &mut State) -> Body {
     written(s, &draft.text)
 }
 
+/// What the user wrote in the box of [`note_view`] until now.
+pub fn note(s: &State) -> Body {
+    let spot = s.composer.note.as_ref();
+    let draft = spot.and_then(|spot| s.composer.drafts.get(spot));
+    draft.map_or_else(Body::new, |draft| written(s, &draft.text))
+}
+
 pub fn has_note(s: &State) -> bool {
     s.composer.note.is_some()
 }

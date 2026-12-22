@@ -519,6 +519,19 @@ pub fn modal(
     buttons: Vec<El>,
     close: impl Fn(&mut State, &mut Tx) + Clone + 'static,
 ) -> El {
+    modal_about(key, title, None, width, body, buttons, close)
+}
+
+/// A [`modal`] with a line under its title.
+pub fn modal_about(
+    key: &str,
+    title: &str,
+    about: Option<El>,
+    width: f32,
+    body: Vec<El>,
+    buttons: Vec<El>,
+    close: impl Fn(&mut State, &mut Tx) + Clone + 'static,
+) -> El {
     let mut window = surface(col())
         .key(key)
         .role("dialog")
@@ -540,12 +553,16 @@ pub fn modal(
                 .gap(6.0)
                 .center_y()
                 .child(
-                    text(title)
-                        .role("heading")
-                        .font(theme::HEADING)
-                        .color(theme::text())
+                    col()
                         .shrink()
-                        .truncate(),
+                        .child(
+                            text(title)
+                                .role("heading")
+                                .font(theme::HEADING)
+                                .color(theme::text())
+                                .truncate(),
+                        )
+                        .children(about),
                 )
                 .child(spacer())
                 .child(icon_button("dialog-close", "Close", Icon::Close).on_press(close)),
@@ -585,6 +602,12 @@ pub fn modal(
         .center()
         .fill(theme::scrim())
         .child(window)
+}
+
+/// Quiet words before the buttons of a [`modal`], such as "Step 1 of 2".
+pub fn step(words: Option<&str>) -> El {
+    let words = words.map(|words| text(words).font(theme::BODY).color(theme::muted()));
+    row().h(36.0).grow(1.0).center_y().children(words)
 }
 
 /// A small button that shows a choice and opens a menu with the others.

@@ -283,6 +283,11 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
             Block::Video(video) => out.push(apps::video(s, video, paint)),
             Block::Call(call) => out.push(apps::call(s, call)),
             Block::Contact(user) => out.push(apps::contact(s, user)),
+            Block::Section {
+                name,
+                emoji,
+                channels,
+            } => out.push(apps::section(s, name, emoji, channels)),
             Block::Unsupported(_) => out.push(apps::unknown()),
         }
     }

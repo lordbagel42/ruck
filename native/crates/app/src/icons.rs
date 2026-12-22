@@ -143,6 +143,7 @@ pub enum Icon {
     Mail,
     Phone,
     HashBox,
+    HeartFilled,
     Canvas,
     /// A canvas that does not exist yet.
     AddCanvas,
@@ -155,7 +156,6 @@ pub enum Icon {
     Folder,
     Directory,
     CheckBox,
-    SearchSmall,
     FilesFilled,
     ArrowUp,
     Calendar,
@@ -397,6 +397,9 @@ impl Icon {
             Self::MailIn => {
                 "M2.700 9V5.500A1.500 1.500 0 0 1 4.200 4h11.600a1.500 1.500 0 0 1 1.500 1.500v9a1.500 1.500 0 0 1-1.500 1.500H10M3.200 4.800 10 10.300l6.800-5.500M2.500 17l5-5M4 12h3.500v3.500"
             }
+            Self::HeartFilled => {
+                "M10 16.500C6.500 13.900 3.500 11.200 3.500 8a3.300 3.300 0 0 1 6.500-1.100A3.300 3.300 0 0 1 16.500 8c0 3.200-3 5.900-6.500 8.500z"
+            }
             Self::HashBox => {
                 "M5.300 2.700h9.400a2.600 2.600 0 0 1 2.600 2.600v9.400a2.600 2.600 0 0 1-2.600 2.600H5.300a2.600 2.600 0 0 1-2.600-2.600V5.300a2.600 2.600 0 0 1 2.600-2.600zM9 6l-1 8M12.500 6l-1 8M6.300 8.500h8M5.900 11.700h8"
             }
@@ -413,7 +416,6 @@ impl Icon {
             Self::CheckBox => {
                 "M17 9.500v5.200a2.300 2.300 0 0 1-2.300 2.300H5.300A2.300 2.300 0 0 1 3 14.700V5.300A2.300 2.300 0 0 1 5.300 3h7.200M7 9.500l3 3 7-8"
             }
-            Self::SearchSmall => "M9 14.500a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM13.500 13.500L17 17",
             Self::ArrowUp => "M10 16V4M5 9l5-5 5 5",
             Self::Sort => "M7 13V3.500M4 6.500l3-3 3 3M13 7v9.500M10 13.500l3 3 3-3",
             Self::Offline => {
@@ -640,8 +642,6 @@ impl Icon {
     fn shape(self, color: Color) -> Shape {
         let weight = if matches!(self, Self::Dots | Self::More | Self::Grip) {
             2.8
-        } else if matches!(self, Self::SearchSmall) {
-            2.4
         } else if matches!(self, Self::Bold) {
             2.0
         } else {
@@ -677,6 +677,7 @@ impl Icon {
                 | Self::Signal
                 | Self::MessageFilled
                 | Self::FilesFilled
+                | Self::HeartFilled
         ) {
             shape = shape.fill_area(&area(self.path()), color);
         }

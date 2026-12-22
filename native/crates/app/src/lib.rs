@@ -9,6 +9,7 @@ mod canvas;
 mod cards;
 mod channel_admin;
 mod channel_tabs;
+mod checklist;
 mod chrome;
 mod compose;
 mod composer;
@@ -49,6 +50,7 @@ mod place;
 mod plugin_ui;
 mod profile;
 mod search;
+mod section_share;
 mod sections;
 mod settings;
 #[cfg(test)]
@@ -62,6 +64,7 @@ mod sounds;
 #[cfg(test)]
 mod speed;
 mod state;
+mod sweep;
 mod switcher;
 #[cfg(test)]
 mod testing;

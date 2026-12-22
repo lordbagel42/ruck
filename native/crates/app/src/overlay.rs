@@ -35,6 +35,10 @@ pub enum Overlay {
     /// Makes or changes a section of the sidebar.
     Section,
     CreateChannel,
+    /// Leaves quiet channels.
+    Sweep,
+    /// Sends a section of the sidebar to somebody.
+    ShareSection,
     /// Adds a link to the tabs of a channel.
     ChannelLink,
     /// Adds a workflow to a channel.
@@ -303,6 +307,8 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::ChannelLink => crate::channel_tabs::link_view(s),
         Overlay::AddWorkflow => crate::workflows::add_view(s),
         Overlay::Workflow => crate::workflows::details_view(s),
+        Overlay::Sweep => crate::sweep::view(s),
+        Overlay::ShareSection => crate::section_share::view(s),
         Overlay::CreateChannel => crate::create::view(s),
         Overlay::Confirm(confirm) => confirm_view(s, confirm, "Cancel", None),
         Overlay::Ask(confirm, cancel) => confirm_view(s, confirm, cancel, None),

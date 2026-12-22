@@ -427,6 +427,7 @@ fn sidebar_places_each_channel_once() {
     assert_eq!(
         names,
         [
+            ("Apps".into(), 0),
             ("Work".into(), 1),
             ("Channels".into(), 1),
             ("Direct messages".into(), 1)

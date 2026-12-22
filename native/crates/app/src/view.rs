@@ -103,11 +103,40 @@ pub const SCENES: &[Scene] = &[
     ("create-channel", |s| {
         s.scene = Some(crate::create::open);
     }),
+    ("create-channel-2", |s| s.scene = Some(crate::create::scene)),
     ("create-section", |s| {
-        s.scene = Some(|s, tx| crate::sections::edit(s, None, None, tx));
+        s.scene = Some(|s, tx| crate::sections::edit(s, None, Vec::new(), tx));
     }),
     ("sidebar-settings", |s| {
         s.scene = Some(crate::sections::open_settings);
+    }),
+    ("sidebar-edit", |s| {
+        s.scene = Some(|s, _| {
+            let ids = ["C0002RANDOM", "C0003SHIP"].map(taut_slack::Id::new);
+            s.sidebar.picked = Some(ids.into_iter().collect());
+            s.sidebar.drawer = true;
+        });
+    }),
+    ("sweep", |s| s.scene = Some(crate::sweep::scene)),
+    ("section-new", |s| {
+        s.scene = Some(|s, tx| {
+            crate::sections::edit(s, None, vec!["C0003SHIP".into()], tx);
+            crate::sections::scene(s);
+        });
+    }),
+    ("section-chats", |s| {
+        s.scene = Some(|s, tx| {
+            if let Some(own) = own_section(s) {
+                crate::sections::manage(s, &own.id, tx);
+            }
+        });
+    }),
+    ("section-share", |s| {
+        s.scene = Some(|s, tx| {
+            if let Some(own) = own_section(s) {
+                crate::section_share::open(s, &own, tx);
+            }
+        });
     }),
     ("activity", |s| {
         s.scene = Some(|s, tx| s.open_tab(Tab::Activity, tx));
@@ -119,12 +148,7 @@ pub const SCENES: &[Scene] = &[
         s.scene = Some(workflows::open);
     }),
     ("workflows-mine", |s| s.scene = Some(workflows::scene_mine)),
-    ("apps", |s| {
-        s.scene = Some(|s, tx| {
-            workflows::open(s, tx);
-            s.go(Page::Apps, tx);
-        });
-    }),
+    ("apps", |s| s.scene = Some(workflows::open_apps)),
     ("channel-workflows", |s| {
         s.scene = Some(|s, tx| {
             s.open_channel(&"C0003SHIP".into(), tx);
@@ -198,14 +222,18 @@ pub const SCENES: &[Scene] = &[
     ("more", |s| s.scene = Some(chrome::open_more_menu)),
     ("create", |s| s.scene = Some(chrome::open_create_menu)),
     ("invite", |s| s.scene = Some(crate::invite::open)),
+    ("invite-guest", |s| {
+        s.scene = Some(|s, tx| crate::invite::scene(s, false, tx));
+    }),
+    ("invite-link", |s| {
+        s.scene = Some(|s, tx| crate::invite::scene(s, true, tx));
+    }),
     ("history", |s| {
         s.scene = Some(|s, _| s.overlay = Some(Overlay::History));
     }),
     ("section-menu", |s| {
         s.scene = Some(|s, tx| {
-            let sections = s.store().sidebar();
-            let own = sections.into_iter().find(|one| one.kind == "standard");
-            if let Some(own) = own {
+            if let Some(own) = own_section(s) {
                 crate::sections::open_menu(s, &own.id, [215.0, 204.0], tx);
             }
         });
@@ -438,6 +466,12 @@ pub const SCENES: &[Scene] = &[
 ];
 
 /// The open conversation, for the scenes.
+/// The first section that the user made.
+fn own_section(s: &State) -> Option<taut_slack::store::SidebarSection> {
+    let sections = s.store().sidebar();
+    sections.into_iter().find(|one| one.kind == "standard")
+}
+
 fn here(s: &State) -> taut_slack::Id {
     s.shared.open.borrow().channel.clone().unwrap_or_default()
 }

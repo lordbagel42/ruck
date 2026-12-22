@@ -12,8 +12,8 @@ use crate::icons::Icon;
 use crate::overlay::{self, Confirm, Overlay, Run};
 use crate::state::State;
 use crate::{
-    blocks, composer, details, emoji_picker, header, messages, profile, search, sections, switcher,
-    theme, times, ui,
+    blocks, composer, details, emoji_picker, header, messages, profile, search, sections, settings,
+    switcher, theme, times, ui,
 };
 
 /// What the open menu acts on.
@@ -41,6 +41,8 @@ pub struct Item {
     pub label: String,
     pub icon: Option<Icon>,
     pub danger: bool,
+    /// Grey, and does nothing.
+    pub off: bool,
     /// The choice that holds now. It shows a check mark.
     pub active: bool,
     /// A second line that explains it.
@@ -50,6 +52,8 @@ pub struct Item {
     pub more: Option<More>,
     /// Shows a switch at the right.
     pub switch: Option<bool>,
+    /// Shows a checkbox. The menu stays open, so that the user can change more than one.
+    pub tick: Option<bool>,
     /// Shows the icon large on a plate, for a menu of a few big choices.
     pub plate: bool,
     /// Makes the plate round, with this fill and icon colour.
@@ -67,11 +71,13 @@ impl Item {
             label: label.into(),
             icon: Some(icon),
             danger: false,
+            off: false,
             active: false,
             detail: None,
             keys: None,
             more: None,
             switch: None,
+            tick: None,
             plate: false,
             tint: None,
             run: Rc::new(run),
@@ -99,6 +105,11 @@ impl Item {
         self
     }
 
+    pub fn off(mut self, off: bool) -> Self {
+        self.off = off;
+        self
+    }
+
     pub fn checked(mut self, active: bool) -> Self {
         self.active = active;
         self
@@ -116,6 +127,11 @@ impl Item {
 
     pub fn switch(mut self, on: bool) -> Self {
         self.switch = Some(on);
+        self
+    }
+
+    pub fn tick(mut self, on: bool) -> Self {
+        self.tick = Some(on);
         self
     }
 
@@ -193,6 +209,8 @@ pub struct Ui {
     gap: f32,
     width: f32,
     levels: Vec<Level>,
+    /// Makes the lines of the first menu again after a checkbox changed.
+    make: Option<More>,
     /// What the user typed to find an item, and when.
     typed: (String, f64),
 }
@@ -275,6 +293,37 @@ pub fn show(s: &mut State, rows: Vec<Row>, at: [f32; 2], tx: &mut Tx) {
     overlay::push(s, Overlay::Menu);
 }
 
+/// Opens a menu with checkboxes beside a button. `rows` makes it again after every change.
+pub fn show_ticks(
+    s: &mut State,
+    rows: impl Fn(&State) -> Vec<Row> + 'static,
+    key: impl Into<String>,
+    align: Align,
+    tx: &mut Tx,
+) {
+    let first = rows(s);
+    show(s, first, [0.0; 2], tx);
+    beside(s, key, Side::Bottom, align);
+    s.menus.make = Some(Rc::new(rows));
+}
+
+/// Makes the lines of every open menu again, and keeps the active ones.
+fn refresh(s: &mut State) {
+    for depth in 0..s.menus.levels.len() {
+        let make = match depth.checked_sub(1) {
+            None => s.menus.make.clone(),
+            Some(above) => {
+                let above = s.menus.levels[above].item();
+                above.and_then(|item| item.more.clone())
+            }
+        };
+        if let Some(make) = make {
+            let rows = make(s);
+            s.menus.levels[depth].rows = rows;
+        }
+    }
+}
+
 /// Puts the menu that just opened beside the button with this key.
 pub fn beside(s: &mut State, key: impl Into<String>, side: Side, align: Align) {
     s.menus.anchor = Some((key.into(), side, align));
@@ -309,6 +358,9 @@ fn run(s: &mut State, tx: &mut Tx) {
     let Some(item) = s.menus.levels.last().and_then(Level::item) else {
         return;
     };
+    if item.off {
+        return;
+    }
     if item.more.is_some() {
         unfold(s);
         if let Some(level) = s.menus.levels.last_mut() {
@@ -317,6 +369,11 @@ fn run(s: &mut State, tx: &mut Tx) {
         return;
     }
     let run = item.run.clone();
+    if item.tick.is_some() {
+        run(s, tx);
+        refresh(s);
+        return;
+    }
     overlay::close(s, tx);
     run(s, tx);
 }
@@ -481,7 +538,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
+    let active = active && !item.off;
     let (color, faint) = match (active, item.danger, item.active) {
+        _ if item.off => (theme::faint(), theme::faint()),
         (true, ..) => (theme::on_color(), theme::on_color()),
         (false, true, _) => (theme::danger(), theme::danger()),
         (false, false, true) => (theme::link(), theme::link()),
@@ -489,8 +548,13 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
     };
     let mut line = row()
         .key(row_key(depth, at))
-        .role("menuitem")
+        .role(if item.tick.is_some() {
+            "menuitemcheckbox"
+        } else {
+            "menuitem"
+        })
         .label(item.label.clone())
+        .disabled(item.off)
         .w_full()
         .min_h(28.0)
         .px(24.0)
@@ -520,6 +584,11 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
             );
     }
     let quiet = |label: String| text(label).font(theme::LABEL).color(faint);
+    if let Some(on) = item.tick {
+        line = line
+            .checked(on)
+            .child(settings::mark(on, false, !item.off).mr(4.0));
+    }
     line = line
         .children(item.icon.map(|icon| {
             if item.plate {
@@ -563,7 +632,10 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
             el().key(edge_key(depth, at))
                 .h(1.0)
                 .pin(Some(0.0), Some(-13.0), Some(0.0), None);
-        line = line.child(Icon::Right.el(15.0, color)).child(edge);
+        line = line
+            .children(item.keys.clone().map(quiet))
+            .child(Icon::Right.el(15.0, color))
+            .child(edge);
     } else {
         line = line
             .children(item.keys.clone().map(quiet))
@@ -591,12 +663,14 @@ fn plugin_rows<T: Clone + 'static>(
             label: entry.label.clone(),
             icon: entry.icon.as_deref().and_then(Icon::named),
             danger: false,
+            off: false,
             active: entry.active,
             detail: None,
             keys: None,
             more: None,
             plate: false,
             switch: None,
+            tick: None,
             tint: None,
             run: Rc::new(move |s, tx| {
                 s.plugins.run(&entry.plugin, &entry.item, target(&data), tx);

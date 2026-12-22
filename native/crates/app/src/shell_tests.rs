@@ -96,11 +96,15 @@ fn a_channel_begins_and_ends() {
     window.run(crate::create::open);
     window.write("Plan B");
     window.press(Key::Enter);
+    window.frame();
+    window.press(Key::Enter);
     window.until("the channel", |s| here(s) == "plan-b");
     let Page::Channel(id) = window.rt.state.page.clone() else {
         unreachable!()
     };
     window.run(|s, tx| crate::details::open(s, &id, crate::details::Tab::Settings, tx));
+    window.until("the settings", |s| s.admin.knows().1);
+    window.frame();
     window.run(|_, tx| tx.scroll_into_view("archive"));
     window.click("archive");
     window.click("confirm-ok");
@@ -503,4 +507,140 @@ fn a_channels_rules_change_from_its_details() {
     window.until("the address", |s| s.admin.has_email());
     window.frame();
     assert!(shown(&window, "@taut-mock.slack"));
+}
+
+/// The conversations of the section with this name.
+fn section(s: &State, name: &str) -> Vec<String> {
+    let sections = s.store().sidebar();
+    let section = sections.into_iter().find(|section| section.name == name);
+    let ids = section.into_iter().flat_map(|section| section.channels);
+    ids.map(|id| s.channel_name(&id).to_string()).collect()
+}
+
+#[test]
+fn the_sidebar_moves_what_the_user_picked() {
+    let mut window = Window::new();
+    let names = |all: &[&str]| all.iter().map(ToString::to_string).collect::<Vec<_>>();
+    window.until("the apps", |s| {
+        section(s, "Apps") == names(&["Slackbot", "deploy_bot"])
+    });
+    let page = window.rt.state.page.clone();
+    window.run(crate::sections::open_settings);
+    // Filter, Leave, Edit.
+    for _ in 0..3 {
+        window.press(Key::Down);
+    }
+    window.press(Key::Enter);
+    window.frame();
+    for name in ["cats", "design"] {
+        let id = {
+            let store = window.rt.state.store();
+            store
+                .channels()
+                .find(|one| one.name == name)
+                .unwrap()
+                .id
+                .clone()
+        };
+        window.click(&format!("channel-{id}"));
+    }
+    window.click("sidebar-move");
+    // Starred, Making.
+    window.press(Key::Down);
+    window.press(Key::Down);
+    window.press(Key::Enter);
+    window.click("sidebar-done");
+    assert_eq!(window.rt.state.page, page, "a pick opened a channel");
+    let made = section(&window.rt.state, "Making");
+    assert!(made.contains(&"cats".into()) && made.contains(&"design".into()));
+
+    // The window of the section takes one out again.
+    let id = {
+        let sections = window.rt.state.store().sidebar();
+        let own = sections.into_iter().find(|one| one.name == "Making");
+        own.unwrap().id
+    };
+    window.run(|s, tx| crate::sections::manage(s, &id, tx));
+    window.write("cats");
+    window.click("section-list-all");
+    window.click("section-save");
+    let made = section(&window.rt.state, "Making");
+    assert!(!made.contains(&"cats".into()) && made.contains(&"design".into()));
+    assert!(section(&window.rt.state, "Channels").contains(&"cats".into()));
+}
+
+#[test]
+fn quiet_channels_go_and_come_back() {
+    let mut window = Window::new();
+    window.run(crate::sweep::scene);
+    window.until("the quiet channels", |s| !crate::sweep::is_empty(s));
+    // It starts with the time that has something to leave.
+    window.run(|s, tx| {
+        crate::overlay::close(s, tx);
+        crate::sweep::open(s, tx);
+    });
+    window.click("sweep-all");
+    window.click("sweep-ok");
+    let has = |s: &State| section(s, "Channels").contains(&"team-2".into());
+    window.until("the channels are gone", |s| !has(s));
+    window.until("the toast", |s| !crate::overlay::news(s).is_empty());
+    window.frame();
+    window.click("toast-button");
+    window.until("the channels are back", |s| has(s));
+}
+
+#[test]
+fn a_shared_section_shows_its_channels() {
+    let mut window = Window::new();
+    let own = {
+        let sections = window.rt.state.store().sidebar();
+        sections
+            .into_iter()
+            .find(|one| one.name == "Making")
+            .unwrap()
+    };
+    window.run(|s, tx| crate::section_share::open(s, &own, tx));
+    window.write("random");
+    window.press(Key::Enter);
+    window.write("For you");
+    window.click(&format!("share-list-{}", own.channels[0]));
+    window.click("share-section-ok");
+    let random = taut_slack::Id::new("C0002RANDOM");
+    window.run(|s, tx| s.open_channel(&random, tx));
+    let shared = |s: &State| {
+        let store = s.store();
+        let messages = store.timeline(&random).map(|timeline| &timeline.messages);
+        messages.into_iter().flatten().any(|message| {
+            message.body.iter().any(|block| {
+                // One channel is cleared, and another one belongs to two companies.
+                matches!(block, taut_slack::body::Block::Section { name, channels, .. }
+                    if name == "Making" && channels.len() == own.channels.len() - 2)
+            })
+        })
+    };
+    window.until("the section", shared);
+}
+
+#[test]
+fn an_invitation_names_channels_and_the_kind_of_guest() {
+    let mut window = Window::new();
+    window.run(crate::invite::open);
+    window.write("ellis@example.com");
+    window.click("invite-guests");
+    window.click("invite-as");
+    window.press(Key::Down);
+    window.press(Key::Down);
+    window.press(Key::Enter);
+    window.run(|_, tx| tx.focus("invite-channels", false));
+    window.write("random");
+    window.press(Key::Enter);
+    window.click("invite-send");
+    window.until("the answer", |s| s.overlay.is_none());
+    let mock = window.rt.state.mock.as_ref().unwrap();
+    let sent = mock.invited();
+    assert!(sent["invites"].contains("ultra_restricted"));
+    assert_eq!(sent["channels"], "C0002RANDOM");
+
+    window.run(|s, tx| crate::invite::scene(s, true, tx));
+    window.until("the link", crate::invite::has_link);
 }

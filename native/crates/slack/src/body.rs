@@ -348,6 +348,12 @@ pub enum Block {
     Unsupported(String),
     /// A person that somebody introduced.
     Contact(Id),
+    /// A section of somebody's sidebar.
+    Section {
+        name: String,
+        emoji: String,
+        channels: Vec<Id>,
+    },
 }
 
 pub type Body = Vec<Block>;
@@ -414,6 +420,7 @@ pub fn plain_text(body: &[Block], mut name: impl FnMut(&Inline) -> String) -> St
             }
             Block::Video(video) => out.push_str(&video.title),
             Block::Call(call) => out.push_str(&call.name),
+            Block::Section { name, .. } => out.push_str(name),
             Block::List { items, .. } | Block::Fields(items) => {
                 for (index, item) in items.iter().enumerate() {
                     if index > 0 {
@@ -550,6 +557,14 @@ fn parse_block(block: &Value, out: &mut Body) {
             out.push(Block::Cards(cards.map(card).collect()));
         }
         "contact_card" => out.push(Block::Contact(Id::new(str_of(block, "contact_user_id")))),
+        "channel_section" => {
+            let channels = block["channel_ids"].as_array().into_iter().flatten();
+            out.push(Block::Section {
+                name: str_of(block, "channel_set_name").to_owned(),
+                emoji: str_of(block, "emoji").to_owned(),
+                channels: channels.filter_map(|id| id.as_str().map(Id::new)).collect(),
+            });
+        }
         "alert" => out.push(Block::Alert {
             level: str_of(block, "level").to_owned(),
             text: text_object(&block["text"]),
@@ -1187,6 +1202,7 @@ pub fn to_mrkdwn(content: &[Block]) -> String {
             }
             Block::Video(video) => to.put(&escape(&video.title), Style::BOLD),
             Block::Call(call) => to.put(&escape(&call.name), Style::BOLD),
+            Block::Section { name, .. } => to.put(&escape(name), Style::BOLD),
             Block::Quote(items) => {
                 to.out.push_str("&gt; ");
                 to.items(items, "&gt; ");

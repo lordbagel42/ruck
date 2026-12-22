@@ -633,11 +633,19 @@ impl Store {
                 && (!channel.is_dm() || channel.is_open || channel.mentions > 0)
         };
         let connect = self.pref_on("should_show_connect_section", false);
+        let is_app = |channel: &Channel| {
+            let user = channel
+                .user
+                .as_ref()
+                .filter(|_| channel.kind == ChannelKind::Im);
+            user.is_some_and(|user| self.users.get(user).is_some_and(|user| user.is_bot))
+        };
         let rest = |kind: &str| -> Vec<&Channel> {
             let channels = self.channels.values();
             let mine = channels.filter(|channel| {
                 let place = match channel.is_external && connect {
                     true => "slack_connect",
+                    false if is_app(channel) => "recent_apps",
                     false if channel.is_dm() => "direct_messages",
                     false => "channels",
                 };
@@ -659,20 +667,22 @@ impl Store {
                 name: name.to_owned(),
                 emoji: emoji.to_owned(),
                 kind: kind.to_owned(),
-                direct: kind == "direct_messages",
+                direct: matches!(kind, "direct_messages" | "recent_apps"),
                 channels: ids(channels),
                 muted: ids(muted),
             });
         };
-        const REST: [(&str, &str, &str); 3] = [
+        const REST: [(&str, &str, &str); 4] = [
+            ("apps", "recent_apps", "Apps"),
             ("connect", "slack_connect", "External connections"),
             ("channels", "channels", "Channels"),
             ("direct", "direct_messages", "Direct messages"),
         ];
         let has = |kind: &str| self.sections.iter().any(|section| section.kind == kind);
-        if connect && !has("slack_connect") {
-            let (id, kind, name) = REST[0];
-            add(id, kind, name, "", rest(kind));
+        for (id, kind, name) in &REST[..2] {
+            if !has(kind) && (connect || *kind != "slack_connect") {
+                add(id, kind, name, "", rest(kind));
+            }
         }
         for section in &self.sections {
             let kind = section.kind.as_str();
@@ -700,7 +710,7 @@ impl Store {
                 }
             }
         }
-        for (id, kind, name) in &REST[1..] {
+        for (id, kind, name) in &REST[2..] {
             if !has(kind) {
                 add(id, kind, name, "", rest(kind));
             }
@@ -791,6 +801,12 @@ impl Store {
                 let of = |channel: &Channel| all[&*channel.id].as_f64().unwrap_or(0.0);
                 channels.sort_by_cached_key(|channel| name(channel));
                 channels.sort_by(|a, b| of(b).total_cmp(&of(a)));
+            }
+            _ if kind == "recent_apps" => {
+                channels.sort_by_cached_key(|channel| {
+                    let slackbot = channel.user.as_deref() == Some("USLACKBOT");
+                    (!slackbot, name(channel).to_lowercase())
+                });
             }
             _ if kind == "channels" => channels.sort_by(|a, b| natural(&a.name, &b.name)),
             _ => {
@@ -1758,6 +1774,10 @@ impl Store {
         let known = self.users.get(&user.id);
         if known.is_some_and(|known| **known == user) {
             return;
+        }
+        // The conversation with an app is in another section.
+        if user.is_bot && !known.is_some_and(|known| known.is_bot) {
+            self.order_version += 1;
         }
         self.list_user(&user);
         self.users.insert(user.id.clone(), Arc::new(user));

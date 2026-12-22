@@ -24,8 +24,8 @@ use crate::sides::Side;
 use crate::{
     activity, blocks, canvas, channel_tabs, compose, composer, create, details, directory, dms,
     documents, drafts, emoji_add, emoji_picker, files, gifs, huddle, invite, later, lists, menus,
-    messages, notify, overlay, plugin_ui, profile, search, sections, settings, sidebar, sign_in,
-    switcher, times, unreads, workflows,
+    messages, notify, overlay, plugin_ui, profile, search, section_share, sections, settings,
+    sidebar, sign_in, sweep, switcher, times, unreads, workflows,
 };
 
 /// What the middle of the window shows.
@@ -139,6 +139,8 @@ pub struct State {
     pub invite: invite::Ui,
     pub admin: crate::channel_admin::Ui,
     pub sections: sections::Ui,
+    pub section_share: section_share::Ui,
+    pub sweep: sweep::Ui,
     pub tabs: channel_tabs::Ui,
     pub unreads: unreads::Ui,
     pub emoji_add: emoji_add::Ui,
@@ -260,6 +262,8 @@ impl State {
             invite: invite::Ui::default(),
             admin: crate::channel_admin::Ui::default(),
             sections: sections::Ui::default(),
+            section_share: section_share::Ui::default(),
+            sweep: sweep::Ui::default(),
             tabs: channel_tabs::Ui::default(),
             unreads: unreads::Ui::default(),
             workflows: workflows::Ui::default(),

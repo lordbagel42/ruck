@@ -99,6 +99,58 @@ pub fn contact(s: &State, user: &Id) -> El {
         .on_press(move |s: &mut State, tx: &mut Tx| s.open_profile(&id, tx))
 }
 
+/// The card of a section that somebody shared from their sidebar.
+pub fn section(s: &State, name: &str, emoji: &str, channels: &[Id]) -> El {
+    let mark = if emoji.is_empty() {
+        Icon::Folder.el(20.0, theme::muted())
+    } else {
+        body::emoji(s, emoji, 20.0)
+    };
+    let names = channels.iter().map(|id| {
+        let open = id.clone();
+        ui::link(format!("shared-{id}"), &ui::place_name(s, id))
+            .on_press(move |s: &mut State, tx: &mut Tx| s.open_channel(&open, tx))
+    });
+    let (title, icon, ids) = (name.to_owned(), emoji.to_owned(), channels.to_vec());
+    col()
+        .key("shared-section")
+        .self_start()
+        .w(CARD)
+        .max_w_full()
+        .my(4.0)
+        .padding(16.0)
+        .gap(10.0)
+        .radius(12.0)
+        .border(1.0, theme::border())
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(mark)
+                .child(
+                    text(name.to_owned())
+                        .font(theme::BODY_BOLD)
+                        .color(theme::body())
+                        .shrink()
+                        .truncate(),
+                )
+                .child(
+                    text(ui::count(channels.len(), "channel"))
+                        .font(theme::LABEL)
+                        .color(theme::muted()),
+                ),
+        )
+        .child(row().w_full().flex_wrap().gap(8.0).children(names))
+        .child(
+            ui::small_button("adopt-section", "Add to sidebar", ui::Look::Plain)
+                .self_start()
+                .on_press(move |s: &mut State, _: &mut Tx| {
+                    crate::sections::adopt(s, &title, &icon, &ids);
+                }),
+        )
+}
+
 /// A coloured box for something the reader must know.
 pub fn alert(s: &State, level: &str, content: &[Inline], paint: Paint) -> El {
     let (wash, color, icon) = match level {

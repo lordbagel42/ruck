@@ -19,6 +19,12 @@ pub struct Pages {
     /// When the pause of notifications ends.
     pub paused: i64,
     next: u32,
+    /// The channels that the user left at once, to join them again.
+    left: Vec<String>,
+    /// The link that lets anybody join.
+    link: Option<Value>,
+    /// What the client sent with its last invitations.
+    pub invited: Params,
 }
 
 impl World {
@@ -126,6 +132,7 @@ impl World {
                 )
             }
             "users.admin.inviteBulk" => {
+                self.pages.invited = params.clone();
                 let list: Vec<Value> =
                     serde_json::from_str(&need("invites")?).map_err(|_| "invalid_json")?;
                 let known = |email: &Value| {
@@ -141,6 +148,34 @@ impl World {
                     })
                     .collect();
                 Ok(json!({"invites": answers}))
+            }
+            "users.sharedInvites.list" => {
+                Ok(json!({"invites": self.pages.link.iter().collect::<Vec<_>>()}))
+            }
+            "users.admin.createSharedInvite" => {
+                let days: u64 = need("expiration")?
+                    .parse()
+                    .map_err(|_| "invalid_arguments")?;
+                let code = format!("zt-{}", self.number());
+                let url = format!("https://join.slack.com/t/test/shared_invite/{code}");
+                let link = json!({"code": code, "url": url, "inviter_id": me, "num_signups": 0,
+                    "max_signups": 400, "date_expire": now() / 1_000_000 + days * 86_400});
+                self.pages.link = Some(link.clone());
+                Ok(link)
+            }
+            "users.admin.updateSharedInvite" | "users.sharedInvites.revoke" => {
+                let code = need("code")?;
+                let link = self.pages.link.as_mut().filter(|link| link["code"] == code);
+                let link = link.ok_or("invite_not_found")?;
+                if method == "users.sharedInvites.revoke" {
+                    self.pages.link = None;
+                } else {
+                    let days: u64 = need("expiration")?
+                        .parse()
+                        .map_err(|_| "invalid_arguments")?;
+                    link["date_expire"] = json!(now() / 1_000_000 + days * 86_400);
+                }
+                Ok(json!({}))
             }
             "bookmarks.list" => {
                 let list = self.pages.bookmarks.get(&need("channel")?);
@@ -290,6 +325,48 @@ impl World {
                     sections.retain(|section| section["channel_section_id"] != id);
                 }
                 Ok(json!({}))
+            }
+            // Two channels that the user did not open for a long time.
+            "conversations.leave.recommendations" => {
+                let quiet = |(_, channel): &(&String, &Channel)| {
+                    channel.members.contains(me)
+                        && (channel.info["name"] == "music" || channel.info["name"] == "team-2")
+                };
+                let results = self.channels.iter().filter(quiet).zip([50, 200]);
+                let results = results.map(|((id, _), days)| {
+                    json!({"id": id, "last_read_abs": now() / 1_000_000 - days * 86_400})
+                });
+                Ok(json!({"results": results.collect::<Vec<_>>()}))
+            }
+            "conversations.bulkLeave" => {
+                self.pages.left.clear();
+                for id in need("channels")?.split(',') {
+                    let channel = self.channels.get_mut(id).ok_or("channel_not_found")?;
+                    channel.members.remove(me);
+                    self.pages.left.push(id.to_owned());
+                    let event = json!({"type": "channel_left", "channel": id});
+                    self.emit(Audience::User(me.into()), event);
+                }
+                Ok(json!({}))
+            }
+            "conversations.bulkRejoin" => {
+                for id in std::mem::take(&mut self.pages.left) {
+                    let channel = self.channels.get_mut(&id).ok_or("channel_not_found")?;
+                    channel.members.insert(me.into());
+                    let info = self.channel_info(me, &id);
+                    let event = json!({"type": "channel_joined", "channel": info});
+                    self.emit(Audience::User(me.into()), event);
+                }
+                Ok(json!({}))
+            }
+            "users.channelSections.createLink" => {
+                let name = need("section_name")?.replace(' ', "-");
+                need("channels")?;
+                Ok(json!({"url": format!("https://test.slack.com/shared/section/{name}")}))
+            }
+            "users.channelSections.validateShare" => {
+                need("target_channel")?;
+                Ok(json!({"validation_errors": []}))
             }
             "messages.list" => {
                 let wanted: Value =

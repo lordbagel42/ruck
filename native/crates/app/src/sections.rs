@@ -1,16 +1,21 @@
 //! What the user can do with the sections of the sidebar.
 
+use std::rc::Rc;
+
 use rune::{Align, El, Side, TextEdit, Tx};
+use rustc_hash::FxHashSet;
 use taut_slack::Id;
 use taut_slack::engine::Cmd;
 use taut_slack::store::SidebarSection;
 
+use crate::checklist::Checklist;
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::overlay::{self, Overlay};
+use crate::sidebar::People;
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{create, directory, emoji_picker, header, settings};
+use crate::{create, directory, emoji_picker, header, section_share, settings, sweep, theme};
 
 #[derive(Default)]
 pub struct Ui {
@@ -18,68 +23,157 @@ pub struct Ui {
     id: Option<String>,
     name: TextEdit,
     pub emoji: String,
-    /// The conversation that goes into the new section.
-    channel: Option<Id>,
+    /// The window shows the conversations, not the name.
+    choosing: bool,
+    /// Every conversation that can go into the section.
+    all: Rc<[Id]>,
+    picked: FxHashSet<Id>,
+    filter: TextEdit,
+    kind: Kind,
+    /// Shows the picked ones alone.
+    only: bool,
     /// The channel that the user joined just now.
     joined: Option<Id>,
 }
 
+/// Which conversations the window lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Kind {
+    #[default]
+    All,
+    Channels,
+    Direct,
+}
+
+const LIST: Checklist = Checklist {
+    key: "section-list",
+    get: |s| &s.sections.picked,
+    of: |s| &mut s.sections.picked,
+    note: |s, id| {
+        // Where it is now, if the user put it in another section.
+        let store = s.store();
+        let now = store.section_id(id).map(str::to_owned);
+        let now = now.filter(|now| s.sections.id.as_ref() != Some(now));
+        let sections = now.map(|now| (now, store.sidebar()));
+        sections
+            .and_then(|(now, all)| all.into_iter().find(|one| one.id == now))
+            .map(|one| one.name)
+            .unwrap_or_default()
+    },
+};
+
 /// The menu of the sidebar's gear.
 pub fn open_settings(s: &mut State, tx: &mut Tx) {
-    let rows = vec![
-        Item::more("Filter sidebar", |s| {
+    sweep::load(s);
+    let fresh = sweep::is_empty(s);
+    let leave = Item::plain("Leave inactive channels", sweep::open).off(fresh);
+    let leave = if fresh {
+        leave.detail("Looking fresh! No new recommendations.")
+    } else {
+        leave
+    };
+    let filter = |_: &State| {
+        let activity = Item::more("Activity", |s| {
             let shows = [
-                ("All conversations", ""),
+                ("All", ""),
                 ("Unreads only", "hide_read_channels"),
                 ("Mentions only", "show_mentions_only"),
             ];
             let now = s.store().pref_text("sidebar_behavior").to_owned();
-            let mut rows = vec![Row::Heading("Show".into())];
-            rows.extend(shows.map(|(label, show)| {
+            let rows = shows.map(|(label, show)| {
                 Item::plain(label, move |s, _| {
                     settings::set(s, "sidebar_behavior", show)
                 })
                 .checked(now == show)
                 .into()
-            }));
-            rows.push(Row::Line);
-            let switches = [
-                ("Photos beside direct messages", "show_sidebar_avatars"),
-                ("All unreads", "enable_unread_view"),
-            ];
-            rows.extend(switches.map(|(label, name)| {
-                let on = s.store().pref_on(name, false);
-                let flip = if on { "false" } else { "true" };
-                Item::plain(label, move |s, _| settings::set(s, name, flip))
-                    .checked(on)
+            });
+            rows.into()
+        });
+        let people = Item::more("People", |s| {
+            let now = s.sidebar.people;
+            let rows = People::ALL.map(|(who, label)| {
+                Item::plain(label, move |s, _| s.sidebar.people = who)
+                    .checked(who == now)
                     .into()
-            }));
-            rows
+            });
+            rows.into()
+        });
+        vec![activity.into(), people.into()]
+    };
+    let rows = vec![
+        Item::more("Filter sidebar", filter).into(),
+        leave.into(),
+        Item::plain("Edit sidebar", |s, _| {
+            s.sidebar.picked = Some(FxHashSet::default());
         })
         .into(),
-        Item::plain("Collapse all sections", |s, _| {
-            let ids = s.store().sidebar().into_iter().map(|section| section.id);
-            let ids: Vec<_> = ids.collect();
-            s.prefs.collapsed.extend(ids);
-        })
-        .into(),
-        Item::plain("Expand all sections", |s, _| s.prefs.collapsed.clear()).into(),
         Row::Line,
-        Item::plain("Create sidebar section", |s, tx| edit(s, None, None, tx)).into(),
-        Item::plain("Preferences", |s, _| settings::open(s, "Home")).into(),
+        Item::plain("Create sidebar section", |s, tx| {
+            edit(s, None, Vec::new(), tx);
+        })
+        .into(),
     ];
     menus::show(s, rows, [0.0, 0.0], tx);
     menus::beside(s, "sidebar-settings", Side::Bottom, Align::Start);
 }
 
-/// The menu of the plus beside the channels.
-pub fn open_add(s: &mut State, tx: &mut Tx) {
+/// The sections that the conversations picked in the sidebar can move to.
+pub fn open_move(s: &mut State, tx: &mut Tx) {
+    let picked = s.sidebar.picked.iter().flatten().cloned();
+    let picked: Rc<[Id]> = picked.collect();
+    let move_to = |label: String, icon: Icon, to: Option<String>| {
+        let picked = picked.clone();
+        Item::new(label, icon, move |s, _| {
+            for id in &*picked {
+                place(s, id, to.as_deref());
+            }
+            s.sidebar.picked = Some(FxHashSet::default());
+        })
+    };
+    let mut rows = vec![Row::Heading("Move to…".into())];
+    let stars = picked.clone();
+    rows.push(
+        Item::new("Starred", Icon::Star, move |s, _| {
+            for id in &*stars {
+                header::set_star(s, id, true);
+            }
+            s.sidebar.picked = Some(FxHashSet::default());
+        })
+        .into(),
+    );
+    let (own, placed) = {
+        let store = s.store();
+        let own = store.sidebar().into_iter();
+        let own: Vec<_> = own.filter(|one| one.kind == "standard").collect();
+        (own, picked.iter().any(|id| store.section_id(id).is_some()))
+    };
+    for section in own {
+        rows.push(move_to(section.name, Icon::Folder, Some(section.id)).into());
+    }
+    rows.push(Row::Line);
+    if placed {
+        rows.push(move_to("Remove from section".into(), Icon::Close, None).into());
+    }
+    let new = picked.clone();
+    rows.push(
+        Item::new("New section…", Icon::Plus, move |s, tx| {
+            s.sidebar.picked = None;
+            edit(s, None, new.to_vec(), tx);
+        })
+        .into(),
+    );
+    menus::show(s, rows, [0.0, 0.0], tx);
+    menus::beside(s, "sidebar-move", Side::Top, Align::Start);
+}
+
+/// The menu that adds channels, beside the button with this key.
+pub fn open_add(s: &mut State, button: &str, tx: &mut Tx) {
     let rows = vec![
-        Item::plain("Create a channel", create::open).into(),
+        Item::plain("Create a new channel", create::open).into(),
         Item::plain("Browse channels", directory::open).into(),
     ];
     menus::show(s, rows, [0.0, 0.0], tx);
-    menus::beside(s, "section-add", Side::Bottom, Align::Start);
+    menus::beside(s, button, Side::Bottom, Align::Start);
 }
 
 /// The menu of a section.
@@ -89,62 +183,128 @@ pub fn open_menu(s: &mut State, id: &str, at: [f32; 2], tx: &mut Tx) {
         return;
     };
     let own = section.kind == "standard";
-    let channels = section.channels.clone();
-    let mut rows = vec![
-        Row::Heading(section.name.clone()),
-        Item::new("Mark all as read", Icon::CheckBox, move |s, _| {
+    let has_apps = section.kind == "recent_apps";
+    let mut rows = vec![Row::Heading(section.name.clone())];
+    if !has_apps {
+        let channels = section.channels.clone();
+        let read = move |s: &mut State, _: &mut Tx| {
             for channel in &channels {
                 let cmd = s.store_mut().mark_channel_read(channel);
                 s.send(cmd);
             }
-        })
-        .into(),
-    ];
+        };
+        rows.push(Item::new("Mark all as read", Icon::CheckBox, read).into());
+    }
+    let create = || Item::new("Create a channel", Icon::Hash, create::open);
     match section.kind.as_str() {
         "channels" => {
-            rows.push(Item::new("Create a channel", Icon::Plus, create::open).into());
-            rows.push(
-                Item::new("Browse channels", Icon::Search, |s, tx| {
-                    directory::open(s, tx);
-                })
-                .into(),
-            );
+            rows.push(create().into());
+            rows.push(Item::new("Browse channels", Icon::Search, directory::open).into());
         }
         "direct_messages" => {
-            rows.push(Item::new("New message", Icon::Compose, crate::compose::open).into());
+            let start = crate::compose::open;
+            rows.push(Item::new("Start direct message", Icon::Compose, start).into());
+        }
+        "recent_apps" => {
+            let browse = crate::workflows::open_apps;
+            rows.push(Item::new("Browse apps", Icon::Apps, browse).into());
+        }
+        "standard" => {
+            rows.push(create().into());
+            let shared = section.clone();
+            let share = move |_: &State| {
+                let (direct, link) = (shared.clone(), shared.clone());
+                vec![
+                    Item::new("Share directly", Icon::Forward, move |s, tx| {
+                        section_share::open(s, &direct, tx);
+                    })
+                    .detail("Invite to public or private channels")
+                    .into(),
+                    Item::new("Copy section link", Icon::Link, move |s, _| {
+                        section_share::copy_link(s, &link);
+                    })
+                    .detail(
+                        "Private channels won’t be visible to people who aren’t already in them",
+                    )
+                    .into(),
+                ]
+            };
+            rows.push(Item::more("Share", share).icon(Icon::Forward).into());
         }
         _ => {}
     }
-    rows.extend(view_rows(s, &section));
-    let id = section.id.clone();
+    rows.push(Item::more("Manage section", move |s| manage_rows(s, &section, own)).into());
+    menus::show(s, rows, at, tx);
+}
+
+fn manage_rows(s: &State, section: &SidebarSection, own: bool) -> Vec<Row> {
+    let id = &section.id;
+    let mut rows = Vec::new();
+    if own {
+        let id = id.clone();
+        rows.push(
+            Item::plain("Rename", move |s, tx| {
+                edit(s, Some(&id), Vec::new(), tx);
+            })
+            .into(),
+        );
+    }
     rows.push(
-        Item::more("Manage section", move |_| {
-            let mut rows = Vec::new();
-            if own {
-                let (edited, gone) = (id.clone(), id.clone());
-                rows.push(
-                    Item::plain("Rename section", move |s, tx| {
-                        edit(s, Some(&edited), None, tx);
-                    })
-                    .into(),
-                );
-                rows.push(
-                    Item::plain("Delete section", move |s, _| confirm_delete(s, &gone))
-                        .danger()
-                        .into(),
-                );
-                rows.push(Row::Line);
-            }
-            let (up, down) = (id.clone(), id.clone());
-            rows.push(Item::plain("Move up", move |s, _| shift(s, &up, true)).into());
-            rows.push(Item::plain("Move down", move |s, _| shift(s, &down, false)).into());
-            rows.push(Row::Line);
-            rows.push(Item::plain("Create new section", |s, tx| edit(s, None, None, tx)).into());
-            rows
+        Item::plain("Create sidebar section", |s, tx| {
+            edit(s, None, Vec::new(), tx);
         })
         .into(),
     );
-    menus::show(s, rows, at, tx);
+    if own || section.kind == "stars" {
+        let id = id.clone();
+        rows.push(Item::plain("Manage conversations", move |s, tx| manage(s, &id, tx)).into());
+    }
+    let (up, down) = (id.clone(), id.clone());
+    rows.push(Item::plain("Move up", move |s, _| shift(s, &up, true)).into());
+    rows.push(Item::plain("Move down", move |s, _| shift(s, &down, false)).into());
+    rows.push(Row::Line);
+    rows.push(Row::Heading("Section settings".into()));
+    rows.extend(view_rows(s, section));
+    if own && !(section.channels.is_empty() && section.muted.is_empty()) {
+        let all: Vec<Id> = section
+            .channels
+            .iter()
+            .chain(&section.muted)
+            .cloned()
+            .collect();
+        let quiet = {
+            let store = s.store();
+            all.iter().all(|id| store.is_muted(id))
+        };
+        let label = if quiet {
+            "Unmute all conversations"
+        } else {
+            "Mute all conversations"
+        };
+        rows.push(Row::Line);
+        rows.push(Row::Heading("Notifications".into()));
+        rows.push(
+            Item::plain(label, move |s, _| {
+                for id in &all {
+                    if s.store().is_muted(id) == quiet {
+                        let cmd = s.store_mut().set_muted(id, !quiet);
+                        s.send(cmd);
+                    }
+                }
+            })
+            .into(),
+        );
+    }
+    if own {
+        let id = id.clone();
+        rows.push(Row::Line);
+        rows.push(
+            Item::plain("Delete section", move |s, _| confirm_delete(s, &id))
+                .danger()
+                .into(),
+        );
+    }
+    rows
 }
 
 /// A setting of one section, as a menu with its choices.
@@ -183,7 +343,7 @@ fn view_rows(s: &State, section: &SidebarSection) -> Vec<Row> {
         ("mentions", "Mentions"),
     ];
     const SORTS: &[(&str, &str)] = &[
-        ("default", "Alphabetically"),
+        ("default", "A–Z"),
         ("recent", "By most recent"),
         ("priority", "Priority"),
     ];
@@ -195,7 +355,6 @@ fn view_rows(s: &State, section: &SidebarSection) -> Vec<Row> {
     // Each direct message mentions the user.
     let filters = &SHOWS[..SHOWS.len() - usize::from(section.direct)];
     let mut rows = vec![
-        Row::Line,
         choices(&section.id, "Filter", "sidebar", &shows, filters),
         choices(&section.id, "Sort", "sort", &sort, SORTS),
     ];
@@ -211,7 +370,6 @@ fn view_rows(s: &State, section: &SidebarSection) -> Vec<Row> {
         };
         rows.push(Item::more("Muted conversations", list).into());
     }
-    rows.push(Row::Line);
     rows
 }
 
@@ -248,7 +406,7 @@ pub fn targets(s: &State, channel: &Id) -> Vec<Row> {
     rows.push(Row::Line);
     rows.push(
         Item::plain("Move to new section…", move |s, tx| {
-            edit(s, None, Some(new.clone()), tx);
+            edit(s, None, vec![new.clone()], tx);
         })
         .into(),
     );
@@ -330,9 +488,9 @@ fn confirm_delete(s: &mut State, id: &str) {
     overlay::confirm(
         s,
         overlay::Confirm {
-            title: "Delete this section?".into(),
-            text: "Its conversations go back to Channels and Direct messages.".into(),
-            ok: "Delete".into(),
+            title: "Remove this section?".into(),
+            text: "Conversations in this section will move back to the Channels section of your Home sidebar.".into(),
+            ok: "Remove".into(),
             danger: true,
             run: std::rc::Rc::new(move |s, _| {
                 let params = vec![("channel_section_id", id.clone())];
@@ -366,46 +524,141 @@ fn shift(s: &mut State, id: &str, up: bool) {
     act(s, "move the section", "users.channelSections.set", params);
 }
 
-/// Opens the window that makes a section or changes one.
-pub fn edit(s: &mut State, id: Option<&str>, channel: Option<Id>, tx: &mut Tx) {
-    let known = id.and_then(|id| {
-        let sections = s.store().sidebar();
-        sections.into_iter().find(|section| section.id == id)
-    });
-    s.sections = Ui {
-        id: known.as_ref().map(|section| section.id.clone()),
-        name: TextEdit::new(known.as_ref().map_or("", |section| &section.name)),
-        emoji: known.map(|section| section.emoji).unwrap_or_default(),
-        channel,
-        joined: s.sections.joined.take(),
-    };
+/// Opens the window that makes a section with these conversations, or changes a section's name.
+pub fn edit(s: &mut State, id: Option<&str>, picked: Vec<Id>, tx: &mut Tx) {
+    start(s, id);
+    s.sections.picked = picked.into_iter().collect();
     overlay::push(s, Overlay::Section);
     tx.focus_when_shown("section-name", false);
 }
 
+/// Opens the window with the conversations of a section.
+pub fn manage(s: &mut State, id: &str, tx: &mut Tx) {
+    start(s, Some(id));
+    s.sections.choosing = true;
+    s.sections.picked = inside(s, id);
+    overlay::push(s, Overlay::Section);
+    tx.focus_when_shown("section-filter", false);
+}
+
+/// The conversations that are in a section now.
+fn inside(s: &State, id: &str) -> FxHashSet<Id> {
+    let sections = s.store().sidebar();
+    let section = sections.into_iter().find(|one| one.id == id);
+    let section = section.into_iter();
+    let ids = section.flat_map(|one| one.channels.into_iter().chain(one.muted));
+    ids.collect()
+}
+
+fn start(s: &mut State, id: Option<&str>) {
+    let sections = s.store().sidebar();
+    let mut all: Vec<_> = sections
+        .iter()
+        .flat_map(|one| one.channels.iter().chain(&one.muted))
+        .map(|id| (s.channel_name(id).to_lowercase(), id.clone()))
+        .collect();
+    all.sort();
+    let known = sections.into_iter().find(|one| id == Some(&*one.id));
+    s.sections = Ui {
+        id: known.as_ref().map(|section| section.id.clone()),
+        name: TextEdit::new(known.as_ref().map_or("", |section| &section.name)),
+        emoji: known.map(|section| section.emoji).unwrap_or_default(),
+        all: all.into_iter().map(|(_, id)| id).collect(),
+        joined: s.sections.joined.take(),
+        ..Ui::default()
+    };
+}
+
+/// Puts the conversations in the section, and takes out the ones that the user cleared.
+fn arrange(s: &mut State, id: &str, picked: &FxHashSet<Id>) {
+    let before = inside(s, id);
+    let stars = {
+        let sections = s.store().sidebar();
+        sections
+            .iter()
+            .any(|one| one.id == id && one.kind == "stars")
+    };
+    let mut change = |channel: &Id, on: bool| {
+        if stars {
+            header::set_star(s, channel, on);
+        } else {
+            place(s, channel, on.then_some(id));
+        }
+    };
+    before.difference(picked).for_each(|id| change(id, false));
+    picked.difference(&before).for_each(|id| change(id, true));
+}
+
 fn save(s: &mut State, tx: &mut Tx) {
     let name = s.sections.name.text.trim().to_owned();
-    if name.is_empty() {
+    let (known, choosing) = (s.sections.id.clone(), s.sections.choosing);
+    if name.is_empty() && !choosing {
         return;
     }
+    match known {
+        Some(id) if !choosing => {
+            overlay::close(s, tx);
+            let params = vec![
+                ("name", name),
+                ("emoji", std::mem::take(&mut s.sections.emoji)),
+                ("channel_section_id", id),
+            ];
+            act(s, "change the section", "users.channelSections.set", params);
+        }
+        None if !choosing => {
+            s.sections.choosing = true;
+            tx.focus_when_shown("section-filter", false);
+        }
+        _ => {
+            let now = s.sections.id.as_deref().map(|id| inside(s, id));
+            let now = now.unwrap_or_default();
+            let elsewhere = {
+                let store = s.store();
+                let picked = &s.sections.picked;
+                let mut new = picked.difference(&now);
+                new.any(|id| store.section_id(id).is_some())
+            };
+            if !elsewhere {
+                finish(s, tx);
+                return;
+            }
+            let ask = overlay::Confirm {
+                title: "Move conversations?".into(),
+                text: "Some conversations you selected are already organized in other sections. Are you sure you want to move them here?".into(),
+                ok: "Move Conversations".into(),
+                danger: false,
+                run: Rc::new(finish),
+            };
+            overlay::push(s, Overlay::Ask(ask, "Edit Selections".into()));
+        }
+    }
+}
+
+/// Makes the section, or changes what is in it.
+fn finish(s: &mut State, tx: &mut Tx) {
     overlay::close(s, tx);
-    let ui = std::mem::take(&mut s.sections);
-    let mut params = vec![("name", name), ("emoji", ui.emoji)];
-    if let Some(id) = ui.id {
-        params.push(("channel_section_id", id));
-        act(s, "change the section", "users.channelSections.set", params);
+    let picked = std::mem::take(&mut s.sections.picked);
+    if let Some(id) = s.sections.id.take() {
+        arrange(s, &id, &picked);
         return;
     }
+    let name = s.sections.name.text.trim().to_owned();
+    let emoji = std::mem::take(&mut s.sections.emoji);
+    make(s, name, emoji, picked.into_iter().collect());
+}
+
+fn make(s: &mut State, name: String, emoji: String, channels: Vec<Id>) {
+    let params = vec![("name", name), ("emoji", emoji)];
     let method = "users.channelSections.create";
     s.ask(method, params, move |s, result, tx| match result {
         Ok(made) => {
             let id = made["channel_section_id"].as_str().map(str::to_owned);
-            if let (Some(channel), Some(id)) = (ui.channel, id) {
+            for channel in channels {
                 let from = s.store().section_id(&channel).map(str::to_owned);
                 s.send(Cmd::Move {
                     channel,
                     from,
-                    to: Some(id),
+                    to: id.clone(),
                 });
             }
             s.send(Cmd::Sections);
@@ -414,11 +667,25 @@ fn save(s: &mut State, tx: &mut Tx) {
     });
 }
 
+/// Joins the channels of a section that somebody shared, and makes the same section.
+pub fn adopt(s: &mut State, name: &str, emoji: &str, channels: &[Id]) {
+    for id in channels {
+        let known = s.store().channel(id).is_some_and(|one| one.is_member);
+        if !known {
+            s.send(Cmd::Join(id.clone()));
+        }
+    }
+    make(s, name.to_owned(), emoji.to_owned(), channels.to_vec());
+}
+
 pub fn edit_view(s: &State) -> El {
+    if s.sections.choosing {
+        return conversations_view(s);
+    }
     let new = s.sections.id.is_none();
     let emoji = &s.sections.emoji;
     let mark = if emoji.is_empty() {
-        Icon::Smile.el(20.0, crate::theme::muted())
+        Icon::Smile.el(20.0, theme::muted())
     } else {
         crate::messages::body::emoji(s, emoji, 20.0)
     };
@@ -430,21 +697,37 @@ pub fn edit_view(s: &State) -> El {
             ui::plain_button("section-emoji", "Choose an emoji")
                 .size(36.0, 36.0)
                 .radius(8.0)
-                .border(1.0, crate::theme::input_edge())
-                .hover_fill(crate::theme::hover())
+                .border(1.0, theme::input_edge())
+                .hover_fill(theme::hover())
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     emoji_picker::open(s, emoji_picker::Target::Section, "section-emoji", tx);
                 })
                 .child(mark),
         )
         .child(
-            ui::labeled_field("section-name", "", "Section name", &s.sections.name, |s| {
-                Some(&mut s.sections.name)
-            })
+            ui::labeled_field(
+                "section-name",
+                "",
+                "Ex: Project Beta",
+                &s.sections.name,
+                |s| Some(&mut s.sections.name),
+            )
             .grow(1.0)
             .shrink(),
         );
-    let ok = if new { "Create" } else { "Save" };
+    let ok = ui::button(
+        "section-save",
+        if new { "Next" } else { "Save" },
+        Look::Primary,
+    );
+    let ok = if s.sections.name.text.trim().is_empty() {
+        ui::off(ok)
+    } else {
+        ok.default_button().on_press(save)
+    };
+    let label = rune::text("Section name")
+        .font(theme::BODY_BOLD)
+        .color(theme::text());
     ui::modal(
         "section",
         if new {
@@ -453,13 +736,111 @@ pub fn edit_view(s: &State) -> El {
             "Rename section"
         },
         480.0,
-        vec![field],
+        vec![label, field],
         vec![
+            ui::step(new.then_some("Step 1 of 2")),
             ui::button("section-cancel", "Cancel", Look::Plain).on_press(overlay::close),
+            ok,
+        ],
+        overlay::close,
+    )
+}
+
+/// The conversations that fit the words and the tab.
+fn listed(s: &State) -> Rc<[Id]> {
+    let ui = &s.sections;
+    let words = ui.filter.text.trim().trim_start_matches(['#', '@']);
+    let words = words.to_lowercase();
+    if words.is_empty() && ui.kind == Kind::All && !ui.only {
+        return ui.all.clone();
+    }
+    let fits = |id: &&Id| {
+        let direct = s.store().channel(id).is_some_and(|one| one.is_dm());
+        let kind = match ui.kind {
+            Kind::All => true,
+            Kind::Channels => !direct,
+            Kind::Direct => direct,
+        };
+        kind && (!ui.only || ui.picked.contains(*id))
+            && (words.is_empty() || s.channel_name(id).to_lowercase().contains(&words))
+    };
+    ui.all.iter().filter(fits).cloned().collect()
+}
+
+fn conversations_view(s: &State) -> El {
+    let ui = &s.sections;
+    let new = ui.id.is_none();
+    let ids = listed(s);
+    let kinds = [
+        (Kind::All, "All"),
+        (Kind::Channels, "Channels"),
+        (Kind::Direct, "Direct Messages"),
+    ];
+    let tabs = kinds.map(|(kind, label)| {
+        ui::pill(format!("section-kind-{kind:?}"), label, ui.kind == kind)
+            .on_press(move |s: &mut State| s.sections.kind = kind)
+    });
+    let only = ui::pill("section-only", "Selected Only", ui.only)
+        .on_press(|s: &mut State| s.sections.only = !s.sections.only);
+    let mut body = vec![
+        ui::labeled_field("section-filter", "", "Filter by name…", &ui.filter, |s| {
+            Some(&mut s.sections.filter)
+        }),
+        rune::row()
+            .w_full()
+            .gap(8.0)
+            .children(tabs)
+            .child(rune::spacer())
+            .child(only),
+    ];
+    if ids.is_empty() {
+        body.push(
+            rune::text("If you can’t find a conversation, try searching for it by name.")
+                .font(theme::BODY)
+                .color(theme::muted())
+                .w_full()
+                .py(24.0)
+                .wrap(),
+        );
+    } else {
+        body.push(LIST.all(s, &ids, "Select all"));
+        body.push(LIST.view(&ids, 300.0));
+    }
+    let ok = match (new, ui.picked.is_empty()) {
+        (true, true) => "Skip",
+        (true, false) => "Add Conversations",
+        (false, _) => "Update Section",
+    };
+    let count = format!("{} selected", ui.picked.len());
+    let note = if new { "Step 2 of 2" } else { &count };
+    let back = if new {
+        ui::button("section-back", "Back", Look::Plain)
+            .on_press(|s: &mut State| s.sections.choosing = false)
+    } else {
+        ui::button("section-cancel", "Cancel", Look::Plain).on_press(overlay::close)
+    };
+    ui::modal(
+        "section",
+        if new {
+            "Add conversations"
+        } else {
+            "Manage conversations"
+        },
+        560.0,
+        body,
+        vec![
+            ui::step(Some(note)),
+            back,
             ui::button("section-save", ok, Look::Primary)
                 .default_button()
                 .on_press(save),
         ],
         overlay::close,
     )
+}
+
+/// The second step of a new section, for a picture of it.
+pub fn scene(s: &mut State) {
+    s.sections.name = TextEdit::new("Project Beta");
+    s.sections.choosing = true;
 }

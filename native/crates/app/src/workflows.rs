@@ -1251,7 +1251,8 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         )
 }
 
-fn open_apps(s: &mut State, tx: &mut Tx) {
+pub fn open_apps(s: &mut State, tx: &mut Tx) {
+    s.tab = crate::state::Tab::Tools;
     s.go(Page::Apps, tx);
 }
 

@@ -163,6 +163,11 @@ impl Mock {
         members.into_iter().flatten().cloned().collect()
     }
 
+    /// What the client sent with its last invitations.
+    pub fn invited(&self) -> std::collections::HashMap<String, String> {
+        self.state.lock().pages.invited.clone()
+    }
+
     /// Changes cells of a list, as if somebody else did it.
     pub fn set_cells(&self, user: &str, list: &str, cells: &serde_json::Value) {
         self.state

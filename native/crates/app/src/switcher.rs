@@ -567,11 +567,14 @@ fn take(s: &mut State, row: &Row, tx: &mut Tx) {
         }
         Row::Go(Target::Channel(channel)) => {
             s.overlay = None;
-            s.open_channel(channel, tx);
+            s.jump_to(channel, tx);
         }
         Row::Go(Target::User(user)) => {
             s.overlay = None;
-            s.message_people(std::slice::from_ref(user), tx);
+            match s.direct_with(std::slice::from_ref(user)) {
+                Some(channel) => s.jump_to(&channel, tx),
+                None => s.message_people(std::slice::from_ref(user), tx),
+            }
         }
         Row::Complete(filled, ..) => {
             let text = &s.switcher.edit.text;

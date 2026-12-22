@@ -2028,16 +2028,7 @@ fn find_word(names: &str, query: &str) -> Result<u8, bool> {
 
 /// Channel order: without case, and `team-2` before `team-10`.
 pub fn natural(a: &str, b: &str) -> Ordering {
-    // Names often start alike. A number is only compared as a whole.
-    let alike = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
-    let digits = |byte: &&u8| byte.is_ascii_digit();
-    let number = a.as_bytes()[..alike].iter().rev().take_while(digits);
-    let mut start = alike - number.count();
-    while !a.is_char_boundary(start) {
-        start -= 1;
-    }
-    let mut a = a[start..].chars().peekable();
-    let mut b = b[start..].chars().peekable();
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
     loop {
         match (a.peek().copied(), b.peek().copied()) {
             (None, None) => return Ordering::Equal,

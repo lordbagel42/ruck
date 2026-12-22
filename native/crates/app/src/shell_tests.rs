@@ -185,13 +185,14 @@ fn a_search_narrows_down_and_opens_a_message() {
 /// Draws until a text shows, for names that Slack has to look up.
 fn wait_for_text(window: &mut Window, text: &str) {
     for _ in 0..500 {
+        window.rt.invalidate();
         window.frame();
         if texts(window).iter().any(|it| it == text) {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    panic!("{text} does not show");
+    panic!("{text} does not show: {:?}", texts(window));
 }
 
 fn tick(window: &mut Window, label: &str) {
@@ -283,13 +284,14 @@ fn files_come_by_kind_owner_and_name() {
     window.run(|s, tx| s.open_tab(crate::state::Tab::Files, tx));
     let wait = |window: &mut Window, what: &str, holds: &dyn Fn(&[String]) -> bool| {
         for _ in 0..500 {
+            window.rt.invalidate();
             window.frame();
             if holds(&texts(window)) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        panic!("waited for {what}");
+        panic!("waited for {what}: {:?}", texts(window));
     };
     let has = |texts: &[String], name: &str| texts.iter().any(|text| text == name);
     wait(&mut window, "files", &|texts| has(texts, "zine-layout.pdf"));
@@ -531,6 +533,7 @@ fn the_activity_tab_asks_about_invitations_and_names_the_people_of_threads() {
     });
     let shown = |window: &Window, part: &str| texts(window).iter().any(|it| it.contains(part));
     for _ in 0..200 {
+        window.rt.invalidate();
         window.frame();
         if shown(&window, "replied to:") {
             break;
@@ -632,6 +635,7 @@ fn a_search_finds_the_people_of_another_company() {
     assert_eq!(outside(&window), 0);
     window.write("robin");
     for _ in 0..200 {
+        window.rt.invalidate();
         window.frame();
         if outside(&window) == 1 {
             return;

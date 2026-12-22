@@ -789,7 +789,12 @@ pub struct Usergroup {
     pub id: Id,
     pub handle: String,
     pub name: String,
+    #[serde(default)]
+    pub about: String,
     pub count: u32,
+    /// The channels that its people come into by themselves.
+    #[serde(default)]
+    pub channels: Vec<Id>,
 }
 
 impl Usergroup {
@@ -802,7 +807,14 @@ impl Usergroup {
             id: Id::new(value["id"].as_str()?),
             handle: text("handle"),
             name: text("name"),
+            about: text("description"),
             count: count.unwrap_or(0) as u32,
+            channels: ["channels", "groups"]
+                .iter()
+                .filter_map(|kind| value["prefs"][*kind].as_array())
+                .flatten()
+                .filter_map(|id| Some(Id::new(id.as_str()?)))
+                .collect(),
         })
         .filter(|group| !group.handle.is_empty() && value["date_delete"].as_u64().unwrap_or(0) == 0)
     }

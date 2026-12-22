@@ -293,6 +293,7 @@ fn crumbs(s: &State) -> El {
         let name = match pane {
             Pane::Thread { .. } => "Thread",
             Pane::Profile(_) => "Profile",
+            Pane::Group(_) => "User group",
             Pane::Canvas(_) => "Canvas",
             Pane::Shortcuts => "Keyboard shortcuts",
             Pane::Comments(_) => "Comments",

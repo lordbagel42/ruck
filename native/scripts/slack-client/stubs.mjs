@@ -77,6 +77,7 @@ const channel = (c) => ({
 })
 const all = [...listed.channels, ...listed.ims, ...listed.mpims]
 const users = (await call('users.list')).members
+const { usergroups } = await call('usergroups.list', { include_users: true })
 const emoji = Object.entries((await call('emoji.list')).emoji).map(
   ([name, value]) => ({ name, value, updated: 1 })
 )
@@ -197,7 +198,7 @@ export default {
   },
   'client.extras': () => ({
     ok: true,
-    subteams: [],
+    subteams: usergroups,
     misc: {},
     stats: {},
     features: {},

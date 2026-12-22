@@ -119,6 +119,8 @@ pub enum FileKind {
     Snippet(String),
     /// A voice message.
     Audio,
+    /// How the user says their name.
+    Name,
     /// A video clip.
     Video,
 }
@@ -384,6 +386,7 @@ impl Client {
             params.extend(kind.as_ref().map(|kind| match kind {
                 FileKind::Snippet(language) => ("snippet_type", language.as_str()),
                 FileKind::Audio => ("subtype", "slack_audio"),
+                FileKind::Name => ("subtype", "slack_name_pronunciation"),
                 FileKind::Video => ("subtype", "slack_video"),
             }));
             if !description.is_empty() {

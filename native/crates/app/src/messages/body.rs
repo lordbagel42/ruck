@@ -15,7 +15,7 @@ use super::{apps, files, look, when};
 use crate::blocks::{self, Host};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{directory, links, menus, profile, search, theme, ui, workflows};
+use crate::{links, menus, profile, search, theme, ui, workflows};
 
 /// More emoji than this in a message keep their usual size.
 const MAX_JUMBO: usize = 23;
@@ -846,7 +846,7 @@ pub fn follow(s: &mut State, id: &str, tx: &mut Tx) {
     match id.split_at_checked(2) {
         Some(("u:", user)) => s.open_profile(&Id::new(user), tx),
         Some(("c:", channel)) => s.open_channel(&Id::new(channel), tx),
-        Some(("g:", group)) => directory::show_group(s, &Id::new(group), tx),
+        Some(("g:", group)) => profile::group::open(s, &Id::new(group), tx),
         _ => match permalink(s, id) {
             Some((channel, ts, Some(root))) if root != ts => s.open_reply(&channel, root, ts, tx),
             Some((channel, ts, _)) => s.open_message(&channel, ts, tx),

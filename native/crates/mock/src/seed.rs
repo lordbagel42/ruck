@@ -963,6 +963,13 @@ fn parts(world: &mut World, channel: &str, now: u64, base: &str) {
         json!({"subtype": "slack_audio", "duration_ms": 9000, "aac": url, "vtt": words["url_private"], "audio_wave_samples": wave, "media_display_type": "audio",
             "transcription": {"status": "complete", "locale": "en-US", "preview": {"content": "Hey, I tried the new sensor board and the readings are much more stable now. The only thing left is the case", "has_more": true}}}),
     );
+    let sound = voice["id"].as_str().map(str::to_owned);
+    for (id, words, sound) in [
+        ("UGRACE", "GRAY-ss", sound),
+        ("UADA", "AY-duh oh-KAH-for", None),
+    ] {
+        world.said.insert(id.into(), (words.into(), sound));
+    }
     add(
         world,
         json!({"user": "UGRACE", "text": "", "files": [voice]}),

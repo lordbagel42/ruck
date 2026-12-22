@@ -15,7 +15,7 @@ use crate::icons::Icon;
 use crate::menus::{self, Item};
 use crate::state::{Page, State};
 use crate::ui::Look;
-use crate::{cards, chrome, connect, sidebar, theme, ui};
+use crate::{cards, chrome, connect, profile, sidebar, theme, ui};
 
 pub const ROW: f32 = 74.0;
 /// The narrowest picture of a person, and the text under it.
@@ -35,7 +35,6 @@ pub struct Ui {
     who: Who,
     people: RefCell<People>,
     everyone: Everyone,
-    group: Option<Group>,
     pub connect: connect::Ui,
 }
 
@@ -65,13 +64,6 @@ struct Everyone {
     next: Option<(String, String)>,
     /// Whether the end of the list shows.
     more: Cell<bool>,
-}
-
-/// One user group and the people in it.
-struct Group {
-    id: Id,
-    load: cards::Load,
-    people: Vec<Id>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -231,19 +223,12 @@ pub fn type_in(s: &mut State, words: &str) {
     s.directory.edit.insert(words);
 }
 
-/// Shows the people of one user group.
-pub fn show_group(s: &mut State, id: &Id, tx: &mut Tx) {
-    pick(s, Tab::Groups, tx);
-    open_group(s, id);
-}
-
 fn pick(s: &mut State, tab: Tab, tx: &mut Tx) {
     if s.directory.tab != tab {
         s.directory.edit = TextEdit::default();
         s.directory.sort = Sort::Name;
     }
     s.directory.tab = tab;
-    s.directory.group = None;
     match tab {
         Tab::Channels => {
             if s.directory.load != Load::Ready {
@@ -485,9 +470,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_h(0.0)
         .child(ui::page_title("Directories"))
         .child(tabs);
-    if let Some(group) = &ui.group {
-        return page.child(group_page(s, group));
-    }
     let body = col().w_full().grow(1.0).min_h(0.0).px(16.0).pt(15.0);
     if ui.tab == Tab::Invitations {
         return page.child(connect::invitations(s, body));
@@ -899,7 +881,7 @@ fn group_list(s: &State, body: El) -> El {
                 theme::border(),
             )
             .hover_fill(theme::raised())
-            .on_press(move |s: &mut State| open_group(s, &id))
+            .on_press(move |s: &mut State, tx: &mut Tx| profile::group::open(s, &id, tx))
             .child(
                 el().size(36.0, 36.0)
                     .radius(8.0)
@@ -939,80 +921,4 @@ fn group_list(s: &State, body: El) -> El {
                 .children(rows),
         ),
     )
-}
-
-fn open_group(s: &mut State, id: &Id) {
-    s.directory.group = Some(Group {
-        id: id.clone(),
-        load: cards::Load::Now,
-        people: Vec::new(),
-    });
-    let params = vec![("usergroup", id.to_string())];
-    let id = id.clone();
-    s.ask("usergroups.users.list", params, move |s, result, _| {
-        let Some(group) = s.directory.group.as_mut().filter(|group| group.id == id) else {
-            return;
-        };
-        match result {
-            Ok(found) => {
-                let users = found["users"].as_array().into_iter().flatten();
-                group.people = users.filter_map(|id| Some(Id::new(id.as_str()?))).collect();
-                group.load = cards::Load::Done;
-            }
-            Err(error) => group.load = cards::Load::Failed(error),
-        }
-    });
-}
-
-fn group_page(s: &State, group: &Group) -> El {
-    let known = {
-        let store = s.store();
-        let mut groups = store.usergroups.iter();
-        groups.find(|known| known.id == group.id).cloned()
-    };
-    let (name, handle) = known.map_or_else(Default::default, |known| (known.name, known.handle));
-    let head = row()
-        .w_full()
-        .gap(10.0)
-        .center_y()
-        .child(
-            ui::icon_button("group-back", "All user groups", Icon::ArrowLeft)
-                .on_press(|s: &mut State| s.directory.group = None),
-        )
-        .child(
-            text(name)
-                .role("heading")
-                .font(theme::TITLE)
-                .color(theme::text())
-                .shrink()
-                .truncate(),
-        )
-        .child(
-            text(format!("@{handle}"))
-                .font(theme::BODY)
-                .color(theme::muted())
-                .shrink()
-                .truncate(),
-        );
-    let list = group.load.view(
-        group.people.is_empty(),
-        Icon::People,
-        "Nobody is in this group",
-        "An admin of the workspace adds people to it.",
-    );
-    let list = list.unwrap_or_else(|| {
-        let people = group.people.iter();
-        ui::scroller("group-people")
-            .grow(1.0)
-            .pb(16.0)
-            .children(people.map(|id| crate::details::person(s, id)))
-    });
-    col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .pt(15.0)
-        .gap(10.0)
-        .child(head.px(16.0))
-        .child(list)
 }

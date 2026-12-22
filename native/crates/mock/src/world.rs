@@ -63,6 +63,8 @@ pub struct World {
     pub prefs: serde_json::Map<String, serde_json::Value>,
     /// The address for emails, as Slack sends it.
     pub email_token: Option<serde_json::Value>,
+    /// How people say their names: in words, and the id of a recording.
+    pub said: BTreeMap<String, (String, Option<String>)>,
     /// The settings for all notifications.
     pub notify: serde_json::Map<String, serde_json::Value>,
     pub active: BTreeSet<String>,

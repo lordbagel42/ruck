@@ -143,7 +143,7 @@ impl Pictures {
         let (cache, _) = cache.as_ref()?;
         let image = cache.fetch_keyed(self::key(&key.0), move |_| match source {
             Source::Bytes(bytes) => Ok(bytes),
-            Source::Snippet { .. } | Source::Clip(_) | Source::Film(_) => {
+            Source::Snippet { .. } | Source::Clip(_) | Source::Name(_) | Source::Film(_) => {
                 Err(ImageError("this file has no picture".into()))
             }
             Source::Path(path) => std::fs::read(path)

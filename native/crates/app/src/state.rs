@@ -73,6 +73,8 @@ pub enum Pane {
         root: Ts,
     },
     Profile(Id),
+    /// The people and the channels of a user group.
+    Group(Id),
     Canvas(Id),
     /// Every keyboard shortcut.
     Shortcuts,

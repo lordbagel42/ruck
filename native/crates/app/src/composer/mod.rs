@@ -1,6 +1,6 @@
 //! The message box.
 
-mod clip;
+pub mod clip;
 pub mod complete;
 pub mod draft;
 pub mod film;

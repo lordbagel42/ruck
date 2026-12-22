@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 use taut_slack::engine::Source;
 
 use super::Field;
+use super::said::{self, Take};
 use crate::menus::{self, Item};
 use crate::overlay::{self, Overlay};
 use crate::state::State;
@@ -20,6 +21,11 @@ pub struct Ui {
     fields: FxHashMap<usize, TextEdit>,
     /// The time zone that the user chose here.
     zone: Option<&'static str>,
+    /// The words for how to say the user's name, where the user changed them here.
+    words: Option<TextEdit>,
+    pub take: Take,
+    /// The part of the profile where the caret starts.
+    focus: &'static str,
     /// A photo is on its way.
     sends_photo: bool,
 }
@@ -48,13 +54,13 @@ const PARTS: [Part; 5] = [
         name: "title",
         label: "Title",
         hint: "Title",
-        note: "Let people know what you do.",
+        note: "Let people know what you do at {team}.",
     },
     Part {
         name: "pronouns",
         label: "Pronouns",
-        hint: "Pronouns",
-        note: "",
+        hint: "Ex. they/them/theirs",
+        note: "Let people know which pronouns you use.",
     },
     Part {
         name: "phone",
@@ -65,16 +71,23 @@ const PARTS: [Part; 5] = [
 ];
 
 pub fn open(s: &mut State, tx: &mut Tx) {
+    open_at(s, "real_name", tx);
+}
+
+/// Opens the window with the caret in one part of the profile.
+pub fn open_at(s: &mut State, focus: &'static str, tx: &mut Tx) {
     let me = s.store().me.clone();
     super::load(s, &me);
     let parts = known(s).map(TextEdit::new);
     s.profile.edit = Ui {
         parts,
+        focus,
         ..Ui::default()
     };
     super::card::close(s);
     tx.instant();
     overlay::push(s, Overlay::Profile);
+    tx.scroll_into_view(format!("profile-{focus}"));
 }
 
 /// What Slack has for each of [`PARTS`].
@@ -89,6 +102,13 @@ fn known(s: &State) -> [String; 5] {
         me.pronouns,
         me.phone,
     ]
+}
+
+/// How to say the name: what the user typed, or what Slack has, which may arrive late.
+fn words(s: &State) -> TextEdit {
+    let known = || s.profile.said.get(&s.store().me).map(|said| &said.words);
+    let typed = s.profile.edit.words.clone();
+    typed.unwrap_or_else(|| TextEdit::new(known().cloned().unwrap_or_default()))
 }
 
 /// What the user wrote in a field that the workspace added.
@@ -138,6 +158,26 @@ fn save(s: &mut State, tx: &mut Tx) {
     if !own.is_empty() {
         profile.insert("fields".into(), Value::Object(own));
     }
+    let me = s.store().me.clone();
+    if let Some(said) = s.profile.said.get(&me) {
+        let edit = &s.profile.edit;
+        let words = words(s);
+        let words = words.text.trim();
+        let sound = if edit.take.changed {
+            edit.take.file.as_ref().map(|file| &file.id)
+        } else {
+            said.file.as_ref()
+        };
+        if words != said.words || sound != said.file.as_ref() {
+            // The title is in the same part of the profile, so it goes along.
+            let mut params = said.change(edit.parts[2].text.trim(), words, sound);
+            params.push(("user", me.to_string()));
+            if said.has_title() {
+                profile.remove("title");
+            }
+            s.ask("users.profile.setSections", params, saved);
+        }
+    }
     if let Some(zone) = s.profile.edit.zone {
         settings::set_zone(s, zone);
     }
@@ -146,16 +186,20 @@ fn save(s: &mut State, tx: &mut Tx) {
         return;
     }
     let params = vec![("profile", Value::Object(profile).to_string())];
-    s.ask("users.profile.set", params, |s, result, tx| match result {
+    s.ask("users.profile.set", params, saved);
+}
+
+fn saved(s: &mut State, result: Result<Value, String>, tx: &mut Tx) {
+    match result {
         Ok(_) => {
             let me = s.store().me.clone();
             super::load(s, &me);
         }
         Err(error) => s.toast(format!("Could not save your profile: {error}"), tx),
-    });
+    }
 }
 
-fn choose_photo(tx: &mut Tx) {
+pub fn choose_photo(tx: &mut Tx) {
     let options = FileDialogOptions {
         title: "Choose a photo".into(),
         ..FileDialogOptions::default()
@@ -219,16 +263,48 @@ fn titled(label: &str, field: El, note: Option<El>) -> El {
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let ui = &s.profile.edit;
     let parts = PARTS.iter().zip(&ui.parts).enumerate();
+    let team = s.store().team.name.clone();
     let mut left: Vec<El> = parts
         .map(|(at, (part, edit))| {
+            let note = part.note.replace("{team}", &team);
             let key = format!("profile-{}", part.name);
-            let (field, note) = big_field(key, part.label, part.hint, part.note, edit);
+            let (field, note) = big_field(key, part.label, part.hint, &note, edit);
             let field = field.on_edit(move |s: &mut State| &mut s.profile.edit.parts[at]);
-            let field = if at == 0 { field.autofocus() } else { field };
+            let field = if part.name == ui.focus {
+                field.autofocus()
+            } else {
+                field
+            };
             titled(part.label, field, (!part.note.is_empty()).then_some(note))
         })
         .collect();
-    left.extend(fields(s).enumerate().map(|(at, field)| {
+    let mut below = left.split_off(3);
+    let said = s.profile.said.get(&s.store().me);
+    if said.is_some_and(said::Said::takes_sound) {
+        below.insert(1, titled("Name recording", said::field(s), None));
+    }
+    if said.is_some_and(said::Said::takes_words) {
+        let (field, note) = big_field(
+            "profile-name_pronunciation".to_owned(),
+            "Name pronunciation",
+            "Zoe (pronounced 'zo-ee')",
+            "This could be a phonetic pronunciation, or an example of something your name sounds like.",
+            &words(s),
+        );
+        let field = field.on_edit(|s: &mut State| {
+            let now = words(s);
+            s.profile.edit.words.get_or_insert(now)
+        });
+        let field = if ui.focus == "name_pronunciation" {
+            field.autofocus()
+        } else {
+            field
+        };
+        let at = below.len() - 1;
+        below.insert(at, titled("Name pronunciation", field, Some(note)));
+    }
+    let mut more: Vec<El> = Vec::new();
+    more.extend(fields(s).enumerate().map(|(at, field)| {
         let edit = typed(s, at, field);
         let key = format!("profile-{}", field.id);
         let note = |note| (!field.hint.is_empty()).then_some(note);
@@ -279,7 +355,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         });
     let zone = titled(
         "Time zone",
-        settings::zone_select(s, 645.0, ui.zone, |s, zone| s.profile.edit.zone = Some(zone)),
+        settings::zone_select(s, 653.0, ui.zone, |s, zone| s.profile.edit.zone = Some(zone)),
         Some(
             text("Your current time zone. Used to send summary and notification emails, for times in your activity feeds, and for reminders.")
                 .font(theme::LABEL)
@@ -290,7 +366,12 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     );
     let named = !ui.parts[0].text.trim().is_empty();
     let done = ui::button("profile-save", "Save Changes", Look::Primary).default_button();
-    let done = if named {
+    // The phone and the fields of the workspace come after the time zone.
+    let phone = below.pop();
+    below.push(zone);
+    below.extend(phone);
+    below.extend(more);
+    let done = if named && !ui.take.is_busy() {
         done.on_press(save)
     } else {
         done.disabled(true).opacity(0.4)
@@ -306,7 +387,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                 .items_start()
                 .child(col().grow(1.0).shrink().min_w(0.0).gap(24.0).children(left))
                 .child(photo),
-            zone.pt(10.0),
+            col().w_full().gap(24.0).pt(10.0).children(below),
         ],
         vec![
             ui::button("profile-cancel", "Cancel", Look::Plain).on_press(overlay::close),
@@ -365,11 +446,27 @@ mod tests {
             .update(|s, _| s.profile.edit.zone = Some("Asia/Tokyo"));
         let zone = |s: &crate::state::State| s.store().pref_text("tz") == "Asia/Tokyo";
         assert!(!zone(&window.rt.state), "a choice waits for the button");
+        window.rt.wheel(640.0, 400.0, -400.0);
+        window.frame();
+        window.click("name-record");
+        window.until("a second is recorded", |s| {
+            let recorder = s.profile.edit.take.recorder.as_ref();
+            recorder.is_some_and(|recorder| recorder.length().as_secs() >= 1)
+        });
+        window.click("name-stop");
+        window.until("the recording is there", |s| {
+            s.profile.edit.take.file.is_some()
+        });
+        window.click("profile-name_pronunciation");
+        window.write("yoo");
         window.click("profile-save");
         window.until("Slack has the changes", |s| {
             let store = s.store();
             let me = store.user(&store.me).unwrap();
-            zone(s) && me.title == "Testering" && super::value(s, &field) == "a <b>"
+            zone(s) && me.title == "Testering" && super::value(s, &field) == "a <b>" && {
+                let said = s.profile.said.get(&store.me);
+                said.is_some_and(|said| said.words == "yoo" && said.sound.is_some())
+            }
         });
     }
 }

@@ -465,6 +465,61 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 .ok_or("user_not_found")?;
             Ok(json!({"profile": user["profile"]}))
         }
+        "users.profile.getSections" => {
+            let world = state.lock();
+            let id = params.get("user").map_or(me, String::as_str);
+            let user = world.users.get(id).ok_or("user_not_found")?;
+            let (said, file) = world.said.get(id).cloned().unwrap_or_default();
+            let element = |id: &str, key: &str, kind: &str| {
+                json!({
+                    "__typename": kind, "elementId": id, "elementKey": key, "label": key,
+                    "isHidden": false, "permissions": {"ui": true, "api": true, "scim": false},
+                })
+            };
+            let mut title = element("Pe0TITLE", "title", "ProfileTextElement");
+            title["text"] = user["profile"]["title"].clone();
+            let mut words = element("Pe0WORDS", "Name Pronunciation", "ProfileTextElement");
+            words["text"] = said.into();
+            let mut sound = element("Pe0SOUND", "Name Recording", "ProfileFileElement");
+            sound["fileId"] = file.into();
+            let header = json!({
+                "sectionId": "Ps0HEADER", "type": "HEADER", "label": "", "order": 0,
+                "isHidden": false, "profileElements": [title, words, sound],
+            });
+            Ok(json!({"result": {"data": {"user": {"id": id, "profileSections": [header]}}}}))
+        }
+        "users.profile.setSections" => {
+            if need("user")? != me || need("section")? != "Ps0HEADER" {
+                return Err("not_authorized");
+            }
+            let elements: Vec<Value> =
+                serde_json::from_str(need("elements")?).map_err(|_| "invalid_arguments")?;
+            state.change(|world| {
+                for element in elements {
+                    let words = element["text"]["text"].as_str().unwrap_or_default();
+                    match element["element_id"].as_str() {
+                        Some("Pe0TITLE") => {
+                            world.update_user(me, |user| user["profile"]["title"] = words.into());
+                        }
+                        Some("Pe0WORDS") => {
+                            world.said.entry(me.into()).or_default().0 = words.into();
+                        }
+                        Some("Pe0SOUND") => {
+                            let file = element["file"]["fileId"].as_str().map(str::to_owned);
+                            if file
+                                .as_ref()
+                                .is_some_and(|id| !world.file_info.contains_key(id))
+                            {
+                                return Err("file_not_found");
+                            }
+                            world.said.entry(me.into()).or_default().1 = file;
+                        }
+                        _ => return Err("element_not_found"),
+                    }
+                }
+                Ok(json!({}))
+            })
+        }
         "team.profile.get" => Ok(json!({"profile": {"sections": [], "fields": [
             {"id": "Xf0ABOUT", "ordering": 0, "label": "What I do", "hint": "Ask me about…", "type": "text", "possible_values": null, "is_hidden": false},
             {"id": "Xf0TEAM", "ordering": 1, "label": "Shirt size", "hint": "", "type": "options_list", "possible_values": ["S", "M", "L", "XL"], "is_hidden": false},
@@ -808,6 +863,12 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             gone.map(|_| json!({})).ok_or("no_emailtoken")
         }
         "usergroups.list" => Ok(json!({"usergroups": usergroups()})),
+        "subteams.info" => {
+            let wanted: Vec<&str> = need("usergroups")?.split(',').collect();
+            let mut groups = usergroups();
+            groups.retain(|group| wanted.iter().any(|id| group["id"] == **id));
+            Ok(json!({"subteams": groups}))
+        }
         "usergroups.users.list" => {
             let id = need("usergroup")?;
             let mut groups = usergroups().into_iter();
@@ -1167,7 +1228,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                         Content::Scene { .. } => String::new(),
                     };
                     let mut added = world.add_file(&name, mimetype(&name), content, &state.base);
-                    if kind == "slack_audio" {
+                    if matches!(&*kind, "slack_audio" | "slack_name_pronunciation") {
                         added["subtype"] = kind.into();
                         added["mimetype"] = "audio/mp4".into();
                         added["aac"] = added["url_private"].clone();
@@ -1276,15 +1337,16 @@ fn usergroups() -> Vec<Value> {
             "user_count": users.len(), "date_create": 1_700_000_000, "date_update": 1_700_000_000,
             "date_delete": 0, "is_external": false, "auto_type": null, "created_by": "UADA",
             "updated_by": "UADA", "deleted_by": null, "enterprise_subteam_id": "",
+            "is_visible": true, "is_section": false, "is_idp_group": false, "channel_count": 1,
             "prefs": {"channels": ["C0007DESIGN"], "groups": []},
         })
     };
     let design = ["UCHIYO", "UMINA", "UZOE", "UROSA"];
     let about = "Ask us about posters, icons and colours";
     vec![
-        group("S0DESIGN", "design", "Design team", about, &design),
+        group("S00DESIGN", "design", "Design team", about, &design),
         group(
-            "S0ONCALL",
+            "S00ONCALL",
             "on-call",
             "On-call engineers",
             "",
@@ -1331,7 +1393,10 @@ async fn edge(
             .collect(),
         "usergroups/info" => usergroups()
             .into_iter()
-            .filter(|group| wanted().any(|(id, _)| group["id"] == **id))
+            .filter(|group| {
+                let mut ids = input["ids"].as_array().into_iter().flatten();
+                ids.any(|id| group["id"] == *id)
+            })
             .collect(),
         "usergroups/search" => usergroups()
             .into_iter()

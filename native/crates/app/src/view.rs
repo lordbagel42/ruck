@@ -37,6 +37,9 @@ pub const SCENES: &[Scene] = &[
     ("browse", |s| s.scene = Some(directory::open)),
     ("people", |s| s.scene = Some(directory::open_people)),
     ("groups", |s| s.scene = Some(directory::open_groups)),
+    ("group", |s| {
+        s.scene = Some(|s, tx| profile::group::open(s, &"S00DESIGN".into(), tx));
+    }),
     ("external", |s| s.scene = Some(directory::open_external)),
     ("invitations", |s| {
         s.scene = Some(directory::open_invitations);
@@ -421,6 +424,7 @@ pub fn pane(s: &State, pane: &Pane, cx: &mut Cx<State>) -> El {
             composer::drop_zone(s, thread, channel, Some(*root))
         }
         Pane::Profile(user) => profile::view(s, user, cx),
+        Pane::Group(id) => profile::group::view(s, id),
         Pane::Canvas(id) => canvas::pane(s, id, cx),
         Pane::Shortcuts => shortcuts::view(),
         Pane::Comments(id) => canvas::comments::pane(s, id),

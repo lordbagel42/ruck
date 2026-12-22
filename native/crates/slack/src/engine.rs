@@ -57,6 +57,8 @@ pub enum Source {
     },
     /// A voice message.
     Clip(Arc<[u8]>),
+    /// A recording of the user's name.
+    Name(Arc<[u8]>),
     /// A video that was recorded here.
     Film(Arc<[u8]>),
 }
@@ -64,7 +66,9 @@ pub enum Source {
 impl Source {
     async fn read(self) -> std::io::Result<Vec<u8>> {
         match self {
-            Self::Bytes(bytes) | Self::Clip(bytes) | Self::Film(bytes) => Ok(bytes.to_vec()),
+            Self::Bytes(bytes) | Self::Clip(bytes) | Self::Name(bytes) | Self::Film(bytes) => {
+                Ok(bytes.to_vec())
+            }
             Self::Path(path) => tokio::fs::read(path).await,
             Self::Snippet { text, .. } => Ok(text.as_bytes().to_vec()),
         }
@@ -1720,6 +1724,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 let kind = match &source {
                     Source::Snippet { kind, .. } => kind.clone().map(FileKind::Snippet),
                     Source::Clip(_) => Some(FileKind::Audio),
+                    Source::Name(_) => Some(FileKind::Name),
                     Source::Film(_) => Some(FileKind::Video),
                     _ => None,
                 };

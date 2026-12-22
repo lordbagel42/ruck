@@ -2,6 +2,8 @@
 
 mod card;
 mod edit;
+pub mod group;
+pub mod said;
 mod status;
 
 use rune::{Align, Cx, El, LocalTime, ScrollSpec, Side, Tx, col, el, row, spacer, text};
@@ -26,9 +28,12 @@ use crate::{lang, search, theme};
 pub struct Ui {
     card: Option<card::Card>,
     edit: edit::Ui,
+    group: group::Ui,
     status: status::Ui,
     /// The fields that the workspace added to profiles, in its order.
     fields: Vec<Field>,
+    /// How each person says their name.
+    said: FxHashMap<Id, said::Said>,
     /// What each person wrote in them.
     values: FxHashMap<Id, Value>,
 }
@@ -78,6 +83,7 @@ pub fn load(s: &mut State, id: &Id) {
             s.profile.fields = fields.collect();
         });
     }
+    said::load(s, id);
     let user = id.clone();
     let params = vec![("user", id.to_string())];
     s.ask("users.profile.get", params, move |s, result, _| {
@@ -301,6 +307,16 @@ fn time_line(user: &User, cx: &mut Cx<State>) -> Option<El> {
 fn top(s: &State, user: &User, cx: &mut Cx<State>) -> El {
     let me = user.id == s.store().me;
     let active = s.store().is_active(&user.id);
+    let said = s.profile.said.get(&user.id);
+    let sound = said.and_then(|said| said.sound.as_ref());
+    let words = said.map_or("", |said| &said.words);
+    let below: Vec<&str> = [user.pronouns.as_str(), words]
+        .into_iter()
+        .filter(|words| !words.is_empty())
+        .collect();
+    let add = said.filter(|said| {
+        me && sound.is_none() && words.is_empty() && (said.takes_words() || said.takes_sound())
+    });
     let name = row()
         .w_full()
         .gap(8.0)
@@ -314,6 +330,7 @@ fn top(s: &State, user: &User, cx: &mut Cx<State>) -> El {
                 .shrink()
                 .wrap(),
         )
+        .children(sound.map(|file| said::button(s, file).ml(-4.0)))
         .children(kind(user))
         .children(
             s.plugins
@@ -344,14 +361,27 @@ fn top(s: &State, user: &User, cx: &mut Cx<State>) -> El {
     col()
         .w_full()
         .padding(16.0)
-        .child(row().w_full().justify_center().child(large))
+        .child(
+            row()
+                .w_full()
+                .justify_center()
+                .child(el().child(large).children(me.then(|| {
+                    ui::small_button("profile-photo-here", "Upload Photo", Look::Plain)
+                        .fill(theme::bg())
+                        .h(26.0)
+                        .radius(4.0)
+                        .pin(None, Some(8.0), Some(8.0), None)
+                        .on_press(|_: &mut State, tx: &mut Tx| edit::choose_photo(tx))
+                }))),
+        )
         .child(
             col()
                 .w_full()
                 .pt(12.0)
                 .child(name)
                 .children(title)
-                .children(quiet(&user.pronouns, theme::BODY)),
+                .children(quiet(&below.join(" · "), theme::BODY))
+                .children(add.map(|_| said::add_link().mt(4.0).mb(4.0))),
         )
         .child(
             col()

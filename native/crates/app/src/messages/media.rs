@@ -103,6 +103,11 @@ impl Playing {
 }
 
 impl Ui {
+    pub fn is_playing(&self, file: &Id) -> bool {
+        let playing = self.playing.as_ref();
+        playing.is_some_and(|playing| playing.file.id == *file && playing.is_playing())
+    }
+
     /// Changes when the message with the player must draw again.
     pub fn version(&self, spot: &Spot, ts: Ts) -> Option<u64> {
         let playing = self.playing.as_ref()?;
@@ -584,7 +589,7 @@ pub fn audio(s: &State, spot: &Spot, ts: Ts, file: &File, width: f32) -> El {
 }
 
 /// Slack's blue for sound that played, in both modes.
-const PLAYED: rune::Color = theme::hex(0x1d_9b_d1);
+pub const PLAYED: rune::Color = theme::hex(0x1d_9b_d1);
 
 /// The start of what a recording says, with a button for the rest.
 pub fn transcript(file: &File, place: &str) -> Option<El> {

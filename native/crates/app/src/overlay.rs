@@ -191,7 +191,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.overlay.is_none() {
         s.overlays.below.clear();
     }
-    let card = profile::tick(s, now) | crate::peek::tick(s, now);
+    let card = profile::tick(s, now) | profile::said::tick(s, now, tx) | crate::peek::tick(s, now);
     let toasts = &mut s.overlays.toasts;
     let before = toasts.len();
     toasts.retain(|toast| toast.until > now);

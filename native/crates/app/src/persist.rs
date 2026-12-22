@@ -272,6 +272,18 @@ pub struct Saved {
     pub store: Snapshot,
 }
 
+impl Saved {
+    /// Reads a copy of another build. A damaged one only makes this start slower.
+    fn rescue(bytes: &[u8]) -> Option<Self> {
+        let mut value: Value = serde_json::from_slice(bytes).ok()?;
+        Some(Self {
+            open: serde_json::from_value(value["open"].take()).unwrap_or_default(),
+            recent: serde_json::from_value(value["recent"].take()).unwrap_or_default(),
+            store: Snapshot::rescue(value["store"].take()),
+        })
+    }
+}
+
 /// Where the files are. Without a folder, nothing is read or written.
 #[derive(Default)]
 pub struct Files {
@@ -400,9 +412,9 @@ fn read_copy(
 ) -> Option<mpsc::Receiver<Saved>> {
     let (send, receive) = mpsc::channel();
     let read = move || {
-        // An old or damaged copy only makes this start slower.
         let bytes = fs::read(path()?).ok()?;
-        let sent = send.send(serde_json::from_slice(&bytes).ok()?);
+        let saved = serde_json::from_slice(&bytes).ok();
+        let sent = send.send(saved.or_else(|| Saved::rescue(&bytes))?);
         if let (Ok(()), Some(waker)) = (sent, waker) {
             waker();
         }

@@ -36,6 +36,7 @@ pub(crate) fn decode_each<T: serde::de::DeserializeOwned>(value: Value) -> Vec<T
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Team {
     pub id: Id,
     pub name: String,
@@ -60,6 +61,7 @@ pub struct Team {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct User {
     pub id: Id,
     pub handle: String,
@@ -220,6 +222,7 @@ pub enum ChannelKind {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Channel {
     pub id: Id,
     pub kind: ChannelKind,
@@ -302,6 +305,7 @@ pub struct Unsaid {
 
 /// The people a channel's managers let post.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Limit {
     /// `admin`, `org_admin`, `owner` or `regular`.
     pub roles: Vec<String>,
@@ -488,6 +492,7 @@ pub struct Count {
 
 /// A group of conversations in the sidebar.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Section {
     pub id: String,
     /// Slack's type: `standard`, `channels`, `direct_messages`, `stars`, `slack_connect`…
@@ -672,6 +677,7 @@ impl File {
 
 /// A small table entry of an app's attachment.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Field {
     pub title: String,
     pub text: Body,
@@ -681,6 +687,7 @@ pub struct Field {
 
 /// A link preview or a legacy bot attachment.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Attachment {
     /// Its number in the message, for removing it.
     pub id: u32,
@@ -858,6 +865,7 @@ pub enum Delivery {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Message {
     pub ts: Ts,
     /// The root of the thread this message is in. A root names itself.
@@ -1132,6 +1140,7 @@ pub struct SearchHit {
 
 /// A group of people that a message can mention, such as `@design`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Usergroup {
     pub id: Id,
     pub handle: String,

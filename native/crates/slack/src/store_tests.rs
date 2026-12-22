@@ -537,6 +537,35 @@ fn a_snapshot_restores_what_was_open() {
 }
 
 #[test]
+fn a_copy_of_another_build_gives_what_still_fits() {
+    let mut store = store();
+    for (channel, text) in [("C1", "kept"), ("C2", "odd")] {
+        store.open(&channel.into());
+        let mut page = history(&[message("1.0", "U2", text)], false);
+        if let Event::History { channel: of, .. } = &mut page {
+            *of = channel.into();
+        }
+        store.apply(page, Instant::now());
+    }
+    store.send(say("never sent"));
+    let mut json = serde_json::to_value(store.snapshot()).unwrap();
+    let mut pages = json["messages"].as_array_mut().unwrap().iter_mut();
+    let odd = pages.find(|page| page[0] == "C2").unwrap();
+    odd[1][0]["text"] = json!({"a shape": "of the past"});
+    // A field that is new since then.
+    let first = json["channels"][0].as_object_mut().unwrap();
+    assert!(first.remove("topic").is_some());
+    assert!(serde_json::from_value::<Snapshot>(json.clone()).is_err());
+
+    let mut fresh = Store::default();
+    fresh.restore(Snapshot::rescue(json));
+    assert_eq!(texts(&fresh), ["kept", "never sent"]);
+    assert_eq!(fresh.sidebar(), store.sidebar());
+    assert_eq!(fresh.users().count(), store.users().count());
+    assert!(fresh.timeline("C2").is_none(), "it loads again");
+}
+
+#[test]
 fn what_slack_never_got_stays_for_the_next_start() {
     let mut store = store();
     store.open(&"C1".into());

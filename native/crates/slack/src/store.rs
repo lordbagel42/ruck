@@ -9,6 +9,7 @@ use std::sync::atomic::{self, AtomicU64};
 use std::time::{Duration, Instant};
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -2614,7 +2615,7 @@ impl Store {
 /// Changes when the saved shape does. An old snapshot is then ignored, and the network fills in.
 const SNAPSHOT_VERSION: u32 = 2;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Snapshot {
     version: u32,
     me: Id,
@@ -2632,6 +2633,36 @@ pub struct Snapshot {
     unsent: Vec<(Id, Arc<Message>)>,
     #[serde(default)]
     unsent_attachments: FxHashMap<String, Vec<Value>>,
+}
+
+impl Snapshot {
+    /// Takes what still fits from a copy that another build of Taut wrote. The network fills in the
+    /// rest, but nobody else has what the user wrote and Slack never got.
+    pub fn rescue(mut value: Value) -> Self {
+        fn part<T: DeserializeOwned + Default>(value: &mut Value, name: &str) -> T {
+            serde_json::from_value(value[name].take()).unwrap_or_default()
+        }
+        fn each<T: DeserializeOwned>(value: &mut Value, name: &str) -> Vec<T> {
+            let all: Vec<Value> = part(value, name);
+            let fitting = |one| serde_json::from_value(one).ok();
+            all.into_iter().filter_map(fitting).collect()
+        }
+        let value = &mut value;
+        Self {
+            version: part(value, "version"),
+            me: part(value, "me"),
+            team: part(value, "team"),
+            users: each(value, "users"),
+            channels: each(value, "channels"),
+            sections: each(value, "sections"),
+            muted: part(value, "muted"),
+            emoji: part(value, "emoji"),
+            settings: part(value, "settings"),
+            messages: each(value, "messages"),
+            unsent: each(value, "unsent"),
+            unsent_attachments: part(value, "unsent_attachments"),
+        }
+    }
 }
 
 /// How well a query matches names that are in lowercase, one on each line. 0 is best: the whole

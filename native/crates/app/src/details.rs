@@ -160,7 +160,10 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         );
     let (star_id, bell_id, call_id) = (id.clone(), id.clone(), id.clone());
     let starred = s.store().is_starred(&id);
-    let star = if starred {
+    let emoji = s.store().section_emoji(&id).map(str::to_owned);
+    let star = if let Some(emoji) = emoji {
+        body::emoji(s, &emoji, 16.0)
+    } else if starred {
         Icon::Starred.el(16.0, theme::star())
     } else {
         Icon::Star.el(16.0, theme::text())

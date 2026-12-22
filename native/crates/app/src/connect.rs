@@ -538,7 +538,12 @@ pub fn external(s: &State, body: El) -> El {
                         .on_press(|s: &mut State, _: &mut Tx| load_orgs(s)),
                 ),
             ),
-            _ if none => body.child(welcome(s)),
+            _ if none => body.child(
+                ui::scroller("external-welcome")
+                    .grow(1.0)
+                    .pt(15.0)
+                    .child(hero(s, false)),
+            ),
             _ => found(s, body, &[], &channels, &people),
         };
     }
@@ -563,6 +568,7 @@ fn orgs_failed(error: &str) -> El {
         .role("alert")
         .w_full()
         .mt(16.0)
+        .mx(16.0)
         .px(16.0)
         .py(10.0)
         .gap(12.0)
@@ -587,7 +593,7 @@ fn orgs_failed(error: &str) -> El {
 fn found(s: &State, body: El, orgs: &[&Org], channels: &[Id], people: &[(String, Id)]) -> El {
     let ui = &s.directory.connect;
     let searches = !s.directory.typed().text.trim().is_empty();
-    let mut list = ui::scroller("external-list").grow(1.0).pt(16.0).pb(16.0);
+    let mut list = col().w_full().px(16.0).py(16.0);
     let team = &s.store().team.name;
     let groups = match searches {
         true => vec![("Organizations".to_owned(), None)],
@@ -642,68 +648,98 @@ fn found(s: &State, body: El, orgs: &[&Org], channels: &[Id], people: &[(String,
         });
         list = list.child(heading("People")).child(boxed(rows));
     }
-    body.child(list)
+    let hero = (!searches && !s.prefs.external_seen).then(|| hero(s, true));
+    body.child(
+        ui::scroller("external-list")
+            .grow(1.0)
+            .mt(15.0)
+            .children(hero)
+            .child(list),
+    )
 }
 
-/// The page of a workspace that no other company is connected to.
-fn welcome(s: &State) -> El {
+/// Tells what the page is for, until the user closes it. The page of a workspace without
+/// connections always has it.
+fn hero(s: &State, closes: bool) -> El {
     let team = s.store().team.name.clone();
     let card = |title: &str, detail: String, button: El| {
         col()
             .grow(1.0)
             .w(240.0)
             .shrink()
+            .min_h(130.0)
             .padding(16.0)
             .gap(4.0)
             .radius(12.0)
-            .fill(theme::raised())
-            .child(words(title, theme::BODY_BOLD, theme::text()))
-            .child(text(detail).font(theme::LABEL).color(theme::muted()).wrap())
-            .child(row().pt(10.0).child(button))
-    };
-    ui::scroller("external-welcome").grow(1.0).child(
-        col()
-            .w_full()
-            .mt(16.0).mb(16.0)
-            .px(20.0)
-            .py(32.0)
-            .gap(8.0)
-            .radius(12.0)
-            .fill(theme::alpha(theme::active(), 0.12))
+            .fill(theme::alpha(theme::bg(), 0.7))
             .child(
-                text(format!("Work with people outside {team} in Slack"))
-                    .role("heading")
-                    .font(theme::HEADING)
+                text(title.to_owned())
+                    .font(theme::BODY_BOLD)
                     .color(theme::text())
                     .wrap(),
             )
             .child(
-                text("Move your conversations out of siloed email threads and collaborate with external people, clients, vendors, and partners in Slack.")
-                    .font(theme::BODY)
-                    .color(theme::muted())
-                    .max_w(560.0)
+                text(detail)
+                    .font(theme::CAPTION)
+                    .color(theme::faint())
                     .wrap(),
             )
-            .child(
-                row()
-                    .w_full()
-                    .pt(24.0)
-                    .gap(12.0)
-                    .flex_wrap()
-                    .child(card(
-                        "Create a channel with external people",
-                        format!("Work with multiple people and organizations outside of {team}"),
-                        ui::button("external-channel", "Create Channel", Look::Plain)
-                            .on_press(create::open),
-                    ))
-                    .child(card(
-                        "Talk one-on-one",
-                        format!("Talk one-on-one with anyone outside of {team}"),
-                        ui::button("external-dm", "Start a DM", Look::Plain)
-                            .on_press(compose::open),
-                    )),
-            ),
-    )
+            .child(rune::spacer())
+            .child(row().pt(12.0).child(button))
+    };
+    let close = ui::icon_button("external-close", "Close", Icon::Close)
+        .pin(None, Some(16.0), Some(16.0), None)
+        .on_press(|s: &mut State, _: &mut Tx| {
+            s.prefs.external_seen = true;
+        });
+    col()
+        .key("external-hero")
+        .w_full()
+        .fill(theme::hero())
+        .items_center()
+        .child(
+            col()
+                .w_full()
+                .max_w(960.0)
+                .px(16.0)
+                .py(32.0)
+                .child(
+                    text(format!("Work with people outside {team} in Slack"))
+                        .role("heading")
+                        .font(theme::HEADING)
+                        .color(theme::text())
+                        .my(8.0)
+                        .max_w(560.0)
+                        .wrap(),
+                )
+                .child(
+                    text("Move your conversations out of siloed email threads and collaborate with external people, clients, vendors, and partners in Slack.")
+                        .font(theme::BODY)
+                        .color(theme::muted())
+                        .max_w(560.0)
+                        .wrap(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(24.0)
+                        .flex_wrap()
+                        .pt(32.0)
+                        .child(card(
+                            "Create a channel with external people",
+                            format!("Work with multiple people and organizations outside of {team}"),
+                            ui::button("external-channel", "Create Channel", Look::Plain)
+                                .on_press(create::open),
+                        ))
+                        .child(card(
+                            "Talk one-on-one",
+                            format!("Talk one-on-one with anyone outside of {team}"),
+                            ui::button("external-dm", "Start a DM", Look::Plain)
+                                .on_press(compose::open),
+                        )),
+                ),
+        )
+        .children(closes.then_some(close))
 }
 
 // ---- the page of invitations ----
@@ -849,7 +885,12 @@ pub fn to_review(s: &State) -> Option<El> {
                         )
                         .child(say(what).shrink().truncate())
                         .children(note)
-                        .child(row().pt(10.0).gap(4.0).children(actions(invite, busy)))
+                        .child(
+                            row()
+                                .pt(10.0)
+                                .gap(4.0)
+                                .children(theme::as_page(|| actions(invite, busy))),
+                        )
                         .children(error.map(|(_, error)| ui::alert(error).mt(8.0))),
                 )
         });
@@ -862,7 +903,11 @@ pub fn to_review(s: &State) -> Option<El> {
                 .w_full()
                 .radius(8.0)
                 .border(1.0, chrome.edge())
-                .fill(theme::alpha(theme::BLACK, 0.3))
+                .fill(if theme::is_page_light() {
+                    chrome.plate(0.08)
+                } else {
+                    theme::alpha(theme::BLACK, 0.3)
+                })
                 .child(
                     text("Invitations to review")
                         .font(theme::LABEL_BOLD)

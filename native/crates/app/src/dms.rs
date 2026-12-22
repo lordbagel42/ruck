@@ -61,7 +61,8 @@ fn list(s: &State) -> Rc<[Id]> {
     let mut list: Vec<_> = store
         .channels()
         .filter(|channel| {
-            channel.is_dm() && channel.is_member && (channel.is_open || !channel.latest.is_zero())
+            let shows = channel.is_open || !channel.latest.is_zero();
+            channel.is_dm() && channel.is_member && shows && !store.is_with_app(channel)
         })
         .filter(|channel| !s.dms.unread_only || store.is_unread(channel))
         .filter(|channel| {

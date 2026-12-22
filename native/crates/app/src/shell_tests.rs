@@ -895,6 +895,36 @@ fn each_tab_comes_back_to_its_own_page() {
 }
 
 #[test]
+fn an_app_is_no_person_to_talk_with() {
+    let mut window = Window::new();
+    let shows = |window: &Window, key: &str| {
+        let mut elements = window.rt.elements().into_iter();
+        elements.any(|it| it.key.is_some_and(|it| it == key))
+    };
+    let direct = |window: &Window, user: &str| {
+        let state = &window.rt.state;
+        state.direct_with(&[user.into()]).unwrap()
+    };
+    let (person, app) = (direct(&window, "UADA"), direct(&window, "UDEPLOY"));
+    window.run(|s, tx| s.open_channel(&person, tx));
+    window.frame();
+    assert!(shows(&window, "huddle"));
+    window.run(|s, tx| s.open_channel(&app, tx));
+    window.until("the app", |s| s.store().user("UDEPLOY").is_some());
+    window.frame();
+    assert!(!shows(&window, "huddle"));
+    window.run(|s, tx| s.open_channel(&person, tx));
+    window.run(|s, tx| s.open_tab(crate::state::Tab::Dms, tx));
+    window.frame();
+    // The sidebar with the apps is not beside this list.
+    let says = |text: &str| {
+        let mut elements = window.rt.elements().into_iter();
+        elements.any(|it| it.text.as_deref() == Some(text))
+    };
+    assert!(says("ada") && !says("deploy_bot"));
+}
+
+#[test]
 fn the_org_chart_moves_to_another_person() {
     let mut window = Window::new();
     let has = |window: &Window, key: &str| {

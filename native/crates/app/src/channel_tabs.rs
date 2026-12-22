@@ -656,14 +656,14 @@ pub fn view(s: &State, channel: &Channel) -> El {
         .px(16.0)
         .children(tabs.into_iter().map(|entry| entry.view(s, channel, &here)))
         .children(more)
-        .child(
+        .children((!s.store().is_with_app(channel)).then(|| {
             ui::plain_button("add-tab", "Add a tab")
                 .size(28.0, 28.0)
                 .mt(4.0)
                 .hover_fill(theme::hover())
                 .on_press(add_menu)
-                .child(Icon::Plus.el(18.0, theme::muted())),
-        )
+                .child(Icon::Plus.el(18.0, theme::muted()))
+        }))
 }
 
 /// Whether the tabs offer to start the canvas that each conversation can have.
@@ -672,7 +672,7 @@ fn wants_canvas(s: &State, channel: &Channel) -> bool {
     channel.canvas.is_none()
         && !channel.tabs.iter().any(has)
         && (channel.is_member || channel.is_dm())
-        && app(s, &channel.id).is_none()
+        && !s.store().is_with_app(channel)
 }
 
 fn begin_here(s: &mut State) {

@@ -430,7 +430,7 @@ impl State {
             self.link.offline = true;
             changed = true;
         }
-        crate::activity::tick(self, now);
+        changed |= crate::activity::tick(self, now, tx);
         crate::directory::tick(self, now, tx);
         crate::files::tick(self, now, tx);
         crate::documents::existing::tick(self, now, tx);

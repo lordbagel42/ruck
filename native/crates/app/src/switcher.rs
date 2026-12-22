@@ -3,7 +3,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rune::{Cursor, Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{
+    Cursor, Cx, El, Key, KeyEvent, Span, TextEdit, Tx, col, el, rich, row, text, text_input,
+};
 use taut_slack::Id;
 use taut_slack::engine::Cmd;
 use taut_slack::model::{Channel, ChannelKind, User};
@@ -669,18 +671,33 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .shrink()
                 .h(24.0),
         )
+        .children((!s.switcher.edit.text.is_empty()).then(|| {
+            ui::plain_button("search-clear", "Clear")
+                .h(28.0)
+                .px(8.0)
+                .mr(4.0)
+                .hover_fill(theme::hover())
+                .child(text("Clear").font(theme::LABEL).color(theme::muted()))
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.switcher.edit = TextEdit::default();
+                    s.switcher.at = 0;
+                    tx.focus("switcher-field", false);
+                })
+        }))
         .child(extra(
             "search-filters",
             "Filters",
             Icon::Filter,
             Extra::Filters,
         ))
-        .child(extra(
-            "search-recent",
-            "Recent searches",
-            Icon::Clock,
-            Extra::Searches,
-        ));
+        .children(s.switcher.edit.text.is_empty().then(|| {
+            extra(
+                "search-recent",
+                "Recent searches",
+                Icon::Clock,
+                Extra::Searches,
+            )
+        }));
     let empty = rows.is_empty().then(|| {
         text("Nothing here yet")
             .font(theme::BODY)
@@ -816,12 +833,37 @@ fn draw(s: &State, item: &Row, at: usize, selected: bool) -> El {
             .child(icon(Icon::Thread))
             .child(strong("Threads"))
             .child(rune::spacer()),
-        Row::Query(query) => line
-            .label(format!("Search for {query}"))
-            .child(icon(Icon::Search))
-            .child(strong(query))
-            .child(soft("Search messages and files"))
-            .child(rune::spacer()),
+        Row::Query(query) => {
+            let typed = s.switcher.edit.text.trim();
+            let here = match &s.page {
+                Page::Channel(id) => search::scope(s, id),
+                _ => String::new(),
+            };
+            let (mark, lead, query) = match query.strip_prefix(&here) {
+                // An older search, which the user did not type now.
+                _ if typed.is_empty() => (Icon::Clock, "", query.as_str()),
+                Some(rest) if !here.is_empty() && rest == typed => {
+                    (Icon::FindInPage, "Show results in this channel for: ", rest)
+                }
+                _ => (Icon::Search, "Show results for: ", query.as_str()),
+            };
+            let label = format!("{lead}{query}");
+            let bold = Span::new(lead.len(), label.len()).weight(700.0);
+            line.label(label.clone())
+                .child(
+                    el().size(24.0, 24.0)
+                        .center()
+                        .child(mark.el(18.0, theme::text())),
+                )
+                .child(
+                    rich(label, vec![bold])
+                        .font(theme::BODY)
+                        .color(theme::text())
+                        .shrink()
+                        .truncate(),
+                )
+                .child(rune::spacer())
+        }
         Row::Go(target) => {
             let (name, detail) = label(s, target);
             let blur = match target {

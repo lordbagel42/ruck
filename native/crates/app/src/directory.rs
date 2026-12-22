@@ -706,7 +706,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Tab::Channels => (&ui.channels, "Create Channel", create::open),
         Tab::Groups => return page.child(group_list(s, body.child(field))),
         Tab::OrgChart | Tab::External | Tab::Invitations => {
-            return page.child(connect::external(s, body.child(field)));
+            let field = row().w_full().px(16.0).child(field);
+            return page.child(connect::external(s, body.px(0.0).child(field)));
         }
     };
     let line = row()

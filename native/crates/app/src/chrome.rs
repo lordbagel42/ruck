@@ -862,7 +862,11 @@ pub fn open_more_menu(s: &mut State, tx: &mut Tx) {
     }
     rows.push(Row::Line);
     let customize = |s: &mut State, _: &mut Tx| settings::open(s, "Navigation");
-    rows.push(Item::plain("Customize navigation bar", customize).into());
+    rows.push(
+        Item::plain("Customize navigation bar", customize)
+            .link()
+            .into(),
+    );
     menus::show(s, rows, [0.0; 2], tx);
     menus::beside(s, "tab-more", Side::Right, Align::Center);
     menus::width(s, 360.0);

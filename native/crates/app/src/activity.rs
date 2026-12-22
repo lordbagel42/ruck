@@ -25,6 +25,8 @@ pub struct Ui {
     open: Option<String>,
     /// When to ask again, after something happened that belongs on the list.
     ask_at: Option<f64>,
+    /// When the ages of the open list grow by a minute.
+    counted: f64,
 }
 
 struct Item {
@@ -335,11 +337,18 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
     }
 }
 
-pub fn tick(s: &mut State, now: f64) {
+/// Tells if the ages of the open list are out of date.
+pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.activity.ask_at.is_some_and(|at| now >= at) {
         s.activity.ask_at = None;
         open(s);
     }
+    if s.tab != Tab::Activity || now < s.activity.counted {
+        return false;
+    }
+    s.activity.counted = now + 60.0;
+    tx.wake_after(std::time::Duration::from_secs(60));
+    true
 }
 
 fn read(s: &mut State, key: &str) {
@@ -445,6 +454,19 @@ pub fn view(s: &State) -> El {
     )
 }
 
+/// As Slack says it: minutes in the last hour, and then the time.
+fn ago(ts: Ts) -> String {
+    match Ts::now().secs() - ts.secs() {
+        ..60 => "Just now".to_owned(),
+        // 59 and a half are an hour.
+        seconds @ 60..3570 => match (seconds + 30) / 60 {
+            1 => "1 min".to_owned(),
+            minutes => format!("{minutes} mins"),
+        },
+        _ => ui::when(ts),
+    }
+}
+
 fn line(s: &State, item: &Item) -> El {
     let place = cards::place(s, &item.channel);
     let message = item.message.as_deref();
@@ -456,6 +478,18 @@ fn line(s: &State, item: &Item) -> El {
         chrome.text
     };
     let icon = |icon: Icon| icon.el(14.0, ink);
+    let channel = s.store().channel(&item.channel).cloned();
+    let channel = channel.filter(|channel| !channel.is_dm());
+    // The mark of a channel is an icon, and not a letter of its name.
+    let at = |mark: Icon, what: &str| match &channel {
+        Some(channel) => vec![
+            icon(mark),
+            quiet(what.to_owned()),
+            sidebar::channel_mark(s, channel, ink).size(13.0, 14.0),
+            quiet(s.channel_name(&channel.id).to_string()).ml(-3.0),
+        ],
+        None => vec![icon(mark), quiet(format!("{what} {place}"))],
+    };
     let mut user = message.and_then(|message| message.user.clone());
     let mut name = message.map_or_else(|| "…".to_owned(), |message| ui::author(s, message));
     let mut text = message.map_or_else(
@@ -467,19 +501,16 @@ fn line(s: &State, item: &Item) -> El {
     let mut root = None;
     let mut before = String::new();
     let head = match &item.what {
-        What::Mention => vec![icon(Icon::Mention), quiet(format!("Mention in {place}"))],
-        What::Everyone => vec![
-            icon(Icon::Megaphone),
-            quiet(format!("Notified everyone in {place}")),
-        ],
+        What::Mention => at(Icon::Mention, "Mention in"),
+        What::Everyone => at(Icon::Megaphone, "Notified everyone in"),
         What::Thread { unread } => {
-            let mut head = vec![icon(Icon::Thread), quiet(format!("Thread in {place}"))];
+            let mut head = at(Icon::Thread, "Thread in");
             if *unread > 1 {
                 head.push(quiet(format!("{unread} new replies")));
             }
             if let Some(first) = &item.root {
                 before = format!("{name}: ");
-                root = Some(cards::words(s, first));
+                root = Some(cards::first_line(s, first));
                 let me = s.store().me.clone();
                 let people: Vec<&Id> = first.reply_users.iter().filter(|id| **id != me).collect();
                 if let [one, two, rest @ ..] = people.as_slice() {
@@ -503,7 +534,7 @@ fn line(s: &State, item: &Item) -> El {
             text = format!("Reacted to “{text}”");
             name = s.user_name(who).to_string();
             user = Some(who.clone());
-            vec![icon(Icon::Smile), quiet(format!("Reaction in {place}"))]
+            at(Icon::Smile, "Reaction in")
         }
         What::List(news) => {
             let (item_name, value) = lists::peek(s, &news.list, &news.record, &news.column);
@@ -541,7 +572,10 @@ fn line(s: &State, item: &Item) -> El {
             }
             vec![icon(Icon::Send), quiet("Channel Invitation".into())]
         }
-        What::App => vec![icon(Icon::Apps), quiet("App".into())],
+        What::App => {
+            text = message.map_or(text, |message| cards::first_line(s, message));
+            vec![icon(Icon::Apps), quiet("Apps".into())]
+        }
         What::Other => vec![icon(Icon::Bell), quiet(place)],
     };
     let about = match &item.what {
@@ -562,7 +596,7 @@ fn line(s: &State, item: &Item) -> El {
     let said = cards::said(message).filter(|_| {
         matches!(
             item.what,
-            What::Mention | What::Everyone | What::Thread { .. } | What::App
+            What::Mention | What::Everyone | What::Thread { .. }
         )
     });
     let text = match said {
@@ -579,8 +613,9 @@ fn line(s: &State, item: &Item) -> El {
         name,
         text,
         said,
-        when: item.at,
+        when: ago(item.at),
         unread: item.unread,
+        strong: true,
         count: u32::from(matches!(item.what, What::Mention | What::Everyone)),
         selected: here && s.activity.open.as_ref() == Some(&item.key),
         blur: blur_of(s, &item.channel),

@@ -79,6 +79,8 @@ pub struct Prefs {
     pub download_folder: Option<PathBuf>,
     /// Taut asks for the place of each file.
     pub download_asks: bool,
+    /// The user closed the introduction to work with other companies.
+    pub external_seen: bool,
     pub downloads: Vec<crate::downloads::Item>,
     /// The same while Taut has the links only for a sign-in in the browser.
     pub links_borrowed: Option<String>,
@@ -120,6 +122,7 @@ impl Default for Prefs {
             links_before: None,
             download_folder: None,
             download_asks: false,
+            external_seen: false,
             downloads: Vec::new(),
             links_borrowed: None,
             shares_log: true,
@@ -193,7 +196,7 @@ impl From<Frame> for WindowPlacement {
 impl Prefs {
     /// The colours of the rail and the sidebar.
     pub fn chrome(&self) -> Chrome {
-        let light = theme::is_light();
+        let light = theme::is_page_light();
         if self.sidebar_theme.starts_with('{') {
             let own = own_theme::cached(&self.sidebar_theme, |own, _| own[usize::from(light)]);
             if let Some(own) = own {

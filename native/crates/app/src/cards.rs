@@ -79,6 +79,17 @@ pub fn pinned(channel: &Id, found: &Value) -> Vec<Card> {
         .collect()
 }
 
+/// The first line of a message, with a mark where more follows.
+pub fn first_line(s: &State, message: &Message) -> String {
+    let all = body::plain(s, &message.body);
+    let mut lines = all.lines().map(str::trim).filter(|line| !line.is_empty());
+    match (lines.next(), lines.next()) {
+        (Some(first), Some(_)) => format!("{first}…"),
+        (Some(first), None) => first.to_owned(),
+        _ => words(s, message),
+    }
+}
+
 pub fn view(s: &State, list: &List, icon: Icon, title: &str, detail: &str) -> El {
     if let Some(notice) = list.load.view(list.cards.is_empty(), icon, title, detail) {
         return notice;
@@ -106,8 +117,10 @@ pub struct Line<'a> {
     pub text: String,
     /// A message whose words follow the text.
     pub said: Option<&'a Message>,
-    pub when: Ts,
+    pub when: String,
     pub unread: bool,
+    /// Draws the words as strong as those of an unread line.
+    pub strong: bool,
     /// How many times it names the user. Without any, an unread line has a dot.
     pub count: u32,
     pub selected: bool,
@@ -159,7 +172,7 @@ impl Line<'_> {
                 ),
             )
             .child(
-                text(ui::when(self.when))
+                text(self.when)
                     .font(if self.unread {
                         theme::LABEL_BOLD
                     } else {
@@ -174,16 +187,17 @@ impl Line<'_> {
                     el().size(12.0, 12.0).radius(6.0).fill(chrome.badge)
                 }
             }));
+        let words_ink = if self.strong { chrome.strong } else { ink };
         let words = match self.said {
             Some(message) => {
                 let paint = body::Paint {
-                    color: ink,
+                    color: words_ink,
                     jumbo: false,
                     ..body::Paint::default()
                 };
                 body::preview(s, &self.text, &message.body, paint)
             }
-            None => body::line(s, &self.text, theme::BODY, ink)
+            None => body::line(s, &self.text, theme::BODY, words_ink)
                 .wrap()
                 .max_lines(2),
         };

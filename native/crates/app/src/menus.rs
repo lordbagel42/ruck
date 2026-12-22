@@ -63,6 +63,8 @@ pub struct Item {
     pub switch: Option<bool>,
     /// Shows a checkbox. The menu stays open, so that the user can change more than one.
     pub tick: Option<bool>,
+    /// Shows it small and blue, at the foot of a menu.
+    pub link: bool,
     /// Shows the icon large on a plate, for a menu of a few big choices.
     pub plate: bool,
     /// Makes the plate round, with this fill and icon colour.
@@ -92,6 +94,7 @@ impl Item {
             switch: None,
             tick: None,
             plate: false,
+            link: false,
             tint: None,
             run: Rc::new(run),
         }
@@ -171,6 +174,11 @@ impl Item {
     pub fn tint(mut self, tint: [rune::Color; 2]) -> Self {
         self.tint = Some(tint);
         self.plate()
+    }
+
+    pub fn link(mut self) -> Self {
+        self.link = true;
+        self
     }
 
     pub fn plate(mut self) -> Self {
@@ -771,6 +779,7 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool, large: b
         (true, ..) => (theme::on_color(), theme::on_color()),
         (false, true, _) => (theme::danger(), theme::faint()),
         (false, false, true) => (theme::link(), theme::link()),
+        _ if item.link => (theme::link(), theme::link()),
         (false, false, false) if large => (theme::text(), theme::muted()),
         (false, false, false) => (theme::text(), theme::faint()),
     };
@@ -853,10 +862,10 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool, large: b
                         .child(text(start.to_owned()).font(theme::BODY).color(color))
                         .child(text(item.bold).font(theme::BODY_BOLD).color(color)),
                     _ => text(item.label.clone())
-                        .font(if item.plate {
-                            theme::BODY_BOLD
-                        } else {
-                            theme::BODY
+                        .font(match item {
+                            _ if item.plate => theme::BODY_BOLD,
+                            _ if item.link => theme::LABEL,
+                            _ => theme::BODY,
                         })
                         .color(color)
                         .shrink()
@@ -912,6 +921,7 @@ fn plugin_rows<T: Clone + 'static>(
             outside: false,
             bold: "",
             plate: false,
+            link: false,
             switch: None,
             tick: None,
             tint: None,

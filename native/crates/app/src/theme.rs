@@ -62,11 +62,26 @@ pub enum Mode {
 
 thread_local! {
     static NOW: Cell<&'static Palette> = const { Cell::new(&DARK) };
+    static PAGE: Cell<&'static Palette> = const { Cell::new(&DARK) };
 }
 
 /// Uses the dark or the light colours from the next view on.
 pub fn set_light(light: bool) {
-    NOW.set(if light { &LIGHT } else { &DARK });
+    PAGE.set(if light { &LIGHT } else { &DARK });
+    NOW.set(PAGE.get());
+}
+
+/// Whether the page is light, also inside [`Chrome::draw`], where the colours can be the others.
+pub fn is_page_light() -> bool {
+    std::ptr::eq(PAGE.get(), &LIGHT)
+}
+
+/// Draws a part on a dark list with the colours of the page.
+pub fn as_page<R>(view: impl FnOnce() -> R) -> R {
+    let list = NOW.replace(PAGE.get());
+    let out = view();
+    NOW.set(list);
+    out
 }
 
 pub fn is_light() -> bool {
@@ -131,6 +146,8 @@ palette! {
     yellow_wash: hex(0x2f_1e_00), hex(0xff_fa_e0);
     /// `otl-hgl-3`: the edge of a warning.
     warning_edge: hex(0xd2_9c_00), hex(0xc7_96_00);
+    /// `plt-horchata-0` in light mode: the introduction to work with other companies.
+    hero: alpha(hex(0x4c_bf_9d), 0.1), hex(0xf4_ed_e4);
     /// A strip over the message box that warns.
     warning_wash: alpha(hex(0xe8_91_2d), 0.12), alpha(hex(0xe8_91_2d), 0.1);
     /// `otl-ter`: dividers.

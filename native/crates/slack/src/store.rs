@@ -646,6 +646,13 @@ impl Store {
         self.active.contains(user)
     }
 
+    /// Whether this is the conversation with an app or with Slackbot. Nobody can call those.
+    pub fn is_with_app(&self, channel: &Channel) -> bool {
+        let user = channel.user.as_ref();
+        let user = user.filter(|_| channel.kind == ChannelKind::Im);
+        user.is_some_and(|user| self.users.get(user).is_some_and(|user| user.is_bot))
+    }
+
     pub fn is_muted(&self, channel: &str) -> bool {
         self.muted.contains(channel)
     }
@@ -695,6 +702,12 @@ impl Store {
     pub fn is_starred(&self, channel: &str) -> bool {
         self.section_of(channel)
             .is_some_and(|section| section.kind == "stars")
+    }
+
+    /// The emoji of the user's own section that holds a channel.
+    pub fn section_emoji(&self, channel: &str) -> Option<&str> {
+        let section = self.section_of(channel)?;
+        Some(&*section.emoji).filter(|emoji| section.kind == "standard" && !emoji.is_empty())
     }
 
     /// The user's own section or the starred one that holds a channel.
@@ -804,19 +817,12 @@ impl Store {
                 && (!channel.is_dm() || channel.is_open || channel.mentions > 0)
         };
         let connect = self.pref_on("should_show_connect_section", false);
-        let is_app = |channel: &Channel| {
-            let user = channel
-                .user
-                .as_ref()
-                .filter(|_| channel.kind == ChannelKind::Im);
-            user.is_some_and(|user| self.users.get(user).is_some_and(|user| user.is_bot))
-        };
         let rest = |kind: &str| -> Vec<&Channel> {
             let channels = self.channels.values();
             let mine = channels.filter(|channel| {
                 let place = match channel.is_external && connect {
                     true => "slack_connect",
-                    false if is_app(channel) => "recent_apps",
+                    false if self.is_with_app(channel) => "recent_apps",
                     false if channel.is_dm() => "direct_messages",
                     false => "channels",
                 };
@@ -990,13 +996,10 @@ impl Store {
         }
         let private = self.pref_on("separate_private_channels", false);
         let direct = self.pref_on("undo_channel_intermix", true);
-        channels.sort_by_key(|channel| {
-            let group = match channel.kind {
-                ChannelKind::Im | ChannelKind::Mpim if direct => 2,
-                ChannelKind::Private if private => 1,
-                _ => 0,
-            };
-            (self.muted.contains(&channel.id), group)
+        channels.sort_by_key(|channel| match channel.kind {
+            ChannelKind::Im | ChannelKind::Mpim if direct => 2,
+            ChannelKind::Private if private => 1,
+            _ => 0,
         });
     }
 

@@ -20,7 +20,7 @@ pub struct Tools {
     pub huddle: bool,
     pub notify: bool,
     pub search: bool,
-    /// Also the topic, and faces in place of an icon.
+    /// Also the topic.
     pub all: bool,
 }
 
@@ -49,6 +49,8 @@ pub fn view(s: &State, id: &Id) -> El {
     };
     let direct = channel.is_dm();
     let tools = tools(s);
+    let with_app = s.store().is_with_app(&channel);
+    let slackbot = channel.user.as_deref() == Some("USLACKBOT");
     let extra = if s.plugins.draws(Hook::ChannelHeader) {
         s.plugins.channel_header::<State>(&channel)
     } else {
@@ -58,7 +60,7 @@ pub fn view(s: &State, id: &Id) -> El {
     let muted = s.store().is_muted(id);
     let bar = bar
         .children(ui::back(s))
-        .children((!direct && channel.is_member).then(|| star(s, id)))
+        .children((!slackbot && (direct || channel.is_member)).then(|| star(s, id)))
         .child(title(s, &channel))
         .child(if tools.all {
             about(s, &channel).grow(1.0).shrink()
@@ -66,13 +68,9 @@ pub fn view(s: &State, id: &Id) -> El {
             rune::spacer()
         })
         .child(row().gap(8.0).pr(8.0).center_y().children(extra))
-        .children(members(s, &channel, tools.all))
-        .children(
-            tools
-                .huddle
-                .then(|| crate::huddle::header_button(s, id).mr(2.0)),
-        )
-        .children((channel.is_member && tools.notify).then(|| {
+        .children(members(s, &channel))
+        .children((tools.huddle && !with_app).then(|| crate::huddle::header_button(s, id).mr(2.0)))
+        .children((channel.is_member && tools.notify && !slackbot).then(|| {
             tool(
                 "notifications",
                 "Edit notifications",
@@ -80,7 +78,7 @@ pub fn view(s: &State, id: &Id) -> El {
             )
             .on_press(move |s: &mut State, tx: &mut Tx| notify_menu(s, &bell, tx))
         }))
-        .children(tools.search.then(|| {
+        .children((tools.search && (slackbot || !with_app)).then(|| {
             let id = id.clone();
             tool("search-here", "Search in this conversation", Icon::Search)
                 .help_keys([keys::name("F")])
@@ -112,6 +110,21 @@ fn tool(key: &'static str, label: &str, icon: Icon) -> El {
 }
 
 fn star(s: &State, id: &Id) -> El {
+    // A channel in a section with an emoji shows that one, and the button moves it.
+    if let Some(emoji) = s.store().section_emoji(id).map(str::to_owned) {
+        let id = id.clone();
+        return ui::plain_button("star", "Move to a section")
+            .size(28.0, 28.0)
+            .mr(4.0)
+            .fill(theme::hover())
+            .hover_fill(theme::press())
+            .child(body::emoji(s, &emoji, 16.0))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                let rows = crate::sections::targets(s, &id);
+                menus::show(s, rows, [0.0; 2], tx);
+                menus::beside(s, "star", Side::Bottom, Align::Start);
+            });
+    }
     let on = s.store().is_starred(id);
     let id = id.clone();
     let (label, icon, color) = if on {
@@ -484,58 +497,21 @@ fn about(s: &State, channel: &Channel) -> El {
 }
 
 /// A few faces and how many people there are.
-fn members(s: &State, channel: &Channel, faces: bool) -> Option<El> {
+fn members(s: &State, channel: &Channel) -> Option<El> {
     if channel.user.is_some() {
         return None;
     }
-    let own = s.plugins.channel_count(channel);
-    let store = s.store();
-    let known = store
-        .members(&channel.id)
-        .filter(|members| !members.is_empty())
-        .unwrap_or(&channel.people);
-    // The people who wrote last stand in for the members, so the header needs no request.
-    let mut writers: Vec<Id> = Vec::new();
-    if known.is_empty() {
-        let messages = store
-            .timeline(&channel.id)
-            .map(|timeline| &timeline.messages);
-        for message in messages.into_iter().flatten().rev() {
-            if let Some(user) = message.user.as_ref().filter(|user| !writers.contains(user)) {
-                writers.push(user.clone());
-            }
-            if writers.len() == 3 {
-                break;
-            }
-        }
-    }
-    let known = if known.is_empty() { &writers } else { known };
-    let count = own.or(channel.members);
-    let count = count.map_or(known.len(), |count| count as usize);
+    let own = s.plugins.channel_count(channel).or(channel.members);
+    let count = match own {
+        Some(count) => count as usize,
+        None => s
+            .store()
+            .members(&channel.id)
+            .map_or(channel.people.len(), |members| members.len()),
+    };
     if count == 0 {
         return None;
     }
-    // Grey squares hold the place until Slack names the members.
-    let blank = Id::default();
-    let unknown = std::iter::repeat_n(&blank, count.saturating_sub(known.len()));
-    let shown = if faces { 3 } else { 0 };
-    let icon = (!faces).then(|| Icon::Person.el(16.0, theme::muted()));
-    let faces = known
-        .iter()
-        .chain(unknown)
-        .take(shown)
-        .enumerate()
-        .map(|(at, user)| {
-            el().padding(1.0)
-                .radius(6.0)
-                .fill(theme::bg())
-                .ml(if at == 0 { 0.0 } else { -6.0 })
-                .child(ui::avatar(
-                    &s.pictures,
-                    store.user(user).map(|user| &**user),
-                    22.0,
-                ))
-        });
     let id = channel.id.clone();
     Some(
         row()
@@ -556,7 +532,7 @@ fn members(s: &State, channel: &Channel, faces: bool) -> Option<El> {
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 details::open(s, &id, details::Tab::Members, tx);
             })
-            .child(row().center_y().children(icon).children(faces))
+            .child(Icon::Person.el(16.0, theme::muted()))
             .child(
                 text(count.to_string())
                     .font(theme::LABEL_BOLD)

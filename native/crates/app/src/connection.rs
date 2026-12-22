@@ -565,6 +565,8 @@ impl State {
 
     /// The app closes. Waits until everything is saved.
     pub fn quit(&mut self) {
+        // What the main window shows is what the next start opens.
+        crate::windows::leave(self, None);
         self.quits();
         crate::downloads::quit(self);
         self.save_now();

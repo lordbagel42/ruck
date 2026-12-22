@@ -483,7 +483,7 @@ fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         let here = matches!(
             (key, shift),
             (
-                'k' | 'g' | 'f' | '[' | ']' | '+' | '=' | '-' | '0' | '.',
+                'k' | 'g' | 'f' | '[' | ']' | '+' | '=' | '-' | '0' | '.' | 'q',
                 false
             ) | ('+' | 'i' | '\\' | '|', true)
         );

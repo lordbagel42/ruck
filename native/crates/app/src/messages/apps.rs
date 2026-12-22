@@ -1,12 +1,14 @@
 //! The parts of messages that apps make: cards, alerts, calls and videos on other sites.
 
-use rune::{Color, Cursor, El, SurfaceFit, Tx, col, el, row, text};
+use rune::{Align, Color, Cursor, El, Side, SurfaceFit, Tx, col, el, row, text};
 use taut_slack::Id;
 use taut_slack::body::{Call, Card, Control, Inline, Picture, Video};
 
 use super::body::{self, Paint, run};
 use super::{files, viewer, when};
+use crate::blocks::Host;
 use crate::icons::Icon;
+use crate::menus::{self, Item, Row};
 use crate::state::State;
 use crate::{blocks, theme, ui};
 
@@ -28,7 +30,7 @@ pub fn aside(s: &State, words: &[Inline], control: &Control, paint: Paint) -> El
     let drawn = blocks::control(s, paint.host, control, false);
     // A page of an app is as wide as the app's lines on it.
     let widest = match paint.host {
-        Some(blocks::Host::View(_)) => f32::INFINITY,
+        Some(Host::View(_)) => f32::INFINITY,
         _ => 600.0,
     };
     if matches!(control.kind(), "checkboxes" | "radio_buttons") {
@@ -401,9 +403,40 @@ pub fn video(s: &State, video: &Video, paint: Paint) -> El {
     let url = video.url.clone();
     out.child(
         place
+            .hover_group()
             .child(files::pill(Icon::Play, "Video").pin(Some(16.0), None, None, Some(16.0)))
+            .child(video_more(video, paint))
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&url, tx)),
     )
+}
+
+/// The button over a video while the pointer is there. Its menu opens the thread or the page.
+fn video_more(video: &Video, paint: Paint) -> El {
+    let key = format!("video-more-{}", video.url);
+    let (anchor, url) = (key.clone(), video.url.clone());
+    let spot = match paint.host {
+        Some(Host::Message(channel, message)) => Some((channel.clone(), message.ts)),
+        _ => None,
+    };
+    ui::plain_button(key, "More actions")
+        .size(36.0, 36.0)
+        .radius(8.0)
+        .fill(theme::alpha(theme::hex(0x1d_1c_1d), 0.85))
+        .child(Icon::More.el(20.0, theme::hex(0xb9_ba_bd)))
+        .group_opacity(0.0, 1.0)
+        .pin(None, Some(12.0), Some(12.0), None)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            let mut rows: Vec<Row> = Vec::new();
+            if let Some((channel, ts)) = spot.clone() {
+                let open = move |s: &mut State, tx: &mut Tx| s.open_thread(&channel, ts, tx);
+                rows.push(Item::plain("Open in thread", open).into());
+            }
+            let url = url.clone();
+            let open = move |s: &mut State, tx: &mut Tx| s.open_url(&url, tx);
+            rows.push(Item::plain("Open in new browser window", open).into());
+            menus::show(s, rows, [0.0; 2], tx);
+            menus::beside(s, anchor.clone(), Side::Bottom, Align::Start);
+        })
 }
 
 /// What stands for a part that Taut cannot draw.

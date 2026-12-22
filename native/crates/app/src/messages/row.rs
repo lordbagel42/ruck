@@ -22,6 +22,7 @@ use crate::{composer, emoji_picker, menus, profile, theme, ui};
 /// Messages by one author within this many seconds share their name and picture.
 const GROUP: i64 = 5 * 60;
 const GUTTER: f32 = 36.0;
+pub const HIDDEN: &str = "You’re hiding messages from this person.";
 const QUICK: [&str; 3] = ["white_check_mark", "eyes", "raised_hands"];
 
 /// Where a message shows. One message can be in the channel and in the thread pane at once.
@@ -300,7 +301,11 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
     let compact = s.store().prefs.compact;
     let joined = above.joined && !compact;
     let hovered = s.messages.is_hovered(spot, message.ts);
+    let veiled = is_veiled(s, spot, message, look);
     let mut card = crate::huddle::card(s, &spot.channel, message, GUTTER);
+    if veiled {
+        card = None;
+    }
     let gutter = el().w(if compact { 58.0 } else { GUTTER }).mr(8.0);
     let gutter = if joined || compact {
         gutter
@@ -368,6 +373,8 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
             .child(title.child(time(s, message, spot.thread.is_some())))
             .children(card.words.take())
             .children(extras(s, spot, message));
+    } else if veiled {
+        content = content.children(veil(s, spot, message));
     } else if compact {
         content = content.child(
             row()
@@ -388,6 +395,9 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         content = content
             .children(named.then(|| timed_head(s, spot, message, look)))
             .children(contents(s, spot, message, look, &above.crowd));
+    }
+    if look.veiled {
+        content = content.child(veil_link(spot, message.ts, veiled));
     }
 
     let mut line = row().w_full().items_start().child(gutter).child(content);
@@ -429,10 +439,77 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
     let menu_only = s.prefs.simple && !s.prefs.simple_hover;
     if menu_only && !message.is_deleted() && message.delivery == Delivery::Sent {
         out = out.child(actions_button(spot, message.ts));
-    } else if hovered && !edits && message.delivery == Delivery::Sent && !message.is_deleted() {
+    } else if hovered
+        && !veiled
+        && !edits
+        && message.delivery == Delivery::Sent
+        && !message.is_deleted()
+    {
         out = out.child(toolbar(s, spot, message));
     }
     out
+}
+
+/// Whether the row only says that the reader hides the author.
+fn is_veiled(s: &State, spot: &Spot, message: &Message, look: &Look) -> bool {
+    let key = (spot.channel.clone(), message.ts);
+    look.veiled && !message.is_deleted() && !s.messages.unveiled.contains(&key)
+}
+
+/// What stands for a message of somebody that the reader hides.
+fn veil(s: &State, spot: &Spot, message: &Message) -> [El; 2] {
+    let title = text("This message is hidden")
+        .font(theme::NAME)
+        .color(theme::text());
+    let me = &s.store().me;
+    let named = message.has(|part| matches!(part, Inline::User(user, _) if user == me));
+    let (words, bold) = if named {
+        let words = "Someone you hid mentioned you in this message.";
+        (words, "Someone you hid ".len()..)
+    } else {
+        (HIDDEN, HIDDEN.len()..)
+    };
+    let end = if named {
+        bold.start + "mentioned you".len()
+    } else {
+        bold.start
+    };
+    let words = rich(words, vec![Span::new(bold.start, end).weight(700.0)])
+        .font(theme::BODY)
+        .color(theme::muted())
+        .w_full()
+        .wrap();
+    let title = row().h(22.5).gap(4.0).items_center().child(title);
+    [title.child(time(s, message, spot.thread.is_some())), words]
+}
+
+/// Shows a message of a hidden person, or hides it again.
+fn veil_link(spot: &Spot, ts: Ts, veiled: bool) -> El {
+    let (label, icon) = if veiled {
+        ("Show anyway", Icon::Right)
+    } else {
+        ("Hide message", Icon::Down)
+    };
+    let key = (spot.channel.clone(), ts);
+    row()
+        .key(format!("veil-{}", spot.key(ts)))
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .self_start()
+        .mb(4.0)
+        .gap(2.0)
+        .items_center()
+        .child(text(label).font(theme::BODY).color(theme::link()))
+        .child(icon.el(20.0, theme::link()))
+        .on_press(move |s: &mut State| {
+            let shown = &mut s.messages.unveiled;
+            if !shown.remove(&key) {
+                shown.insert(key.clone());
+            }
+        })
 }
 
 /// Lines above the name, such as who pinned the message, and the colour they give the row.

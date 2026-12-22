@@ -325,6 +325,8 @@ pub enum Event {
     SignedOut(String),
     Emoji(CustomEmoji),
     Users(Vec<User>),
+    /// Another company, whose people write here.
+    Company(Team),
     Channel(Box<Channel>),
     Channels(Vec<Channel>),
     /// The answer to [`Cmd::AllChannels`] is complete.
@@ -832,22 +834,10 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
         .flatten()
         .filter_map(|(name, count)| Some((name.clone(), count.as_u64()? as u32)))
         .collect();
-    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let team = &boot["team"];
     Ok(Boot {
         me: Id::new(boot["self"]["id"].as_str().unwrap_or_default()),
-        team: Team {
-            id: Id::new(team["id"].as_str().unwrap_or_default()),
-            name: text(&team["name"]),
-            domain: text(&team["domain"]),
-            icon: team["icon"]["image_132"]
-                .as_str()
-                .or_else(|| team["icon"]["image_88"].as_str())
-                .map(str::to_owned),
-            no_audio_clips: team["prefs"]["allow_audio_clips"] == false,
-            no_video_clips: team["prefs"]["allow_video_clips"] == false,
-            gifs: team["prefs"]["allow_native_gif_picker"] == true,
-        },
+        team: Team::from_json(team),
         channels,
         users,
         sections: self::sections(&listed["sections"]),
@@ -1949,7 +1939,7 @@ async fn sender(client: Client, mut queue: UnboundedReceiver<Outgoing>, out: Out
     }
 }
 
-/// Gathers the users and channels that one frame asks for and loads them in as few calls as possible.
+/// Gathers the users, channels and companies that one frame asks for and loads them in as few calls as possible.
 async fn finder(client: Client, mut queue: UnboundedReceiver<Vec<Id>>, out: Out) {
     let mut seen: FxHashSet<Id> = FxHashSet::default();
     while let Some(first) = queue.recv().await {
@@ -1959,6 +1949,15 @@ async fn finder(client: Client, mut queue: UnboundedReceiver<Vec<Id>>, out: Out)
             wanted.extend(more);
         }
         wanted.retain(|id| seen.insert(id.clone()));
+        for id in wanted.extract_if(.., |id| id.starts_with(['T', 'E'])) {
+            let (client, out) = (client.clone(), out.clone());
+            tokio::spawn(async move {
+                if let Ok(info) = client.call("team.info", &[("team", &id)]).await {
+                    let company = Team::from_json(&info["team"]);
+                    out.send(Event::Company(Team { id, ..company }));
+                }
+            });
+        }
         let is_channel = |id: &Id| id.starts_with(['C', 'G']);
         wanted.sort_by_key(is_channel);
         let (people, channels) = wanted.split_at(wanted.partition_point(|id| !is_channel(id)));

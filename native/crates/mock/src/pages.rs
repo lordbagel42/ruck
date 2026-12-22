@@ -59,7 +59,8 @@ impl World {
             | "users.slackConnect.orgList"
             | "conversations.acceptSharedInvite"
             | "conversations.ignoreInvite"
-            | "conversations.revokeSharedInvite" => self.connect_call(me, method, params),
+            | "conversations.revokeSharedInvite"
+            | "team.info" => self.connect_call(me, method, params),
             "channels.prefs.get"
             | "channels.prefs.set"
             | "conversations.setProperties"

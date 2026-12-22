@@ -71,3 +71,14 @@ pub fn design(s: &mut State, tx: &mut Tx) {
         s.open_channel(&id, tx);
     }
 }
+
+/// Two hidden people. The message of the second one shows anyway.
+pub fn hidden(s: &mut State, _: &mut Tx) {
+    for user in ["UADA", "UQUINN"] {
+        let cmds = s.store_mut().set_hidden(&user.into(), true);
+        cmds.into_iter().for_each(|cmd| s.send(cmd));
+    }
+    let shown = find(s, |message| message.user.as_deref() == Some("UQUINN"));
+    let shown = shown.map(|(channel, message)| (channel, message.ts));
+    s.messages.unveiled.extend(shown);
+}

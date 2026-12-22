@@ -1015,6 +1015,15 @@ fn parts(world: &mut World, channel: &str, now: u64, base: &str) {
     );
     add(
         world,
+        json!({"user": "UWREN", "text": "This one is longer: <https://video.example.com/watch?v=loom>", "attachments": [{
+            "id": 1, "from_url": "https://video.example.com/watch?v=loom", "original_url": "https://video.example.com/watch?v=loom", "fallback": "ExampleTube Video: Weaving on a small loom",
+            "service_name": "ExampleTube", "service_url": "https://video.example.com/", "service_icon": format!("{base}/public/emoji/blob-yay.png"),
+            "title": "Weaving on a small loom", "title_link": "https://video.example.com/watch?v=loom", "author_name": "Making Things", "author_link": "https://video.example.com/@making",
+            "thumb_url": scene("loom"), "thumb_width": 480, "thumb_height": 360,
+            "video_html": "<iframe width=\"400\" height=\"225\" src=\"https://video.example.com/embed/loom\"></iframe>", "video_html_width": 400, "video_html_height": 225}]}),
+    );
+    add(
+        world,
         json!({"user": "UISSUES", "bot_id": "BISSUES", "app_id": "AISSUES", "bot_profile": {"id": "BISSUES", "name": "Issue Tracker"}, "text": "A call started", "blocks": [
             {"type": "call", "block_id": "c1", "call_id": "R0001CALL", "api_decoration_available": false, "call": {"v1": {"id": "R0001CALL", "app_id": "AISSUES", "name": "Design review",
                 "date_start": now / 1_000_000 - 1500, "date_end": 0, "display_id": "705-292-868", "join_url": "https://example.com/call/705292868", "desktop_app_join_url": "", "has_ended": false,

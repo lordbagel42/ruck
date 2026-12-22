@@ -258,6 +258,8 @@ pub struct Store {
     active: FxHashSet<Id>,
     /// The huddles that run, by conversation.
     huddles: FxHashMap<Id, Huddle>,
+    /// Other companies whose people write here.
+    companies: FxHashMap<Id, Team>,
     typing: Vec<Typist>,
     /// Users that a view asked for and that are not loaded.
     wanted: RefCell<FxHashSet<Id>>,
@@ -343,6 +345,15 @@ impl Store {
         {
             wake();
         }
+    }
+
+    /// Another company. Slack tells about it later where it is not known yet.
+    pub fn company(&self, id: &str) -> Option<&Team> {
+        let company = self.companies.get(id);
+        if company.is_none() {
+            self.want(id);
+        }
+        company
     }
 
     /// The user's own company.
@@ -599,20 +610,10 @@ impl Store {
         let quiet =
             self.is_muted(channel) || *self.channel_pref(channel, "suppress_at_channel") == true;
         direct
-            || message.body.iter().any(|block| {
-                use crate::body::Block;
-                let hit = |items: &Vec<Inline>| {
-                    items.iter().any(|item| match item {
-                        Inline::User(user, _) => *user == self.me,
-                        Inline::Broadcast(_) => !quiet,
-                        _ => false,
-                    })
-                };
-                match block {
-                    Block::Text(items) | Block::Quote(items) => hit(items),
-                    Block::List { items, .. } => items.iter().any(hit),
-                    _ => false,
-                }
+            || message.has(|part| match part {
+                Inline::User(user, _) => *user == self.me,
+                Inline::Broadcast(_) => !quiet,
+                _ => false,
             })
     }
 
@@ -1440,6 +1441,10 @@ impl Store {
                 for user in users {
                     self.put_user(user);
                 }
+            }
+            Event::Company(company) => {
+                self.companies.insert(company.id.clone(), company);
+                self.names_version += 1;
             }
             Event::Channel(channel) => self.put_channel(*channel),
             Event::Channels(channels) => {

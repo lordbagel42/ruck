@@ -249,3 +249,34 @@ fn messages_are_read_when_the_newest_one_shows() {
     wait(&mut reader);
     assert!(has_read(&reader), "the reader got to it");
 }
+
+#[test]
+fn messages_of_a_hidden_person_wait_for_a_press() {
+    let mut reader = Reader::new("general");
+    let ts = reader.say("Nobody <@U0ME> asked");
+    let cmds = {
+        let state = &mut reader.window.rt.state;
+        state.store_mut().set_hidden(&Id::new("UADA"), true)
+    };
+    reader
+        .window
+        .run(|s, _| cmds.into_iter().for_each(|cmd| s.send(cmd)));
+    reader.rest();
+    let texts = |reader: &Reader| {
+        let elements = reader.window.rt.elements().into_iter();
+        let texts: Vec<String> = elements.filter_map(|element| element.text).collect();
+        texts.join("\n")
+    };
+    let shown = texts(&reader);
+    assert!(shown.contains("Someone you hid mentioned you"), "{shown}");
+    assert!(!shown.contains("asked"), "{shown}");
+
+    let link = format!("veil-{}", reader.spot.key(ts));
+    reader.window.click(&link);
+    reader.rest();
+    let shown = texts(&reader);
+    assert!(shown.contains("Name hidden") && shown.contains("asked"));
+    reader.window.click(&link);
+    reader.rest();
+    assert!(!texts(&reader).contains("asked"));
+}

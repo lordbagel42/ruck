@@ -13,6 +13,7 @@ use taut_slack::body::{self, Body};
 use taut_slack::model::Message;
 use taut_slack::{Id, Ts};
 
+use crate::icons::Icon;
 use crate::state::State;
 use crate::{theme, ui};
 
@@ -25,6 +26,7 @@ pub enum Face {
     Emoji(String),
     /// A square with this letter.
     Letter(String),
+    Sign(Icon),
 }
 
 pub struct Look {
@@ -34,6 +36,10 @@ pub struct Look {
     /// Whose profile the name opens.
     pub user: Option<Id>,
     pub is_app: bool,
+    /// The reader hides this person.
+    pub veiled: bool,
+    /// The author's company where it is another one.
+    company: Option<Id>,
     pub status: Option<(String, String)>,
     pub tags: Vec<Tag>,
     /// The content where a plugin replaced the text.
@@ -115,7 +121,15 @@ fn build(s: &State, channel: &Id, message: &Message) -> Look {
     let is_app = !slackbot && (is_bot || profile.as_ref().is_some_and(|user| user.is_bot));
     // A bot may post under any name and picture, but a person may not.
     let given = |own: &Option<String>| own.clone().filter(|_| is_bot && decoration.user.is_none());
-    let name: Rc<str> = if let Some(name) = decoration.name.take() {
+    let store = s.store();
+    let veiled = user.as_ref().is_some_and(|user| store.is_hidden(user));
+    // Slack answers a command as itself.
+    let slack = slackbot && message.ephemeral;
+    let name: Rc<str> = if veiled {
+        Rc::from("Name hidden")
+    } else if slack {
+        Rc::from("Slack")
+    } else if let Some(name) = decoration.name.take() {
         Rc::from(name)
     } else if let Some(name) = given(&message.username) {
         Rc::from(name)
@@ -124,7 +138,11 @@ fn build(s: &State, channel: &Id, message: &Message) -> Look {
     } else {
         Rc::from(message.app_name.as_deref().unwrap_or("App"))
     };
-    let face = if let Some(url) = given(&message.icon_url) {
+    let face = if veiled {
+        Face::Sign(Icon::PersonOff)
+    } else if slack {
+        Face::Sign(Icon::Bell)
+    } else if let Some(url) = given(&message.icon_url) {
         Face::Url(url)
     } else if let Some(emoji) = given(&message.icon_emoji) {
         Face::Emoji(emoji)
@@ -133,11 +151,19 @@ fn build(s: &State, channel: &Id, message: &Message) -> Look {
     } else {
         Face::Letter(name.chars().next().unwrap_or('?').to_uppercase().collect())
     };
+    let user = user.filter(|user| !user.is_empty() && !veiled && !slack);
+    let profile = profile.filter(|_| user.is_some());
+    let home = store.home();
+    let outside = profile.as_ref().filter(|user| user.is_from_outside(&home));
+    let company = outside.map(|user| user.home.clone());
     let mut tags = profile
         .as_ref()
         .map(|user| s.plugins.member_tags(user))
         .unwrap_or_default();
     tags.append(&mut decoration.tags);
+    if veiled {
+        tags.clear();
+    }
     Look {
         status: profile
             .filter(|user| !user.status_emoji.is_empty() && !is_bot)
@@ -145,8 +171,10 @@ fn build(s: &State, channel: &Id, message: &Message) -> Look {
         decoration,
         name,
         face,
-        user: user.filter(|user| !user.is_empty()),
-        is_app,
+        user,
+        is_app: is_app && !veiled,
+        veiled,
+        company,
         tags,
         body,
     }
@@ -155,14 +183,20 @@ fn build(s: &State, channel: &Id, message: &Message) -> Look {
 impl Look {
     /// Whether two messages show as one block, as far as the author goes.
     pub fn same_author(&self, other: &Self) -> bool {
-        self.user == other.user && self.name == other.name
+        self.user == other.user && self.name == other.name && !self.veiled && !other.veiled
     }
 
     /// The author's picture, with who else had a part in the message on its corner.
     pub fn avatar(&self, s: &State, size: f32) -> El {
         let face = self.face(s, size);
         let Some(badge) = &self.decoration.badge else {
-            return face;
+            return match &self.company {
+                Some(company) => el()
+                    .size(size, size)
+                    .child(face)
+                    .child(company_mark(s, company, size)),
+                None => face,
+            };
         };
         let small = size * 0.45;
         let picture = match (&badge.image, &badge.user) {
@@ -203,6 +237,16 @@ impl Look {
                     .center()
                     .child(super::body::emoji(s, name, size * 0.86))
             }
+            Face::Sign(icon) => el()
+                .size(size, size)
+                .center()
+                .radius(size * 0.22)
+                .fill(if self.veiled {
+                    theme::surface()
+                } else {
+                    theme::white(0.13)
+                })
+                .child(icon.el(size * if self.veiled { 0.67 } else { 0.5 }, theme::time())),
             Face::Letter(letter) => el()
                 .size(size, size)
                 .center()
@@ -210,6 +254,28 @@ impl Look {
                 .fill(theme::selected())
                 .child(text(letter.clone()).font(theme::NAME).color(theme::text())),
         }
+    }
+}
+
+/// The picture of a company on the corner of an outsider's picture.
+fn company_mark(s: &State, company: &Id, size: f32) -> El {
+    let small = size * 0.45;
+    let store = s.store();
+    let known = store.company(company);
+    let icon = known.and_then(|company| company.icon.as_deref());
+    let mark = match icon {
+        Some(icon) => super::files::square(s, icon, small, 3.5),
+        None => el().size(small, small).radius(3.5).fill(theme::time()),
+    };
+    let mark = el()
+        .pin(None, None, Some(-4.0), Some(-4.0))
+        .padding(2.0)
+        .radius(5.5)
+        .fill(theme::bg())
+        .child(mark);
+    match known {
+        Some(company) => mark.help(company.name.clone()),
+        None => mark,
     }
 }
 

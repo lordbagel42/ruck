@@ -1,11 +1,11 @@
 //! Link previews, quoted messages and what bots attach.
 
-use rune::{Cursor, El, Tx, col, el, row, text};
+use rune::{Color, Cursor, El, Tx, col, el, row, text};
 use taut_slack::body::Block;
 use taut_slack::model::{Attachment, Message};
 
 use super::body::{self, Paint};
-use super::{Spot, files, when};
+use super::{Spot, files, links, when};
 use crate::blocks::Host;
 use crate::icons::Icon;
 use crate::state::State;
@@ -32,7 +32,12 @@ pub fn view(s: &State, spot: &Spot, message: &Message, held: Option<&str>) -> Ve
         .attachments
         .iter()
         .filter(|attachment| shows(s, attachment))
-        .map(|attachment| one(s, spot, message, attachment))
+        .enumerate()
+        .map(|(at, attachment)| {
+            let card = one(s, spot, message, attachment);
+            let first = at == 0 && links::kind(attachment).is_some();
+            if first { card.mt(4.0) } else { card }
+        })
         .collect()
 }
 
@@ -48,6 +53,10 @@ fn shows(s: &State, attachment: &Attachment) -> bool {
 }
 
 fn one(s: &State, spot: &Spot, message: &Message, attachment: &Attachment) -> El {
+    if let Some(kind) = links::kind(attachment) {
+        let media = s.store().prefs.show_linked_media;
+        return links::view(s, spot, message, attachment, kind, media);
+    }
     // The card of a person stands alone.
     if let [Block::Contact(user)] = &attachment.body[..] {
         return super::apps::contact(s, user);
@@ -69,6 +78,16 @@ fn one(s: &State, spot: &Spot, message: &Message, attachment: &Attachment) -> El
         host: Some(Host::Message(&spot.channel, message)),
         ..Paint::default()
     };
+    let user = attachment.quoted_user.as_ref().filter(|_| quoted);
+    let veiled = user.is_some_and(|user| s.store().is_hidden(user));
+    if veiled {
+        let words = text(super::row::HIDDEN)
+            .font(theme::BODY)
+            .color(theme::muted());
+        content = content.child(words.w_full().wrap());
+        content = content.children(quoted_footer(s, attachment));
+        return frame(bar, content);
+    }
     let text = body::draw(s, &attachment.body, paint);
     content = match &attachment.thumb {
         Some(thumb) if attachment.image.is_none() => content.child(
@@ -116,14 +135,7 @@ fn one(s: &State, spot: &Spot, message: &Message, attachment: &Attachment) -> El
     } else {
         footer(attachment)
     });
-    let mut out = row()
-        .w_full()
-        .max_w(MAX_WIDTH)
-        .mt(4.0)
-        .mb(4.0)
-        .hover_group()
-        .child(el().w(4.0).self_stretch().radius(8.0).fill(bar))
-        .child(content);
+    let mut out = frame(bar, content);
     // Slack lets authors take the preview of a link away again.
     let mine = message.user.as_ref() == Some(&s.store().me);
     if mine && attachment.from_url.is_some() {
@@ -148,8 +160,28 @@ fn one(s: &State, spot: &Spot, message: &Message, attachment: &Attachment) -> El
     out
 }
 
+/// The bar at the left side and what stands beside it.
+fn frame(bar: Color, content: El) -> El {
+    row()
+        .w_full()
+        .max_w(MAX_WIDTH)
+        .mt(4.0)
+        .mb(4.0)
+        .hover_group()
+        .child(el().w(4.0).self_stretch().radius(8.0).fill(bar))
+        .child(content)
+}
+
 fn author(s: &State, attachment: &Attachment, quoted: bool) -> Option<El> {
     let user = attachment.quoted_user.clone().filter(|_| quoted);
+    let veiled = user.as_ref().is_some_and(|user| s.store().is_hidden(user));
+    if veiled {
+        let name = text("Name hidden")
+            .font(theme::BODY_BOLD)
+            .color(theme::text());
+        let sign = Icon::PersonOff.el(16.0, theme::time());
+        return Some(row().gap(8.0).items_center().child(sign).child(name));
+    }
     let name = match &user {
         Some(user) => s.user_name(user).to_string(),
         None => attachment.author.clone()?,

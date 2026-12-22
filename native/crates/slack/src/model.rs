@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::body::{self, Block, Body};
+use crate::body::{self, Block, Body, Inline};
 use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
 
@@ -72,6 +72,22 @@ pub struct User {
     /// The company that the person works for, where Slack tells it.
     #[serde(default)]
     pub home: Id,
+}
+
+impl Team {
+    pub fn from_json(value: &Value) -> Self {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let icon = |size: &str| value["icon"][size].as_str().map(str::to_owned);
+        Self {
+            id: Id::new(value["id"].as_str().unwrap_or_default()),
+            name: text(&value["name"]),
+            domain: text(&value["domain"]),
+            icon: icon("image_132").or_else(|| icon("image_88")),
+            no_audio_clips: value["prefs"]["allow_audio_clips"] == false,
+            no_video_clips: value["prefs"]["allow_video_clips"] == false,
+            gifs: value["prefs"]["allow_native_gif_picker"] == true,
+        }
+    }
 }
 
 impl User {
@@ -518,6 +534,28 @@ pub struct Attachment {
     pub image_bytes: u64,
     pub thumb: Option<String>,
     pub footer: Option<String>,
+    /// The address that somebody wrote, where Slack looked at the page itself.
+    #[serde(default)]
+    pub original_url: Option<String>,
+    /// The site, and its picture.
+    #[serde(default)]
+    pub service: Option<String>,
+    #[serde(default)]
+    pub service_icon: Option<String>,
+    /// Who made the page, and their other name.
+    #[serde(default)]
+    pub by: Option<String>,
+    #[serde(default)]
+    pub by_sub: Option<String>,
+    /// The page has a video that plays in it.
+    #[serde(default)]
+    pub is_video: bool,
+    /// An app wrote it.
+    #[serde(default)]
+    pub by_app: bool,
+    /// An app made it out of blocks.
+    #[serde(default)]
+    pub is_built: bool,
     /// The buttons and lists of older apps.
     #[serde(default)]
     pub actions: Vec<body::Control>,
@@ -580,6 +618,16 @@ impl Attachment {
             image_bytes: value["image_bytes"].as_u64().unwrap_or(0),
             thumb: some("thumb_url"),
             footer: some("footer"),
+            original_url: some("original_url"),
+            service: some("service_name"),
+            service_icon: some("service_icon"),
+            by: some("author_name"),
+            by_sub: some("author_subname"),
+            is_video: some("video_html").is_some(),
+            by_app: some("bot_id").is_some(),
+            is_built: value["blocks"]
+                .as_array()
+                .is_some_and(|blocks| !blocks.is_empty()),
             actions: body::Control::of_attachment(value),
             quoted_user: some("author_id")
                 .filter(|_| value["is_msg_unfurl"] == true)
@@ -648,6 +696,15 @@ pub struct Message {
 impl Message {
     pub fn is_thread_root(&self) -> bool {
         self.thread_ts == Some(self.ts) || (self.thread_ts.is_none() && self.reply_count > 0)
+    }
+
+    /// Whether the text has a part like this, outside of code.
+    pub fn has(&self, part: impl Fn(&Inline) -> bool) -> bool {
+        self.body.iter().any(|block| match block {
+            Block::Text(parts) | Block::Quote(parts) => parts.iter().any(&part),
+            Block::List { items, .. } => items.iter().flatten().any(&part),
+            _ => false,
+        })
     }
 
     pub fn is_reply(&self) -> bool {

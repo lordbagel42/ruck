@@ -137,6 +137,11 @@ impl World {
 
     pub fn connect_call(&mut self, me: &str, method: &str, params: &Params) -> Answer {
         let text = |key: &str| params.get(key).map_or("", String::as_str);
+        if method == "team.info" {
+            let known = TEAMS.iter().any(|(id, ..)| *id == text("team"));
+            let team = known.then(|| team(self.connect_base(), text("team")));
+            return team.map_or(Err("team_not_found"), |team| Ok(json!({"team": team})));
+        }
         if method == "connectInvites.list" {
             let mine = if me == ME {
                 &self.connect.invites[..]

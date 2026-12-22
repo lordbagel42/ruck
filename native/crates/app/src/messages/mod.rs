@@ -6,6 +6,7 @@ pub mod body;
 pub mod code;
 pub mod dates;
 pub mod files;
+mod links;
 pub mod list;
 mod look;
 pub mod media;
@@ -66,6 +67,8 @@ pub struct Ui {
     unfolded: FxHashSet<Id>,
     /// Messages whose link previews the reader asked for.
     released: FxHashSet<(Id, Ts)>,
+    /// Messages of hidden people that the reader looks at anyway.
+    unveiled: FxHashSet<(Id, Ts)>,
     pictures_seen: u64,
     pub viewer: viewer::Ui,
     pub media: media::Ui,
@@ -161,12 +164,13 @@ impl Ui {
     }
 
     /// Changes whenever the reader folds something.
-    fn folds(&self) -> [usize; 4] {
+    fn folds(&self) -> [usize; 5] {
         let page = self.page.folds();
         [
             self.folded.len(),
             self.unfolded.len(),
             self.released.len(),
+            self.unveiled.len(),
             page,
         ]
     }

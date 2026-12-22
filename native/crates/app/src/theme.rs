@@ -311,6 +311,9 @@ pub const HEADER_MEDIUM: TextStyle = style(16.0, 900.0, 22.0);
 /// The name of a conversation where it begins.
 pub const INTRO: TextStyle = style(28.0, 900.0, 34.0);
 pub const LABEL: TextStyle = style(13.0, 400.0, 18.0);
+/// The words and the title on the card of a link.
+pub const CAPTION: TextStyle = style(13.0, 400.0, 16.25);
+pub const CARD_TITLE: TextStyle = style(15.0, 700.0, 18.75);
 pub const LABEL_BLACK: TextStyle = style(13.0, 900.0, 18.0);
 pub const LABEL_BOLD: TextStyle = style(13.0, 700.0, 18.0);
 pub const SMALL: TextStyle = style(12.0, 400.0, 16.0);

@@ -77,13 +77,24 @@ pub fn square(s: &State, url: &str, size: f32, radius: f32) -> El {
 
 /// A picture from a block or a link preview. A press shows it large.
 pub fn picture(s: &State, picture: &body::Picture) -> El {
+    fitted(s, picture, MAX, 8.0)
+}
+
+/// The same with another largest size and other corners.
+pub fn fitted(s: &State, picture: &body::Picture, max: [f32; 2], radius: f32) -> El {
     let shown = picture.clone();
-    image(s, &picture.url, [picture.width, picture.height], MAX, 8.0)
-        .key(format!("picture-{}", picture.url))
-        .role("button")
-        .label(picture.alt.clone())
-        .cursor(Cursor::ZoomIn)
-        .on_press(move |s: &mut State, tx: &mut Tx| viewer::open_picture(s, &shown, tx))
+    image(
+        s,
+        &picture.url,
+        [picture.width, picture.height],
+        max,
+        radius,
+    )
+    .key(format!("picture-{}", picture.url))
+    .role("button")
+    .label(picture.alt.clone())
+    .cursor(Cursor::ZoomIn)
+    .on_press(move |s: &mut State, tx: &mut Tx| viewer::open_picture(s, &shown, tx))
 }
 
 /// The files of a message.

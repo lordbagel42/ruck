@@ -3,6 +3,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use taut_mock::{ME, Mock};
+use taut_slack::client::Session;
+
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime, Tx};
 
 use crate::launch::Launch;
@@ -56,6 +59,26 @@ impl Window {
             ..taut_mock::Options::default()
         };
         let mut window = Self::open((width, height), Some(options), None);
+        window.loaded();
+        window
+    }
+
+    /// A window on a `taut-mock` that runs in a process of its own, so that what this process
+    /// uses is what the app uses.
+    #[cfg(target_os = "linux")]
+    pub fn connected(url: &str) -> Self {
+        let app = crate::app(Launch {
+            session: Some(Session {
+                base_url: url.to_owned(),
+                token: Mock::token(ME),
+                cookie: Mock::cookie(ME),
+                ..Session::default()
+            }),
+            ..Launch::default()
+        });
+        let mut window = Self {
+            rt: app.headless_runtime((1280.0, 800.0), Env::default()),
+        };
         window.loaded();
         window
     }

@@ -79,6 +79,13 @@ impl Reader {
         timeline.messages.last().unwrap().ts
     }
 
+    /// The oldest message that is loaded.
+    fn oldest(&self) -> Option<Ts> {
+        let store = self.window.rt.state.store();
+        let messages = &super::timeline(&store, &self.spot)?.messages;
+        messages.first().map(|message| message.ts)
+    }
+
     fn count(&self) -> usize {
         let store = self.window.rt.state.store();
         super::timeline(&store, &self.spot).unwrap().messages.len()
@@ -117,14 +124,17 @@ fn older_messages_load_above_without_moving_what_shows() {
             reader.scroll(60.0);
             continue;
         };
-        let count = reader.count();
+        let (count, oldest) = (reader.count(), reader.oldest());
         reader.scroll(60.0);
         if reader.count() > count {
             loads += 1;
         }
         let after = reader.top_of(ts).expect("a message does not jump away");
+        let moved = after - before;
+        // On a slow machine the reader comes to the top before the next page does.
+        let at_top = reader.shown().iter().any(|(one, _)| Some(*one) == oldest);
         assert!(
-            (after - before - 60.0).abs() < 1.0,
+            (moved - 60.0).abs() < 1.0 || at_top && (0.0..60.0).contains(&moved),
             "{ts} went from {before} to {after} with {count} messages"
         );
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -324,4 +334,107 @@ fn the_large_card_of_a_link_opens_after_a_rest_and_stays_under_the_pointer() {
         at(&mut reader, bare, 1.0).is_none(),
         "there is no more to say"
     );
+}
+
+/// The memory of this process that is in use, in MB.
+#[cfg(target_os = "linux")]
+fn resident() -> f64 {
+    let sizes = std::fs::read_to_string("/proc/self/statm").unwrap();
+    let pages: f64 = sizes.split(' ').nth(1).unwrap().parse().unwrap();
+    pages * 4096.0 / 1e6
+}
+
+/// Hours of a busy workspace, while the user reads here and there. Start
+/// `taut-mock --quiet --rush 60 --port 4041` first, and run this with
+/// `TAUT_MOCK_URL=http://127.0.0.1:4041 TAUT_MINUTES=5`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "takes minutes, and needs a server"]
+fn long_use() {
+    use std::time::{Duration, Instant};
+    let url = std::env::var("TAUT_MOCK_URL").expect("TAUT_MOCK_URL");
+    let minutes = std::env::var("TAUT_MINUTES").map_or(1.0, |text| text.parse().unwrap());
+    let mut reader = Reader {
+        window: Window::connected(&url),
+        spot: Spot {
+            channel: Id::new(""),
+            thread: None,
+            split: false,
+        },
+    };
+    let places = [
+        "general", "code", "general", "ship", "design", "rust", "general", "random", "help",
+        "music", "cats",
+    ];
+    let start = Instant::now();
+    let (mut said, mut jumps, mut looks) = (Instant::now(), 0, 0);
+    let mut frames: Vec<f64> = Vec::new();
+    let mut round = 0;
+    while start.elapsed() < Duration::from_secs_f64(minutes * 60.0) {
+        reader.open(places[round % places.len()]);
+        round += 1;
+        // Half of the time the user reads older messages, else what comes.
+        let away = round % 2 == 0;
+        if away {
+            for _ in 0..(20 + round % 7 * 25) {
+                reader.scroll(60.0);
+            }
+            for _ in 0..60 {
+                reader.window.frame();
+            }
+        } else {
+            // The channel can open where the user left it.
+            for _ in 0..100 {
+                reader.scroll(-400.0);
+            }
+        }
+        let mut place = reader.shown();
+        let mut lost = 0;
+        let until = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < until {
+            let frame = Instant::now();
+            reader.window.frame();
+            frames.push(frame.elapsed().as_secs_f64() * 1e3);
+            if away {
+                looks += 1;
+                let now = reader.shown();
+                let moved = place.iter().filter_map(|(ts, was)| {
+                    let (_, y) = now.iter().find(|(known, _)| known == ts)?;
+                    Some(((y - was).abs(), *ts))
+                });
+                let least = moved.min_by(|a, b| a.0.total_cmp(&b.0));
+                if let Some((by, ts)) = least.filter(|(by, _)| *by > 1.0) {
+                    jumps += 1;
+                    println!("round {round}: everything moved, {ts} by {by}");
+                } else if least.is_none() && !place.is_empty() && !now.is_empty() {
+                    jumps += 1;
+                    println!("round {round}: other messages show");
+                }
+                place = now;
+            } else {
+                lost += usize::from(reader.top_of(reader.newest()).is_none());
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        if lost > 0 {
+            jumps += 1;
+            println!("round {round}: the newest message did not show in {lost} frames");
+        }
+        if said.elapsed() > Duration::from_secs(15) {
+            said = Instant::now();
+            frames.sort_by(f64::total_cmp);
+            let at = |part: f64| frames[((frames.len() - 1) as f64 * part) as usize];
+            println!(
+                "{:4.0} s  {:6.1} MB  frame p50 {:5.2} p99 {:5.2} max {:5.2} ms",
+                start.elapsed().as_secs_f64(),
+                resident(),
+                at(0.5),
+                at(0.99),
+                at(1.0)
+            );
+            frames.clear();
+        }
+    }
+    println!("{looks} looks at older messages, {jumps} times wrong, {round} channels");
+    assert_eq!(jumps, 0);
 }

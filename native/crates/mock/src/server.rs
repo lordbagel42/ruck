@@ -2049,50 +2049,55 @@ async fn send_later(state: State, key: (String, String), due: i64) {
     sent.ok();
 }
 
+/// A person who can do something in a channel where someone else has written.
+fn speaker(world: &World, rng: &mut Rng) -> (String, String) {
+    let open: Vec<&String> = world
+        .channels
+        .iter()
+        .filter(|(id, channel)| {
+            id.starts_with('C')
+                && !channel.messages.is_empty()
+                && channel.members.iter().any(|user| *user != world.me)
+        })
+        .map(|(id, _)| id)
+        .collect();
+    // The first channel is where someone who just opened the app looks.
+    let channel = if rng.chance(40) {
+        open[0]
+    } else {
+        *rng.pick(&open)
+    };
+    let people: Vec<&String> = world.channels[channel]
+        .members
+        .iter()
+        .filter(|user| **user != world.me)
+        .collect();
+    (channel.clone(), (*rng.pick(&people)).clone())
+}
+
+/// One of the newest messages of a channel.
+fn recent(world: &World, rng: &mut Rng, channel: &str) -> Option<u64> {
+    let newest = world.channels.get(channel)?.messages.keys().rev().take(6);
+    let newest: Vec<u64> = newest.copied().collect();
+    (!newest.is_empty()).then(|| *rng.pick(&newest))
+}
+
+const FACES: [&str; 5] = ["+1", "heart", "tada", "eyes", "blob-yay"];
+
 /// Other people talk, type and react.
 pub async fn chatter(state: State, seed: u64) {
     let mut rng = Rng(seed ^ now());
     loop {
         sleep(Duration::from_millis(3_000 + rng.draw() % 6_000)).await;
-        let (channel, author) = {
-            let world = state.lock();
-            // Only where someone else is and has something to react to.
-            let open: Vec<&String> = world
-                .channels
-                .iter()
-                .filter(|(id, channel)| {
-                    id.starts_with('C')
-                        && !channel.messages.is_empty()
-                        && channel.members.iter().any(|user| *user != world.me)
-                })
-                .map(|(id, _)| id)
-                .collect();
-            // The first channel is where someone who just opened the app looks.
-            let channel = if rng.chance(40) {
-                open[0]
-            } else {
-                *rng.pick(&open)
-            };
-            let people: Vec<&String> = world.channels[channel]
-                .members
-                .iter()
-                .filter(|user| **user != world.me)
-                .collect();
-            (channel.clone(), (*rng.pick(&people)).clone())
-        };
+        let (channel, author) = speaker(&state.lock(), &mut rng);
         if rng.chance(30) {
-            let recent = state.lock().channels[&channel]
-                .messages
-                .keys()
-                .rev()
-                .take(6)
-                .copied()
-                .collect::<Vec<_>>();
-            let name = *rng.pick(&["+1", "heart", "tada", "eyes", "blob-yay"]);
-            // The person may have reacted already.
-            state
-                .change(|world| world.react(&channel, *rng.pick(&recent), &author, name, true))
-                .ok();
+            let name = *rng.pick(&FACES);
+            state.change(|world| {
+                if let Some(at) = recent(world, &mut rng, &channel) {
+                    // The person may have reacted already.
+                    world.react(&channel, at, &author, name, true).ok();
+                }
+            });
             continue;
         }
         state.change(|world| world.typing(&channel, &author, None));
@@ -2101,6 +2106,55 @@ pub async fn chatter(state: State, seed: u64) {
         state
             .change(|world| world.post(&channel, json!({"user": author, "text": text})))
             .ok();
+    }
+}
+
+/// Everything that people do in channels, this many times a second. An hour of a busy workspace
+/// passes in a minute that way.
+pub async fn rush(state: State, seed: u64, rate: u32) {
+    let mut rng = Rng(seed);
+    let mut beat = tokio::time::interval(Duration::from_secs(1) / rate.max(1));
+    loop {
+        beat.tick().await;
+        let text = *rng.pick(CHATTER);
+        let name = *rng.pick(&FACES);
+        state.change(|world| {
+            let (channel, user) = speaker(world, &mut rng);
+            let Some(at) = recent(world, &mut rng, &channel) else {
+                return;
+            };
+            let message = json!({"user": user, "text": text});
+            match rng.below(100) {
+                0..20 => world.typing(&channel, &user, None),
+                20..40 => {
+                    world.react(&channel, at, &user, name, true).ok();
+                }
+                40..45 => {
+                    world.react(&channel, at, &user, name, false).ok();
+                }
+                45..55 => {
+                    let author = world.channels[&channel].messages[&at]["user"].clone();
+                    let text = format!("{text} {text}");
+                    let author = author.as_str().unwrap_or_default();
+                    world.edit(&channel, at, author, &text, None).ok();
+                }
+                // One of several always stays, so there is something to talk about.
+                55..58 if world.channels[&channel].messages.len() > 6 => {
+                    world.delete(&channel, at, None).ok();
+                }
+                58..65 => {
+                    let root = &world.channels[&channel].messages[&at];
+                    let root = root["thread_ts"]
+                        .as_str()
+                        .map_or_else(|| ts(at), str::to_owned);
+                    let reply = json!({"user": user, "text": text, "thread_ts": root});
+                    world.post(&channel, reply).ok();
+                }
+                _ => {
+                    world.post(&channel, message).ok();
+                }
+            }
+        });
     }
 }
 

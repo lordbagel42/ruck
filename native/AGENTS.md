@@ -29,12 +29,14 @@ Make things happen in a running `taut-mock` with `POST /mock/<action>` and JSON.
 | `delete` | `channel`, `ts` |
 | `typing` | `channel`, `user`, `thread_ts` |
 | `presence` | `user`, `active` |
-| `huddle` | `channel`, `action`: `join` (`user`, `tone` in Hz or `silent`, `muted`), `leave` (`user` or all), `invite` (from `user`), `drop` and `remove` (`user`), `camera` and `share` (`user`, `on`), `end` |
+| `huddle` | `channel`, `action`: `join` (`user`, `tone` in Hz or `silent`, `muted`, `thread` for a new one), `outside` (a huddle with somebody who has no account), `leave` (`user` or all), `invite` (from `user`), `drop` and `remove` (`user`), `camera` and `share` (`user`, `on`), `end` |
 | `event` | any socket event, sent as it is |
 | `fail` | `method`, `error`, `times`, `retry_after`: the next calls of a method fail |
 | `latency` | `ms`, for every call |
 | `disconnect` | none, drops every socket |
 | `state` | none, returns the calls made, channels and users |
+
+`taut-mock --rush N` lets other people do N things a second: messages, edits, reactions, typing, deletions and replies. The ignored test `long_use` reads on such a server and fails if a scroll position jumps. It prints the memory and the frame times.
 
 The end of `#general` has one message of every common type. The end of `#design` has the rare ones: clips, cards, calls, polls (`--scene design`).
 

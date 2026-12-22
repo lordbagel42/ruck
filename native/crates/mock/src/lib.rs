@@ -33,6 +33,8 @@ pub struct Options {
     pub messages: usize,
     /// Other people talk, type and react on their own.
     pub chatter: bool,
+    /// How many things other people do in a second, to test long use. Zero turns it off.
+    pub rush: u32,
     /// The newest message's time in Unix seconds. `None` means now.
     pub now: Option<u64>,
     /// Another, smaller workspace, for a client that is in two of them.
@@ -46,6 +48,7 @@ impl Default for Options {
             seed: 7,
             messages: 3_000,
             chatter: true,
+            rush: 0,
             now: None,
             second: false,
         }
@@ -83,6 +86,9 @@ impl Mock {
         if options.chatter {
             runtime.spawn(server::chatter(state.clone(), options.seed));
             runtime.spawn(chime::company(state.clone()));
+        }
+        if options.rush > 0 {
+            runtime.spawn(server::rush(state.clone(), options.seed, options.rush));
         }
         runtime.spawn(server::serve(listener, state.clone()));
         Ok(Self {

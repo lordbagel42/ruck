@@ -22,6 +22,7 @@ use crate::canvas::Canvas;
 use crate::enterprise::Org;
 use crate::requests::Record;
 use crate::seed::CHATTER;
+use crate::sign_in;
 use crate::world::{Audience, Broadcast, Content, World, micros, now, ts};
 
 type Answer = Result<Value, &'static str>;
@@ -55,6 +56,7 @@ pub struct State {
     pub(crate) meetings: crate::chime::Meetings,
     pub(crate) guests: Arc<Mutex<Vec<crate::chime::Guest>>>,
     org: Option<Arc<Org>>,
+    links: Arc<Mutex<crate::sign_in::Links>>,
 }
 
 impl State {
@@ -76,6 +78,7 @@ impl State {
             meetings: Default::default(),
             guests: Arc::default(),
             org: org.map(Arc::new),
+            links: Arc::default(),
         }
     }
 
@@ -87,6 +90,10 @@ impl State {
 
     pub(crate) fn record(&self) -> MutexGuard<'_, Record> {
         self.record.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn links(&self) -> MutexGuard<'_, crate::sign_in::Links> {
+        self.links.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub(crate) fn has_org(&self) -> bool {
@@ -118,6 +125,11 @@ pub async fn serve(listener: tokio::net::TcpListener, state: State) {
     let app = Router::new()
         .route("/", get(page))
         .route("/ssb/redirect", get(page))
+        .route("/ssb/signin", get(sign_in::start))
+        .route("/ssb/signin_redirect", get(sign_in::start))
+        .route("/company", get(sign_in::company))
+        .route("/ssb/signed_in", get(sign_in::done))
+        .route("/api/auth.loginMagicBulk", get(sign_in::exchange))
         .route("/api/{method}", any(api))
         .route("/cache/{team}/{*what}", post(edge))
         .route("/rtm", get(socket))

@@ -6,7 +6,7 @@ use taut_slack::model::File;
 use taut_slack::{Id, Ts};
 
 use crate::state::{State, Tab};
-use crate::{documents, files, huddle, later, settings, workflows};
+use crate::{documents, files, huddle, later, settings, sign_in, workflows};
 
 /// How long a conversation may take to load before the user hears that it is not there.
 const PATIENCE: f64 = 6.0;
@@ -198,7 +198,8 @@ pub fn open(s: &mut State, url: &str, tx: &mut Tx) -> bool {
 
 /// Opens an address that another program gave to Taut.
 pub fn arrive(s: &mut State, url: &str, tx: &mut Tx) {
-    if open(s, url, tx) || workflows::open_link(s, url, None, tx) {
+    if sign_in::take_link(s, url, tx) || open(s, url, tx) || workflows::open_link(s, url, None, tx)
+    {
         return;
     }
     let news = match Route::parse(url) {

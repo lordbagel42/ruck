@@ -32,6 +32,8 @@ pub struct Ui {
     /// Whether the system starts Taut and gives it Slack's links, once it said so.
     pub at_login: Option<bool>,
     pub takes_links: Option<bool>,
+    /// The other program that gets the link of a sign-in in the browser.
+    pub links_go_to: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,6 +100,9 @@ pub fn closed(s: &mut State, _: &mut Tx) {
 
 /// Ends Taut, also while it has no window.
 pub fn leave(s: &mut State, tx: &mut Tx) {
+    if s.prefs.links_borrowed.is_some() {
+        return give_links_back(s, leave);
+    }
     // Rune tells only an open window that the app ends.
     s.quit();
     tx.quit();
@@ -123,6 +128,9 @@ pub fn on_link(s: &mut State, url: &str, tx: &mut Tx) {
 
 /// Runs with the timers of the main window.
 pub fn tick(s: &mut State) {
+    if s.prefs.links_borrowed.is_some() && !s.sign_in.waits() {
+        give_links_back(s, |_, _| {});
+    }
     if !HAS_TRAY || rune::is_headless() {
         return;
     }
@@ -353,6 +361,12 @@ pub fn take_links(s: &mut State, on: bool) {
     let Some(app) = s.desktop.app.get().cloned() else {
         return;
     };
+    if let Some(before) = s.prefs.links_borrowed.take() {
+        s.prefs.links_before = Some(before);
+        if on {
+            return;
+        }
+    }
     let before = s.prefs.links_before.take();
     std::thread::spawn(move || {
         let done = if on {
@@ -369,6 +383,67 @@ pub fn take_links(s: &mut State, on: bool) {
                 overlay::toast(s, format!("Could not change this. {error}"), tx);
             }
         });
+    });
+}
+
+/// A sign-in waits for a link from the browser. Taut takes Slack's links for that time where no
+/// program does. Where one does, the user decides.
+pub fn expect_link(s: &mut State) {
+    s.desktop.links_go_to = None;
+    let has = gets_links(s);
+    let Some(app) = s.desktop.app.get().cloned() else {
+        return;
+    };
+    // The system would start the user's own Taut with the link, and not this one.
+    if has || !s.launch.is_own() {
+        return;
+    }
+    let status = app.url_scheme_status(SCHEME);
+    std::thread::spawn(move || {
+        let Ok(status) = wait(status) else { return };
+        app.update(move |s: &mut State, tx: &mut Tx| match status.handler {
+            Some(handler) if handler.is_current_app => s.desktop.takes_links = Some(true),
+            _ if !status.can_claim => {}
+            None => borrow_links(s, tx),
+            Some(handler) => {
+                let name = handler.name.unwrap_or_else(|| "another app".to_owned());
+                s.desktop.links_go_to = Some(name);
+            }
+        });
+    });
+}
+
+/// Whether a link from the browser reaches this Taut.
+pub fn gets_links(s: &State) -> bool {
+    s.desktop.takes_links == Some(true) || s.prefs.links_borrowed.is_some()
+}
+
+/// Takes Slack's links until the sign-in is over. [`tick`] gives them back.
+pub fn borrow_links(s: &mut State, _: &mut Tx) {
+    s.desktop.links_go_to = None;
+    let Some(app) = s.desktop.app.get().cloned() else {
+        return;
+    };
+    std::thread::spawn(move || {
+        keep_menu_entry();
+        let done = wait(app.claim_url_scheme(SCHEME));
+        app.update(move |s: &mut State, tx: &mut Tx| match done {
+            Ok(before) => s.prefs.links_borrowed = Some(before.to_string()),
+            Err(error) => overlay::toast(s, format!("Could not change this. {error}"), tx),
+        });
+    });
+}
+
+fn give_links_back(s: &mut State, then: fn(&mut State, &mut Tx)) {
+    let before = s.prefs.links_borrowed.take();
+    let Some(app) = s.desktop.app.get().cloned() else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let before = before.and_then(|token| token.parse().ok());
+        // Where this fails, the user can still choose the program in the system's settings.
+        wait(app.restore_url_scheme(SCHEME, before.as_ref())).ok();
+        app.update(then);
     });
 }
 

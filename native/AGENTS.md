@@ -65,6 +65,7 @@ The goal is a close copy of Slack's current desktop client in its dark theme, an
 
 - `crates/slack`: protocol, sync engine (network threads) and `Store` (UI thread). No UI.
 - `crates/huddle`: calls over Amazon Chime, with sound and video. No Slack and no UI. It needs `nasm` to build, and on Linux also `clang` and `libpipewire-0.3-dev`. `linux.rs` takes pictures from cameras and screens on Linux, and `desktop.rs` on macOS and Windows. `effect.rs` hides the room behind the user, for huddles and clips, with a small network (`assets/README.md`).
+- `crates/slack/src/magic.rs` signs in with the browser as Slack's desktop app does, and says what is known and what is a guess. To walk the whole path, type the address of a `taut-mock` in the form: its pages stand in for Slack's and for single sign-on, and end in a link that works once. The system opens links in the user's own Taut only, so give the link to a test one by hand: paste it, or start `taut` again with the same flags and the link at the end. Such a link is a credential: do not log or show it.
 - `crates/mock`: the test workspace. `chime.rs` is the media server of its huddles.
 - `crates/app/src/testing.rs`: `Window` runs the whole app without a screen on its own test workspace. Tests click, type and read back what the server has. `canvas/tests.rs` shows how.
 - `crates/plugins`: the plugin host. `api.js` is the `taut` module that plugins import.

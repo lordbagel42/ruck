@@ -22,6 +22,7 @@ mod requests;
 mod runs;
 mod seed;
 mod server;
+mod sign_in;
 mod workflows;
 mod world;
 
@@ -231,6 +232,11 @@ impl Mock {
         self.state
             .has_org()
             .then(|| Some((enterprise::ORG, team()?)))?
+    }
+
+    /// The link that a browser opens after the default user signed in there.
+    pub fn sign_in_link(&self) -> String {
+        self.state.sign_in_link(&self.me())
     }
 
     /// The user that a client signs in as by default.

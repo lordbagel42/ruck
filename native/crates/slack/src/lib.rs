@@ -11,6 +11,7 @@ pub mod engine;
 pub mod huddles;
 pub mod id;
 pub mod lists;
+pub mod magic;
 pub mod markdown;
 pub mod model;
 pub mod report;

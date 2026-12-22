@@ -401,6 +401,7 @@ fn the_app_comes_back_as_it_was() {
     let size = (1280.0, 800.0);
     let mut window = Window::open(size, None, Some(data.clone()));
     window.frame();
+    window.click("use-cookie");
     let fields = [("address", mock.url()), ("cookie", Mock::cookie(ME))];
     for (field, value) in fields {
         window.click(field);

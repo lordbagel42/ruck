@@ -73,6 +73,8 @@ pub struct Prefs {
     /// Taut asks for the place of each file.
     pub download_asks: bool,
     pub downloads: Vec<crate::downloads::Item>,
+    /// The same while Taut has the links only for a sign-in in the browser.
+    pub links_borrowed: Option<String>,
 }
 
 impl Default for Prefs {
@@ -106,6 +108,7 @@ impl Default for Prefs {
             download_folder: None,
             download_asks: false,
             downloads: Vec::new(),
+            links_borrowed: None,
         }
     }
 }

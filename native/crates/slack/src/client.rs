@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 
-use crate::{Id, report};
+use crate::{Id, magic, report};
 
 /// Where to connect and how to prove who the user is. The mock server and real Slack only differ
 /// in `base_url`.
@@ -105,6 +105,13 @@ fn words(code: &str) -> Option<&'static str> {
         NO_TOKEN => {
             "Slack accepted the cookie, but its page has no token. Use “Sign in with a token”"
         }
+        magic::HALF => {
+            "Slack took the link, but did not open the workspace. Open the browser again, or use a \
+             cookie"
+        }
+        "invalid_token" => {
+            "This link does not work any longer. A link works one time only. Open the browser again"
+        }
         LIMITED => "Slack asks for a pause. Try again in a few minutes",
         "invalid_auth" | "not_authed" => "Slack did not accept the token with this cookie",
         "token_revoked" | "token_expired" => "Slack ended this session",
@@ -127,7 +134,12 @@ const COOKIE_REFUSED: &str = "cookie_not_accepted";
 const NEEDS_SSO: &str = "sso_sign_in_needed";
 const OTHER_WORKSPACE: &str = "not_in_this_workspace";
 const NO_TOKEN: &str = "page_without_token";
-const LIMITED: &str = "ratelimited";
+pub(crate) const LIMITED: &str = "ratelimited";
+
+/// Whether an error of [`sign_in`] says what is wrong with the cookie.
+pub(crate) fn is_about_cookie(code: &str) -> bool {
+    [COOKIE_REFUSED, NEEDS_SSO, OTHER_WORKSPACE, NO_TOKEN].contains(&code)
+}
 
 /// Slack says these where a method is not for the kind of token that asked: the one of an
 /// organization, or the one of a workspace in it. Other clients report that `conversations.list`,
@@ -708,7 +720,7 @@ pub struct Fetched {
     pub body: String,
 }
 
-fn http() -> reqwest::ClientBuilder {
+pub(crate) fn http() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(10))
@@ -718,7 +730,7 @@ fn http() -> reqwest::ClientBuilder {
 
 /// The origin of a workspace that the user named: `example`, `example.slack.com` or a whole
 /// address. Only Slack and this computer may get the user's credentials.
-fn origin(workspace: &str) -> Result<String, Error> {
+pub(crate) fn origin(workspace: &str) -> Result<String, Error> {
     let workspace = workspace.trim().trim_end_matches('/');
     let address = if workspace.contains("://") {
         workspace.to_owned()
@@ -738,7 +750,7 @@ fn origin(workspace: &str) -> Result<String, Error> {
         .ok_or_else(|| Error::Slack(NOT_SLACK.into()))
 }
 
-fn is_slack(host: &str) -> bool {
+pub(crate) fn is_slack(host: &str) -> bool {
     let name = host.strip_suffix(".slack.com");
     host == "slack.com" || name.is_some_and(|name| !name.is_empty())
 }

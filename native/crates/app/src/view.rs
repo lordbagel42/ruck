@@ -253,6 +253,18 @@ pub const SCENES: &[Scene] = &[
     ("sign-in", |s| {
         s.scene = Some(|s, _| s.sign_in = sign_in::Ui::more());
     }),
+    ("sign-in-cookie", |s| {
+        s.scene = Some(|s, _| sign_in::scene(s, 0));
+    }),
+    ("sign-in-waits", |s| {
+        s.scene = Some(|s, _| sign_in::scene(s, 1));
+    }),
+    ("sign-in-other-app", |s| {
+        s.scene = Some(|s, _| sign_in::scene(s, 2));
+    }),
+    ("sign-in-question", |s| {
+        s.scene = Some(|s, _| sign_in::scene(s, 3));
+    }),
     ("account", |s| {
         s.scene = Some(chrome::open_account_menu);
     }),

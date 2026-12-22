@@ -142,6 +142,11 @@ palette! {
     yellow: hex(0xec_b2_2e), hex(0xec_b2_2e);
     /// The edge of the message box.
     box_edge: hex(0x56_58_56), alpha(hex(0x5e_5d_60), 0.45);
+    // The browser draws the checkbox of a reply, in its own colours.
+    check_empty: hex(0x3b_3b_3b), hex(0xff_ff_ff);
+    check_edge: hex(0x85_85_85), hex(0x76_76_76);
+    check_fill: hex(0x99_c8_ff), hex(0x00_75_ff);
+    check_mark: hex(0x1a_1d_21), hex(0xff_ff_ff);
     /// The line under the open tab of a page.
     tab_line: hex(0xe3_ce_eb), hex(0x4a_15_4b);
     /// Selected text in a field.

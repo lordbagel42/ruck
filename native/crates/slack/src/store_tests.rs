@@ -355,8 +355,9 @@ fn people_are_found_by_the_start_of_a_word() {
         },
     ];
     store.apply(Event::Users(users), Instant::now());
+    let near = [("U1".into(), 1)].into_iter().collect();
     let find = |query: &str| {
-        let ids = store.find_users(query, 10, |id| u8::from(**id == *"U1"));
+        let ids = store.find_users(query, 10, &near);
         ids.iter().map(ToString::to_string).collect::<Vec<_>>()
     };
     assert_eq!(find("SAM"), ["U2", "U1", "U3"]);

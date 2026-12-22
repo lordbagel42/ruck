@@ -1,6 +1,11 @@
 //! Suggestions while the user types `@`, `#`, `:` or `/`.
 
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::rc::Rc;
+
 use rune::{Align, Cx, El, Key, KeyEvent, Side, Tx, col, el, row, text};
+use rustc_hash::FxHashMap;
 use taut_slack::body::{Broadcast, Inline, Style};
 use taut_slack::engine::Cmd;
 use taut_slack::model::AppAction;
@@ -35,6 +40,21 @@ enum Choice {
     Action(AppAction),
 }
 
+/// People who matter more here, with a higher number for those who matter most.
+type Near = Rc<FxHashMap<Id, u8>>;
+
+/// Where the list goes. To read the caret makes the page draw twice for each key, so this keeps
+/// the place while the message box does not move.
+#[derive(Clone, Copy)]
+struct Place {
+    trigger: [f32; 4],
+    message_box: [f32; 4],
+    /// How much text was before the caret. The caret is from the frame before, so the second
+    /// look at the same text is the right one.
+    typed: usize,
+    settled: bool,
+}
+
 struct Menu {
     spot: Spot,
     kind: Kind,
@@ -43,6 +63,8 @@ struct Menu {
     query: String,
     choices: Vec<Choice>,
     active: usize,
+    near: Near,
+    place: Cell<Option<Place>>,
     /// The names that the choices came from. Newer ones may give better choices.
     version: u64,
 }
@@ -130,7 +152,16 @@ pub fn update(s: &mut State, spot: &Spot, tx: &mut Tx) {
         ui.commands_asked = true;
         s.send(Cmd::Commands);
     }
-    let choices = find(s, spot, kind, &query);
+    let same = s.composer.complete.menu.as_ref();
+    let same = same.filter(|menu| menu.spot == *spot && menu.from == from && menu.kind == kind);
+    let place = Cell::new(same.and_then(|menu| menu.place.get()));
+    // The people who are near stay the same while the user writes one name.
+    let near = match same {
+        Some(menu) => menu.near.clone(),
+        None if kind == Kind::People => Rc::new(near(s, spot)),
+        None => Near::default(),
+    };
+    let choices = find(s, spot, kind, &query, &near);
     let version = s.store().names_version;
     let ui = &mut s.composer.complete;
     let asks = matches!(kind, Kind::People | Kind::Channels) && query.chars().count() >= 2;
@@ -146,6 +177,8 @@ pub fn update(s: &mut State, spot: &Spot, tx: &mut Tx) {
         query,
         choices,
         active: 0,
+        near,
+        place,
         version,
     };
     ui.menu = Some(menu);
@@ -169,7 +202,7 @@ pub fn tick(s: &mut State, now: f64) -> bool {
     if menu.version == version && !commands {
         return false;
     }
-    let choices = find(s, &menu.spot, menu.kind, &menu.query);
+    let choices = find(s, &menu.spot, menu.kind, &menu.query, &menu.near);
     let Some(menu) = &mut s.composer.complete.menu else {
         return false;
     };
@@ -185,36 +218,39 @@ pub fn tick(s: &mut State, now: f64) -> bool {
     true
 }
 
-fn find(s: &State, spot: &Spot, kind: Kind, query: &str) -> Vec<Choice> {
+/// People who talked here come first, then people the user talks to.
+fn near(s: &State, spot: &Spot) -> FxHashMap<Id, u8> {
+    let store = s.store();
+    let mut near = FxHashMap::<Id, u8>::default();
+    for channel in store.channels() {
+        if let Some(user) = channel.user.as_ref().filter(|_| channel.is_open) {
+            near.insert(user.clone(), 1);
+        }
+    }
+    for member in store.members(&spot.channel).into_iter().flatten() {
+        *near.entry(member.clone()).or_default() += 1;
+    }
+    let recent = store.timeline(&spot.channel);
+    let recent = recent
+        .map(|timeline| &timeline.messages[..])
+        .unwrap_or_default();
+    for message in recent.iter().rev().take(60) {
+        if let Some(user) = &message.user {
+            near.insert(user.clone(), 4);
+        }
+    }
+    near.remove(&store.me);
+    near
+}
+
+fn find(s: &State, spot: &Spot, kind: Kind, query: &str, near: &FxHashMap<Id, u8>) -> Vec<Choice> {
     let store = s.store();
     let query = query.to_lowercase();
     let style = Style::default();
     match kind {
         Kind::People => {
-            // People who talked here come first, then people the user talks to.
-            let mut near = rustc_hash::FxHashMap::<Id, u8>::default();
-            for channel in store.channels() {
-                if let Some(user) = channel.user.as_ref().filter(|_| channel.is_open) {
-                    near.insert(user.clone(), 1);
-                }
-            }
-            for member in store.members(&spot.channel).into_iter().flatten() {
-                *near.entry(member.clone()).or_default() += 1;
-            }
-            let recent = store.timeline(&spot.channel);
-            let recent = recent
-                .map(|timeline| &timeline.messages[..])
-                .unwrap_or_default();
-            for message in recent.iter().rev().take(60) {
-                if let Some(user) = &message.user {
-                    near.insert(user.clone(), 4);
-                }
-            }
-            let me = store.me.clone();
             let mut out: Vec<Choice> = Vec::new();
-            let people = store.find_users(&query, LIMIT, |id| {
-                near.get(id).copied().unwrap_or(0) * u8::from(*id != me)
-            });
+            let people = store.find_users(&query, LIMIT, near);
             out.extend(
                 people
                     .into_iter()
@@ -398,11 +434,23 @@ fn accept(s: &mut State, at: usize, tx: &mut Tx) {
 
 /// Where the text that the list completes begins, as `[x, y, w, h]` in window points.
 fn trigger_place(s: &State, menu: &Menu, cx: &mut Cx<State>) -> Option<[f32; 4]> {
+    let message_box = cx.layout(&super::box_key(&menu.spot))?;
+    let last = menu.place.get().filter(|p| p.message_box == message_box);
+    if let Some(place) = last.filter(|place| place.settled) {
+        return Some(place.trigger);
+    }
     let [x, y, w, h] = cx.caret(&super::key(&menu.spot))?;
     let edit = s.composer.text(&menu.spot)?;
     let typed = edit.text.get(menu.from..edit.focus)?;
     let (width, _) = rune::text::measure(typed, &[], theme::BODY, None);
-    Some([(x - width - 16.0).max(8.0), y, w, h])
+    let trigger = [(x - width - 16.0).max(8.0), y, w, h];
+    menu.place.set(Some(Place {
+        trigger,
+        message_box,
+        typed: edit.focus,
+        settled: last.is_some_and(|last| last.typed == edit.focus),
+    }));
+    Some(trigger)
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
@@ -410,8 +458,28 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
     if menu.choices.is_empty() {
         return None;
     }
-    let rows = menu.choices.iter().enumerate();
-    let rows = rows.map(|(at, choice)| choice_view(s, menu, at, choice));
+    let height = |choice: Option<&Choice>| match choice {
+        Some(Choice::Command(_) | Choice::Action(_)) => 60.0,
+        _ => 32.0,
+    };
+    let rows = col()
+        .key("complete-rows")
+        .growth(Default::default())
+        .w_full()
+        .virtual_rows(
+            menu.choices.len(),
+            32.0,
+            |_: &State, at| Cow::Owned(format!("choice-{at}")),
+            |s: &State, at| {
+                let menu = s.composer.complete.menu.as_ref();
+                let choice = menu.and_then(|menu| Some((menu, menu.choices.get(at)?)));
+                choice.map_or_else(el, |(menu, choice)| choice_view(s, menu, at, choice))
+            },
+        )
+        .virtual_row_heights(move |s: &State, at| {
+            let menu = s.composer.complete.menu.as_ref();
+            height(menu.and_then(|menu| menu.choices.get(at)))
+        });
     let tall = if menu.kind == Kind::Commands {
         262.0
     } else {
@@ -430,7 +498,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
             .max_w(556.0)
             .max_h(tall)
             .min_h(0.0)
-            .child(ui::scroller("complete-list").child(col().w_full().py(8.0).children(rows))),
+            .child(ui::scroller("complete-list").child(col().w_full().py(8.0).child(rows))),
     )
 }
 

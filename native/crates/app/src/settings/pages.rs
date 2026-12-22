@@ -533,7 +533,7 @@ fn vip_list(s: &State, _: &mut Cx<State>) -> El {
     .on_edit(|s: &mut State| s.settings.fields.entry("vip".to_owned()).or_default());
     let mut found = Vec::new();
     if !query.is_empty() {
-        let ids = s.store().find_users(&query, 5, |_| 0);
+        let ids = s.store().find_users(&query, 5, &Default::default());
         found.extend(
             ids.into_iter()
                 .filter(|id| !people.contains(&id.to_string())),

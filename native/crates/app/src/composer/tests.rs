@@ -114,7 +114,9 @@ fn window() -> Window {
     let mut window = Window::new();
     // Names come after the first page.
     window.until("people have names", |s| {
-        !s.store().find_users("ada", 1, |_| 0).is_empty()
+        !s.store()
+            .find_users("ada", 1, &Default::default())
+            .is_empty()
     });
     window.click("composer");
     window

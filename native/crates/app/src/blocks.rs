@@ -1230,7 +1230,7 @@ fn choices(s: &State, list: &List) -> Vec<Choice> {
         return out;
     }
     let targets: Vec<Target> = if one == "selected_user" {
-        let found = s.store().find_users(&query, SHOWN, |_| 0);
+        let found = s.store().find_users(&query, SHOWN, &Default::default());
         found.into_iter().map(Target::User).collect()
     } else {
         let include = json["filter"]["include"].as_array();

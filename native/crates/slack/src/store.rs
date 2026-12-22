@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::collections::BinaryHeap;
 use std::sync::Arc;
 use std::sync::atomic::{self, AtomicU64};
 use std::time::{Duration, Instant};
@@ -303,18 +304,31 @@ impl Store {
 
     /// Finds people by the start of any word in their names, best first. `near` gives people who
     /// matter more here a higher number.
-    pub fn find_users(&self, query: &str, limit: usize, near: impl Fn(&Id) -> u8) -> Vec<Id> {
+    pub fn find_users(&self, query: &str, limit: usize, near: &FxHashMap<Id, u8>) -> Vec<Id> {
         let query = query.to_lowercase();
-        let mut found: Vec<(u8, u8, &str, &Id)> = self
-            .directory
-            .iter()
-            .filter_map(|(id, names)| Some((rank(names, &query)?, 255 - near(id), &**names, id)))
-            .collect();
-        if found.len() > limit {
-            found.select_nth_unstable(limit);
-            found.truncate(limit);
+        // One key looks at every name, so this keeps only the best few and sorts nothing else.
+        let mut best = BinaryHeap::<(u8, u8, &str, &Id)>::with_capacity(limit + 1);
+        for (id, names) in &self.directory {
+            let Some(rank) = rank(names, &query) else {
+                continue;
+            };
+            let one = (rank, u8::MAX, &**names, id);
+            if best.len() < limit {
+                best.push(one);
+            } else if best.peek().is_some_and(|last| one < *last) {
+                best.pop();
+                best.push(one);
+            }
         }
+        let mut found = best.into_vec();
+        found.retain(|(.., id)| near.get(*id).is_none_or(|near| *near == 0));
+        found.extend(near.iter().filter_map(|(id, near)| {
+            let (id, names) = &self.directory[*self.directory_at.get(id)? as usize];
+            let rank = rank(names, &query).filter(|_| *near > 0)?;
+            Some((rank, u8::MAX - near, &**names, id))
+        }));
         found.sort_unstable();
+        found.truncate(limit);
         found.into_iter().map(|(.., id)| id.clone()).collect()
     }
 
@@ -1968,23 +1982,41 @@ pub struct Snapshot {
 /// How well a query matches names that are in lowercase, one on each line. 0 is best: the whole
 /// name, then the start of the first name, then the start of any word.
 pub fn rank(names: &str, query: &str) -> Option<u8> {
-    let mut at = 0;
-    while let Some(found) = names[at..].find(query).map(|found| at + found) {
-        let word = names[..found].chars().next_back();
-        if word.is_none_or(|c| !c.is_alphanumeric()) {
-            let end = names[found + query.len()..].chars().next();
-            let first = found == 0;
-            let whole = end.is_none_or(|c| c == '\n') && word.is_none_or(|c| c == '\n');
-            return Some(match (whole, first) {
-                (true, true) => 0,
-                (_, true) => 1,
-                (true, _) => 2,
-                _ => 3,
-            });
+    find_word(names, query).ok()
+}
+
+/// As [`rank`], and 4 when the text is inside a word.
+pub fn rank_inside(names: &str, query: &str) -> Option<u8> {
+    find_word(names, query)
+        .or_else(|inside| inside.then_some(4).ok_or(()))
+        .ok()
+}
+
+/// The rank of the text at the start of a word, or whether it is inside one.
+fn find_word(names: &str, query: &str) -> Result<u8, bool> {
+    let Some(&start) = query.as_bytes().first() else {
+        return Ok(1);
+    };
+    let mut inside = false;
+    for (at, byte) in names.bytes().enumerate() {
+        if byte != start || !names.as_bytes()[at..].starts_with(query.as_bytes()) {
+            continue;
         }
-        at = found + names[found..].chars().next()?.len_utf8();
+        let word = names[..at].chars().next_back();
+        if word.is_some_and(char::is_alphanumeric) {
+            inside = true;
+            continue;
+        }
+        let end = names[at + query.len()..].chars().next();
+        let whole = end.is_none_or(|c| c == '\n') && word.is_none_or(|c| c == '\n');
+        return Ok(match (whole, at == 0) {
+            (true, true) => 0,
+            (_, true) => 1,
+            (true, _) => 2,
+            _ => 3,
+        });
     }
-    None
+    Err(inside)
 }
 
 /// Channel order: without case, and `team-2` before `team-10`.

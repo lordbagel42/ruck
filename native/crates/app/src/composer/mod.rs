@@ -222,6 +222,13 @@ pub fn opened(s: &mut State, tx: &mut Tx) {
     tx.focus("composer", false);
 }
 
+/// A thread opened, and the user can write a reply at once.
+pub fn thread_opened(s: &mut State, channel: &Id, root: Ts, tx: &mut Tx) {
+    let spot = Spot::new(channel, Some(root));
+    tx.focus(key(&spot), false);
+    s.composer.last = Some(spot);
+}
+
 /// The box to write in when nothing says which.
 fn current(s: &State) -> Option<Spot> {
     if let Some(note) = &s.composer.note {
@@ -1225,7 +1232,15 @@ pub fn rich_input(s: &State, edit: &TextEdit) -> El {
             Some((id.to_owned(), picture(s, name)?))
         })
         .collect();
-    text_input(edit, theme::BODY)
+    let mut input = text_input(edit, theme::BODY);
+    // Each of these makes Rune lay out the styles again, so a draft sets only what it uses.
+    if edit.pills().next().is_some() {
+        input = input.pill_style(move |id| pill_style(id, &me));
+    }
+    if !pictures.is_empty() {
+        input = input.pill_inline_image(move |id| pictures.get(id).cloned());
+    }
+    input
         .color(theme::body())
         .no_focus_ring()
         .caret(theme::text(), theme::selection())
@@ -1238,8 +1253,6 @@ pub fn rich_input(s: &State, edit: &TextEdit) -> El {
             marker: Some(theme::body()),
         })
         .code_block_style(CodeBlockStyle::default().padding(8.0, 8.0).spacing(4.0))
-        .pill_style(move |id| pill_style(id, &me))
-        .pill_inline_image(move |id| pictures.get(id).cloned())
         .return_inserts_newline(true)
         .spellcheck(s.prefs.spellcheck)
 }
@@ -1532,28 +1545,60 @@ fn broadcast_label(s: &State, spot: &Spot) -> String {
 
 fn broadcast(s: &State, spot: &Spot, on: bool) -> El {
     let label = broadcast_label(s, spot);
-    let spot = spot.clone();
-    let mut mark = el().size(16.0, 16.0).center().radius(4.0);
-    mark = if on {
-        mark.fill(theme::accent())
-            .child(Icon::Check.el(12.0, theme::text()))
+    let channel = s.store().channel(&spot.channel).cloned();
+    let place = channel.filter(|channel| !channel.is_dm()).map(|channel| {
+        let private = channel.kind == taut_slack::model::ChannelKind::Private;
+        let icon = if private { Icon::Lock } else { Icon::Hash };
+        let name = text(s.channel_name(&spot.channel).to_string());
+        row()
+            .gap(2.0)
+            .center_y()
+            .shrink()
+            .child(icon.el(12.0, theme::muted()))
+            .child(
+                name.font(theme::SMALL_BOLD)
+                    .color(theme::muted())
+                    .shrink()
+                    .truncate(),
+            )
+    });
+    let words = if place.is_some() {
+        "Also send to"
     } else {
-        mark.border(1.0, theme::input_edge())
+        "Also send as direct message"
+    };
+    let spot = spot.clone();
+    // Slack leaves this box to the browser, so its colours do not follow the theme.
+    let mut mark = el().size(13.0, 13.0).center().radius(2.5);
+    mark = if on {
+        mark.fill(theme::check_fill())
+            .child(Icon::Check.el(11.0, theme::check_mark()))
+    } else {
+        mark.fill(theme::check_empty())
+            .border(1.0, theme::check_edge())
     };
     row()
         .key("broadcast")
         .role("checkbox")
-        .label(label.clone())
+        .label(label)
         .checked(on)
         .focusable(true)
         .cursor(Cursor::Pointer)
         .w_fit()
-        .px(12.0)
-        .py(4.0)
-        .gap(8.0)
+        .max_w_full()
+        .h(24.0)
+        .pt(5.0)
+        .px(13.5)
         .center_y()
         .child(mark)
-        .child(text(label).font(theme::LABEL).color(theme::muted()))
+        .child(
+            text(words)
+                .ml(12.0)
+                .mr(5.0)
+                .font(theme::SMALL)
+                .color(theme::muted()),
+        )
+        .children(place)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             let draft = s.composer.draft_mut(&spot);
             draft.broadcast = !draft.broadcast;

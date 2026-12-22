@@ -7,7 +7,7 @@ use rune::{
     Align, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, row, spacer,
     text, text_input,
 };
-use taut_slack::store::rank;
+use taut_slack::store::rank_inside;
 use taut_slack::{Id, Store, Ts, emoji};
 
 use crate::icons::Icon;
@@ -140,7 +140,7 @@ fn exists(store: &Store, name: &str) -> bool {
 
 /// How well a name fits. The names of custom emoji often have no word breaks, so the middle counts.
 fn fit(name: &str, query: &str) -> Option<u8> {
-    rank(name, query).or_else(|| (query.len() > 1 && name.contains(query)).then_some(4))
+    rank_inside(name, query).filter(|rank| *rank < 4 || query.len() > 1)
 }
 
 /// The emoji whose names fit, the best first.

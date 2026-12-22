@@ -635,6 +635,7 @@ impl State {
             }),
             tx,
         );
+        composer::thread_opened(self, channel, root, tx);
     }
 
     /// Opens a channel at one message, loading the messages around it where needed.

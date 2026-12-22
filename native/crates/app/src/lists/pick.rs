@@ -78,11 +78,11 @@ fn found(s: &State, pick: &Pick) -> Vec<String> {
             found.map(|(_, id)| id.to_string()).collect()
         }
         _ => {
-            let near = |id: &Id| {
-                let chosen = pick.chosen.iter().any(|chosen| **chosen == **id);
-                u8::from(chosen) * 2 + u8::from(*id == s.store().me)
-            };
-            let found = s.store().find_users(&query, 50, near);
+            let me = s.store().me.clone();
+            let chosen = pick.chosen.iter().map(|id| (id.as_str().into(), 2));
+            let mut near: rustc_hash::FxHashMap<Id, u8> = chosen.collect();
+            *near.entry(me).or_default() += 1;
+            let found = s.store().find_users(&query, 50, &near);
             found.iter().map(ToString::to_string).collect()
         }
     }

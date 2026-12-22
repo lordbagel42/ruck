@@ -1,8 +1,11 @@
 //! Line icons on a 20 point grid. Add one as an SVG path.
 
-use rune::{Color, El, LineCap, Shape, canvas};
+use std::cell::RefCell;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use rune::{Color, El, LineCap, Shape, canvas};
+use rustc_hash::FxHashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
     AddReaction,
     Alert,
@@ -509,6 +512,23 @@ impl Icon {
     }
 
     pub fn el(self, size: f32, color: Color) -> El {
+        thread_local! {
+            /// To read a path costs more than the rest of a small button.
+            static SHAPES: RefCell<FxHashMap<(Icon, [u32; 4]), Shape>> = RefCell::default();
+        }
+        let key = (self, [color.r, color.g, color.b, color.a].map(f32::to_bits));
+        let shape = SHAPES.with_borrow_mut(|shapes| {
+            // Colours that move, as in a fade, must not fill the memory.
+            if shapes.len() > 2000 {
+                shapes.clear();
+            }
+            let shape = shapes.entry(key).or_insert_with(|| self.shape(color));
+            shape.clone()
+        });
+        canvas(shape).size(size, size)
+    }
+
+    fn shape(self, color: Color) -> Shape {
         let weight = if matches!(self, Self::Dots | Self::More) {
             2.8
         } else if matches!(self, Self::SearchSmall) {
@@ -561,7 +581,7 @@ impl Icon {
         if !corners.is_empty() {
             shape = shape.fill_svg(corners, color);
         }
-        canvas(shape).size(size, size)
+        shape
     }
 
     /// The icon a plugin names, such as `lock`.

@@ -237,10 +237,10 @@ pub fn rail(s: &State) -> El {
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_tab(tab, tx))
     };
     let name = team.name.clone();
-    let others = [(0.778, 9.0, 0.3), (0.889, 4.5, 0.45)];
-    let others = others.into_iter().skip(2 - s.sides.len().min(2));
+    let others = [(0.778, 6.0, 0.3), (0.889, 3.0, 0.45)];
+    let others = others.into_iter().take(s.sides.len());
     let marks = s.side_marks();
-    // At the edge of the window, as in Slack.
+    // The edge of the window cuts 3 points off, as in Slack.
     let elsewhere = if marks.mentions > 0 {
         let count = match marks.mentions {
             count @ 1..=99 => count.to_string(),
@@ -254,14 +254,14 @@ pub fn rail(s: &State) -> El {
                 .center()
                 .fill(chrome.badge)
                 .child(text(count).font(theme::TINY_BOLD).color(chrome.on_badge))
-                .pin(Some(-17.0), Some(10.0), None, None),
+                .pin(Some(-20.0), Some(10.0), None, None),
         )
     } else {
         marks.unread.then(|| {
             el().size(8.0, 8.0)
                 .corners([0.0, 4.0, 4.0, 0.0])
                 .fill(chrome.strong)
-                .pin(Some(-17.0), Some(14.0), None, None)
+                .pin(Some(-20.0), Some(14.0), None, None)
         })
     };
     let news = match (marks.mentions, marks.unread) {
@@ -294,11 +294,11 @@ pub fn rail(s: &State) -> El {
                 .children(others.map(|(scale, down, shade)| {
                     // The other workspaces look out from under the open one.
                     let side = 36.0 * scale;
-                    let left = (36.0 - side) / 2.0;
+                    let (left, top) = ((36.0 - side) / 2.0, 36.0 - side + down);
                     el().size(side, side)
                         .radius(6.0)
                         .fill(chrome.plate(shade))
-                        .pin(Some(left), Some(left + down), None, None)
+                        .pin(Some(left), Some(top), None, None)
                 }))
                 .child(workspace_icon(s, &name, team.icon.as_deref(), 36.0).pin(
                     Some(0.0),

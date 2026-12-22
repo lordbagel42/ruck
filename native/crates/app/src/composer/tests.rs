@@ -2,6 +2,7 @@
 
 use rune::{Block as Line, Key, Mark, MarkRange, TextEdit};
 use taut_slack::body::{self, mrkdwn, to_mrkdwn};
+use taut_slack::engine::Source;
 use taut_slack::model::Delivery;
 
 use super::draft::{fill, read};
@@ -523,4 +524,71 @@ fn one_letter_reaches_an_action_inside_a_submenu() {
     window.click("unpin-ok");
     assert!(!pinned(&window.rt.state).2);
     assert!(window.rt.state.overlay.is_none());
+}
+
+/// Opens the plus menu, whose entries `name` picks from.
+fn plus(window: &mut Window, name: &str) {
+    let name = name.to_owned();
+    window.run(move |s, tx| {
+        let spot = super::current(s).unwrap();
+        let rows = super::extras::rows(s, &spot, "composer-attach");
+        let row = rows.into_iter().find_map(|row| match row {
+            crate::menus::Row::Item(item) if item.label == name => Some(item),
+            _ => None,
+        });
+        (row.unwrap().run)(s, tx);
+    });
+}
+
+#[test]
+fn canvases_and_gifs_go_with_a_message() {
+    let mut window = window();
+    let holds = |s: &State| {
+        let channel = s.here().unwrap();
+        let store = s.store();
+        let messages = &store.timeline(&channel).unwrap().messages;
+        let last = messages.iter().rfind(|one| one.delivery == Delivery::Sent);
+        last.map_or((0, 0), |last| (last.files.len(), last.attachments.len()))
+    };
+    // A GIF needs no words.
+    plus(&mut window, "GIF");
+    window.until("the GIFs come", |s| !crate::gifs::urls(s).is_empty());
+    window.click("gif-1");
+    window.press(Key::Enter);
+    window.until("the GIF is sent", |s| holds(s) == (0, 1));
+    assert!(!window.rt.state.composer.has_draft("C0001GENERAL"));
+
+    // Words, a canvas, a GIF and a new file wait together for their time.
+    let attach = |window: &mut Window| {
+        plus(window, "Canvas");
+        window.until("the canvases come", |s| {
+            !s.documents.existing.shown().is_empty()
+        });
+        let (canvas, _) = window.rt.state.documents.existing.shown().swap_remove(0);
+        window.click(&format!("canvas-pick-{canvas}"));
+        window.click("canvas-pick-insert");
+        plus(window, "GIF");
+        window.click("gif-0");
+    };
+    attach(&mut window);
+    window.write("all of it");
+    window.run(|s, tx| {
+        let spot = super::current(s).unwrap();
+        let file = ("a.txt".to_owned(), Source::Bytes(b"a"[..].into()));
+        super::upload::attach(s, &spot, vec![file], tx);
+        super::schedule(s, &spot, crate::times::now() + 4, tx);
+    });
+    window.until("it is posted", |s| holds(s) == (2, 1));
+
+    // Slack keeps them with the draft, and the box gets them back.
+    attach(&mut window);
+    window.until("the draft is saved", |s| {
+        let store = s.store();
+        let mut drafts = store.drafts.iter();
+        drafts.any(|draft| {
+            draft.extras.files.len() == 1
+                && draft.extras.files[0].1 == "write"
+                && draft.extras.attachments.len() == 1
+        })
+    });
 }

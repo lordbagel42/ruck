@@ -19,8 +19,9 @@ use crate::engine::{Cmd, Event, Outgoing, PAGE};
 use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
 use crate::model::{
-    AppAction, Boot, Channel, ChannelKind, ChannelPrefs, Command, CustomEmoji, Delivery, Draft,
-    Message, Prefs, Reaction, SearchHit, Section, Team, ThreadPreview, User, Usergroup,
+    AppAction, Attachment, Boot, Channel, ChannelKind, ChannelPrefs, Command, CustomEmoji,
+    Delivery, Draft, Message, Prefs, Reaction, SearchHit, Section, Team, ThreadPreview, User,
+    Usergroup,
 };
 
 /// How many conversations stay in memory after the user leaves them.
@@ -299,6 +300,8 @@ pub struct Store {
     /// The user set themselves to away.
     pub is_away: bool,
     pub booted: bool,
+    /// The GIFs of messages that are not sent yet, by the name of the message.
+    unsent: FxHashMap<String, Vec<Value>>,
     pub connected: bool,
     /// The conversations in the views, which keep all their messages.
     pub shown: Vec<Id>,
@@ -1329,6 +1332,11 @@ impl Store {
                 .then(|| "thread_broadcast".to_owned())
                 .filter(|_| outgoing.thread.is_some()),
             delivery: Delivery::Sending,
+            attachments: outgoing
+                .attachments
+                .iter()
+                .map(Attachment::from_json)
+                .collect(),
             ..Message::default()
         };
         // Also where the user never opened it, so that a failure has a place.
@@ -1336,6 +1344,10 @@ impl Store {
         if let Some(root) = outgoing.thread {
             let key = (outgoing.channel.clone(), root);
             self.replies.entry(key).or_default();
+        }
+        if !outgoing.attachments.is_empty() {
+            let sent = outgoing.attachments.clone();
+            self.unsent.insert(outgoing.client_msg_id.clone(), sent);
         }
         self.place(&outgoing.channel, Arc::new(message), true);
         Cmd::Send(outgoing)
@@ -1352,6 +1364,7 @@ impl Store {
             text: failed.text.clone(),
             body: Some(failed.body.clone()),
             broadcast: failed.is_broadcast(),
+            attachments: self.unsent.get(&id).cloned().unwrap_or_default(),
             client_msg_id: id,
             ..Outgoing::default()
         }))
@@ -1940,6 +1953,7 @@ impl Store {
                 result,
             } => match result {
                 Ok(message) => {
+                    self.unsent.remove(&client_msg_id);
                     self.forget_pending(&channel, thread, &client_msg_id);
                     self.place(&channel, message, true);
                 }
@@ -2448,6 +2462,7 @@ impl Store {
             settings: self.settings.clone(),
             messages,
             unsent,
+            unsent_attachments: self.unsent.clone(),
         }
     }
 
@@ -2490,6 +2505,7 @@ impl Store {
                 },
             );
         }
+        self.unsent.extend(snapshot.unsent_attachments);
         self.put_unsent(snapshot.unsent);
         self.names_version += 1;
         self.order_version += 1;
@@ -2499,6 +2515,7 @@ impl Store {
     /// Brings back only what Slack never got, where the network was faster than the copy.
     pub fn restore_unsent(&mut self, snapshot: Snapshot) {
         if snapshot.me == self.me && snapshot.team.id == self.team.id {
+            self.unsent.extend(snapshot.unsent_attachments);
             self.put_unsent(snapshot.unsent);
         }
     }
@@ -2538,6 +2555,8 @@ pub struct Snapshot {
     /// What the user wrote and Slack never got, or never said that it did.
     #[serde(default)]
     unsent: Vec<(Id, Arc<Message>)>,
+    #[serde(default)]
+    unsent_attachments: FxHashMap<String, Vec<Value>>,
 }
 
 /// How well a query matches names that are in lowercase, one on each line. 0 is best: the whole

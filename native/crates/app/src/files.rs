@@ -40,6 +40,17 @@ impl Entry {
         })
     }
 
+    /// Whose it is, and the time that the list goes by.
+    pub fn seen(&self, s: &State, sort: Sort) -> String {
+        match sort {
+            Sort::Updated => self.updated(s),
+            Sort::Viewed => {
+                let owner = s.user_name(&self.user);
+                format!("{owner} · Last viewed {}", when::near(self.viewed))
+            }
+        }
+    }
+
     /// Whose it is, and when it changed.
     pub fn updated(&self, s: &State) -> String {
         let owner = s.user_name(&self.user);
@@ -154,7 +165,7 @@ const KINDS: [(&str, Icon, &str); 10] = [
 const USUAL: [usize; 5] = [0, 1, 2, 3, 4];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum By {
+pub enum By {
     #[default]
     Anyone,
     Me,
@@ -162,14 +173,14 @@ enum By {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Sort {
+pub enum Sort {
     #[default]
     Viewed,
     Updated,
 }
 
 impl Sort {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Viewed => "Recently viewed",
             Self::Updated => "Last updated",
@@ -419,14 +430,14 @@ pub fn sidebar(s: &State) -> El {
         .children(bar)
 }
 
-fn new_canvas(s: &mut State) {
+pub fn new_canvas(s: &mut State) {
     s.send(Cmd::NewCanvas {
         channel: None,
         title: String::new(),
     });
 }
 
-fn new_list(s: &mut State, tx: &mut Tx) {
+pub fn new_list(s: &mut State, tx: &mut Tx) {
     lists::templates::open(s, None, tx);
 }
 
@@ -651,11 +662,12 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
 fn framed(s: &State, entries: &[Entry], sort: Option<Sort>) -> El {
     let last = entries.len().saturating_sub(1);
     let rows = entries.iter().enumerate().map(|(at, entry)| {
-        let owner = s.user_name(&entry.user);
         let detail = match sort {
-            Some(Sort::Viewed) => format!("{owner} · Last viewed {}", when::near(entry.viewed)),
-            Some(Sort::Updated) => entry.updated(s),
-            None => format!("Shared by {owner} {}", when::near(entry.created)),
+            Some(sort) => entry.seen(s, sort),
+            None => {
+                let owner = s.user_name(&entry.user);
+                format!("Shared by {owner} {}", when::near(entry.created))
+            }
         };
         let line = if at == last { 0.0 } else { 1.0 };
         draw(s, entry, detail).border_sides([0.0, 0.0, line, 0.0], theme::border())

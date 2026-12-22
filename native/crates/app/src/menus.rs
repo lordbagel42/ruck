@@ -242,6 +242,8 @@ pub struct Ui {
     /// The button that opened it, where there is one.
     anchor: Option<(String, Side, Align)>,
     gap: f32,
+    /// How far to the right of its place the menu is.
+    shift: f32,
     width: f32,
     levels: Vec<Level>,
     /// Makes the lines of the first menu again after a checkbox changed.
@@ -343,6 +345,7 @@ pub fn show(s: &mut State, rows: Vec<Row>, at: [f32; 2], tx: &mut Tx) {
     s.menus = Ui {
         at,
         gap: 4.0,
+        shift: 0.0,
         width: WIDTH,
         levels: vec![Level::new(rows)],
         ..Ui::default()
@@ -451,6 +454,11 @@ pub fn width(s: &mut State, width: f32) {
 /// Moves the menu that just opened away from its button.
 pub fn gap(s: &mut State, gap: f32) {
     s.menus.gap = gap;
+}
+
+/// Moves the menu that just opened to the right.
+pub fn shift(s: &mut State, shift: f32) {
+    s.menus.shift = shift;
 }
 
 /// Starts the menu that just opened at one of its rows.
@@ -640,7 +648,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let menu = face().key("menu").label("Actions").w(open.width);
     let menu = match &open.anchor {
         Some((key, side, align)) => {
-            ui::beside(s, cx, menu, key, *side, *align, open.gap).focus_return(key.clone())
+            let place = cx.layout(key).filter(|_| open.shift != 0.0);
+            let menu = match place {
+                Some([x, y, w, h]) => {
+                    menu.anchored_rect_fit([x + open.shift, y, w, h], *side, *align, open.gap)
+                }
+                None => ui::beside(s, cx, menu, key, *side, *align, open.gap),
+            };
+            menu.focus_return(key.clone())
         }
         None => {
             // Near the end of the window, the menu goes up as far as it needs.

@@ -497,6 +497,7 @@ fn new_files_are_shared_once_slack_has_made_them() {
         comment: taut_slack::body::parse(&serde_json::Value::Null, "two files"),
         broadcast: false,
         files: vec![file("one.txt"), file("two.txt")],
+        extras: Default::default(),
     });
     app.until("the files arrive", |app| {
         app.last(&general).files.len() == 2

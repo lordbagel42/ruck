@@ -1,15 +1,16 @@
-//! "Add existing canvas" of a channel: the window that finds a canvas, and the one that asks who
-//! may do what with it.
+//! The window that finds a canvas or a list, for the tab of a channel or for a message, and the one
+//! that asks who may do what with it.
 
 use std::rc::Rc;
 
-use rune::{Cursor, El, TextEdit, Tx, col, el, row, spacer, text};
+use rune::{Align, Cursor, El, Side, TextEdit, Tx, col, el, row, spacer, text};
 use taut_slack::Id;
 
 use super::{Level, about, refresh, share};
 use crate::channel_tabs::{self, Tab};
-use crate::files::{self, Entry};
-use crate::menus::Item;
+use crate::composer::{self, Spot};
+use crate::files::{self, By, Entry, Sort};
+use crate::menus::{self, Item};
 use crate::messages;
 use crate::overlay::{self, Overlay};
 use crate::state::State;
@@ -19,6 +20,12 @@ use crate::ui::{self, Look};
 #[derive(Default)]
 pub struct Ui {
     channel: Id,
+    /// The message that gets it, or none for a tab of the channel.
+    spot: Option<Spot>,
+    /// It looks for lists, and not for canvases.
+    lists: bool,
+    by: By,
+    sort: Sort,
     query: TextEdit,
     /// What the list is for.
     asked: String,
@@ -39,12 +46,30 @@ impl Ui {
     }
 }
 
-/// Opens the window for a channel.
+/// Opens the window for a canvas that becomes a tab of a channel.
 pub fn open(s: &mut State, channel: &Id, tx: &mut Tx) {
-    s.documents.existing = Ui {
+    let ui = Ui {
         channel: channel.clone(),
-        list: files::List::loading(),
         ..Ui::default()
+    };
+    show(s, ui, tx);
+}
+
+/// Opens the window for a canvas or a list that goes with a message.
+pub fn attach(s: &mut State, spot: &Spot, lists: bool, tx: &mut Tx) {
+    let ui = Ui {
+        channel: spot.channel.clone(),
+        spot: Some(spot.clone()),
+        lists,
+        ..Ui::default()
+    };
+    show(s, ui, tx);
+}
+
+fn show(s: &mut State, ui: Ui, tx: &mut Tx) {
+    s.documents.existing = Ui {
+        list: files::List::loading(),
+        ..ui
     };
     find(s);
     tx.instant();
@@ -52,22 +77,43 @@ pub fn open(s: &mut State, channel: &Id, tx: &mut Tx) {
     tx.focus_when_shown("canvas-pick-search", false);
 }
 
-/// Asks Slack for the canvases with the typed words.
+/// Asks Slack for the canvases or lists with the typed words.
 fn find(s: &mut State) {
+    let me = s.store().me.clone();
     let ui = &mut s.documents.existing;
     let words = ui.query.text.trim().to_owned();
     ui.asked.clone_from(&words);
     ui.typed = None;
+    let mine = match ui.by {
+        By::Me => format!("from:<@{me}>"),
+        By::Anyone | By::Others => String::new(),
+    };
+    let (kind, place) = if ui.lists {
+        ("type:list", "desktop_lists_browser")
+    } else {
+        ("type:quip", "desktop_canvases_browser")
+    };
+    let query = [&words, mine.as_str(), kind];
+    let query = query.into_iter().filter(|part| !part.is_empty());
+    let sort = match ui.sort {
+        Sort::Viewed => "last_read",
+        Sort::Updated => "timestamp",
+    };
+    let others = ui.by == By::Others;
+    let (by, sorted) = (ui.by, ui.sort);
     let params = vec![
         ("module", "files".to_owned()),
-        ("query", format!("{words} type:quip").trim().to_owned()),
+        ("query", query.collect::<Vec<_>>().join(" ")),
         ("count", "50".into()),
-        ("sort", "last_engaged".into()),
-        ("search_context", "desktop_files_browser".into()),
+        ("sort", sort.into()),
+        ("sort_dir", "desc".into()),
+        ("search_context", place.into()),
+        ("search_only_my_channels", others.to_string()),
+        ("shared_with_you", if others { "1" } else { "0" }.into()),
     ];
     s.ask("search.modules.files", params, move |s, result, _| {
         let ui = &mut s.documents.existing;
-        if ui.asked != words {
+        if ui.asked != words || ui.by != by || ui.sort != sorted {
             return;
         }
         ui.list.land(result);
@@ -112,6 +158,17 @@ fn insert(s: &mut State, tx: &mut Tx) {
     let (Some(id), channel) = (ui.chosen.clone(), ui.channel.clone()) else {
         return;
     };
+    if let Some(spot) = ui.spot.clone() {
+        let entries = ui.list.entries().iter();
+        let file = entries.map(|entry| &entry.file).find(|file| file.id == id);
+        let file = file.cloned();
+        overlay::close(s, tx);
+        if let Some(file) = file {
+            let level = share::most(about(s, &id));
+            composer::extras::add_file(s, &spot, file, level, tx);
+        }
+        return;
+    }
     overlay::close(s, tx);
     let store = s.store();
     let tabs = store.channel(&channel).map(|channel| &channel.tabs);
@@ -145,7 +202,23 @@ fn share(s: &mut State, tx: &mut Tx) {
 
 pub fn view(s: &State) -> El {
     let ui = &s.documents.existing;
-    let hint = "Try different keywords, or create a new canvas.";
+    let (hint, search, title, new) = match (ui.lists, &ui.spot) {
+        (true, _) => (
+            "Try different keywords, or create a new list.",
+            "Search by list name or keyword",
+            "Attach a list",
+            "Create New List",
+        ),
+        (false, spot) => (
+            "Try different keywords, or create a new canvas.",
+            "Search for canvases",
+            match spot {
+                Some(_) => "Attach a canvas",
+                None => "Add a canvas",
+            },
+            "Create New Canvas",
+        ),
+    };
     let entries = ui.list.entries();
     let lines = match ui.list.notice("No results", hint) {
         Some(notice) => vec![notice],
@@ -160,34 +233,77 @@ pub fn view(s: &State) -> El {
     } else {
         ui::off(ok)
     };
-    let new = ui::button("canvas-pick-new", "Create New Canvas", Look::Plain);
-    let channel = ui.channel.clone();
+    let new = ui::button("canvas-pick-new", new, Look::Plain);
+    let (channel, lists) = (ui.channel.clone(), ui.lists);
+    let to_tab = ui.spot.is_none();
     let buttons = vec![
         new.on_press(move |s: &mut State, tx: &mut Tx| {
             overlay::close(s, tx);
-            channel_tabs::begin_canvas(s, &channel);
+            if to_tab {
+                channel_tabs::begin_canvas(s, &channel);
+            } else if lists {
+                files::new_list(s, tx);
+            } else {
+                files::new_canvas(s);
+            }
         }),
         spacer(),
         ui::button("canvas-pick-cancel", "Cancel", Look::Plain).on_press(overlay::close),
         ok,
     ];
     let body = vec![
-        ui::search_field(
-            &ui.query,
-            "canvas-pick-search",
-            "Search for canvases",
-            |s| &mut s.documents.existing.query,
-        ),
-        ui::scroller("canvas-pick-list").h(400.0).children(lines),
+        ui::search_field(&ui.query, "canvas-pick-search", search, |s| {
+            &mut s.documents.existing.query
+        }),
+        filters(ui),
+        // The lines reach the edges of the window.
+        ui::scroller("canvas-pick-list")
+            .h(360.0)
+            .w(650.0)
+            .mx(-24.0)
+            .children(lines),
     ];
-    ui::modal(
-        "canvas-pick",
-        "Add a canvas",
-        650.0,
-        body,
-        buttons,
-        overlay::close,
-    )
+    ui::modal("canvas-pick", title, 650.0, body, buttons, overlay::close)
+}
+
+/// Whose canvases show, and in which order.
+fn filters(ui: &Ui) -> El {
+    let by = |key: &'static str, label: &str, by: By| {
+        ui::chip(key, None, label, ui.by == by, false)
+            .radius(4.0)
+            .on_press(move |s: &mut State| {
+                s.documents.existing.by = by;
+                find(s);
+            })
+    };
+    let all = if ui.lists {
+        "All lists"
+    } else {
+        "All canvases"
+    };
+    let sort = ui::chip("canvas-pick-sort", None, ui.sort.label(), false, true)
+        .radius(4.0)
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            let rows = [Sort::Viewed, Sort::Updated].map(|sort| {
+                let set = move |s: &mut State, _: &mut Tx| {
+                    s.documents.existing.sort = sort;
+                    find(s);
+                };
+                let now = s.documents.existing.sort == sort;
+                Item::plain(sort.label(), set).checked(now).into()
+            });
+            menus::show(s, rows.into(), [0.0; 2], tx);
+            menus::beside(s, "canvas-pick-sort", Side::Bottom, Align::Start);
+        });
+    row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(by("canvas-pick-all", all, By::Anyone))
+        .child(by("canvas-pick-others", "Shared with you", By::Others))
+        .child(by("canvas-pick-mine", "Created by you", By::Me))
+        .child(spacer())
+        .child(sort)
 }
 
 fn line(s: &State, entry: &Entry, chosen: bool) -> El {
@@ -205,21 +321,24 @@ fn line(s: &State, entry: &Entry, chosen: bool) -> El {
         .cursor(Cursor::Pointer)
         .w_full()
         .h(60.0)
-        .px(12.0)
+        .px(24.0)
         .gap(12.0)
         .center_y()
-        .radius(8.0)
         .child(messages::files::tile(&entry.file))
         .child(
             col()
                 .grow(1.0)
                 .shrink()
                 .child(words(title, theme::BODY_BOLD, color(theme::body())))
-                .child(words(entry.updated(s), theme::LABEL, color(theme::muted()))),
+                .child(words(
+                    entry.seen(s, s.documents.existing.sort),
+                    theme::LABEL,
+                    color(theme::muted()),
+                )),
         )
         .on_press(move |s: &mut State| choose(s, &id));
     if chosen {
-        line.fill(theme::selected())
+        line.fill(theme::accent())
     } else {
         line.hover_fill(theme::hover())
     }

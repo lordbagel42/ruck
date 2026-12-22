@@ -21,8 +21,8 @@ use crate::emoji;
 use crate::huddles::{Entry, Huddle};
 use crate::id::{Id, Ts};
 use crate::model::{
-    AppAction, Boot, Channel, ChannelPrefs, Command, Count, CustomEmoji, Draft, Message, SearchHit,
-    Section, Team, ThreadPreview, User, Usergroup, View, decode_each,
+    AppAction, Boot, Channel, ChannelPrefs, Command, Count, CustomEmoji, Draft, Extras, Message,
+    SearchHit, Section, Team, ThreadPreview, User, Usergroup, View, decode_each,
 };
 use crate::report;
 
@@ -46,6 +46,8 @@ pub struct Outgoing {
     pub client_msg_id: String,
     /// Links that get no preview, because the user took it away.
     pub without_preview: Vec<String>,
+    /// GIFs, as in [`Extras`].
+    pub attachments: Vec<Value>,
 }
 
 /// Where an upload's bytes come from.
@@ -262,7 +264,7 @@ pub enum Cmd {
         until: i64,
     },
     SetAway(bool),
-    /// Sends files as one message. [`Event::Upload`] reports on it.
+    /// Sends files as one message, first the new ones. [`Event::Upload`] reports on it.
     Upload {
         id: u64,
         channel: Id,
@@ -272,6 +274,7 @@ pub enum Cmd {
         broadcast: bool,
         /// The name, description and content of each one.
         files: Vec<(String, String, Source)>,
+        extras: Extras,
     },
     /// Any Web API method that changes something. Slack's own events bring the result, so only a
     /// failure is reported.
@@ -1594,14 +1597,21 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             }
             let to = json!([to]).to_string();
             let blocks = body::to_blocks(&draft.body).to_string();
+            let extras = &draft.extras;
+            let attachments = Value::from(extras.attachments.clone()).to_string();
+            let files = Value::from_iter(extras.files.iter().map(|(id, _)| id.as_str()));
+            let (files, grants) = (files.to_string(), extras.grants());
             let (at, request) = (draft.at.to_string(), crate::store::client_msg_id());
             let mut params = vec![
                 ("blocks", blocks.as_str()),
                 ("destinations", &to),
-                ("attachments", "[]"),
-                ("file_ids", "[]"),
+                ("attachments", &attachments),
+                ("file_ids", &files),
                 ("is_from_composer", "true"),
             ];
+            if grants != "[]" {
+                params.push(("file_permissions", &grants));
+            }
             let method = if draft.id.is_empty() {
                 params.push(("client_msg_id", &request));
                 "drafts.create"
@@ -1787,6 +1797,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             comment,
             broadcast,
             files,
+            extras,
         } => {
             let mut read = Vec::with_capacity(files.len());
             for (name, description, source) in files {
@@ -1827,7 +1838,8 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 timeout(CREATED_LIMIT, all_created(&mut created, files))
                     .await
                     .ok();
-                let files: Vec<&str> = files.iter().map(Id::as_str).collect();
+                let known = extras.files.iter().map(|(id, _)| id);
+                let files: Vec<&str> = files.iter().chain(known).map(Id::as_str).collect();
                 let (files, request) = (files.join(","), crate::store::client_msg_id());
                 let blocks = body::to_blocks(&comment).to_string();
                 let mut params = vec![
@@ -1836,6 +1848,14 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                     ("client_msg_id", &request),
                     ("resharing_aware", "true"),
                 ];
+                let grants = extras.grants();
+                if grants != "[]" {
+                    params.push(("permissions", &grants));
+                }
+                let attachments = Value::from(extras.attachments.clone()).to_string();
+                if attachments != "[]" {
+                    params.push(("attachments", &attachments));
+                }
                 if !comment.is_empty() {
                     params.push(("blocks", &blocks));
                 }
@@ -1845,7 +1865,12 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 }
                 client.call("files.share", &params).await.map(drop)
             };
-            let progress = match client.upload(read, report).await {
+            let made = if read.is_empty() {
+                Ok(Vec::new())
+            } else {
+                client.upload(read, report).await
+            };
+            let progress = match made {
                 Ok(files) => match share(&files).await {
                     Ok(()) => Progress::Done(files),
                     Err(error) => Progress::Failed(error),
@@ -2049,6 +2074,10 @@ async fn send_in_order(client: Client, mut queue: UnboundedReceiver<Outgoing>, o
         let links: Vec<Value> = links.map(|url| json!({"url": url})).collect();
         let links = Value::Array(links).to_string();
         params.push(("unfurl", &links));
+        let attachments = Value::from(message.attachments.clone()).to_string();
+        if attachments != "[]" {
+            params.push(("attachments", &attachments));
+        }
         if let Some(thread) = &thread {
             params.push(("thread_ts", thread));
             if message.broadcast {

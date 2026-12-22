@@ -25,6 +25,8 @@ const GAP: f32 = 12.0;
 pub struct Gif {
     pub url: String,
     pub name: String,
+    pub size: [u64; 2],
+    pub bytes: u64,
 }
 
 /// What happens with the GIF that the user picks.
@@ -116,9 +118,12 @@ fn show(s: &mut State, gifs: Option<Rc<[Gif]>>) {
 fn read(answer: &Value) -> Rc<[Gif]> {
     let gifs = answer["gifs"].as_array().into_iter().flatten();
     gifs.filter_map(|gif| {
-        let url = gif["media_formats"]["tinygif"]["url"].as_str()?;
+        let film = &gif["media_formats"]["tinygif"];
+        let number = |value: &Value| value.as_u64().unwrap_or_default();
         Some(Gif {
-            url: url.to_owned(),
+            url: film["url"].as_str()?.to_owned(),
+            size: [number(&film["dims"][0]), number(&film["dims"][1])],
+            bytes: number(&film["size"]),
             name: gif["content_description"].as_str().unwrap_or("GIF").into(),
         })
     })

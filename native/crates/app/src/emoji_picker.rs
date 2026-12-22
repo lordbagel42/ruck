@@ -101,6 +101,8 @@ pub struct Ui {
     /// The first line in view, which decides the current category.
     top: usize,
     tones: bool,
+    /// The GIFs show in place of the emoji.
+    gifs: bool,
     /// The last lines are in view, so more emoji may come.
     at_end: bool,
     /// The words that wait for the user to rest, and until when.
@@ -134,6 +136,16 @@ pub fn open(s: &mut State, target: Target, anchor: impl Into<String>, tx: &mut T
         crate::huddle::moods::opened(s, tx);
     }
     overlay::push(s, Overlay::EmojiPicker);
+}
+
+/// Shows the GIFs or the emoji of the picker of a message box.
+pub fn show_gifs(s: &mut State, on: bool, tx: &mut Tx) {
+    s.emoji_picker.gifs = on;
+    if on {
+        crate::gifs::open(s, composer::extras::add_gif, tx);
+    } else {
+        tx.focus_when_shown("emoji-search", false);
+    }
 }
 
 /// Whether the button with this key has the picker open.
@@ -499,11 +511,57 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             vec![search(s), grid(s), footer(s)]
         });
     }
+    let has_gifs = ui.target == Target::Composer && crate::gifs::are_on(s);
+    let picker = if has_gifs {
+        let high = 518.0_f32.min(cx.window_height() - 70.0);
+        picker.h(high).child(parts(ui.gifs))
+    } else {
+        picker
+    };
+    if has_gifs && ui.gifs {
+        return picker.children(crate::gifs::view(s));
+    }
     picker
         .child(tabs(ui))
         .child(search(s))
         .child(grid(s))
         .child(footer(s))
+}
+
+/// The tabs with the emoji and the GIFs.
+fn parts(gifs: bool) -> El {
+    let tab = |key: &'static str, label: &'static str, icon: Icon, shows: bool| {
+        let on = gifs == shows;
+        let bar = el()
+            .pin(Some(0.0), None, Some(0.0), Some(0.0))
+            .h(2.0)
+            .fill(if on { theme::tab_line() } else { theme::CLEAR });
+        let color = if on { theme::text() } else { theme::body() };
+        row()
+            .key(key)
+            .role("tab")
+            .label(label)
+            .a11y_selected(on)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .grow(1.0)
+            .h_full()
+            .gap(6.0)
+            .center()
+            .child(icon.el(20.0, color))
+            .child(text(label).font(theme::BODY_BOLD).color(color))
+            .child(bar)
+            .on_press(move |s: &mut State, tx: &mut Tx| show_gifs(s, shows, tx))
+    };
+    row()
+        .key("picker-parts")
+        .role("tablist")
+        .w_full()
+        .h(50.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .child(tab("picker-emoji", "Emoji", Icon::Smile, false))
+        .child(tab("picker-gifs", "GIFs", Icon::Gif, true))
 }
 
 fn tabs(ui: &Ui) -> El {
@@ -515,10 +573,16 @@ fn tabs(ui: &Ui) -> El {
         } else {
             now == title
         };
-        let bar = el()
-            .pin(Some(0.0), None, Some(0.0), Some(0.0))
-            .h(2.0)
-            .fill(if on { theme::tab_line() } else { theme::CLEAR });
+        let plate = el()
+            .size(32.0, 28.0)
+            .center()
+            .radius(4.0)
+            .child(icon.el(20.0, if on { theme::text() } else { theme::muted() }));
+        let plate = if on {
+            plate.fill(theme::surface_strong())
+        } else {
+            plate
+        };
         el().key(title)
             .role("tab")
             .label(title)
@@ -526,11 +590,9 @@ fn tabs(ui: &Ui) -> El {
             .a11y_selected(on)
             .cursor(Cursor::Pointer)
             .grow(1.0)
-            .h(42.0)
-            .pb(6.0)
+            .h(48.0)
             .center()
-            .child(icon.el(20.0, if on { theme::text() } else { theme::muted() }))
-            .child(bar)
+            .child(plate)
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 if !s.emoji_picker.query.text.is_empty() {
                     s.emoji_picker.query = TextEdit::default();
@@ -545,7 +607,6 @@ fn tabs(ui: &Ui) -> El {
         .role("tablist")
         .w_full()
         .px(8.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
         .child(tab(FREQUENTLY, Icon::Search))
         .children(CATEGORIES.map(|(_, title, icon)| tab(title, icon)))
         .child(tab(CUSTOM, Icon::Slack))
@@ -553,7 +614,7 @@ fn tabs(ui: &Ui) -> El {
 
 fn search(s: &State) -> El {
     let active = s.emoji_picker.active.map(|at| format!("emoji-{at}"));
-    el().w_full().px(17.0).pt(13.0).pb(6.0).child(
+    el().w_full().px(17.0).pt(5.0).pb(6.0).child(
         text_input(&s.emoji_picker.query, theme::BODY)
             .key("emoji-search")
             .label("Search all emoji")

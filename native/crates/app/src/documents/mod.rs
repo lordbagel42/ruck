@@ -36,9 +36,9 @@ pub enum Level {
 
 impl Level {
     /// The ones that the user can give.
-    const GIVEN: [Self; 3] = [Self::Write, Self::Comment, Self::Read];
+    pub const GIVEN: [Self; 3] = [Self::Write, Self::Comment, Self::Read];
 
-    fn parse(name: &str) -> Option<Self> {
+    pub fn parse(name: &str) -> Option<Self> {
         Some(match name {
             "owner" => Self::Owner,
             "write" => Self::Write,
@@ -48,7 +48,7 @@ impl Level {
         })
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Owner => "owner",
             Self::Write => "write",
@@ -57,7 +57,7 @@ impl Level {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Owner => "Owner",
             Self::Write => "Can edit",
@@ -134,7 +134,7 @@ fn refresh(s: &mut State, id: &Id) {
     });
 }
 
-fn about<'a>(s: &'a State, id: &Id) -> Option<&'a About> {
+pub fn about<'a>(s: &'a State, id: &Id) -> Option<&'a About> {
     s.documents.about.get(id)
 }
 

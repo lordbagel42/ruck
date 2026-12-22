@@ -7,6 +7,7 @@ use rune::{Cursor, El, FileDialogOptions, SurfaceFit, TextEdit, Tx, col, el, row
 use rustc_hash::FxHashMap;
 use taut_slack::body::{self, Body};
 use taut_slack::engine::{Cmd, Outgoing, Progress, Source};
+use taut_slack::model::Extras;
 use taut_slack::{Id, Ts, store};
 
 use super::{Draft, Spot};
@@ -33,6 +34,12 @@ pub struct Attached {
 }
 
 impl Attached {
+    /// The name, description and content.
+    pub fn parts(&self) -> (String, String, Source) {
+        let (name, description) = (self.name.clone(), self.description.clone());
+        (name, description, self.source.clone())
+    }
+
     pub fn extension(&self) -> String {
         let name = self.name.rsplit_once('.');
         name.map_or_else(String::new, |(_, extension)| extension.to_lowercase())
@@ -51,6 +58,7 @@ pub struct Upload {
     id: u64,
     spot: Spot,
     files: Vec<Attached>,
+    extras: Extras,
     comment: Body,
     /// Also show the reply in the channel.
     broadcast: bool,
@@ -131,19 +139,30 @@ pub fn alone(
     files: Vec<(String, Source)>,
     then: impl FnOnce(&mut State, Result<Vec<Id>, String>, &mut Tx) + 'static,
 ) -> u64 {
-    let id = s.composer.upload.next();
-    s.composer.upload.alone.insert(id, Box::new(then));
     let files = files.into_iter().map(|(name, source)| {
         let name = s.plugins.upload_name(&name);
         (name, String::new(), source)
     });
+    let files = files.collect();
+    store_files(s, files, then)
+}
+
+/// The same for files that have their names already, each with a description.
+pub fn store_files(
+    s: &mut State,
+    files: Vec<(String, String, Source)>,
+    then: impl FnOnce(&mut State, Result<Vec<Id>, String>, &mut Tx) + 'static,
+) -> u64 {
+    let id = s.composer.upload.next();
+    s.composer.upload.alone.insert(id, Box::new(then));
     let cmd = Cmd::Upload {
         id,
         channel: Id::default(),
         thread: None,
         broadcast: false,
         comment: Body::new(),
-        files: files.collect(),
+        files,
+        extras: Extras::default(),
     };
     s.send(cmd);
     id
@@ -181,14 +200,15 @@ pub fn pick(spot: Spot, tx: &mut Tx) {
 }
 
 /// Sends files, with the text as their comment.
-pub fn send(s: &mut State, spot: &Spot, files: Vec<Attached>, comment: Body, broadcast: bool) {
+pub fn send(s: &mut State, spot: &Spot, draft: Draft, comment: Body) {
     let id = s.composer.upload.next();
     s.composer.upload.uploads.push(Upload {
         id,
         spot: spot.clone(),
-        files,
+        files: draft.files,
+        extras: draft.extras,
         comment,
-        broadcast,
+        broadcast: draft.broadcast,
         sent: 0.0,
         error: None,
     });
@@ -208,14 +228,8 @@ fn start(s: &mut State, id: u64) {
         thread: upload.spot.thread,
         comment: upload.comment.clone(),
         broadcast: upload.broadcast,
-        files: upload
-            .files
-            .iter()
-            .map(|file| {
-                let (name, description) = (file.name.clone(), file.description.clone());
-                (name, description, file.source.clone())
-            })
-            .collect(),
+        files: upload.files.iter().map(Attached::parts).collect(),
+        extras: upload.extras.clone(),
     };
     s.send(cmd);
 }
@@ -249,9 +263,9 @@ pub fn progressed(s: &mut State, id: u64, progress: &Progress, tx: &mut Tx) {
 
 /// Sends text as a message, with the files that wait in the box where there are any.
 pub fn send_message(s: &mut State, spot: &Spot, text: String, content: Option<Body>, draft: Draft) {
-    if !draft.files.is_empty() {
+    if draft.has_files() {
         let comment = content.unwrap_or_else(|| body::mrkdwn(&text));
-        return send(s, spot, draft.files, comment, draft.broadcast);
+        return send(s, spot, draft, comment);
     }
     let cmd = s.store_mut().send(Outgoing {
         channel: spot.channel.clone(),
@@ -261,6 +275,7 @@ pub fn send_message(s: &mut State, spot: &Spot, text: String, content: Option<Bo
         broadcast: draft.broadcast,
         client_msg_id: store::client_msg_id(),
         without_preview: draft.without_preview,
+        attachments: draft.extras.attachments,
     });
     s.send(cmd);
     crate::sounds::message(s, true);
@@ -271,11 +286,14 @@ pub fn progress_view(s: &State, spot: &Spot) -> Vec<El> {
     let uploads = s.composer.upload.uploads.iter();
     uploads
         .filter(|upload| upload.spot == *spot)
+        // Files that Slack has need no time.
+        .filter(|upload| !upload.files.is_empty() || upload.error.is_some())
         .map(|upload| {
             let id = upload.id;
+            let count = upload.files.len() + upload.extras.files.len();
             let name = match &upload.files[..] {
-                [file] => file.name.clone(),
-                files => format!("{} files", files.len()),
+                [file] if count == 1 => file.name.clone(),
+                _ => ui::count(count, "file"),
             };
             let failed = upload.error.is_some();
             let line = upload.error.clone().unwrap_or_else(|| {
@@ -296,7 +314,7 @@ pub fn progress_view(s: &State, spot: &Spot) -> Vec<El> {
                 .radius(12.0)
                 .fill(theme::bg())
                 .border(1.0, theme::border())
-                .child(tile(s, &upload.files[0], 36.0))
+                .children(upload.files.first().map(|file| tile(s, file, 36.0)))
                 .child(
                     col()
                         .grow(1.0)
@@ -351,8 +369,38 @@ pub fn progress_view(s: &State, spot: &Spot) -> Vec<El> {
         .collect()
 }
 
-/// The files in the message box, with a cross on each.
-pub fn files_view(s: &State, spot: &Spot, files: &[Attached]) -> El {
+/// Puts a cross on something in the message box.
+pub fn frame(
+    key: String,
+    name: &str,
+    card: El,
+    remove: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let cross = el()
+        .key("remove")
+        .role("button")
+        .label(format!("Remove {name}"))
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .pin(None, Some(-6.0), Some(-6.0), None)
+        .size(22.0, 22.0)
+        .center()
+        .radius(11.0)
+        .fill(theme::bg())
+        .border(1.0, theme::edge())
+        .group_opacity(0.0, 1.0)
+        .child(Icon::Close.el(12.0, theme::text()))
+        .on_press(remove);
+    el().key(key)
+        .label(name.to_owned())
+        .hover_group()
+        .child(card)
+        .child(cross)
+}
+
+/// What goes with the text of the message box, with a cross on each.
+pub fn files_view(s: &State, spot: &Spot, draft: &Draft) -> El {
     row()
         .key("files")
         .w_full()
@@ -361,7 +409,7 @@ pub fn files_view(s: &State, spot: &Spot, files: &[Attached]) -> El {
         .pb(4.0)
         .gap(12.0)
         .flex_wrap()
-        .children(files.iter().map(|file| {
+        .children(draft.files.iter().map(|file| {
             let id = file.id;
             let (remove, rename) = (spot.clone(), spot.clone());
             let card = if file.is_picture() || file.still.is_some() {
@@ -404,35 +452,18 @@ pub fn files_view(s: &State, spot: &Spot, files: &[Attached]) -> El {
                     )
             };
             let name = file.name.clone();
-            let cross = el()
-                .key("remove")
-                .role("button")
-                .label(format!("Remove {name}"))
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .pin(None, Some(-6.0), Some(-6.0), None)
-                .size(22.0, 22.0)
-                .center()
-                .radius(11.0)
-                .fill(theme::bg())
-                .border(1.0, theme::edge())
-                .group_opacity(0.0, 1.0)
-                .child(Icon::Close.el(12.0, theme::text()))
-                .on_press(move |s: &mut State, _: &mut Tx| {
-                    let draft = s.composer.draft_mut(&remove);
-                    draft.files.retain(|file| file.id != id);
-                });
-            el().key(format!("file-{id}"))
+            let gone = move |s: &mut State, _: &mut Tx| {
+                let draft = s.composer.draft_mut(&remove);
+                draft.files.retain(|file| file.id != id);
+            };
+            frame(format!("file-{id}"), &name, card, gone)
                 .role("button")
                 .label(format!("Edit details of {name}"))
                 .help(name)
-                .hover_group()
                 .cursor(Cursor::Pointer)
-                .child(card)
-                .child(cross)
                 .on_press(move |s: &mut State, _: &mut Tx| open_rename(s, &rename, id))
         }))
+        .children(super::extras::view(s, spot, &draft.extras))
 }
 
 pub fn kind(extension: &str) -> String {

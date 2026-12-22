@@ -951,8 +951,11 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 }
                 let draft = json!({
                     "id": id, "user_id": me, "team_id": world.team["id"], "blocks": blocks,
-                    "client_msg_id": text("client_msg_id"), "destinations": to, "file_ids": [],
-                    "date_created": (crate::world::now() / 1_000_000) as i64, "date_scheduled": due, "attachments": [],
+                    "client_msg_id": text("client_msg_id"), "destinations": to,
+                    "file_ids": parse("file_ids").unwrap_or(json!([])),
+                    "file_permissions": parse("file_permissions").unwrap_or(json!([])),
+                    "date_created": (crate::world::now() / 1_000_000) as i64, "date_scheduled": due,
+                    "attachments": parse("attachments").unwrap_or(json!([])),
                     "last_updated_ts": ts(crate::world::now()), "is_from_composer": true,
                     "is_deleted": false, "is_sent": false,
                 });
@@ -1147,7 +1150,9 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                     .into_iter()
                     .filter_map(|url| quoted(world, url).or_else(|| unfurl(&state.base, url)));
                 let seen: Vec<Value> = seen.collect();
-                if !seen.is_empty() {
+                if let Some(own) = message["attachments"].as_array_mut() {
+                    own.extend(seen);
+                } else if !seen.is_empty() {
                     message["attachments"] = seen.into();
                 }
                 world.post(channel, message)
@@ -2272,6 +2277,15 @@ async fn send_later(state: State, key: (String, String), due: i64) {
         let draft = world.drafts.remove(&key).ok_or("draft_not_found")?;
         let to = &draft["destinations"][0];
         let mut message = json!({"user": key.0, "text": "", "blocks": draft["blocks"]});
+        if draft["attachments"][0].is_object() {
+            message["attachments"] = draft["attachments"].clone();
+        }
+        let files = draft["file_ids"].as_array().into_iter().flatten();
+        let files = files.filter_map(|id| world.file_info.get(id.as_str()?).cloned());
+        let files: Vec<Value> = files.collect();
+        if !files.is_empty() {
+            message["files"] = files.into();
+        }
         if to["thread_ts"].is_string() {
             message["thread_ts"] = to["thread_ts"].clone();
         }

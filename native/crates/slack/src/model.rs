@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::body::{self, Block, Body, Inline};
 use crate::huddles::Huddle;
@@ -1026,6 +1026,39 @@ pub struct Command {
     pub app: String,
 }
 
+/// What a message carries besides its text and the files that are new to Slack.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Extras {
+    /// Files that Slack has, such as canvases, and what the readers may do with each one. An
+    /// empty name leaves that as it is.
+    pub files: Vec<(Id, String)>,
+    /// GIFs, in the form that Slack takes and gives.
+    pub attachments: Vec<Value>,
+}
+
+impl Extras {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.attachments.is_empty()
+    }
+
+    /// Whether they look the same to a reader. Slack may add its own marks to what it gets.
+    pub fn is_like(&self, other: &Self) -> bool {
+        let gifs = |extras: &Self| -> Vec<Value> {
+            let gifs = extras.attachments.iter();
+            gifs.map(|gif| gif["blocks"][0]["image_url"].clone())
+                .collect()
+        };
+        self.files == other.files && gifs(self) == gifs(other)
+    }
+
+    /// The permissions, in the form that Slack takes.
+    pub(crate) fn grants(&self) -> String {
+        let given = self.files.iter().filter(|(_, level)| !level.is_empty());
+        let given = given.map(|(id, level)| json!({"grant": level, "file_id": id}));
+        Value::from_iter(given).to_string()
+    }
+}
+
 /// A message that is not sent. Slack keeps it for all of the user's devices.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Draft {
@@ -1039,6 +1072,7 @@ pub struct Draft {
     pub body: Body,
     /// When Slack sends it, in Unix seconds. 0 for a plain draft.
     pub at: i64,
+    pub extras: Extras,
     /// Slack takes a change only with the time of the newest one.
     pub updated: String,
 }
@@ -1055,6 +1089,18 @@ impl Draft {
             broadcast: to["broadcast"] == true,
             body: body::parse(&value["blocks"], ""),
             at: value["date_scheduled"].as_i64().unwrap_or(0),
+            extras: Extras {
+                files: (value["file_ids"].as_array().into_iter().flatten())
+                    .filter_map(Value::as_str)
+                    .map(|id| {
+                        let mut grants = value["file_permissions"].as_array().into_iter().flatten();
+                        let level = grants.rfind(|one| one["file_id"] == id);
+                        let level = level.and_then(|one| one["grant"].as_str());
+                        (Id::new(id), level.unwrap_or_default().to_owned())
+                    })
+                    .collect(),
+                attachments: value["attachments"].as_array().cloned().unwrap_or_default(),
+            },
             updated: value["last_updated_ts"]
                 .as_str()
                 .unwrap_or_default()

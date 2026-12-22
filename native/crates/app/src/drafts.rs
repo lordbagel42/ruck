@@ -349,12 +349,16 @@ fn draft_card(s: &State, draft: &Draft) -> El {
         Ts::parse(&draft.updated).map(ui::when).unwrap_or_default()
     };
     let opened = draft.clone();
+    let mut line = body::plain(s, &draft.body).replace('\n', " ");
+    if line.is_empty() {
+        line = composer::extras::summary(&draft.extras);
+    }
     card(
         s,
         key.clone(),
         &draft.channel,
         draft.thread.is_some(),
-        words(s, &body::plain(s, &draft.body).replace('\n', " ")),
+        words(s, &line),
         when,
         tools,
     )

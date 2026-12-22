@@ -6,7 +6,7 @@ use rune::{Align, Side, Tx};
 use rustc_hash::{FxHashMap, FxHashSet};
 use taut_slack::body::Body;
 use taut_slack::engine::{Cmd, Event};
-use taut_slack::model;
+use taut_slack::model::{self, Extras};
 
 use super::{Draft, Spot, key};
 use crate::menus::{self, Item, Row};
@@ -87,16 +87,16 @@ fn save(s: &mut State, spot: &Spot, now: f64, tx: &mut Tx) {
         return;
     };
     // A plugin can keep the text of a box on this computer.
-    let body = if s.plugins.allow_draft(&spot.open()) {
-        super::read(s, &draft.text)
+    let (body, extras) = if s.plugins.allow_draft(&spot.open()) {
+        (super::read(s, &draft.text), draft.extras.clone())
     } else {
-        Vec::new()
+        Default::default()
     };
     let Some(draft) = s.composer.drafts.get_mut(spot) else {
         return;
     };
     draft.due = None;
-    if body.is_empty() {
+    if body.is_empty() && extras.is_empty() {
         if let Some(saved) = draft.saved.take() {
             remove(s, saved);
         }
@@ -104,7 +104,7 @@ fn save(s: &mut State, spot: &Spot, now: f64, tx: &mut Tx) {
     }
     if draft.saved.as_ref().is_some_and(|saved| {
         // Slack may write the same text in another way, so this compares what people read.
-        saved.body == body && saved.broadcast == draft.broadcast
+        saved.body == body && saved.broadcast == draft.broadcast && saved.extras.is_like(&extras)
     }) {
         return;
     }
@@ -122,6 +122,7 @@ fn save(s: &mut State, spot: &Spot, now: f64, tx: &mut Tx) {
         thread: spot.thread,
         broadcast: draft.broadcast,
         body,
+        extras,
         ..draft.saved.clone().unwrap_or_default()
     }));
     s.send(cmd);
@@ -180,7 +181,7 @@ pub fn landed(s: &mut State, event: &Event) {
             let draft = s.composer.draft_mut(&spot);
             draft.saved = None;
             // Another device sent or deleted it. What the user writes here now stays.
-            if draft.due.is_none() && draft.files.is_empty() {
+            if draft.due.is_none() && !draft.carries() {
                 s.composer.drafts.remove(&spot);
             }
         }
@@ -224,7 +225,9 @@ fn take(s: &mut State, draft: &model::Draft) {
         return;
     }
     let busy = here.is_some_and(|here| here.due.is_some());
-    let differs = here.is_none_or(|here| super::read(s, &here.text) != draft.body);
+    let differs = here.is_none_or(|here| {
+        !here.extras.is_like(&draft.extras) || super::read(s, &here.text) != draft.body
+    });
     if !busy && differs {
         put(s, &spot, draft);
     }
@@ -237,8 +240,10 @@ fn put(s: &mut State, spot: &Spot, draft: &model::Draft) {
     let here = s.composer.draft_mut(spot);
     here.text = text;
     here.broadcast = draft.broadcast;
+    here.extras = draft.extras.clone();
     here.due = None;
     here.saved = Some(draft.clone());
+    super::extras::learn(s, &draft.extras);
 }
 
 /// Opens the conversation of a draft, with the draft in the box.
@@ -280,10 +285,11 @@ fn swap(s: &mut State, spot: &Spot, next: Option<&model::Draft>, tx: &mut Tx) {
 
 /// The menu of the button with the pencil: the drafts of this conversation.
 pub fn menu(s: &mut State, spot: &Spot, anchor: String, tx: &mut Tx) {
-    let (here, body): (Option<String>, Body) = match s.composer.drafts.get(spot) {
+    let (here, body, extras): (Option<String>, Body, Extras) = match s.composer.drafts.get(spot) {
         Some(draft) => (
             draft.saved.as_ref().map(|saved| saved.id.clone()),
             super::read(s, &draft.text),
+            draft.extras.clone(),
         ),
         None => Default::default(),
     };
@@ -299,7 +305,11 @@ pub fn menu(s: &mut State, spot: &Spot, anchor: String, tx: &mut Tx) {
         .cloned()
         .collect();
     drop(store);
-    let line = |s: &State, body: &Body| body::plain(s, body).replace('\n', " ");
+    let line = |s: &State, body: &Body, extras: &Extras| match body::plain(s, body) {
+        words if words.is_empty() => super::extras::summary(extras),
+        words => words.replace('\n', " "),
+    };
+    let writes = !body.is_empty() || !extras.is_empty();
     let mut rows = vec![Row::Heading(
         match (spot.thread, direct) {
             (Some(_), _) => "Drafts in this thread",
@@ -308,17 +318,19 @@ pub fn menu(s: &mut State, spot: &Spot, anchor: String, tx: &mut Tx) {
         }
         .to_owned(),
     )];
-    if !body.is_empty() {
+    if writes {
         let same = spot.clone();
         rows.push(
-            Item::plain(line(s, &body), move |_, tx| tx.focus(key(&same), false))
-                .checked(true)
-                .into(),
+            Item::plain(line(s, &body, &extras), move |_, tx| {
+                tx.focus(key(&same), false)
+            })
+            .checked(true)
+            .into(),
         );
     }
     for other in others {
         let spot = spot.clone();
-        let label = line(s, &other.body);
+        let label = line(s, &other.body, &other.extras);
         rows.push(
             Item::plain(label, move |s, tx| {
                 swap(s, &spot, Some(&other), tx);
@@ -327,7 +339,7 @@ pub fn menu(s: &mut State, spot: &Spot, anchor: String, tx: &mut Tx) {
             .into(),
         );
     }
-    if !body.is_empty() {
+    if writes {
         let spot = spot.clone();
         rows.push(Row::Line);
         rows.push(

@@ -320,11 +320,15 @@ impl World {
                     self.set_access(id, &place, Some(level));
                 }
                 let blocks: Value = serde_json::from_str(text("blocks")).unwrap_or_default();
+                let attached: Value = serde_json::from_str(text("attachments")).unwrap_or_default();
                 for channel in list(text("channel")) {
                     let mut message =
                         json!({"user": me, "text": "", "files": files, "upload": true});
                     if blocks.is_array() {
                         message["blocks"] = blocks.clone();
+                    }
+                    if attached[0].is_object() {
+                        message["attachments"] = attached.clone();
                     }
                     for name in ["thread_ts", "client_msg_id"] {
                         if let Some(value) = params.get(name) {

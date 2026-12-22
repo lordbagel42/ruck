@@ -3,6 +3,7 @@
 pub mod clip;
 pub mod complete;
 pub mod draft;
+pub mod extras;
 pub mod film;
 pub mod forward;
 pub mod link;
@@ -27,7 +28,7 @@ use rustc_hash::FxHashMap;
 use taut_plugins::{Hook, Open, Outcome, Outgoing, Place, Target};
 use taut_slack::body::{self, Block, Body, Inline};
 use taut_slack::engine::{Cmd, Progress};
-use taut_slack::model::{Channel, Message};
+use taut_slack::model::{Channel, Extras, Message};
 use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
@@ -120,6 +121,7 @@ impl Spot {
 pub struct Draft {
     pub text: TextEdit,
     pub files: Vec<upload::Attached>,
+    extras: Extras,
     /// Also show the reply in the channel.
     pub broadcast: bool,
     /// The addresses that the text links to.
@@ -139,6 +141,7 @@ impl Default for Draft {
         Self {
             text: draft::blank(),
             files: Vec::new(),
+            extras: Extras::default(),
             broadcast: false,
             links: Vec::new(),
             without_preview: Vec::new(),
@@ -150,9 +153,18 @@ impl Default for Draft {
 }
 
 impl Draft {
+    fn has_files(&self) -> bool {
+        !self.files.is_empty() || !self.extras.files.is_empty()
+    }
+
+    /// Whether it says something without any text.
+    fn carries(&self) -> bool {
+        !self.files.is_empty() || !self.extras.is_empty()
+    }
+
     fn outgoing(&self) -> Outgoing {
         Outgoing {
-            files: self.files.len(),
+            files: self.files.len() + self.extras.files.len(),
             broadcast: self.broadcast,
             ..Outgoing::default()
         }
@@ -161,6 +173,8 @@ impl Draft {
 
 pub struct Ui {
     drafts: FxHashMap<Spot, Draft>,
+    /// The files of Slack that are in message boxes.
+    known: FxHashMap<Id, taut_slack::model::File>,
     blank: TextEdit,
     /// The box that had the caret last. Plugins and the emoji picker write there.
     last: Option<Spot>,
@@ -187,6 +201,7 @@ impl Default for Ui {
     fn default() -> Self {
         Self {
             drafts: FxHashMap::default(),
+            known: FxHashMap::default(),
             blank: draft::blank(),
             last: None,
             editing: None,
@@ -236,7 +251,7 @@ impl Ui {
         self.drafts.iter().any(|(spot, draft)| {
             *spot.channel == *channel
                 && spot.is_new()
-                && (!draft.text.text.trim().is_empty() || !draft.files.is_empty())
+                && (!draft.text.text.trim().is_empty() || draft.carries())
         })
     }
 }
@@ -922,11 +937,11 @@ fn submit(s: &mut State, spot: &Spot, tx: &mut Tx) {
         return;
     };
     let content = written(s, &draft.text);
-    if content.is_empty() && draft.files.is_empty() {
+    if content.is_empty() && !draft.carries() {
         return;
     }
     if let Some((name, rest)) = command(&draft.text.text, &content)
-        && draft.files.is_empty()
+        && !draft.carries()
     {
         return run(s, spot, name, rest, tx);
     }
@@ -1026,20 +1041,48 @@ pub(crate) fn schedule(s: &mut State, spot: &Spot, at: i64, tx: &mut Tx) {
             } else {
                 body::mrkdwn(&sent)
             };
-            s.send(Cmd::SaveDraft(Box::new(taut_slack::model::Draft {
+            let planned = taut_slack::model::Draft {
                 channel: spot.channel.clone(),
                 thread: spot.thread,
                 broadcast: draft.broadcast,
                 body: content,
                 at,
+                extras: draft.extras.clone(),
                 ..Default::default()
-            })));
-            clear(s, spot);
+            };
+            plan(s, spot, planned);
         }
         Outcome::Taken => clear(s, spot),
         Outcome::Cancel | Outcome::Ask { .. } => {}
     }
     tx.focus(key(spot), false);
+}
+
+/// Gives Slack the message of a box for later. The files that are new must be there before it.
+fn plan(s: &mut State, spot: &Spot, mut planned: taut_slack::model::Draft) {
+    let mut draft = s.composer.drafts.remove(spot).unwrap_or_default();
+    sync::finished(s, spot, &mut draft);
+    s.composer.typed = None;
+    if draft.files.is_empty() {
+        return s.send(Cmd::SaveDraft(Box::new(planned)));
+    }
+    let files = draft.files.iter().map(Attached::parts).collect();
+    let spot = spot.clone();
+    upload::store_files(s, files, move |s, stored, tx| match stored {
+        Ok(ids) => {
+            let ids = ids.into_iter().map(|id| (id, String::new()));
+            planned.extras.files.splice(0..0, ids);
+            s.send(Cmd::SaveDraft(Box::new(planned)));
+        }
+        Err(error) => {
+            s.toast(format!("Could not schedule the message. {error}"), tx);
+            // It goes back into the box, if the user wrote nothing new there.
+            let now = s.composer.drafts.get(&spot);
+            if now.is_none_or(|now| now.text.text.is_empty() && !now.carries()) {
+                s.composer.drafts.insert(spot, draft);
+            }
+        }
+    });
 }
 
 fn clear(s: &mut State, spot: &Spot) {
@@ -1053,6 +1096,7 @@ pub fn send_draft(s: &mut State, draft: &taut_slack::model::Draft, tx: &mut Tx) 
     let spot = Spot::new(s, &draft.channel, draft.thread);
     let written = body::to_mrkdwn(&draft.body);
     let more = Outgoing {
+        files: draft.extras.files.len(),
         broadcast: draft.broadcast,
         ..Outgoing::default()
     };
@@ -1064,6 +1108,7 @@ pub fn send_draft(s: &mut State, draft: &taut_slack::model::Draft, tx: &mut Tx) 
     tx.instant();
     let draft = Draft {
         broadcast: draft.broadcast,
+        extras: draft.extras.clone(),
         ..Draft::default()
     };
     upload::send_message(s, &spot, text, content, draft);
@@ -1105,11 +1150,9 @@ fn send(s: &mut State, spot: &Spot, content: Body, tx: &mut Tx) {
 
 /// Asks what the user wants to know before pictures and files go out.
 fn ask_first(s: &mut State, spot: &Spot, text: String, content: Option<Body>, tx: &mut Tx) {
-    let files = s
-        .composer
-        .drafts
-        .get(spot)
-        .map_or(&[][..], |draft| &draft.files);
+    let draft = s.composer.drafts.get(spot);
+    let has_files = draft.is_some_and(Draft::has_files);
+    let files = draft.map_or(&[][..], |draft| &draft.files);
     let bare = |file: &&Attached| file.is_picture() && file.description.is_empty();
     let bare = files.iter().filter(bare).count();
     let (reminds, warns) = {
@@ -1120,7 +1163,7 @@ fn ask_first(s: &mut State, spot: &Spot, text: String, content: Option<Body>, tx
         let warns = !store.pref_on("hide_sc_files_sharing_speed_bump", false);
         (
             bare > 0 && store.pref_on("a11y_show_alt_text_reminders", false),
-            outside && warns && !files.is_empty(),
+            outside && warns && has_files,
         )
     };
     let place = spot.clone();
@@ -1415,8 +1458,8 @@ fn message_box(s: &State, spot: &Spot, channel: &Channel, tallest: f32) -> El {
     } else {
         field
     });
-    if let Some(draft) = draft.filter(|draft| !draft.files.is_empty()) {
-        surface = surface.child(upload::files_view(s, spot, &draft.files));
+    if let Some(draft) = draft.filter(|draft| draft.carries()) {
+        surface = surface.child(upload::files_view(s, spot, draft));
     }
     surface = surface.children(preview::view(s, spot));
     if spot.thread.is_some()
@@ -1887,8 +1930,8 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
         !hidden.any(|item| item.as_str() == Some(name))
     };
     let written = draft.is_some_and(|draft| !draft.text.text.trim().is_empty());
-    let ready = written || draft.is_some_and(|draft| !draft.files.is_empty());
-    let ready = ready && !s.link.offline;
+    let full = written || draft.is_some_and(Draft::carries);
+    let ready = full && !s.link.offline;
     let mut line = row().h(41.0).px(7.0).pb(7.0).gap(4.0).center_y();
     line = if slim {
         line.h(39.5).pb(0.0)
@@ -2028,7 +2071,7 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
                     .on_press(move |s: &mut State, tx: &mut Tx| save_edit(s, &saved, tx)),
             );
     }
-    line.children(written.then(|| {
+    line.children(full.then(|| {
         let (anchor, spot) = (at("drafts"), spot.clone());
         let open = menus::is_open(s, &anchor);
         let button = face(anchor.clone(), "Manage drafts")
@@ -2065,7 +2108,8 @@ fn plus(s: &State, spot: &Spot) -> El {
         .on_press(move |s: &mut State, tx: &mut Tx| {
             let picked = spot.clone();
             let written = spot.clone();
-            let mut rows = vec![
+            let mut rows = extras::rows(s, &spot, &at);
+            rows.extend([
                 Item::new("Text snippet", Icon::Snippet, move |s, tx| {
                     snippet::open(s, &written, tx);
                 })
@@ -2076,7 +2120,7 @@ fn plus(s: &State, spot: &Spot) -> El {
                 })
                 .keys(crate::keys::name("O"))
                 .into(),
-            ];
+            ]);
             let mut actions = blocks::action_rows(s, &None);
             if spot.thread.is_none() && !actions.is_empty() {
                 actions.truncate(5);
@@ -2094,6 +2138,7 @@ fn plus(s: &State, spot: &Spot) -> El {
             }
             menus::show(s, rows, [0.0; 2], tx);
             menus::beside(s, at.clone(), Side::Top, Align::Start);
+            menus::shift(s, -24.0);
             menus::width(s, 360.0);
         })
 }

@@ -10,9 +10,10 @@ use taut_slack::model::Message;
 use taut_slack::store::Level;
 use taut_slack::{Id, Store, Ts};
 
+use crate::menus::{Item, Row};
 use crate::messages::body;
 use crate::state::{Page, State};
-use crate::ui;
+use crate::{times, ui};
 
 /// Longer texts do not fit in a notification.
 const MAX_TEXT: usize = 280;
@@ -22,6 +23,91 @@ pub struct Notifier {
     clicks: Option<mpsc::Receiver<Click>>,
     /// Conversations with a notification on the screen.
     shown: FxHashSet<Id>,
+    /// When the pause ends, in Unix seconds. Slack keeps it for all of the user's devices.
+    paused: i64,
+    /// The hours of the user's schedule without notifications, from and to.
+    quiet: Option<(i64, i64)>,
+}
+
+impl Notifier {
+    fn is_quiet(&self) -> bool {
+        let now = times::now();
+        self.paused > now
+            || self
+                .quiet
+                .is_some_and(|(from, to)| (from..to).contains(&now))
+    }
+}
+
+/// When the pause ends, in words.
+pub fn paused_until(s: &State) -> Option<String> {
+    let until = s.notifier.paused;
+    (until > times::now()).then(|| times::name(s, until))
+}
+
+/// Asks Slack whether the user paused notifications.
+pub fn load(s: &mut State) {
+    let params = Vec::new();
+    s.ask("dnd.info", params, |s, result, _| {
+        if let Ok(info) = result {
+            keep(s, &info);
+        }
+    });
+}
+
+fn keep(s: &mut State, info: &serde_json::Value) {
+    if info["snooze_enabled"].is_boolean() {
+        let until = info["snooze_endtime"].as_i64().unwrap_or(0);
+        s.notifier.paused = if info["snooze_enabled"] == true {
+            until
+        } else {
+            0
+        };
+    }
+    let hours = info["next_dnd_start_ts"].as_i64();
+    if let Some(hours) = hours.zip(info["next_dnd_end_ts"].as_i64()) {
+        s.notifier.quiet = Some(hours).filter(|_| info["dnd_enabled"] == true);
+    }
+}
+
+fn pause(s: &mut State, until: i64) {
+    let before = std::mem::replace(&mut s.notifier.paused, until);
+    let minutes = (until - times::now() + 59) / 60;
+    let (method, params) = if minutes > 0 {
+        ("dnd.setSnooze", vec![("num_minutes", minutes.to_string())])
+    } else {
+        ("dnd.endSnooze", Vec::new())
+    };
+    s.ask(method, params, move |s, result, tx| match result {
+        Ok(info) => keep(s, &info),
+        Err(error) => {
+            s.notifier.paused = before;
+            s.toast(format!("Could not change the pause. {error}"), tx);
+        }
+    });
+}
+
+/// How long the user can pause notifications.
+pub fn pause_rows(s: &State) -> Vec<Row> {
+    let now = times::now();
+    let today = times::day_of(now);
+    let mut rows = Vec::new();
+    if s.notifier.paused > now {
+        rows.push(Item::plain("Resume notifications", |s, _| pause(s, 0)).into());
+        rows.push(Row::Line);
+    }
+    rows.push(Row::Heading("Pause notifications…".into()));
+    let choices = [
+        ("For 30 minutes", now + 30 * 60),
+        ("For 1 hour", now + 60 * 60),
+        ("For 2 hours", now + 2 * 60 * 60),
+        ("Until tomorrow", times::at(today + 1, 9 * 60)),
+        ("Until next week", times::at(today + 7, 9 * 60)),
+    ];
+    rows.extend(
+        choices.map(|(label, until)| Row::from(Item::plain(label, move |s, _| pause(s, until)))),
+    );
+    rows
 }
 
 /// Tells the system who posts. Call it before the window opens.
@@ -148,7 +234,12 @@ fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
     if !store.pref_on("global_desktop_push_enabled", true) || level == "nothing" {
         return false;
     }
-    if !s.prefs.notifications || message.is_system() || message.ephemeral || message.is_deleted() {
+    if !s.prefs.notifications
+        || s.notifier.is_quiet()
+        || message.is_system()
+        || message.ephemeral
+        || message.is_deleted()
+    {
         return false;
     }
     if message.user.as_ref() == Some(&store.me) || store.is_muted(channel) {

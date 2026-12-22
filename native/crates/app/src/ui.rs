@@ -234,7 +234,7 @@ pub fn menu_row(key: impl IntoMemoKey, label: &str) -> El {
         .cursor(Cursor::Pointer)
         .w_full()
         .h(28.0)
-        .px(20.0)
+        .px(24.0)
         .gap(8.0)
         .center_y()
         .focus_highlight(theme::selected())

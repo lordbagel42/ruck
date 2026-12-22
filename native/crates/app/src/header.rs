@@ -10,7 +10,6 @@ use crate::details;
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body;
-use crate::overlay::Overlay;
 use crate::state::State;
 use crate::{keys, search, sidebar, switcher, theme, ui};
 
@@ -168,7 +167,7 @@ pub fn notify_rows(s: &State, id: &Id) -> Vec<Row> {
     rows.push(Row::Line);
     rows.push(
         Item::plain("Edit default preferences", |s, _| {
-            s.overlay = Some(Overlay::Settings);
+            crate::settings::open(s, "Notifications");
         })
         .into(),
     );

@@ -14,7 +14,6 @@ use taut_slack::store::SidebarSection;
 
 use crate::icons::Icon;
 use crate::messages::body;
-use crate::overlay::Overlay;
 use crate::persist::Show;
 use crate::state::{Page, State, Tab};
 use crate::{chrome, directory, menus, theme, ui};
@@ -372,7 +371,6 @@ fn top(s: &State) -> El {
     } else {
         name
     };
-    let open = matches!(s.overlay, Some(Overlay::Workspace));
     let chrome = s.prefs.chrome();
     row()
         .w_full()
@@ -386,7 +384,6 @@ fn top(s: &State) -> El {
                 .key("workspace")
                 .role("button")
                 .label(format!("{name}, workspace menu"))
-                .expanded(open)
                 .focusable(true)
                 .press_on_return()
                 .cursor(Cursor::Pointer)
@@ -397,7 +394,7 @@ fn top(s: &State) -> El {
                 .center_y()
                 .radius(6.0)
                 .hover_fill(chrome.hover())
-                .on_press(|s: &mut State| s.overlay = Some(Overlay::Workspace))
+                .on_press(chrome::open_workspace_menu)
                 .child(title(s, &name))
                 .child(Icon::Down.el(16.0, chrome.strong)),
         )

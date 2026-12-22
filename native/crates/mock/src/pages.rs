@@ -16,6 +16,8 @@ pub struct Pages {
     pub bookmarks: BTreeMap<String, Vec<Value>>,
     /// Activity that the user has read one by one, by key.
     pub seen: BTreeSet<String>,
+    /// When the pause of notifications ends.
+    pub paused: i64,
     next: u32,
 }
 
@@ -48,6 +50,38 @@ impl World {
                     .map(|message| json!({"type": "message", "message": message}))
                     .collect();
                 Ok(json!({"items": items}))
+            }
+            "dnd.info" | "dnd.setSnooze" | "dnd.endSnooze" => {
+                let now = (now() / 1_000_000) as i64;
+                match method {
+                    "dnd.setSnooze" => {
+                        let minutes: i64 = need("num_minutes")?.parse().map_err(|_| "too_long")?;
+                        self.pages.paused = now + minutes * 60;
+                    }
+                    "dnd.endSnooze" => self.pages.paused = 0,
+                    _ => {}
+                }
+                let until = self.pages.paused;
+                Ok(
+                    json!({"dnd_enabled": false, "snooze_enabled": until > now, "snooze_endtime": until}),
+                )
+            }
+            "users.admin.inviteBulk" => {
+                let list: Vec<Value> =
+                    serde_json::from_str(&need("invites")?).map_err(|_| "invalid_json")?;
+                let known = |email: &Value| {
+                    let mut users = self.users.values();
+                    users.any(|user| user["profile"]["email"] == *email)
+                };
+                let answers: Vec<_> = list
+                    .iter()
+                    .map(|one| {
+                        let known = known(&one["email"]);
+                        let error = known.then_some("already_in_team");
+                        json!({"email": one["email"], "ok": !known, "error": error})
+                    })
+                    .collect();
+                Ok(json!({"invites": answers}))
             }
             "bookmarks.list" => {
                 let list = self.pages.bookmarks.get(&need("channel_id")?);

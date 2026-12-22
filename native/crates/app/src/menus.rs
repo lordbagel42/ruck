@@ -29,6 +29,8 @@ pub enum Row {
     Line,
     /// A quiet line that names what follows.
     Heading(String),
+    /// Anything else, such as the user's picture and status.
+    View(fn(&State) -> El),
 }
 
 /// Makes the lines of a menu that opens from an item.
@@ -45,6 +47,8 @@ pub struct Item {
     /// The keys that do the same, at the right. One letter also works while the menu is open.
     pub keys: Option<String>,
     pub more: Option<More>,
+    /// Shows the icon large on a plate, for a menu of a few big choices.
+    pub plate: bool,
     pub run: Run,
 }
 
@@ -62,6 +66,7 @@ impl Item {
             detail: None,
             keys: None,
             more: None,
+            plate: false,
             run: Rc::new(run),
         }
     }
@@ -99,6 +104,11 @@ impl Item {
 
     pub fn keys(mut self, keys: impl Into<String>) -> Self {
         self.keys = Some(keys.into());
+        self
+    }
+
+    pub fn plate(mut self) -> Self {
+        self.plate = true;
         self
     }
 
@@ -163,6 +173,7 @@ pub struct Ui {
     at: [f32; 2],
     /// The button that opened it, where there is one.
     anchor: Option<(String, Side, Align)>,
+    gap: f32,
     width: f32,
     levels: Vec<Level>,
     /// What the user typed to find an item, and when.
@@ -234,6 +245,7 @@ pub fn show(s: &mut State, rows: Vec<Row>, at: [f32; 2], tx: &mut Tx) {
     tx.instant();
     s.menus = Ui {
         at,
+        gap: 4.0,
         width: WIDTH,
         levels: vec![Level::new(rows)],
         ..Ui::default()
@@ -249,6 +261,11 @@ pub fn beside(s: &mut State, key: impl Into<String>, side: Side, align: Align) {
 /// Gives the menu that just opened another width.
 pub fn width(s: &mut State, width: f32) {
     s.menus.width = width;
+}
+
+/// Moves the menu that just opened away from its button.
+pub fn gap(s: &mut State, gap: f32) {
+    s.menus.gap = gap;
 }
 
 /// Starts the menu that just opened at one of its rows.
@@ -387,7 +404,8 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                     .px(24.0)
                     .align_y(Align::Center)
                     .truncate(),
-                Row::Item(item) => entry(item, depth, at, level.active == Some(at)),
+                Row::View(view) => view(s),
+                Row::Item(item) => entry(s, item, depth, at, level.active == Some(at)),
             }
         }))
     });
@@ -395,7 +413,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let menu = face().key("menu").label("Actions").w(ui.width);
     let menu = match &ui.anchor {
         Some((key, side, align)) => menu
-            .anchored_fit(key.clone(), *side, *align, 4.0)
+            .anchored_fit(key.clone(), *side, *align, ui.gap)
             .focus_return(key.clone()),
         None => menu.anchored_rect_fit(
             [ui.at[0], ui.at[1], 1.0, 1.0],
@@ -424,7 +442,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     menu.children(deeper)
 }
 
-fn entry(item: &Item, depth: usize, at: usize, active: bool) -> El {
+fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
     let (color, faint) = match (active, item.danger, item.active) {
         (true, ..) => (theme::on_color(), theme::on_color()),
         (false, true, _) => (theme::danger(), theme::danger()),
@@ -465,7 +483,20 @@ fn entry(item: &Item, depth: usize, at: usize, active: bool) -> El {
     }
     let quiet = |label: String| text(label).font(theme::LABEL).color(faint);
     line = line
-        .children(item.icon.map(|icon| icon.el(18.0, color)))
+        .children(item.icon.map(|icon| {
+            if item.plate {
+                let plate = s.prefs.chrome();
+                el().size(36.0, 36.0)
+                    .my(7.0)
+                    .mr(2.0)
+                    .radius(8.0)
+                    .center()
+                    .fill(plate.window)
+                    .child(icon.el(20.0, plate.on_window))
+            } else {
+                icon.el(18.0, color)
+            }
+        }))
         .child(
             col()
                 .grow(1.0)
@@ -473,7 +504,11 @@ fn entry(item: &Item, depth: usize, at: usize, active: bool) -> El {
                 .py(if item.detail.is_some() { 3.0 } else { 0.0 })
                 .child(
                     text(item.label.clone())
-                        .font(theme::BODY)
+                        .font(if item.plate {
+                            theme::BODY_BOLD
+                        } else {
+                            theme::BODY
+                        })
                         .color(color)
                         .shrink()
                         .truncate(),
@@ -512,6 +547,7 @@ fn plugin_rows<T: Clone + 'static>(
             detail: None,
             keys: None,
             more: None,
+            plate: false,
             run: Rc::new(move |s, tx| {
                 s.plugins.run(&entry.plugin, &entry.item, target(&data), tx);
             }),

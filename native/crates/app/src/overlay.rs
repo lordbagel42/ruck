@@ -25,12 +25,10 @@ pub enum Overlay {
     Settings,
     EmojiPicker,
     Menu,
-    /// The menus of the rail, the top bar and the workspace's name.
+    /// The workspaces, from the rail.
     Switch,
-    Workspace,
-    Account,
-    More,
-    Create,
+    /// Invites people to the workspace.
+    Invite,
     History,
     Shortcuts,
     /// Makes or changes a section of the sidebar.
@@ -164,10 +162,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::EmojiPicker => emoji_picker::view(s, cx),
         Overlay::Menu => menus::view(s, cx),
         Overlay::Switch => chrome::switch_menu(s),
-        Overlay::Workspace => chrome::workspace_menu(s),
-        Overlay::Account => chrome::account_menu(s),
-        Overlay::More => chrome::more_menu(s),
-        Overlay::Create => chrome::create_menu(s),
+        Overlay::Invite => crate::invite::view(s),
         Overlay::History => chrome::history_menu(s),
         Overlay::Details => details::view(s, cx),
         Overlay::Shortcuts => chrome::shortcuts(s),

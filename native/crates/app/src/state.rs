@@ -22,8 +22,8 @@ use crate::overlay::Overlay;
 use crate::persist::{self, Files, Prefs, Workspaces};
 use crate::{
     activity, canvas, channel_tabs, compose, composer, create, details, directory, dms, drafts,
-    emoji_picker, files, later, menus, messages, notify, overlay, plugin_ui, profile, search,
-    sections, settings, sidebar, sign_in, switcher, times, unreads,
+    emoji_picker, files, invite, later, menus, messages, notify, overlay, plugin_ui, profile,
+    search, sections, settings, sidebar, sign_in, switcher, times, unreads,
 };
 
 /// What the middle of the window shows.
@@ -98,6 +98,7 @@ pub struct State {
     pub drafts: drafts::Ui,
     pub files_page: files::Ui,
     pub later: later::Ui,
+    pub invite: invite::Ui,
     pub sections: sections::Ui,
     pub tabs: channel_tabs::Ui,
     pub unreads: unreads::Ui,
@@ -201,6 +202,7 @@ impl State {
             drafts: drafts::Ui::default(),
             files_page: files::Ui::default(),
             later: later::Ui::default(),
+            invite: invite::Ui::default(),
             sections: sections::Ui::default(),
             tabs: channel_tabs::Ui::default(),
             unreads: unreads::Ui::default(),

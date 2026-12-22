@@ -64,7 +64,7 @@ pub fn open_settings(s: &mut State, tx: &mut Tx) {
         Item::plain("Expand all sections", |s, _| s.prefs.collapsed.clear()).into(),
         Row::Line,
         Item::plain("Create sidebar section", |s, tx| edit(s, None, None, tx)).into(),
-        Item::plain("Preferences", |s, _| s.overlay = Some(Overlay::Settings)).into(),
+        Item::plain("Preferences", |s, _| crate::settings::open(s, "Navigation")).into(),
     ];
     menus::show(s, rows, [0.0, 0.0], tx);
     menus::beside(s, "sidebar-settings", Side::Bottom, Align::Start);

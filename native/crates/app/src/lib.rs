@@ -21,6 +21,7 @@ mod files;
 mod header;
 mod icons;
 mod images;
+mod invite;
 mod keys;
 mod later;
 mod launch;

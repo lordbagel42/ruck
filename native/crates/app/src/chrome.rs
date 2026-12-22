@@ -5,9 +5,10 @@ use rune::{Align, Cursor, Cx, El, Side, SurfaceFit, Tx, col, el, row, spacer, te
 use taut_slack::engine::Cmd;
 
 use crate::icons::Icon;
+use crate::menus::{self, Item, Row};
 use crate::overlay::Overlay;
 use crate::state::{Page, State, Tab};
-use crate::{directory, keys, settings, sidebar, sign_in, switcher, theme, ui};
+use crate::{directory, invite, keys, notify, settings, sidebar, sign_in, switcher, theme, ui};
 
 pub const TOP: f32 = 40.0;
 pub const RAIL: f32 = 71.0;
@@ -259,9 +260,9 @@ pub fn rail(s: &State) -> El {
                 "tab-more",
                 "More",
                 Icon::Dots,
-                matches!(s.overlay, Some(Overlay::More)),
+                menus::is_open(s, "tab-more"),
             )
-            .on_press(|s: &mut State| s.overlay = Some(Overlay::More)),
+            .on_press(open_more_menu),
         )
         .child(spacer())
         .child(
@@ -270,7 +271,7 @@ pub fn rail(s: &State) -> El {
                 .label("Create new")
                 .help("Create new")
                 .help_side(Side::Right)
-                .expanded(matches!(s.overlay, Some(Overlay::Create)))
+                .expanded(menus::is_open(s, "create"))
                 .focusable(true)
                 .press_on_return()
                 .cursor(Cursor::Pointer)
@@ -280,7 +281,7 @@ pub fn rail(s: &State) -> El {
                 .mb(16.0)
                 .fill(chrome.plate(0.25))
                 .hover_fill(chrome.plate(0.35))
-                .on_press(|s: &mut State| s.overlay = Some(Overlay::Create))
+                .on_press(open_create_menu)
                 .child(Icon::Plus.el(20.0, chrome.plate(0.8))),
         )
         .child(
@@ -289,12 +290,12 @@ pub fn rail(s: &State) -> El {
                 .label("Your profile and settings")
                 .help(s.user_name(&me).to_string())
                 .help_side(Side::Right)
-                .expanded(matches!(s.overlay, Some(Overlay::Account)))
+                .expanded(menus::is_open(s, "me"))
                 .focusable(true)
                 .press_on_return()
                 .cursor(Cursor::Pointer)
                 .size(36.0, 36.0)
-                .on_press(|s: &mut State| s.overlay = Some(Overlay::Account))
+                .on_press(open_account_menu)
                 .child(ui::avatar_on(s, &me, 36.0, chrome.on_window)),
         )
 }
@@ -432,298 +433,258 @@ pub fn switch_menu(s: &State) -> El {
     )
 }
 
-/// The menu under the workspace's name in the sidebar.
-pub fn workspace_menu(s: &State) -> El {
+/// Opens the menu under the workspace's name in the sidebar.
+pub fn open_workspace_menu(s: &mut State, tx: &mut Tx) {
     let team = s.store().team.clone();
     let name = team.name.clone();
-    let saved = s.workspaces.get(&team.id).is_some();
+    let mut rows = vec![Row::View(workspace_head), Row::Line];
+    rows.push(Item::plain(format!("Invite people to {name}"), invite::open).into());
+    rows.push(Row::Line);
+    let settings = Item::plain("Preferences", |s, _| settings::open(s, ""));
+    rows.push(settings.keys(keys::name(",")).into());
+    if !team.domain.is_empty() {
+        rows.push(
+            Item::more("Tools & settings", |s| {
+                let link = |label: &str, path: &str| {
+                    let url = format!("https://{}.slack.com/{path}", s.store().team.domain);
+                    let open = move |s: &mut State, tx: &mut Tx| s.open_url(&url, tx);
+                    Row::from(Item::plain(label, open))
+                };
+                vec![
+                    Row::Heading("Tools".into()),
+                    link("Customize workspace", "customize"),
+                    link("Workspace analytics", "stats"),
+                    Row::Line,
+                    Row::Heading("Settings".into()),
+                    link("Workspace settings", "admin/settings"),
+                    link("Manage members", "admin"),
+                    link("Manage apps", "apps/manage"),
+                ]
+            })
+            .into(),
+        );
+    }
+    rows.push(Row::Line);
+    rows.push(
+        Item::plain("Sign in to another workspace", |s, _| {
+            s.sign_in = sign_in::Ui::more();
+        })
+        .into(),
+    );
+    if s.workspaces.get(&team.id).is_some() {
+        let id = team.id.clone();
+        rows.push(
+            Item::plain(format!("Remove {name}"), move |s, _| {
+                s.forget_workspace(&id)
+            })
+            .into(),
+        );
+    }
+    menus::show(s, rows, [RAIL - 12.0, TOP + 49.0], tx);
+    menus::width(s, 320.0);
+}
+
+fn workspace_head(s: &State) -> El {
+    let team = s.store().team.clone();
     let address = if team.domain.is_empty() {
         "On this computer".to_owned()
     } else {
         format!("{}.slack.com", team.domain)
     };
-    let id = team.id.clone();
-    ui::popover(
-        "workspace-menu",
-        &name,
-        "workspace",
-        Side::Bottom,
-        Align::Start,
+    head(
+        workspace_icon(s, &team.name, team.icon.as_deref(), 36.0),
+        &team.name,
+        text(address).font(theme::LABEL).color(theme::muted()),
     )
-    .w(300.0)
-    .child(
-        row()
-            .px(20.0)
-            .py(8.0)
-            .gap(12.0)
-            .center_y()
-            .child(workspace_icon(s, &name, team.icon.as_deref(), 36.0))
-            .child(
-                col()
-                    .shrink()
-                    .child(
-                        text(name.clone())
-                            .font(theme::NAME)
-                            .color(theme::text())
-                            .truncate(),
-                    )
-                    .child(
-                        text(address)
-                            .font(theme::LABEL)
-                            .color(theme::muted())
-                            .truncate(),
-                    ),
-            ),
-    )
-    .child(ui::separator())
-    .child(
-        ui::menu_item("preferences", None, "Preferences")
-            .child(ui::menu_keys(&keys::name(",")))
-            .on_press(|s: &mut State| settings::open(s, "")),
-    )
-    .child(
-        ui::menu_item("browse-channels", None, "Browse channels")
-            .child(ui::menu_keys(&keys::name("Shift+L")))
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                s.overlay = None;
-                directory::open(s, tx);
-            }),
-    )
-    .child(ui::separator())
-    .child(
-        ui::menu_item("add-workspace", None, "Sign in to another workspace").on_press(
-            |s: &mut State| {
-                s.overlay = None;
-                s.sign_in = sign_in::Ui::more();
-            },
-        ),
-    )
-    .children(saved.then(|| {
-        ui::menu_item(
-            "remove-workspace",
-            None,
-            &format!("Remove {name} from Taut"),
-        )
-        .on_press(move |s: &mut State| {
-            s.overlay = None;
-            s.forget_workspace(&id);
-        })
-    }))
 }
 
-/// The menu of the user's own picture.
-pub fn account_menu(s: &State) -> El {
+/// A picture with a name and a quiet line, at the top of a menu.
+fn head(picture: El, name: &str, detail: El) -> El {
+    row()
+        .w_full()
+        .px(24.0)
+        .py(8.0)
+        .gap(12.0)
+        .center_y()
+        .child(picture)
+        .child(
+            col()
+                .shrink()
+                .child(
+                    text(name.to_owned())
+                        .font(theme::NAME)
+                        .color(theme::text())
+                        .truncate(),
+                )
+                .child(detail),
+        )
+}
+
+/// Opens the menu of the user's own picture.
+pub fn open_account_menu(s: &mut State, tx: &mut Tx) {
     let me = s.store().me.clone();
     let active = s.store().is_active(&me);
-    let name = s.user_name(&me).to_string();
+    let mut rows = vec![Row::View(account_head), Row::View(status_box)];
+    let presence = if active {
+        "Set yourself as away"
+    } else {
+        "Set yourself as active"
+    };
+    rows.push(Item::plain(presence, move |s, _| s.send(Cmd::SetAway(active))).into());
+    let paused = notify::paused_until(s);
+    let pause = Item::more("Pause notifications", |s| notify::pause_rows(s));
+    rows.push(
+        match paused {
+            Some(until) => pause.detail(format!("Paused until {until}")),
+            None => pause,
+        }
+        .into(),
+    );
+    rows.push(Row::Line);
+    rows.push(Item::plain("Profile", move |s, tx| s.open_profile(&me, tx)).into());
+    let settings = Item::plain("Preferences", |s, _| settings::open(s, ""));
+    rows.push(settings.keys(keys::name(",")).into());
+    let domain = s.store().team.domain.clone();
+    if !domain.is_empty() {
+        let url = format!("https://{domain}.slack.com/account/settings");
+        rows.push(Item::plain("Account settings", move |s, tx| s.open_url(&url, tx)).into());
+    }
+    menus::show(s, rows, [0.0; 2], tx);
+    menus::beside(s, "me", Side::Right, Align::End);
+    menus::gap(s, 12.0);
+}
+
+fn account_head(s: &State) -> El {
+    let me = s.store().me.clone();
+    let active = s.store().is_active(&me);
+    let presence = row()
+        .gap(6.0)
+        .center_y()
+        .child(ui::presence_dot(active, 9.0))
+        .child(
+            text(if active { "Active" } else { "Away" })
+                .font(theme::LABEL)
+                .color(theme::muted()),
+        );
+    let picture = ui::avatar(&s.pictures, s.store().user(&me).map(|user| &**user), 36.0);
+    head(picture, &s.user_name(&me), presence)
+}
+
+fn status_box(s: &State) -> El {
+    let me = s.store().me.clone();
     let status = s
         .store()
         .user(&me)
         .map(|user| (user.status_emoji.clone(), user.status_text.clone()));
     let (emoji, status) = status.unwrap_or_default();
-    let status_row = row()
+    let (label, color) = if status.is_empty() {
+        ("Update your status".to_owned(), theme::muted())
+    } else {
+        (status, theme::text())
+    };
+    row()
         .key("status")
-        .role("menuitem")
+        .role("button")
         .label("Update your status")
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
         .mx(20.0)
         .my(8.0)
-        .h(36.0)
+        .h(40.0)
         .px(12.0)
-        .gap(8.0)
+        .gap(10.0)
         .center_y()
-        .radius(8.0)
+        .radius(4.0)
         .border(1.0, theme::edge())
         .hover_fill(theme::hover())
-        .on_press(|s: &mut State, tx: &mut Tx| s.edit_status(tx))
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            crate::overlay::close(s, tx);
+            s.edit_status(tx);
+        })
         .child(if emoji.is_empty() {
-            Icon::Smile.el(18.0, theme::muted())
+            Icon::Smile.el(20.0, theme::muted())
         } else {
-            crate::messages::body::emoji(s, &emoji, 18.0)
+            crate::messages::body::emoji(s, &emoji, 20.0)
         })
         .child(
-            text(if status.is_empty() {
-                "Update your status".to_owned()
-            } else {
-                status
-            })
-            .font(theme::BODY)
-            .color(theme::muted())
-            .shrink()
-            .truncate(),
-        );
-    let profile = me.clone();
-    ui::popover(
-        "account",
-        "Your profile and settings",
-        "me",
-        Side::Right,
-        Align::End,
-    )
-    .w(300.0)
-    .child(
-        row()
-            .px(20.0)
-            .pt(8.0)
-            .gap(12.0)
-            .center_y()
-            .child(ui::avatar(
-                &s.pictures,
-                s.store().user(&me).map(|user| &**user),
-                36.0,
-            ))
-            .child(
-                col()
-                    .shrink()
-                    .child(text(name).font(theme::NAME).color(theme::text()).truncate())
-                    .child(
-                        row()
-                            .gap(6.0)
-                            .center_y()
-                            .child(ui::presence_dot(active, 9.0))
-                            .child(
-                                text(if active { "Active" } else { "Away" })
-                                    .font(theme::LABEL)
-                                    .color(theme::muted()),
-                            ),
-                    ),
-            ),
-    )
-    .child(status_row)
-    .child(
-        ui::menu_item(
-            "presence",
-            None,
-            if active {
-                "Set yourself as away"
-            } else {
-                "Set yourself as active"
-            },
-        )
-        .on_press(move |s: &mut State| {
-            s.overlay = None;
-            s.send(Cmd::SetAway(active));
-        }),
-    )
-    .child(
-        ui::menu_item(
-            "pause",
-            None,
-            if s.prefs.notifications {
-                "Pause notifications"
-            } else {
-                "Resume notifications"
-            },
-        )
-        .on_press(|s: &mut State| {
-            s.overlay = None;
-            s.prefs.notifications = !s.prefs.notifications;
-        }),
-    )
-    .child(ui::separator())
-    .child(
-        ui::menu_item("profile", None, "Profile").on_press(move |s: &mut State, tx: &mut Tx| {
-            s.overlay = None;
-            s.open_profile(&profile, tx);
-        }),
-    )
-    .child(
-        ui::menu_item("preferences", None, "Preferences")
-            .child(ui::menu_keys(&keys::name(",")))
-            .on_press(|s: &mut State| settings::open(s, "")),
-    )
-}
-
-pub fn more_menu(_: &State) -> El {
-    ui::popover("more", "More", "tab-more", Side::Right, Align::Start)
-        .w(320.0)
-        .child(
-            big_item(
-                "more-channels",
-                Icon::Hash,
-                "Channels",
-                "Browse and join the channels of the workspace",
-            )
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                s.overlay = None;
-                directory::open(s, tx);
-            }),
-        )
-}
-
-pub fn create_menu(_: &State) -> El {
-    ui::popover("create-menu", "Create", "create", Side::Right, Align::End)
-        .w(320.0)
-        .child(
-            text("Create")
-                .font(theme::TITLE)
-                .color(theme::text())
-                .px(20.0)
-                .pt(8.0)
-                .pb(8.0),
-        )
-        .child(
-            big_item(
-                "create-message",
-                Icon::Compose,
-                "Message",
-                "Start a conversation in a DM or channel",
-            )
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                s.overlay = None;
-                crate::compose::open(s, tx);
-            }),
-        )
-        .child(
-            big_item(
-                "create-channel",
-                Icon::Hash,
-                "Channel",
-                "Start a group conversation by topic",
-            )
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                s.overlay = None;
-                crate::create::open(s, tx);
-            }),
-        )
-}
-
-/// A menu item with an icon plate and a line that explains it.
-pub fn big_item(key: &'static str, icon: Icon, title: &str, detail: &str) -> El {
-    row()
-        .key(key)
-        .role("menuitem")
-        .label(title)
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .w_full()
-        .px(20.0)
-        .py(8.0)
-        .gap(12.0)
-        .center_y()
-        .focus_highlight(theme::hover())
-        .child(
-            el().size(36.0, 36.0)
-                .radius(18.0)
-                .center()
-                .fill(theme::hover())
-                .child(icon.el(18.0, theme::text())),
-        )
-        .child(
-            col()
+            text(label)
+                .font(theme::BODY)
+                .color(color)
                 .shrink()
-                .child(text(title).font(theme::BODY_BOLD).color(theme::text()))
-                .child(
-                    text(detail)
-                        .font(theme::LABEL)
-                        .color(theme::muted())
-                        .shrink()
-                        .truncate(),
-                ),
+                .truncate(),
         )
+}
+
+/// Opens what has no tab of its own on the rail.
+pub fn open_more_menu(s: &mut State, tx: &mut Tx) {
+    let big = |icon, title: &str, detail: &str, run: fn(&mut State, &mut Tx)| {
+        Row::from(Item::new(title, icon, run).detail(detail).plate())
+    };
+    let rows = vec![
+        Row::View(|_| menu_title("More")),
+        big(
+            Icon::Directory,
+            "Directories",
+            "Browse people, channels and user groups",
+            directory::open,
+        ),
+        big(
+            Icon::Drafts,
+            "Drafts & sent",
+            "Messages that wait, and what you sent",
+            crate::drafts::open,
+        ),
+        big(
+            Icon::List,
+            "Unreads",
+            "Every unread message on one page",
+            crate::unreads::open,
+        ),
+    ];
+    menus::show(s, rows, [0.0; 2], tx);
+    menus::beside(s, "tab-more", Side::Right, Align::Center);
+    menus::width(s, 360.0);
+}
+
+/// Opens what the user can make.
+pub fn open_create_menu(s: &mut State, tx: &mut Tx) {
+    let big = |icon, title: &str, detail: &str, run: fn(&mut State, &mut Tx)| {
+        Row::from(Item::new(title, icon, run).detail(detail).plate())
+    };
+    let rows = vec![
+        Row::View(|_| menu_title("Create")),
+        big(
+            Icon::Compose,
+            "Message",
+            "Start a conversation in a DM or channel",
+            crate::compose::open,
+        ),
+        big(
+            Icon::Hash,
+            "Channel",
+            "Start a group conversation by topic",
+            crate::create::open,
+        ),
+        big(
+            Icon::AddPerson,
+            "Invite people",
+            "Add someone to the workspace",
+            invite::open,
+        ),
+    ];
+    menus::show(s, rows, [0.0; 2], tx);
+    menus::beside(s, "create", Side::Right, Align::End);
+    menus::gap(s, 12.0);
+    menus::width(s, 360.0);
+}
+
+fn menu_title(title: &str) -> El {
+    text(title.to_owned())
+        .font(theme::NAME)
+        .color(theme::text())
+        .px(24.0)
+        .py(6.0)
 }
 
 /// The pages and conversations the user was in, newest first.
@@ -735,13 +696,13 @@ pub fn history_menu(s: &State) -> El {
         Side::Bottom,
         Align::Start,
     )
-    .w(320.0)
+    .w(360.0)
     .child(
         text("Recent")
-            .font(theme::LABEL_BOLD)
+            .font(theme::LABEL)
             .color(theme::muted())
-            .px(20.0)
-            .py(4.0),
+            .px(24.0)
+            .py(3.0),
     );
     let store = s.store();
     let recent = s.recent.iter().filter_map(|id| store.channel(id));

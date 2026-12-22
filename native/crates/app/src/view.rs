@@ -80,10 +80,25 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
         s.scene = Some(|s, _| s.sign_in = sign_in::Ui::more());
     }),
     ("account", |s| {
-        s.scene = Some(|s, _| s.overlay = Some(Overlay::Account));
+        s.scene = Some(chrome::open_account_menu);
     }),
     ("workspace-menu", |s| {
-        s.scene = Some(|s, _| s.overlay = Some(Overlay::Workspace));
+        s.scene = Some(chrome::open_workspace_menu);
+    }),
+    ("more", |s| s.scene = Some(chrome::open_more_menu)),
+    ("create", |s| s.scene = Some(chrome::open_create_menu)),
+    ("invite", |s| s.scene = Some(crate::invite::open)),
+    ("history", |s| {
+        s.scene = Some(|s, _| s.overlay = Some(Overlay::History));
+    }),
+    ("section-menu", |s| {
+        s.scene = Some(|s, tx| {
+            let sections = s.store().sidebar();
+            let own = sections.into_iter().find(|one| one.kind == "standard");
+            if let Some(own) = own {
+                crate::sections::open_menu(s, &own.id, [215.0, 204.0], tx);
+            }
+        });
     }),
     ("workspaces", |s| {
         s.scene = Some(|s, _| s.overlay = Some(Overlay::Switch));

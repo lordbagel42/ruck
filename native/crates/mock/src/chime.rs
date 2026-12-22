@@ -611,6 +611,7 @@ impl Line {
             .zip(subscribe.receive)
             .filter(|line| line.1 != 0)
             .collect();
+        let sdp = like_chime(&answer);
         let tracks = self
             .watching
             .iter()
@@ -619,7 +620,7 @@ impl Line {
                 Some(signal::Track {
                     stream_id: Some(*stream),
                     ssrc: Some(ssrc),
-                    track_label: None,
+                    track_label: label_of(&sdp, &mid.to_string()),
                 })
             })
             .collect();
@@ -651,7 +652,7 @@ impl Line {
             subscribe_ack: Some(signal::SubscribeAck {
                 duplex: Some(Duplex::Rx as i32),
                 allocations,
-                answer: Some(like_chime(&answer)),
+                answer: Some(sdp),
                 tracks,
             }),
             ..Frame::new(Kind::SubscribeAck)
@@ -939,6 +940,17 @@ fn lines(offer: &str, kind: &str) -> Vec<Mid> {
         }
     }
     mids
+}
+
+/// The name of the video in one line of an answer. Slack's client finds the person by it.
+fn label_of(sdp: &str, mid: &str) -> Option<String> {
+    let mut parts = sdp.split("\r\nm=");
+    let line = parts.find(|part| {
+        part.lines()
+            .any(|line| line.strip_prefix("a=mid:") == Some(mid))
+    })?;
+    let label = line.lines().find_map(|line| line.strip_prefix("a=msid:"))?;
+    label.split(' ').next().map(str::to_owned)
 }
 
 /// Makes an answer look like Chime's: it does not say which packets belong to which line, and it

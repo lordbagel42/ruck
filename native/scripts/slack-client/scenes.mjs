@@ -77,6 +77,12 @@ export default {
   huddle: huddle(),
   'huddle-window': huddle([565, 356]),
   'huddle-large': huddle([1100, 760]),
+  // A guest with a camera and a shared screen.
+  'huddle-share': huddle([1100, 760], async (_, page) => {
+    for (const action of ['camera', 'share'])
+      await mock('huddle', { action, user: 'UADA', on: true })
+    await page.waitForTimeout(4000)
+  }),
   'huddle-mic': inHuddle('Audio settings'),
   'huddle-camera': inHuddle('Video settings'),
   'huddle-stickers': inHuddle('Choose sticker'),

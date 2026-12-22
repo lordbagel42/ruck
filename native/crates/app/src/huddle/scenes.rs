@@ -183,6 +183,16 @@ pub fn camera(s: &mut State, tx: &mut Tx) {
     });
 }
 
+/// The camera that the user looks at does not start.
+pub fn camera_missing(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, tx| {
+        panels::open_video(s, tx);
+        if let Some(preview) = &mut s.huddle.preview {
+            preview.problem = Some(video::NO_CAMERA.to_owned());
+        }
+    });
+}
+
 /// The computer has no camera.
 pub fn no_camera(s: &mut State, tx: &mut Tx) {
     pose(s, tx, |s, tx| {

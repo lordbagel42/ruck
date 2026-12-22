@@ -51,6 +51,7 @@ use crate::{icons::Icon, settings};
 pub const WINDOW: &str = "huddle";
 pub const SMALL: (f32, f32) = (565.0, 356.0);
 pub const LARGE: (f32, f32) = (1100.0, 760.0);
+const LEAST: (f32, f32) = (420.0, 300.0);
 
 /// A person counts as speaking for this many seconds after the last sound.
 const SPEAKS: f64 = 0.3;
@@ -1260,7 +1261,7 @@ pub fn show_window(s: &mut State, tx: &mut Tx) {
     let name = s.draw_at(&live.team, |s| s.channel_name(&live.channel));
     let title = format!("Huddle in {}", name.unwrap_or_default());
     let spec = SharedWindowSpec::new(WINDOW, title, SMALL, crate::view::view)
-        .min_size((420.0, 300.0))
+        .min_size(LEAST)
         .on_key_capture(on_key)
         .on_focus(|s: &mut State, focused, _| {
             if focused {

@@ -318,6 +318,38 @@ fn the_user_looks_at_their_camera_before_the_others_do() {
     });
 }
 
+/// The box of the part whose path ends with this.
+fn rect(window: &Window, key: &str) -> [f32; 4] {
+    let all = window.rt.elements();
+    let found = all.iter().find(|one| one.path.ends_with(key));
+    found.unwrap_or_else(|| panic!("{key} does not show")).rect
+}
+
+#[test]
+fn the_camera_settings_fit_in_the_small_window() {
+    for (width, height) in [super::SMALL, super::LEAST] {
+        let mut window = inside_of(Window::sized(width, height));
+        turn(&mut window);
+        // The widest button is the one that switches a running camera.
+        window.click("huddle-camera");
+        window.click("huddle-video");
+        window.run(|s, _| {
+            let preview = s.huddle.preview.as_mut().unwrap();
+            preview.problem = Some(super::video::NO_CAMERA.to_owned());
+        });
+        window.frame();
+        let [x, y, w, h] = rect(&window, "huddle-camera-panel");
+        assert!(x >= 0.0 && y >= super::window::TITLE, "{x} {y}");
+        assert!(x + w <= width && y + h <= height - super::TOOLBAR + 8.0);
+        for part in window.rt.elements() {
+            let inside = part.path.contains("huddle-camera-panel/");
+            let [px, py, pw, ph] = part.rect;
+            let fits = px >= x && py >= y && px + pw <= x + w + 0.5 && py + ph <= y + h + 0.5;
+            assert!(!inside || fits, "{} is at {:?}", part.path, part.rect);
+        }
+    }
+}
+
 #[test]
 fn the_room_behind_the_user_stays_hidden() {
     use taut_huddle::Backdrop;

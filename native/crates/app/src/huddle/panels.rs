@@ -3,6 +3,7 @@
 use rune::{Align, Cx, El, Side, SurfaceFit, TextEdit, Tx, col, el, row, spacer, text};
 use taut_slack::Id;
 
+use super::window::{TITLE, TOOLBAR};
 use super::{health, scenery, themes, video};
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
@@ -48,7 +49,7 @@ pub fn view(s: &State, panel: Panel, cx: &mut Cx<State>) -> El {
         Panel::Health => health::view(s, cx),
         Panel::Topic => topic(s),
         Panel::Themes => themes::view(s),
-        Panel::Camera => camera(s, cx.env().scale),
+        Panel::Camera => camera(s, cx),
         Panel::Scenery => scenery::view(s, cx),
     }
 }
@@ -266,7 +267,7 @@ pub fn open_video(s: &mut State, tx: &mut Tx) {
     open(s, Panel::Camera, tx);
 }
 
-fn camera(s: &State, scale: f32) -> El {
+fn camera(s: &State, cx: &Cx<State>) -> El {
     let Some(preview) = &s.huddle.preview else {
         return el();
     };
@@ -277,10 +278,19 @@ fn camera(s: &State, scale: f32) -> El {
         .find(|camera| Some(&camera.id) == preview.camera.as_ref())
         .or(known.cameras.first())
         .map_or("No cameras found", |camera| camera.name.as_str());
-    let side = 216.0;
+    let (width, height) = cx.window_size();
+    // The small window has no room for all of it below each other.
+    let low = height < 480.0;
+    let side = if low {
+        // The buttons beside it are up to 222 wide.
+        let room = (width - 274.0).min(height - TITLE - TOOLBAR - 40.0);
+        room.min(216.0)
+    } else {
+        216.0
+    };
     let film = preview
         .place
-        .el(side, side, scale, SurfaceFit::Fill)
+        .el(side, side, cx.env().scale, SurfaceFit::Fill)
         .radius(4.0)
         .clip_rounded(4.0);
     let state = match &preview.problem {
@@ -293,68 +303,80 @@ fn camera(s: &State, scale: f32) -> El {
         .live
         .as_ref()
         .is_some_and(|live| live.videos.camera.is_some());
-    panel(
+    let picture = el()
+        .size(side, side)
+        .radius(4.0)
+        .fill(theme::surface())
+        .children(state.map(|state| {
+            el().px(12.0)
+                .py(12.0)
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .center()
+                .child(
+                    text(state)
+                        .role("status")
+                        .font(theme::LABEL)
+                        .color(theme::muted())
+                        .w_full()
+                        .wrap(),
+                )
+        }))
+        .children(preview.problem.is_none().then_some(film));
+    let title = text("Camera source")
+        .font(theme::BODY_BOLD)
+        .color(theme::text());
+    let source = ui::select("huddle-camera-source", name).on_press(choose_previewed);
+    let scenery =
+        row().child(ui::link("huddle-camera-scenery", "Video background").on_press(scenery::open));
+    let buttons = row()
+        .w_full()
+        .pt(4.0)
+        .gap(8.0)
+        .justify_end()
+        .child(ui::button("huddle-camera-dismiss", "Dismiss", Look::Plain).on_press(overlay::close))
+        .child(
+            ui::button(
+                "huddle-camera-use",
+                if on { "Switch Camera" } else { "Turn On" },
+                Look::Primary,
+            )
+            .default_button()
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                let preview = s.huddle.preview.take();
+                overlay::close(s, tx);
+                video::use_camera(s, preview.and_then(|preview| preview.camera), tx);
+            }),
+        );
+    let panel = panel(
         "huddle-camera-panel",
         "Video settings",
         "huddle-video",
         Align::Center,
     )
-    .w(240.0)
-    .px(12.0)
-    .py(12.0)
-    .gap(8.0)
-    .child(
-        el().size(side, side)
-            .radius(4.0)
-            .fill(theme::surface())
-            .children(state.map(|state| {
-                el().px(12.0)
-                    .py(12.0)
-                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .center()
-                    .child(
-                        text(state)
-                            .role("status")
-                            .font(theme::LABEL)
-                            .color(theme::muted())
-                            .wrap(),
-                    )
-            }))
-            .children(preview.problem.is_none().then_some(film)),
-    )
-    .child(
-        text("Camera source")
-            .font(theme::BODY_BOLD)
-            .color(theme::text()),
-    )
-    .child(ui::select("huddle-camera-source", name).on_press(choose_previewed))
-    .child(
-        row().child(ui::link("huddle-camera-scenery", "Video background").on_press(scenery::open)),
-    )
-    .child(
-        row()
-            .w_full()
-            .pt(4.0)
+    .padding(12.0);
+    if low {
+        let rest = col()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .min_h(side)
             .gap(8.0)
-            .justify_end()
-            .child(
-                ui::button("huddle-camera-dismiss", "Dismiss", Look::Plain)
-                    .on_press(overlay::close),
-            )
-            .child(
-                ui::button(
-                    "huddle-camera-use",
-                    if on { "Switch Camera" } else { "Turn On" },
-                    Look::Primary,
-                )
-                .default_button()
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    let preview = s.huddle.preview.take();
-                    overlay::close(s, tx);
-                    video::use_camera(s, preview.and_then(|preview| preview.camera), tx);
-                }),
-            ),
-    )
+            .child(title)
+            .child(source)
+            .child(scenery)
+            .child(spacer())
+            .child(buttons);
+        let beside = row().w_full().gap(12.0).child(picture).child(rest);
+        return panel.w((width - 16.0).min(480.0)).child(beside);
+    }
+    panel
+        .w(240.0)
+        .gap(8.0)
+        .child(picture)
+        .child(title)
+        .child(source)
+        .child(scenery)
+        .child(buttons)
 }
 
 /// The name of the microphone or speaker in use.

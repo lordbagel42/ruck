@@ -43,7 +43,7 @@ const KEY: &str = include_str!("../../../update.pub");
 
 /// The start has more urgent work.
 const FIRST: Duration = Duration::from_secs(10);
-const HOUR: Duration = Duration::from_secs(3600);
+const MINUTE: Duration = Duration::from_secs(60);
 const DAY: Duration = Duration::from_secs(24 * 3600);
 /// How long the server may say nothing.
 const SILENCE: Duration = Duration::from_secs(30);
@@ -529,14 +529,15 @@ impl Updater {
         Some((bad, news.is_some()))
     }
 
-    /// Looks each hour for as long as Taut runs.
+    /// Looks each minute for as long as Taut runs.
     async fn run(&self, own: u64, app: &OnceLock<AppHandle<State>>) {
         let mut now = own;
         fs::remove_dir_all(self.place.part()).ok();
         if !self.place.is_on_trial(now) {
             fs::remove_dir_all(self.place.old()).ok();
         }
-        let mut pause = HOUR;
+        let mut pause = MINUTE;
+        let mut answered = true;
         tokio::time::sleep(FIRST).await;
         if let Some((bad, news)) = self.tell_bad(own) {
             now = bad;
@@ -551,16 +552,20 @@ impl Updater {
             app.update(move |s, _| whats_new::take(s, changes, built_at(own)));
         }
         loop {
-            match self.find(now).await {
-                Ok(None) => pause = HOUR,
-                Err(error) => {
+            let found = self.find(now).await;
+            let answers = found.is_ok();
+            match found {
+                Ok(None) => pause = MINUTE,
+                // Without a network, each look fails. The first one says it all.
+                Err(error) if answered => {
                     error.tell();
                     eprintln!("taut: no answer about updates: {error}");
                 }
+                Err(_) => {}
                 Ok(Some(offer)) => match self.load(&offer).await {
                     Ok(()) => {
                         now = offer.build;
-                        pause = HOUR;
+                        pause = MINUTE;
                         if let Some(app) = app.get() {
                             app.update(|s, _| s.update_ready = true);
                         }
@@ -568,11 +573,12 @@ impl Updater {
                     Err(error) => {
                         error.tell();
                         eprintln!("taut: update {} does not load: {error}", offer.build);
-                        // A build that never fits must not cost its size each hour.
+                        // A build that never fits must not cost its size each minute.
                         pause = (pause * 2).min(DAY);
                     }
                 },
             }
+            answered = answers;
             tokio::time::sleep(pause).await;
         }
     }

@@ -12,8 +12,8 @@ use crate::icons::Icon;
 use crate::overlay::{self, Confirm, Overlay, Run};
 use crate::state::State;
 use crate::{
-    composer, details, emoji_picker, header, messages, profile, search, sections, switcher, theme,
-    times, ui,
+    blocks, composer, details, emoji_picker, header, messages, profile, search, sections, switcher,
+    theme, times, ui,
 };
 
 /// What the open menu acts on.
@@ -764,6 +764,12 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
             .danger()
             .into(),
         );
+    }
+    let on = Some((id.clone(), ts));
+    if writable && !blocks::action_rows(s, &on).is_empty() {
+        rows.push(Row::Line);
+        let more = Item::more("Connect to apps", move |s| blocks::action_rows(s, &on));
+        rows.push(more.icon(Icon::Apps).into());
     }
     plugin_rows(
         s,

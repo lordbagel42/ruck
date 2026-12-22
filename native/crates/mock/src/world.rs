@@ -68,6 +68,7 @@ pub struct World {
     /// `(user, channel, message)` that somebody keeps for later.
     pub saved: BTreeSet<(String, String, u64)>,
     pub pages: crate::pages::Pages,
+    pub apps: crate::apps::Apps,
     pub files: HashMap<String, Content>,
     pub file_info: HashMap<String, Value>,
     pub canvases: BTreeMap<String, Canvas>,

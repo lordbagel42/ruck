@@ -5,6 +5,7 @@ use taut_slack::model::{Attachment, Message};
 
 use super::body::{self, Paint};
 use super::{Spot, files, when};
+use crate::blocks::Host;
 use crate::icons::Icon;
 use crate::state::State;
 use crate::{theme, ui};
@@ -57,6 +58,7 @@ fn one(s: &State, spot: &Spot, message: &Message, attachment: &Attachment) -> El
     let paint = Paint {
         color: theme::text(),
         jumbo: false,
+        host: Some(Host::Message(&spot.channel, message)),
         ..Paint::default()
     };
     let text = body::draw(s, &attachment.body, paint);

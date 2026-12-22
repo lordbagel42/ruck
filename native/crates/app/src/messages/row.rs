@@ -14,6 +14,7 @@ use taut_slack::{Id, Ts};
 use super::body::{self, Paint};
 use super::look::{self, Look};
 use super::{attachments, files, reactions, when};
+use crate::blocks::Host;
 use crate::icons::Icon;
 use crate::state::State;
 use crate::{composer, emoji_picker, menus, profile, theme, ui};
@@ -82,6 +83,7 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
     ui.folds().hash(&mut hash);
     ui.media.version(spot, message.ts).hash(&mut hash);
     s.pictures.changes().hash(&mut hash);
+    s.blocks.version.hash(&mut hash);
     if let Some(latest) = message.latest_reply {
         when::ago(latest.secs()).hash(&mut hash);
     }
@@ -546,6 +548,7 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]
     let paint = Paint {
         color: if quiet { theme::muted() } else { theme::body() },
         edited: message.edited.is_some(),
+        host: Some(Host::Message(&spot.channel, message)),
         ..Paint::default()
     };
     let words = traffic(message).map(|joined| traffic_words(s, spot, joined, crowd));

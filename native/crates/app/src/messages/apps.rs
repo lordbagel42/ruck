@@ -2,20 +2,20 @@
 
 use rune::{Color, Cursor, El, SurfaceFit, Tx, col, el, row, text};
 use taut_slack::Id;
-use taut_slack::body::{Button, Call, Card, Inline, Picture, Video};
+use taut_slack::body::{Call, Card, Control, Inline, Picture, Video};
 
-use super::body::{self, Paint, action, run};
+use super::body::{self, Paint, run};
 use super::{files, viewer, when};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{theme, ui};
+use crate::{blocks, theme, ui};
 
 const CARD: f32 = 340.0;
 /// The room for a card's picture.
 const HERO: [f32; 2] = [314.0, 235.5];
 const CARD_GAP: f32 = 16.0;
 
-fn small(paint: Paint) -> Paint {
+fn small(paint: Paint<'_>) -> Paint<'_> {
     Paint {
         style: theme::LABEL,
         color: theme::faint(),
@@ -23,17 +23,34 @@ fn small(paint: Paint) -> Paint {
     }
 }
 
-/// Text with a button on its right.
-pub fn aside(s: &State, words: &[Inline], button: &Button, paint: Paint) -> El {
+/// Text with a control on its right. A list of boxes goes under it.
+pub fn aside(s: &State, words: &[Inline], control: &Control, paint: Paint) -> El {
+    let drawn = blocks::control(s, paint.host, control, false);
+    // A page of an app is as wide as the app's lines on it.
+    let widest = match paint.host {
+        Some(blocks::Host::View(_)) => f32::INFINITY,
+        _ => 600.0,
+    };
+    if matches!(control.kind(), "checkboxes" | "radio_buttons") {
+        return col()
+            .w_full()
+            .max_w(widest)
+            .items_start()
+            .mt(4.0)
+            .mb(20.0)
+            .gap(4.0)
+            .child(run(s, words, body::inner(paint)))
+            .child(drawn);
+    }
     row()
         .w_full()
-        .max_w(600.0)
+        .max_w(widest)
         .gap(16.0)
         .items_start()
         .mt(4.0)
-        .mb(8.0)
+        .mb(12.0)
         .child(run(s, words, body::inner(paint)).grow(1.0).shrink())
-        .child(action(0, button))
+        .child(drawn)
 }
 
 /// A coloured box for something the reader must know.
@@ -156,8 +173,8 @@ fn card(s: &State, card: &Card, paint: Paint) -> El {
     }
     if !card.buttons.is_empty() {
         let mut line = row().w_full().flex_wrap().gap(8.0).justify_end().mt(12.0);
-        for (at, button) in card.buttons.iter().enumerate() {
-            line = line.child(action(at, button));
+        for button in &card.buttons {
+            line = line.child(blocks::control(s, paint.host, button, false));
         }
         // The buttons of cards side by side are on one line.
         out = out.child(el().grow(1.0)).child(line);

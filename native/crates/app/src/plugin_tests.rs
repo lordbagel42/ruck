@@ -1152,10 +1152,11 @@ fn owl_mode_never_speaks_as_the_user() {
     for run in runs {
         let mark = run.split("web-").nth(1).unwrap();
         let mark: String = mark.chars().take_while(char::is_ascii_digit).collect();
-        let value = json!({"client_token": format!("web-{mark}"), "view_id": format!("V{mark}")});
-        test.plugins_mut().notice(&Event::Other {
-            kind: "view_opened".into(),
-            value,
+        test.plugins_mut().notice(&Event::View {
+            token: Some(format!("web-{mark}")),
+            over: None,
+            id: format!("V{mark}"),
+            view: None,
         });
     }
     test.run();

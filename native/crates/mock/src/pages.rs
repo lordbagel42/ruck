@@ -41,6 +41,16 @@ impl World {
             value.cloned().ok_or("invalid_arguments")
         };
         match method {
+            "client.appCommands"
+            | "apps.actions.v2.execute"
+            | "apps.home.open"
+            | "apps.home.dispatchOpenEvent"
+            | "blocks.actions"
+            | "blocks.suggestions"
+            | "views.get"
+            | "views.close"
+            | "views.submit"
+            | "workflows.triggers.trip" => self.app_call(me, method, params),
             _ if method.starts_with("lists.") => self.list_call(me, method, params),
             "conversations.addTab" => {
                 let data: Value =

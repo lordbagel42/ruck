@@ -1124,6 +1124,14 @@ impl Plugins {
                 host::strings(out, "users", users.iter().map(Id::as_str));
                 out.bool("active", *active);
             }),
+            Event::View {
+                token: Some(token),
+                id,
+                ..
+            } => self.emit_fields("view_opened", |out| {
+                out.str("client_token", token);
+                out.str("view_id", id);
+            }),
             Event::Other { kind, value } if self.listens(kind) => {
                 let value = Data::from_json(value);
                 self.emit(kind, |ctx| vec![value.to_val(ctx)]);

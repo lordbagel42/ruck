@@ -4,6 +4,7 @@
 //! part of the window and its own `Ui` state inside `State`.
 
 mod activity;
+mod blocks;
 mod canvas;
 mod cards;
 mod channel_tabs;

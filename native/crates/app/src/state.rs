@@ -21,8 +21,8 @@ use crate::notify::Notifier;
 use crate::overlay::Overlay;
 use crate::persist::{self, Files, Prefs, Workspaces};
 use crate::{
-    activity, canvas, channel_tabs, compose, composer, create, details, directory, dms, drafts,
-    emoji_picker, files, invite, later, lists, menus, messages, notify, overlay, plugin_ui,
+    activity, blocks, canvas, channel_tabs, compose, composer, create, details, directory, dms,
+    drafts, emoji_picker, files, invite, later, lists, menus, messages, notify, overlay, plugin_ui,
     profile, search, sections, settings, sidebar, sign_in, switcher, times, unreads,
 };
 
@@ -100,6 +100,7 @@ pub struct State {
     pub trail: Trail,
 
     pub activity: activity::Ui,
+    pub blocks: blocks::Ui,
     pub compose: compose::Ui,
     pub create: create::Ui,
     pub canvas: canvas::Ui,
@@ -205,6 +206,7 @@ impl State {
             recent: Vec::new(),
             trail: Trail::default(),
             activity: activity::Ui::default(),
+            blocks: blocks::Ui::default(),
             compose: compose::Ui::default(),
             create: create::Ui::default(),
             canvas: canvas::Ui::default(),
@@ -367,6 +369,7 @@ impl State {
         let composing = compose::landed(self, &event, tx);
         match &event {
             Event::Search { .. } => search::landed(self, &event),
+            Event::View { .. } => blocks::landed(self, &event, tx),
             Event::AllChannels(_) => directory::landed(self, &event),
             Event::DmOpened(channel) if !composing => self.open_channel(&channel.clone(), tx),
             // This one repeats until it works, so the window shows it in place of the messages.
@@ -661,6 +664,9 @@ impl State {
     }
 
     pub fn open_url(&mut self, url: &str, tx: &mut Tx) {
+        if blocks::start_workflow(self, url, tx) {
+            return;
+        }
         if tx.open_url(url).is_err() {
             self.toast("This link cannot be opened".to_owned(), tx);
         }

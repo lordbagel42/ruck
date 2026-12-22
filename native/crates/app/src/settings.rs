@@ -427,7 +427,7 @@ fn option(key: impl IntoMemoKey, label: &str, note: &str, on: bool, radio: bool)
 }
 
 /// The box of a checkbox or the circle of a radio button, as Chromium draws them in Slack.
-fn mark(on: bool, radio: bool, enabled: bool) -> El {
+pub fn mark(on: bool, radio: bool, enabled: bool) -> El {
     let light = theme::is_light();
     let color = |rgb| theme::color(rgb).unwrap_or(theme::text());
     let (accent, page, edge) = match (light, enabled) {

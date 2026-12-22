@@ -57,6 +57,8 @@ pub enum Icon {
     Later,
     LaterFilled,
     Dots,
+    /// Nine dots, for apps.
+    Apps,
     Clock,
     Help,
     Drafts,
@@ -245,6 +247,9 @@ impl Icon {
                 "M5.500 3h9a.7.7 0 0 1 .7.7V17L10 13.200 4.800 17V3.700a.7.7 0 0 1 .7-.7z"
             }
             Self::Dots => "M4.500 10v.01M10 10v.01M15.500 10v.01",
+            Self::Apps => {
+                "M4.1 4.5h.8M9.6 4.5h.8M15.1 4.5h.8M4.1 10h.8M9.6 10h.8M15.1 10h.8M4.1 15.5h.8M9.6 15.5h.8M15.1 15.5h.8"
+            }
             Self::Clock => "M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM10 6.200v4.400h4",
             Self::Help => {
                 "M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM7.700 8a2.300 2.300 0 1 1 3.300 2.100c-.7.4-1 .8-1 1.500M10 14.200v.01"

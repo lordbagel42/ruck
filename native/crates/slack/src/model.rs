@@ -747,6 +747,62 @@ impl Usergroup {
     }
 }
 
+/// A window or a home of an app.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct View {
+    pub id: String,
+    /// The window that opened first, where several lie over each other.
+    pub root: String,
+    pub app_id: String,
+    pub bot_id: String,
+    /// `modal` or `home`.
+    pub kind: String,
+    pub title: String,
+    /// The label of the button that sends it. Without one there is nothing to send.
+    pub submit: Option<String>,
+    pub close: Option<String>,
+    /// The app wants to hear when the user closes it.
+    pub tell_close: bool,
+    /// Closing it closes the windows under it too.
+    pub clears: bool,
+    pub body: Body,
+}
+
+impl View {
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
+        let label = |key: &str| {
+            let label = body::label(&value[key]);
+            (!label.is_empty()).then_some(label)
+        };
+        Some(Self {
+            id: value["id"].as_str()?.to_owned(),
+            root: text("root_view_id"),
+            app_id: text("app_id"),
+            bot_id: text("bot_id"),
+            kind: text("type"),
+            title: label("title").unwrap_or_default(),
+            submit: label("submit"),
+            close: label("close"),
+            tell_close: value["notify_on_close"] == true,
+            clears: value["clear_on_close"] == true,
+            body: body::parse(&value["blocks"], ""),
+        })
+    }
+}
+
+/// A shortcut that an app adds, for a message or for anywhere.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AppAction {
+    pub id: String,
+    pub app_id: String,
+    pub app_name: String,
+    pub name: String,
+    pub description: String,
+    /// It acts on a message.
+    pub on_message: bool,
+}
+
 /// A slash command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Command {

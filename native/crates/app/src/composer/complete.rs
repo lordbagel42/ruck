@@ -3,6 +3,7 @@
 use rune::{Align, Cx, El, Key, KeyEvent, Side, Tx, col, el, row, text};
 use taut_slack::body::{Broadcast, Inline, Style};
 use taut_slack::engine::Cmd;
+use taut_slack::model::AppAction;
 use taut_slack::store::rank;
 use taut_slack::{Id, emoji};
 
@@ -10,7 +11,7 @@ use super::{Spot, draft};
 use crate::icons::Icon;
 use crate::messages::body;
 use crate::state::State;
-use crate::{theme, ui};
+use crate::{blocks, theme, ui};
 
 const LIMIT: usize = 30;
 /// How long the user must rest before the network is asked, in seconds.
@@ -30,6 +31,8 @@ enum Choice {
     Item(Inline),
     /// A slash command, with its slash.
     Command(String),
+    /// A shortcut of an app, which runs at once.
+    Action(AppAction),
 }
 
 struct Menu {
@@ -283,9 +286,17 @@ fn find(s: &State, spot: &Spot, kind: Kind, query: &str) -> Vec<Choice> {
                 .filter(|name| name[1..].starts_with(&query))
                 .collect();
             found.sort_unstable();
-            found
+            let found = found
                 .into_iter()
-                .map(|name| Choice::Command(name.to_owned()))
+                .map(|name| Choice::Command(name.to_owned()));
+            // A thread has no place for them in Slack either.
+            let actions = store.app_actions.iter();
+            let actions = actions.filter(|action| {
+                let name = format!("{}\n{}", action.name, action.app_name).to_lowercase();
+                !action.on_message && spot.thread.is_none() && rank(&name, &query).is_some()
+            });
+            found
+                .chain(actions.map(|action| Choice::Action(action.clone())))
                 .collect()
         }
     }
@@ -330,7 +341,7 @@ pub fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool
             let whole = match choice {
                 Choice::Item(item) => draft::pill(s, &item)
                     .is_some_and(|(_, label)| label[1..].eq_ignore_ascii_case(&query)),
-                Choice::Command(_) => false,
+                Choice::Command(_) | Choice::Action(_) => false,
             };
             if whole {
                 accept(s, 0, tx);
@@ -353,9 +364,17 @@ fn accept(s: &mut State, at: usize, tx: &mut Tx) {
     let Some(choice) = menu.choices.get(at) else {
         return;
     };
+    if let Choice::Action(action) = choice {
+        let edit = s.composer.text_mut(&menu.spot);
+        let end = edit.focus.max(menu.from);
+        edit.set_selection(menu.from, end);
+        edit.insert("");
+        super::changed(s, &menu.spot, tx);
+        return blocks::run_action(s, action, None, tx);
+    }
     let pill = match choice {
         Choice::Item(item) => draft::pill(s, item),
-        Choice::Command(_) => None,
+        Choice::Command(_) | Choice::Action(_) => None,
     };
     let edit = s.composer.text_mut(&menu.spot);
     let end = edit.focus.max(menu.from);
@@ -439,38 +458,40 @@ fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
         .px(16.0)
         .gap(8.0)
         .center_y();
+    let two = |line: El, mark: Icon, title: Vec<El>, owner: &str, about: &str| {
+        let owner = if owner.is_empty() { "Slack" } else { owner };
+        let mut words = owner.to_owned();
+        if !about.is_empty() {
+            words.push_str(" · ");
+            words.push_str(about);
+        }
+        line.h(60.0).child(icon(mark).mb(20.0)).child(
+            col()
+                .shrink()
+                .child(row().w_full().gap(4.0).children(title))
+                .child(
+                    rune::rich(words, vec![rune::Span::new(0, owner.len()).weight(700.0)])
+                        .font(theme::LABEL)
+                        .color(theme::muted())
+                        .shrink()
+                        .truncate(),
+                ),
+        )
+    };
     let line = match choice {
+        Choice::Action(action) => two(
+            line,
+            Icon::Apps,
+            vec![name(action.name.clone())],
+            &action.app_name,
+            &action.description,
+        ),
         Choice::Command(command) => {
             let known = store.commands.iter().find(|known| known.name == *command);
             let known = known.cloned().unwrap_or_default();
-            let mut about = if known.app.is_empty() {
-                "Slack".to_owned()
-            } else {
-                known.app
-            };
-            let owner = rune::Span::new(0, about.len()).weight(700.0);
-            if !known.description.is_empty() {
-                about.push_str(" · ");
-                about.push_str(&known.description);
-            }
-            line.h(60.0).child(icon(Icon::Slash).mb(20.0)).child(
-                col()
-                    .shrink()
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(4.0)
-                            .child(name(command.clone()))
-                            .children((!known.usage.is_empty()).then(|| soft(known.usage))),
-                    )
-                    .child(
-                        rune::rich(about, vec![owner])
-                            .font(theme::LABEL)
-                            .color(theme::muted())
-                            .shrink()
-                            .truncate(),
-                    ),
-            )
+            let mut title = vec![name(command.clone())];
+            title.extend((!known.usage.is_empty()).then(|| soft(known.usage)));
+            two(line, Icon::Slash, title, &known.app, &known.description)
         }
         Choice::Item(item) => match item {
             Inline::User(id, _) => {

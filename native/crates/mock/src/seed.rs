@@ -387,6 +387,10 @@ pub fn world(options: &Options, base: &str) -> World {
         };
         world.reads.insert((ME.into(), id), read);
     }
+    let mut controls = crate::apps::controls();
+    controls["ts"] = json!(ts(options.now - 49 * MINUTE));
+    controls["type"] = json!("message");
+    world.insert("D0009DIRECT", controls).ok();
     let group = "G0001GROUP";
     let members = [ME, "UGRACE", "UTOMO", "UDMITRI"].map(str::to_owned).into();
     world.channels.insert(
@@ -684,8 +688,8 @@ fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
         {"type": "section", "text": {"type": "mrkdwn", "text": "*#218* opened by <@UPRIYA>\nThe list moves by one row when the window gets narrower."},
          "fields": [{"type": "mrkdwn", "text": "*Priority*\nHigh"}, {"type": "mrkdwn", "text": "*Component*\nMessage list"}]},
         {"type": "actions", "elements": [
-            {"type": "button", "text": {"type": "plain_text", "text": "Open issue"}, "url": "https://example.com/issues/218", "style": "primary"},
-            {"type": "button", "text": {"type": "plain_text", "text": "Assign to me"}}]},
+            {"type": "button", "text": {"type": "plain_text", "text": "Open issue"}, "action_id": "open", "url": "https://example.com/issues/218", "style": "primary"},
+            {"type": "button", "text": {"type": "plain_text", "text": "Assign to me"}, "action_id": "take"}]},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": "Tracker • today"}]}]}),
     );
     let mut group = Vec::new();

@@ -12,6 +12,7 @@ use taut_slack::body::{self, Block, Body, Inline, Style};
 use taut_slack::{Id, Ts, emoji};
 
 use super::{apps, files, look, when};
+use crate::blocks::{self, Host};
 use crate::icons::Icon;
 use crate::state::State;
 use crate::{menus, profile, search, theme, ui};
@@ -25,7 +26,7 @@ const LIST_STEP: f32 = 28.0;
 
 /// How the text of one body looks.
 #[derive(Clone, Copy)]
-pub struct Paint {
+pub struct Paint<'a> {
     pub style: TextStyle,
     pub color: Color,
     /// Writes "(edited)" after the last word.
@@ -34,9 +35,11 @@ pub struct Paint {
     pub jumbo: bool,
     /// Marks the words that the user searched for.
     pub found: bool,
+    /// Who hears what the user does with the controls of an app.
+    pub host: Option<Host<'a>>,
 }
 
-impl Default for Paint {
+impl Default for Paint<'_> {
     fn default() -> Self {
         Self {
             style: theme::BODY,
@@ -44,6 +47,7 @@ impl Default for Paint {
             edited: false,
             jumbo: true,
             found: false,
+            host: None,
         }
     }
 }
@@ -51,12 +55,17 @@ impl Default for Paint {
 /// The content as text, with mentions as names, for previews, copying and notifications.
 pub fn plain(s: &State, content: &Body) -> String {
     let content = with_rules(s, content);
-    body::plain_text(&content, |item| match item {
+    body::plain_text(&content, |item| name(s, item))
+}
+
+/// What a mention says as text.
+pub fn name(s: &State, item: &Inline) -> String {
+    match item {
         Inline::User(user, _) => format!("@{}", s.user_name(user)),
         Inline::Channel { id, name, .. } => format!("#{}", channel_label(s, id, name.as_deref())),
         Inline::Usergroup { handle, .. } => group_label(handle.as_deref()),
         _ => String::new(),
-    })
+    }
 }
 
 const LOCK: rune::Icon = rune::Icon {
@@ -140,7 +149,7 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
             block,
             Block::Header(_, 0)
                 | Block::Fields(_)
-                | Block::Buttons(_)
+                | Block::Controls(_)
                 | Block::Thumb { .. }
                 | Block::Context { .. }
                 | Block::Aside { .. }
@@ -211,6 +220,7 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                     edited: false,
                     jumbo: false,
                     found: paint.found,
+                    host: None,
                 };
                 let mut line = row().w_full().gap(4.0).items_center().mt(8.0).mb(2.0);
                 for icon in icons {
@@ -241,15 +251,33 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                     .child(run(s, text, inner(paint)).grow(1.0).shrink())
                     .child(files::square(s, &picture.url, 88.0, 8.0).label(picture.alt.clone())),
             ),
-            Block::Buttons(buttons) => {
-                let mut line = row().w_full().flex_wrap().gap(8.0).mt(4.0).mb(8.0);
-                for (at, button) in buttons.iter().enumerate() {
-                    line = line.child(action(at, button));
-                }
-                out.push(line);
-            }
+            Block::Controls(controls) => out.push(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(8.0)
+                    .mt(4.0)
+                    .mb(8.0)
+                    .items_start()
+                    .children(
+                        controls
+                            .iter()
+                            .map(|control| blocks::control(s, paint.host, control, false)),
+                    ),
+            ),
+            Block::Input {
+                label,
+                hint,
+                optional,
+                control,
+            } => out.push(blocks::input(
+                s,
+                paint.host,
+                (label, hint, *optional),
+                control,
+            )),
             Block::Table(rows) => out.push(table(s, rows, paint)),
-            Block::Aside { text, button } => out.push(apps::aside(s, text, button, paint)),
+            Block::Aside { text, control } => out.push(apps::aside(s, text, control, paint)),
             Block::Alert { level, text } => out.push(apps::alert(s, level, text, paint)),
             Block::Cards(cards) => out.push(apps::cards(s, cards, paint)),
             Block::Video(video) => out.push(apps::video(s, video, paint)),
@@ -263,7 +291,7 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
     out
 }
 
-pub(super) fn inner(paint: Paint) -> Paint {
+pub(super) fn inner(paint: Paint<'_>) -> Paint<'_> {
     Paint {
         edited: false,
         jumbo: false,
@@ -440,25 +468,6 @@ fn table(s: &State, rows: &[Vec<Vec<Inline>>], paint: Paint) -> El {
         .child(grid)
 }
 
-pub(super) fn action(at: usize, button: &body::Button) -> El {
-    let look = if button.primary {
-        ui::Look::Primary
-    } else if button.danger {
-        ui::Look::Danger
-    } else {
-        ui::Look::Plain
-    };
-    let out = ui::small_button(format!("action-{at}"), &button.label, look)
-        .px(8.0)
-        .radius(4.0);
-    match button.url.clone() {
-        Some(url) => out
-            .help(url.clone())
-            .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&url, tx)),
-        None => out,
-    }
-}
-
 /// The first colour in the text, such as `#e01e5a`, and where it ends.
 fn color_code(text: &str) -> Option<(usize, Color)> {
     let part = |c: char| c.is_alphanumeric() || matches!(c, '#' | '_' | '&' | '/');
@@ -490,7 +499,7 @@ fn is_only_emoji(content: &Body) -> bool {
 /// One paragraph with its styles, links and inline pictures.
 struct Run<'a> {
     s: &'a State,
-    paint: Paint,
+    paint: Paint<'a>,
     text: String,
     spans: Vec<Span>,
     links: Vec<Link>,

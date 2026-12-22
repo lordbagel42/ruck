@@ -103,7 +103,7 @@ pub fn date(day: i64) -> (i32, u32, u32) {
 }
 
 /// `9:00 AM`, or `09:00`.
-fn clock(s: &State, minute: i64) -> String {
+pub fn clock(s: &State, minute: i64) -> String {
     let (hour, minute) = (minute / 60, minute % 60);
     if s.store().prefs.hours_24 {
         return format!("{hour:02}:{minute:02}");

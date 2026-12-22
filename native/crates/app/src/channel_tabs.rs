@@ -13,7 +13,7 @@ use crate::messages::body;
 use crate::overlay::{self, Overlay};
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{canvas, cards, chrome, details, lists, theme};
+use crate::{blocks, canvas, cards, chrome, details, lists, theme};
 
 /// What Slack calls a folder of links.
 const FOLDER: &str = "local_folder";
@@ -26,6 +26,8 @@ pub struct Ui {
     links: Vec<Link>,
     pins: cards::List,
     files: crate::files::List,
+    /// The page that an app draws for its conversation.
+    home: Option<String>,
     title: TextEdit,
     address: TextEdit,
     /// The folder that the new link goes in.
@@ -38,6 +40,10 @@ pub struct Ui {
 pub enum Tab {
     #[default]
     Messages,
+    /// The page of an app.
+    Home,
+    /// What Slack knows about an app.
+    About,
     Files,
     Pins,
     /// Links that the members keep together.
@@ -94,6 +100,14 @@ pub fn opened(s: &mut State, channel: &Id, tx: &mut Tx) {
             ..Ui::default()
         };
         load(s);
+        if app(s, channel).is_some() {
+            let at = channel.clone();
+            blocks::load_home(s, channel, move |s, id| {
+                if s.tabs.channel == at {
+                    s.tabs.home = Some(id);
+                }
+            });
+        }
     }
     let tab = here(s, channel);
     if tab != Tab::Messages {
@@ -103,6 +117,14 @@ pub fn opened(s: &mut State, channel: &Id, tx: &mut Tx) {
 
 pub fn here(s: &State, channel: &Id) -> Tab {
     s.tabs.open.get(channel).cloned().unwrap_or_default()
+}
+
+/// The app that a conversation is with.
+fn app(s: &State, channel: &Id) -> Option<Id> {
+    let store = s.store();
+    let user = store.channel(channel)?.user.clone()?;
+    let is_app = &*user != "USLACKBOT" && store.user(&user)?.is_bot;
+    is_app.then_some(user)
 }
 
 fn load(s: &mut State) {
@@ -124,7 +146,8 @@ pub fn show(s: &mut State, tab: Tab, tx: &mut Tx) {
     let channel = s.tabs.channel.clone();
     s.tabs.open.insert(channel.clone(), tab.clone());
     match tab {
-        Tab::Messages | Tab::Folder(_) => {}
+        Tab::Messages | Tab::About | Tab::Folder(_) => {}
+        Tab::Home => blocks::looked(s, &channel, "home"),
         Tab::List(id) => lists::load(s, &id),
         Tab::Canvas(id) => canvas::load(s, &id),
         Tab::Files => {
@@ -231,6 +254,8 @@ pub fn view(s: &State, channel: &Channel) -> El {
     let tab = |tab: Tab, label: &str, icon: Icon| {
         let key = match &tab {
             Tab::Messages => "channel-tab-messages".to_owned(),
+            Tab::Home => "channel-tab-home".to_owned(),
+            Tab::About => "channel-tab-about".to_owned(),
             Tab::Files => "channel-tab-files".to_owned(),
             Tab::Pins => "channel-tab-pins".to_owned(),
             Tab::Folder(id) => format!("channel-tab-{id}"),
@@ -240,6 +265,12 @@ pub fn view(s: &State, channel: &Channel) -> El {
             .on_press(move |s: &mut State, tx: &mut Tx| show(s, tab.clone(), tx))
     };
     let mut tabs = vec![tab(Tab::Messages, "Messages", Icon::BubbleFilled)];
+    if app(s, &channel.id).is_some() {
+        if s.tabs.channel == channel.id && s.tabs.home.is_some() {
+            tabs.insert(0, tab(Tab::Home, "Home", Icon::Home));
+        }
+        tabs.push(tab(Tab::About, "About", Icon::Info));
+    }
     let known = known(channel);
     let shown: Vec<Tab> = known.iter().map(|(kind, ..)| kind.clone()).collect();
     tabs.extend(
@@ -540,10 +571,62 @@ fn folder_page(s: &State, folder: &str) -> El {
         .child(row().px(12.0).py(12.0).child(add))
 }
 
+/// The page about an app.
+fn about(s: &State, id: &Id) -> El {
+    let user = s.store().user(id).cloned();
+    let title = user.as_ref().map(|user| user.title.clone());
+    let title = title.filter(|title| !title.is_empty());
+    let (copied, link) = (
+        id.clone(),
+        format!("https://{}.slack.com/marketplace", s.store().team.domain),
+    );
+    col()
+        .w_full()
+        .px(20.0)
+        .py(12.0)
+        .gap(20.0)
+        .child(
+            row()
+                .gap(16.0)
+                .center_y()
+                .child(ui::avatar(&s.pictures, user.as_deref(), 72.0))
+                .child(
+                    col()
+                        .shrink()
+                        .gap(4.0)
+                        .child(
+                            text(s.user_name(id).to_string())
+                                .font(theme::TITLE)
+                                .color(theme::text()),
+                        )
+                        .children(
+                            title.map(|title| text(title).font(theme::BODY).color(theme::muted())),
+                        ),
+                ),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .child(
+                    ui::small_button("app-more", "Find in the Marketplace", Look::Plain)
+                        .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&link, tx)),
+                )
+                .child(
+                    ui::small_button("app-id", "Copy member ID", Look::Plain).on_press(
+                        move |s: &mut State, tx: &mut Tx| {
+                            menus::copy(s, copied.to_string(), "the member ID", tx);
+                        },
+                    ),
+                ),
+        )
+}
+
 /// What the open tab shows in place of the messages.
 pub fn page(s: &State, channel: &Id, cx: &mut Cx<State>) -> Option<El> {
     let list = match here(s, channel) {
         Tab::Messages => return None,
+        Tab::Home => blocks::home(s, s.tabs.home.as_deref().unwrap_or_default()),
+        Tab::About => about(s, &app(s, channel)?),
         Tab::Canvas(id) => return Some(canvas::view(s, &id, cx)),
         Tab::List(id) => return Some(lists::view(s, &id, cx)),
         Tab::Folder(id) => folder_page(s, &id),

@@ -81,6 +81,15 @@ pub const SCENES: &[Scene] = &[
     ("channel-pins", |s| {
         s.scene = Some(|s, tx| channel_tabs::show(s, channel_tabs::Tab::Pins, tx));
     }),
+    ("app", |s| {
+        s.scene = Some(|s, tx| s.open_channel(&"D0009DIRECT".into(), tx));
+    }),
+    ("app-home", |s| {
+        s.scene = Some(|s, tx| {
+            s.open_channel(&"D0009DIRECT".into(), tx);
+            channel_tabs::show(s, channel_tabs::Tab::Home, tx);
+        });
+    }),
     ("create-channel", |s| {
         s.scene = Some(crate::create::open);
     }),

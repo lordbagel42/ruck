@@ -9,8 +9,8 @@ use taut_slack::Ts;
 use crate::state::State;
 use crate::ui::{self, Look};
 use crate::{
-    chrome, composer, details, emoji_picker, lists, menus, messages, profile, settings, switcher,
-    theme, times,
+    blocks, chrome, composer, details, emoji_picker, lists, menus, messages, profile, settings,
+    switcher, theme, times,
 };
 
 /// How many seconds a toast stays.
@@ -41,6 +41,12 @@ pub enum Overlay {
     Details,
     /// Asks before something happens.
     Confirm(Confirm),
+    /// The same with another word on the button that closes it.
+    Ask(Confirm, String),
+    /// A window that an app opened.
+    App,
+    /// The list of a control in an app's block.
+    AppList,
     /// Adds a link to the message, or changes one.
     Link,
     /// Sets the user's own status.
@@ -188,7 +194,10 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Section => crate::sections::edit_view(s),
         Overlay::ChannelLink => crate::channel_tabs::link_view(s),
         Overlay::CreateChannel => crate::create::view(s),
-        Overlay::Confirm(confirm) => confirm_view(confirm),
+        Overlay::Confirm(confirm) => confirm_view(confirm, "Cancel"),
+        Overlay::Ask(confirm, cancel) => confirm_view(confirm, cancel),
+        Overlay::App => blocks::window(s, cx),
+        Overlay::AppList => blocks::list_view(s),
         Overlay::Link => composer::link::view(s, cx),
         Overlay::Status => profile::status_view(s, cx),
         Overlay::Profile => profile::edit_view(s, cx),
@@ -242,7 +251,7 @@ fn toasts(s: &State) -> El {
         }))
 }
 
-fn confirm_view(confirm: &Confirm) -> El {
+fn confirm_view(confirm: &Confirm, cancel: &str) -> El {
     let run = confirm.run.clone();
     let look = if confirm.danger {
         Look::Danger
@@ -262,7 +271,7 @@ fn confirm_view(confirm: &Confirm) -> El {
         480.0,
         body.into_iter().collect(),
         vec![
-            ui::button("confirm-cancel", "Cancel", Look::Plain).on_press(close),
+            ui::button("confirm-cancel", cancel, Look::Plain).on_press(close),
             ui::button("confirm-ok", &confirm.ok, look)
                 .autofocus()
                 .default_button()

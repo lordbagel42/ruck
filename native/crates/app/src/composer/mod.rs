@@ -27,7 +27,7 @@ use crate::icons::Icon;
 use crate::menus::{self, Item};
 use crate::overlay::{self, Confirm};
 use crate::state::State;
-use crate::{emoji_picker, theme, times, ui};
+use crate::{blocks, emoji_picker, theme, times, ui};
 
 pub use complete::view as suggestions;
 pub use upload::{attach_paths, drop_zone, rename_view};
@@ -723,11 +723,13 @@ fn run(s: &mut State, spot: &Spot, name: String, rest: String, tx: &mut Tx) {
         return;
     }
     clear(s, spot);
+    let token = blocks::command_token(s, tx);
     s.send(Cmd::Run {
         channel: spot.channel.clone(),
         thread: spot.thread,
         name,
         text: rest,
+        token,
     });
 }
 
@@ -1566,13 +1568,20 @@ fn plus(s: &State, spot: &Spot) -> El {
         .child(icon.el(16.0, theme::muted()))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             let picked = spot.clone();
-            let rows = vec![
+            let mut rows = vec![
                 Item::new("Upload from your computer", Icon::Laptop, move |_, tx| {
                     upload::pick(picked.clone(), tx);
                 })
                 .keys(crate::keys::name("U"))
                 .into(),
             ];
+            let mut actions = blocks::action_rows(s, &None);
+            if spot.thread.is_none() && !actions.is_empty() {
+                actions.truncate(5);
+                rows.push(menus::Row::Line);
+                rows.push(menus::Row::Heading("Shortcuts".to_owned()));
+                rows.extend(actions);
+            }
             menus::show(s, rows, [0.0; 2], tx);
             menus::beside(s, at.clone(), Side::Top, Align::Start);
             menus::width(s, 360.0);

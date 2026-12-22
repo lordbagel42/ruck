@@ -112,12 +112,76 @@ pub struct Picture {
     pub height: u32,
 }
 
+/// Something in an app's block that the user can press or fill in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Button {
-    pub label: String,
-    pub url: Option<String>,
-    pub primary: bool,
-    pub danger: bool,
+pub struct Control {
+    /// The ID of its block.
+    pub block: String,
+    /// The element as the app wrote it. The app gets most of it back.
+    pub json: Value,
+    /// The app only hears about it when the user sends the window.
+    #[serde(default)]
+    pub quiet: bool,
+}
+
+impl Control {
+    fn parse(block: &Value, element: &Value) -> Option<Self> {
+        let known = [
+            "button",
+            "workflow_button",
+            "overflow",
+            "static_select",
+            "external_select",
+            "users_select",
+            "conversations_select",
+            "channels_select",
+            "multi_static_select",
+            "multi_external_select",
+            "multi_users_select",
+            "multi_conversations_select",
+            "multi_channels_select",
+            "datepicker",
+            "timepicker",
+            "datetimepicker",
+            "checkboxes",
+            "radio_buttons",
+            "plain_text_input",
+            "rich_text_input",
+            "email_text_input",
+            "number_input",
+            "url_text_input",
+        ];
+        known.contains(&str_of(element, "type")).then(|| Self {
+            block: str_of(block, "block_id").to_owned(),
+            json: element.clone(),
+            quiet: str_of(block, "type") == "input" && block["dispatch_action"] != true,
+        })
+    }
+
+    pub fn kind(&self) -> &str {
+        str_of(&self.json, "type")
+    }
+
+    pub fn action(&self) -> &str {
+        str_of(&self.json, "action_id")
+    }
+
+    /// The text on a button.
+    pub fn label(&self) -> String {
+        label(&self.json["text"])
+    }
+
+    /// The page that a button opens.
+    pub fn url(&self) -> Option<&str> {
+        let trigger = &self.json["workflow"]["trigger"]["url"];
+        let url = self.json["url"].as_str().or(trigger.as_str());
+        url.filter(|url| !url.is_empty())
+    }
+}
+
+/// The text of a text object that has no mrkdwn, with its emoji.
+pub fn label(value: &Value) -> String {
+    emoji::replace_shortcodes(str_of(value, "text"))
 }
 
 /// A box of an app with a picture, words and buttons. One alone or several side by side.
@@ -129,7 +193,7 @@ pub struct Card {
     pub subtitle: Vec<Inline>,
     pub text: Vec<Inline>,
     pub small: Vec<Inline>,
-    pub buttons: Vec<Button>,
+    pub buttons: Vec<Control>,
 }
 
 /// A video on another site. It plays there.
@@ -184,11 +248,18 @@ pub enum Block {
         text: Vec<Inline>,
         picture: Picture,
     },
-    Buttons(Vec<Button>),
-    /// Text with a button on its right.
+    Controls(Vec<Control>),
+    /// Text with a control on its right.
     Aside {
         text: Vec<Inline>,
-        button: Button,
+        control: Control,
+    },
+    /// A field with its label, in an app's window.
+    Input {
+        label: String,
+        hint: String,
+        optional: bool,
+        control: Control,
     },
     /// Rows of cells. The first row is the header.
     Table(Vec<Vec<Vec<Inline>>>),
@@ -290,7 +361,7 @@ pub fn plain_text(body: &[Block], mut name: impl FnMut(&Inline) -> String) -> St
                 }
             }
             Block::Image { picture, .. } => out.push_str(&picture.alt),
-            Block::Buttons(_) | Block::Divider | Block::Unsupported(_) => {}
+            Block::Controls(_) | Block::Input { .. } | Block::Divider | Block::Unsupported(_) => {}
         }
     }
     out.truncate(out.trim_end().len());
@@ -323,7 +394,7 @@ fn picture(value: &Value) -> Option<Picture> {
 }
 
 /// A text object: `mrkdwn` is parsed, `plain_text` only gets its emoji.
-fn text_object(value: &Value) -> Vec<Inline> {
+pub fn text_object(value: &Value) -> Vec<Inline> {
     let text = str_of(value, "text");
     if str_of(value, "type") == "plain_text" {
         let mut out = Vec::new();
@@ -360,9 +431,9 @@ fn parse_block(block: &Value, out: &mut Body) {
         "section" => {
             let text = text_object(&block["text"]);
             let accessory = &block["accessory"];
-            match (picture(accessory), button(accessory)) {
+            match (picture(accessory), Control::parse(block, accessory)) {
                 (Some(picture), _) => out.push(Block::Thumb { text, picture }),
-                (None, Some(button)) => out.push(Block::Aside { text, button }),
+                (None, Some(control)) => out.push(Block::Aside { text, control }),
                 (None, None) if text.is_empty() => {}
                 (None, None) => out.push(Block::Text(text)),
             }
@@ -433,16 +504,23 @@ fn parse_block(block: &Value, out: &mut Body) {
             out.push(Block::Context { icons, text });
         }
         "actions" => {
-            let buttons: Vec<_> = block["elements"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(button)
+            let elements = block["elements"].as_array().into_iter().flatten();
+            let controls: Vec<_> = elements
+                .filter_map(|element| Control::parse(block, element))
                 .collect();
-            if !buttons.is_empty() {
-                out.push(Block::Buttons(buttons));
+            if !controls.is_empty() {
+                out.push(Block::Controls(controls));
             }
         }
+        "input" => match Control::parse(block, &block["element"]) {
+            Some(control) => out.push(Block::Input {
+                label: label(&block["label"]),
+                hint: label(&block["hint"]),
+                optional: block["optional"] == true,
+                control,
+            }),
+            None => out.push(Block::Unsupported("input".into())),
+        },
         "table" => {
             let rows = block["rows"].as_array().into_iter().flatten();
             let cell = |cell: &Value| match str_of(cell, "type") {
@@ -469,6 +547,7 @@ fn parse_block(block: &Value, out: &mut Body) {
 
 fn card(block: &Value) -> Card {
     let actions = block["actions"].as_array().into_iter().flatten();
+    let button = |element| Control::parse(block, element);
     Card {
         hero: picture(&block["hero_image"]),
         icon: picture(&block["icon"]),
@@ -478,15 +557,6 @@ fn card(block: &Value) -> Card {
         small: text_object(&block["subtext"]),
         buttons: actions.filter_map(button).collect(),
     }
-}
-
-fn button(value: &Value) -> Option<Button> {
-    matches!(str_of(value, "type"), "button" | "workflow_button").then(|| Button {
-        label: emoji::replace_shortcodes(str_of(&value["text"], "text")),
-        url: opt(value, "url"),
-        primary: str_of(value, "style") == "primary",
-        danger: str_of(value, "style") == "danger",
-    })
 }
 
 fn rich_element(element: &Value, out: &mut Body) {
@@ -1080,7 +1150,8 @@ pub fn to_mrkdwn(content: &[Block]) -> String {
             }
             Block::Divider
             | Block::Image { .. }
-            | Block::Buttons(_)
+            | Block::Controls(_)
+            | Block::Input { .. }
             | Block::Cards(_)
             | Block::Unsupported(_) => {}
         }

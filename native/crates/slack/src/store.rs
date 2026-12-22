@@ -15,8 +15,8 @@ use crate::client::Error;
 use crate::engine::{Cmd, Event, Outgoing};
 use crate::id::{Id, Ts};
 use crate::model::{
-    Boot, Channel, ChannelKind, Command, CustomEmoji, Delivery, Draft, Message, Prefs, Reaction,
-    Section, Team, ThreadPreview, User, Usergroup,
+    AppAction, Boot, Channel, ChannelKind, Command, CustomEmoji, Delivery, Draft, Message, Prefs,
+    Reaction, Section, Team, ThreadPreview, User, Usergroup,
 };
 
 /// How many conversations stay in memory after the user leaves them.
@@ -167,6 +167,7 @@ pub struct Store {
     pub usergroups: Vec<Usergroup>,
     /// The slash commands, once a message box asked for them.
     pub commands: Vec<Command>,
+    pub app_actions: Vec<AppAction>,
     /// How often the user picked each emoji.
     pub emoji_use: FxHashMap<String, u32>,
     /// 0 for the yellow skin, or Slack's 2 to 6.
@@ -1357,7 +1358,10 @@ impl Store {
                 self.usergroups = groups;
                 self.names_version += 1;
             }
-            Event::Commands(commands) => self.commands = commands,
+            Event::Commands(commands, actions) => {
+                self.commands = commands;
+                self.app_actions = actions;
+            }
             Event::SkinTone(tone) => self.skin_tone = tone,
             Event::Drafts(drafts) => {
                 self.drafts = drafts;
@@ -1373,6 +1377,7 @@ impl Store {
             | Event::Upload { .. }
             | Event::Notice(_)
             | Event::Search { .. }
+            | Event::View { .. }
             | Event::DmOpened(_)
             | Event::Saved { .. }
             | Event::Canvas(_)
@@ -1769,7 +1774,7 @@ impl Store {
 }
 
 /// Changes when the saved shape does. An old snapshot is then ignored, and the network fills in.
-const SNAPSHOT_VERSION: u32 = 1;
+const SNAPSHOT_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 pub struct Snapshot {

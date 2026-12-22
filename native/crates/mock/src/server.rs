@@ -564,7 +564,15 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             let world = state.lock();
             let channel = need("channel")?;
             visible(&world, channel)?;
-            Ok(json!({"channel": world.channel_info(me, channel)}))
+            let info = world.channel_info(me, channel).unwrap_or_default();
+            let mut out = if info["user"] == "UDEPLOY" && !text("return_app_home").is_empty() {
+                drop(world);
+                state.lock().app_home(me)
+            } else {
+                json!({})
+            };
+            out["channel"] = info;
+            Ok(out)
         }
         "conversations.members" => {
             let world = state.lock();
@@ -748,16 +756,6 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             "S0DESIGN" => ["UCHIYO", "UMINA", "UZOE", "UROSA"].as_slice(),
             _ => &["UADA", "UBRAM"],
         }})),
-        "commands.list" => Ok(json!({"commands": {
-            "/away": {"name": "/away", "desc": "Toggle your away status", "usage": "", "type": "core"},
-            "/invite": {"name": "/invite", "desc": "Invite someone to this channel", "usage": "@user", "type": "core"},
-            "/me": {"name": "/me", "desc": "Say what you do", "usage": "your message", "type": "core"},
-            "/remind": {"name": "/remind", "desc": "Set a reminder", "usage": "[@someone or #channel] [what] [when]", "type": "core"},
-            "/shrug": {"name": "/shrug", "desc": "Add \u{af}\\_(\u{30c4})_/\u{af} to your message", "usage": "your message", "type": "core"},
-            "/topic": {"name": "/topic", "desc": "Set the channel topic", "usage": "new topic", "type": "core"},
-            "/deploy": {"name": "/deploy", "desc": "Ship a service", "usage": "[service] [environment]", "type": "app", "app_name": "Deploy Bot"},
-            "/poll": {"name": "/poll", "desc": "Ask the channel", "usage": "\"question\" \"answer\" \"answer\"", "type": "app", "app_name": "Simple Poll"},
-        }})),
         "chat.meMessage" => {
             let channel = need("channel")?;
             let message = json!({"user": me, "text": need("text")?, "subtype": "me_message"});
@@ -766,51 +764,6 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 world.post(channel, message)
             })?;
             Ok(json!({"channel": channel, "ts": message["ts"]}))
-        }
-        "client.appCommands" => {
-            let action = |id: &str, name: &str| json!({"type": "message_action", "action_id": id, "name": name, "description": ""});
-            Ok(
-                json!({"commands": [], "app_actions": [{"app_id": "A0C5L27PB9P", "teams": [], "actions": [
-                    action("owl-reply", "Reply anonymously"), action("owl-react", "React anonymously"),
-                ]}]}),
-            )
-        }
-        "apps.actions.v2.execute" => {
-            let context: Value =
-                serde_json::from_str(need("context")?).map_err(|_| "invalid_arguments")?;
-            // The dialog's ID says which message it is about.
-            let part = |key: &str| context[key].as_str().unwrap_or_default().to_owned();
-            let view = format!(
-                "{} {} {}",
-                need("action_id")?,
-                part("channel_id"),
-                part("message_ts")
-            );
-            let opened = json!({"type": "view_opened", "view_id": view, "client_token": need("client_token")?});
-            state.change(|world| world.emit(Audience::User(me.into()), opened));
-            Ok(json!({}))
-        }
-        "views.submit" => {
-            let sent: Value = serde_json::from_str(need("state")?).map_err(|_| "invalid_state")?;
-            let sent = &sent["values"];
-            let mut view = need("view_id")?.split(' ');
-            let (Some("owl-reply"), Some(channel), Some(ts)) =
-                (view.next(), view.next(), view.next())
-            else {
-                return Ok(json!({}));
-            };
-            if sent["key"]["key"]["value"]
-                .as_str()
-                .is_none_or(str::is_empty)
-            {
-                return Err("validation_failed");
-            }
-            let block = sent["text"]["text"]["rich_text_value"].clone();
-            let owl = json!({"user": "UISSUES", "bot_id": "BOWL", "app_id": "A0C5L27PB9P", "username": "Owl",
-                "bot_profile": {"id": "BOWL", "name": "Owl", "app_id": "A0C5L27PB9P"},
-                "thread_ts": ts, "text": "The author replied", "blocks": [block]});
-            state.change(|world| world.post(channel, owl))?;
-            Ok(json!({}))
         }
         "chat.command" => match need("command")? {
             "/away" => {
@@ -827,7 +780,8 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 })?;
                 Ok(json!({}))
             }
-            "/deploy" | "/poll" | "/remind" | "/invite" => {
+            "/deploy" | "/poll" => state.change(|world| world.app_command(me, params)),
+            "/remind" | "/invite" => {
                 Ok(json!({"response": format!("{} heard: {}", need("command")?, text("text"))}))
             }
             // at-channel, which pings for people who cannot.

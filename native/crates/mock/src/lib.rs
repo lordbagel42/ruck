@@ -3,6 +3,7 @@
 //!
 //! The control endpoints under `/mock/` make things happen: see `native/AGENTS.md`.
 
+mod apps;
 pub mod art;
 mod canvas;
 mod lists;

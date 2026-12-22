@@ -591,6 +591,10 @@ async fn answer(method: &str, response: reqwest::Response) -> Result<Value, Erro
         return Ok(value);
     }
     let code = value["error"].as_str().unwrap_or("unknown_error");
+    // An app says which fields of its window are wrong.
+    if value["errors"].is_object() {
+        return Err(Error::Slack(format!("{code} {}", value["errors"])));
+    }
     Err(Error::Slack(code.to_owned()))
 }
 

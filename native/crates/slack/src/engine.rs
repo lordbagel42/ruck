@@ -15,10 +15,11 @@ use tokio_tungstenite::tungstenite;
 use crate::body::{self, Body};
 use crate::canvas::{self, Canvas, Change};
 use crate::client::{Client, Error, Fetch, Fetched, Session};
+use crate::emoji;
 use crate::id::{Id, Ts};
 use crate::model::{
-    Boot, Channel, Command, Count, CustomEmoji, Draft, Message, SearchHit, Section, Team,
-    ThreadPreview, User, Usergroup, decode_each,
+    AppAction, Boot, Channel, Command, Count, CustomEmoji, Draft, Message, SearchHit, Section,
+    Team, ThreadPreview, User, Usergroup, View, decode_each,
 };
 
 pub const PAGE: usize = 60;
@@ -211,6 +212,8 @@ pub enum Cmd {
         thread: Option<Ts>,
         name: String,
         text: String,
+        /// Comes back with the window that the app opens.
+        token: String,
     },
     OpenDm(Vec<Id>),
     SetStatus {
@@ -398,7 +401,17 @@ pub enum Event {
     },
     DmOpened(Id),
     Usergroups(Vec<Usergroup>),
-    Commands(Vec<Command>),
+    Commands(Vec<Command>, Vec<AppAction>),
+    /// An app opened a window or a home, or changed one.
+    View {
+        /// The token of the user's action that led to it, for a window that opens.
+        token: Option<String>,
+        /// The window that it lies over.
+        over: Option<String>,
+        id: String,
+        /// Slack leaves large ones out.
+        view: Option<Box<View>>,
+    },
     SkinTone(u8),
     Drafts(Vec<Draft>),
     /// Slack keeps this draft now, or keeps this change of it.
@@ -634,6 +647,17 @@ async fn boot(client: Client, out: Out, hurry: Arc<tokio::sync::Notify>) {
         let groups = value["usergroups"].as_array().into_iter().flatten();
         let groups = groups.filter_map(Usergroup::from_json).collect();
         out.send(Event::Usergroups(groups));
+    }
+    load_commands(&client, &out).await;
+}
+
+/// The slash commands and the shortcuts of apps.
+async fn load_commands(client: &Client, out: &Out) {
+    if let Ok(found) = client.call("client.appCommands", &[]).await {
+        out.send(Event::Commands(
+            commands(&found["commands"]),
+            app_actions(&found["app_actions"]),
+        ));
     }
 }
 
@@ -1455,23 +1479,24 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 out.send(failed("save a setting", error));
             }
         }
-        Cmd::Commands => {
-            if let Ok(found) = client.call("commands.list", &[]).await {
-                out.send(Event::Commands(commands(&found["commands"])));
-            }
-        }
+        Cmd::Commands => load_commands(&client, &out).await,
         Cmd::Run {
             channel,
             thread,
             name,
             text,
+            token,
         } => {
             let thread = thread.map(|ts| ts.to_string());
             let mut params = vec![("channel", channel.as_str()), ("text", &text)];
             let method = if name == "/me" {
                 "chat.meMessage"
             } else {
-                params.extend([("command", name.as_str()), ("disp", &name)]);
+                params.extend([
+                    ("command", name.as_str()),
+                    ("disp", &name),
+                    ("client_token", &token),
+                ]);
                 if let Some(thread) = &thread {
                     params.push(("thread_ts", thread));
                 }
@@ -1631,6 +1656,30 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
         | Cmd::EditCanvas { .. }
         | Cmd::Reconnect => {}
     }
+}
+
+/// The shortcuts of the apps, each with its app.
+fn app_actions(value: &Value) -> Vec<AppAction> {
+    let mut out = Vec::new();
+    for app in value.as_array().into_iter().flatten() {
+        for action in app["actions"].as_array().into_iter().flatten() {
+            let text =
+                |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_owned();
+            let on_message = action["type"] == "message_action";
+            if on_message || action["type"] == "global_action" {
+                out.push(AppAction {
+                    id: text(action, "action_id"),
+                    app_id: text(app, "app_id"),
+                    app_name: text(app, "app_name"),
+                    name: emoji::replace_shortcodes(&text(action, "name")),
+                    description: text(action, "description"),
+                    on_message,
+                });
+            }
+        }
+    }
+    out.sort_by_key(|action| action.name.to_lowercase());
+    out
 }
 
 /// Slack sends the commands as a map by name. A list works too.
@@ -2111,6 +2160,17 @@ pub fn live_event(value: &Value) -> Option<Event> {
             let id = value["draft_id"].as_str().or(value["draft"]["id"].as_str());
             Event::DraftGone(id?.to_owned())
         }
+        "view_opened" | "view_updated" => {
+            let text = |key: &str| value[key].as_str().map(str::to_owned);
+            let view = View::from_json(&value["view"]);
+            Event::View {
+                token: (value["type"] == "view_opened")
+                    .then(|| text("client_token").unwrap_or_default()),
+                over: text("previous_view_id"),
+                id: text("view_id").or_else(|| Some(view.as_ref()?.id.clone()))?,
+                view: view.map(Box::new),
+            }
+        }
         "pref_change" => match value["name"].as_str()? {
             "muted_channels" => Event::Muted(muted_list(&value["value"])),
             "all_notifications_prefs" => Event::NotifyPrefs(notify_prefs(&value["value"])?),
@@ -2129,8 +2189,6 @@ pub fn live_event(value: &Value) -> Option<Event> {
         ),
         // Only these. Others, such as `reconnect_url`, carry credentials.
         "manual_presence_change"
-        | "view_opened"
-        | "view_updated"
         | "view_closed"
         | "list_record_created"
         | "list_record_updated"

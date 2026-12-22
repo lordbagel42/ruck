@@ -43,6 +43,8 @@ pub struct Devices {
     pub fake: Option<Fake>,
     /// Uses no device at all.
     pub silent: bool,
+    /// Uses the microphone alone, for a voice message.
+    pub only_records: bool,
 }
 
 /// A microphone that hears a tone, and a speaker that writes down what it plays.
@@ -210,7 +212,7 @@ impl Audio {
         if self.mic.is_none() {
             self.mic = Mic::open(self.devices.input.as_deref());
         }
-        if self.speaker.is_none() {
+        if self.speaker.is_none() && !self.devices.only_records {
             self.speaker = Speaker::open(self.devices.output.as_deref());
         }
     }

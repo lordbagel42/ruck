@@ -15,7 +15,7 @@ use tokio_tungstenite::tungstenite;
 
 use crate::body::{self, Body};
 use crate::canvas::{self, Canvas, Change};
-use crate::client::{Client, Error, Fetch, Fetched, NewFile, Session};
+use crate::client::{Client, Error, Fetch, Fetched, FileKind, NewFile, Session};
 use crate::emoji;
 use crate::huddles::{Entry, Huddle};
 use crate::id::{Id, Ts};
@@ -55,12 +55,14 @@ pub enum Source {
         text: Arc<str>,
         kind: Option<String>,
     },
+    /// A voice message.
+    Clip(Arc<[u8]>),
 }
 
 impl Source {
     async fn read(self) -> std::io::Result<Vec<u8>> {
         match self {
-            Self::Bytes(bytes) => Ok(bytes.to_vec()),
+            Self::Bytes(bytes) | Self::Clip(bytes) => Ok(bytes.to_vec()),
             Self::Path(path) => tokio::fs::read(path).await,
             Self::Snippet { text, .. } => Ok(text.as_bytes().to_vec()),
         }
@@ -239,6 +241,8 @@ pub enum Cmd {
         channel: Id,
         thread: Option<Ts>,
         comment: String,
+        /// Also show the reply in the channel.
+        broadcast: bool,
         /// The name, description and content of each one.
         files: Vec<(String, String, Source)>,
     },
@@ -1620,12 +1624,14 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             channel,
             thread,
             comment,
+            broadcast,
             files,
         } => {
             let mut read = Vec::with_capacity(files.len());
             for (name, description, source) in files {
                 let kind = match &source {
-                    Source::Snippet { kind, .. } => kind.clone(),
+                    Source::Snippet { kind, .. } => kind.clone().map(FileKind::Snippet),
+                    Source::Clip(_) => Some(FileKind::Audio),
                     _ => None,
                 };
                 match source.read().await {
@@ -1650,7 +1656,14 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 }
             };
             let result = client
-                .upload(&channel, thread.as_deref(), &comment, read, report)
+                .upload(
+                    &channel,
+                    thread.as_deref(),
+                    &comment,
+                    broadcast,
+                    read,
+                    report,
+                )
                 .await;
             let progress = match result {
                 Ok(()) => Progress::Done,

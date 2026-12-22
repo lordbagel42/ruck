@@ -24,6 +24,8 @@ pub struct Attached {
     /// What a picture shows, for people who cannot see it.
     pub description: String,
     pub source: Source,
+    /// What a voice message sounds like.
+    pub clip: Option<super::clip::Info>,
 }
 
 impl Attached {
@@ -46,6 +48,8 @@ pub struct Upload {
     spot: Spot,
     files: Vec<Attached>,
     comment: String,
+    /// Also show the reply in the channel.
+    broadcast: bool,
     /// The part that is sent, from 0 to 1.
     sent: f32,
     error: Option<String>,
@@ -64,7 +68,7 @@ pub struct Ui {
 }
 
 impl Ui {
-    fn next(&mut self) -> u64 {
+    pub fn next(&mut self) -> u64 {
         self.count += 1;
         self.count
     }
@@ -86,6 +90,7 @@ pub fn attach(s: &mut State, spot: &Spot, sources: Vec<(String, Source)>, tx: &m
             name,
             description: String::new(),
             source,
+            clip: None,
         });
     }
     if left_out {
@@ -120,6 +125,7 @@ pub fn made(s: &mut State, name: String, source: Source) -> Attached {
         name,
         description: String::new(),
         source,
+        clip: None,
     }
 }
 
@@ -136,13 +142,14 @@ pub fn pick(spot: Spot, tx: &mut Tx) {
 }
 
 /// Sends files, with the text as their comment.
-pub fn send(s: &mut State, spot: &Spot, files: Vec<Attached>, comment: String) {
+pub fn send(s: &mut State, spot: &Spot, files: Vec<Attached>, comment: String, broadcast: bool) {
     let id = s.composer.upload.next();
     s.composer.upload.uploads.push(Upload {
         id,
         spot: spot.clone(),
         files,
         comment,
+        broadcast,
         sent: 0.0,
         error: None,
     });
@@ -161,6 +168,7 @@ fn start(s: &mut State, id: u64) {
         channel: upload.spot.channel.clone(),
         thread: upload.spot.thread,
         comment: upload.comment.clone(),
+        broadcast: upload.broadcast,
         files: upload
             .files
             .iter()
@@ -199,7 +207,7 @@ pub fn send_message(
     draft: Draft,
 ) {
     if !draft.files.is_empty() {
-        return send(s, spot, draft.files, text);
+        return send(s, spot, draft.files, text, draft.broadcast);
     }
     let cmd = s.store_mut().send(Outgoing {
         channel: spot.channel.clone(),
@@ -313,6 +321,15 @@ pub fn files_view(s: &State, spot: &Spot, files: &[Attached]) -> El {
             let (remove, rename) = (spot.clone(), spot.clone());
             let card = if file.is_picture() {
                 tile(s, file, 62.0)
+            } else if let Some(clip) = &file.clip {
+                row()
+                    .h(62.0)
+                    .px(12.0)
+                    .center_y()
+                    .radius(12.0)
+                    .fill(theme::bg())
+                    .border(1.0, theme::border())
+                    .child(super::clip::card(clip))
             } else {
                 row()
                     .h(62.0)

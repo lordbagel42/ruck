@@ -17,6 +17,7 @@ mod details;
 mod directory;
 mod dms;
 mod drafts;
+mod emoji_add;
 mod emoji_picker;
 mod files;
 mod header;

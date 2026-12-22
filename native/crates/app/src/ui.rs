@@ -311,6 +311,22 @@ pub fn icon_button(key: impl IntoMemoKey, label: &str, icon: Icon) -> El {
         .child(icon.el(18.0, theme::muted()))
 }
 
+/// A small square button with a fill, for a choice that ends something.
+pub fn tile_button(key: impl IntoMemoKey, label: &str, icon: Icon, fill: Color) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .help(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .size(28.0, 28.0)
+        .center()
+        .radius(4.0)
+        .fill(fill)
+        .child(icon.el(16.0, theme::on_color()))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
     Plain,

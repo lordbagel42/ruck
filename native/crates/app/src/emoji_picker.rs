@@ -627,10 +627,12 @@ fn footer(s: &State) -> El {
         // Nothing is under the pointer while a search finds nothing.
         None if !ui.query.text.is_empty() => line,
         None => line.child(
-            text("Emoji Deluxe™")
-                .font(theme::TITLE)
-                .color(theme::muted())
-                .opacity(0.6),
+            ui::small_button("emoji-add", "Add Emoji", ui::Look::Plain).on_press(
+                |s: &mut State, tx: &mut Tx| {
+                    overlay::close(s, tx);
+                    crate::emoji_add::open(s, tx);
+                },
+            ),
         ),
     };
     let hand = emoji::with_tone("raised_hand", s.store().skin_tone);

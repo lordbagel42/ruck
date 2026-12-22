@@ -157,7 +157,7 @@ fn create(s: &mut State, tx: &mut Tx) {
     let send = move |s: &mut State, channel: &Id| {
         let spot = Spot::new(channel, thread.filter(|_| here.as_ref() == Some(channel)));
         let file = upload::made(s, name.clone(), source.clone());
-        upload::send(s, &spot, vec![file], comment.clone());
+        upload::send(s, &spot, vec![file], comment.clone(), false);
     };
     match to {
         // A file that nobody else sees has no conversation.

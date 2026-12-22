@@ -23,8 +23,9 @@ use crate::persist::{self, Files, Prefs, Workspaces};
 use crate::sides::Side;
 use crate::{
     activity, blocks, canvas, channel_tabs, compose, composer, create, details, directory, dms,
-    drafts, emoji_picker, files, huddle, invite, later, lists, menus, messages, notify, overlay,
-    plugin_ui, profile, search, sections, settings, sidebar, sign_in, switcher, times, unreads,
+    drafts, emoji_add, emoji_picker, files, huddle, invite, later, lists, menus, messages, notify,
+    overlay, plugin_ui, profile, search, sections, settings, sidebar, sign_in, switcher, times,
+    unreads,
 };
 
 /// What the middle of the window shows.
@@ -118,6 +119,7 @@ pub struct State {
     pub sections: sections::Ui,
     pub tabs: channel_tabs::Ui,
     pub unreads: unreads::Ui,
+    pub emoji_add: emoji_add::Ui,
     pub emoji_picker: emoji_picker::Ui,
     pub details: details::Ui,
     pub directory: directory::Ui,
@@ -228,6 +230,7 @@ impl State {
             tabs: channel_tabs::Ui::default(),
             unreads: unreads::Ui::default(),
             asks: Asks::default(),
+            emoji_add: emoji_add::Ui::default(),
             emoji_picker: emoji_picker::Ui::default(),
             details: details::Ui::default(),
             directory: directory::Ui::default(),

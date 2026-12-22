@@ -7,6 +7,7 @@
 
 pub mod audio;
 mod call;
+pub mod clip;
 mod codec;
 mod fake;
 mod film;

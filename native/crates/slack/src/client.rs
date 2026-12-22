@@ -108,8 +108,15 @@ pub struct NewFile {
     /// What a picture shows, for people who cannot see it.
     pub description: String,
     pub bytes: Vec<u8>,
-    /// What Slack calls the kind of text in it, where that is known.
-    pub kind: Option<String>,
+    pub kind: Option<FileKind>,
+}
+
+/// What Slack must know about a file to show it well.
+pub enum FileKind {
+    /// Text, with Slack's name for its language.
+    Snippet(String),
+    /// A voice message.
+    Audio,
 }
 
 impl Client {
@@ -353,6 +360,7 @@ impl Client {
         channel: &str,
         thread_ts: Option<&str>,
         comment: &str,
+        broadcast: bool,
         files: Vec<NewFile>,
         report: impl Fn(f32) + Send + Sync + 'static,
     ) -> Result<(), Error> {
@@ -369,7 +377,10 @@ impl Client {
         {
             let length = bytes.len().to_string();
             let mut params = vec![("filename", name.as_str()), ("length", &length)];
-            params.extend(kind.as_deref().map(|kind| ("snippet_type", kind)));
+            params.extend(kind.as_ref().map(|kind| match kind {
+                FileKind::Snippet(language) => ("snippet_type", language.as_str()),
+                FileKind::Audio => ("subtype", "slack_audio"),
+            }));
             if !description.is_empty() {
                 params.push(("alt_txt", &description));
             }
@@ -406,6 +417,9 @@ impl Client {
         }
         if let Some(thread_ts) = thread_ts {
             params.push(("thread_ts", thread_ts));
+        }
+        if broadcast {
+            params.push(("broadcast", "true"));
         }
         self.call("files.completeUploadExternal", &params).await?;
         Ok(())

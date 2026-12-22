@@ -9,8 +9,8 @@ use taut_slack::Ts;
 use crate::state::State;
 use crate::ui::{self, Look};
 use crate::{
-    blocks, chrome, composer, details, emoji_picker, huddle, lists, menus, messages, profile,
-    settings, switcher, theme, times,
+    blocks, chrome, composer, details, emoji_add, emoji_picker, huddle, lists, menus, messages,
+    profile, settings, switcher, theme, times,
 };
 
 /// How many seconds a toast stays.
@@ -60,6 +60,7 @@ pub enum Overlay {
     Profile,
     /// Changes the name of a file before it is sent.
     FileName,
+    AddEmoji,
     /// Sends a message on to another conversation.
     Forward,
     /// Writes a text file.
@@ -259,6 +260,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Status => profile::status_view(s, cx),
         Overlay::Profile => profile::edit_view(s, cx),
         Overlay::FileName => composer::rename_view(s),
+        Overlay::AddEmoji => emoji_add::view(s),
         Overlay::Forward => composer::forward::view(s, cx),
         Overlay::Snippet => composer::snippet::view(s, cx),
         Overlay::Time => times::view(s, cx),

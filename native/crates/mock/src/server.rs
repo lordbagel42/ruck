@@ -410,6 +410,20 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             };
             Ok(json!({"channel_sections": sections}))
         }
+        "emoji.add" => {
+            let (name, image) = (need("name")?, need("image")?);
+            state.change(|world| {
+                if world.emoji.contains_key(name) {
+                    return Err("error_name_taken");
+                }
+                world.emoji.insert(name.to_owned(), image.to_owned());
+                let event = json!({
+                    "type": "emoji_changed", "subtype": "add", "name": name, "value": image,
+                });
+                world.emit(Audience::Everyone, event);
+                Ok(json!({}))
+            })
+        }
         "emoji.list" => Ok(json!({"emoji": state.lock().emoji})),
         "users.info" => {
             let world = state.lock();
@@ -757,14 +771,15 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             });
             Ok(json!({}))
         }
-        "usergroups.list" => Ok(json!({"usergroups": [
-            {"id": "S0DESIGN", "handle": "design", "name": "Design team", "user_count": 4, "date_delete": 0},
-            {"id": "S0ONCALL", "handle": "on-call", "name": "On-call engineers", "user_count": "2", "date_delete": 0},
-        ]})),
-        "usergroups.users.list" => Ok(json!({"users": match need("usergroup")? {
-            "S0DESIGN" => ["UCHIYO", "UMINA", "UZOE", "UROSA"].as_slice(),
-            _ => &["UADA", "UBRAM"],
-        }})),
+        "usergroups.list" => Ok(json!({"usergroups": usergroups()})),
+        "usergroups.users.list" => {
+            let id = need("usergroup")?;
+            let mut groups = usergroups().into_iter();
+            let group = groups
+                .find(|group| group["id"] == id)
+                .ok_or("no_such_subteam")?;
+            Ok(json!({"users": group["users"]}))
+        }
         "chat.meMessage" => {
             let channel = need("channel")?;
             let message = json!({"user": me, "text": need("text")?, "subtype": "me_message"});
@@ -1088,7 +1103,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         }
         "files.getUploadURLExternal" => {
             let name = need("filename")?;
-            let kind = text("snippet_type").to_owned();
+            let kind = [text("snippet_type"), text("subtype")].concat();
             let id = state.change(|world| {
                 let id = format!("P{:06}", world.uploads.len() + 1);
                 world.uploads.insert(id.clone(), (name.to_owned(), kind));
@@ -1113,7 +1128,10 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                         Content::Scene { .. } => String::new(),
                     };
                     let mut added = world.add_file(&name, mimetype(&name), content, &state.base);
-                    if !kind.is_empty() {
+                    if kind == "slack_audio" {
+                        added["subtype"] = kind.into();
+                        added["mimetype"] = "audio/webm".into();
+                    } else if !kind.is_empty() {
                         added["mode"] = "snippet".into();
                         added["filetype"] = kind.into();
                         added["preview"] = preview.into();
@@ -1126,6 +1144,9 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 let mut message = json!({"user": me, "text": text("initial_comment"), "files": files, "upload": true});
                 if let Some(thread) = params.get("thread_ts") {
                     message["thread_ts"] = json!(thread);
+                }
+                if text("broadcast") == "true" {
+                    message["subtype"] = "thread_broadcast".into();
                 }
                 world.post(&channel, message)?;
                 Ok(json!({"files": files}))
@@ -1200,6 +1221,32 @@ fn push(list: &mut Value, item: Value) {
 }
 
 /// Slack's lookup service for people and channels, which its own code calls Flannel.
+/// The groups of people that a message can mention.
+fn usergroups() -> Vec<Value> {
+    let group = |id: &str, handle: &str, name: &str, about: &str, users: &[&str]| {
+        json!({
+            "id": id, "team_id": "T0MOCK0001", "is_usergroup": true, "is_subteam": true,
+            "handle": handle, "name": name, "description": about, "users": users,
+            "user_count": users.len(), "date_create": 1_700_000_000, "date_update": 1_700_000_000,
+            "date_delete": 0, "is_external": false, "auto_type": null, "created_by": "UADA",
+            "updated_by": "UADA", "deleted_by": null, "enterprise_subteam_id": "",
+            "prefs": {"channels": ["C0007DESIGN"], "groups": []},
+        })
+    };
+    let design = ["UCHIYO", "UMINA", "UZOE", "UROSA"];
+    let about = "Ask us about posters, icons and colours";
+    vec![
+        group("S0DESIGN", "design", "Design team", about, &design),
+        group(
+            "S0ONCALL",
+            "on-call",
+            "On-call engineers",
+            "",
+            &["UADA", "UBRAM"],
+        ),
+    ]
+}
+
 async fn edge(
     Shared(state): Shared<State>,
     Path((_, what)): Path<(String, String)>,
@@ -1232,6 +1279,14 @@ async fn edge(
     let found: Vec<Value> = match what.as_str() {
         "users/info" => wanted()
             .filter_map(|(id, _)| world.users.get(id).cloned())
+            .collect(),
+        "usergroups/info" => usergroups()
+            .into_iter()
+            .filter(|group| wanted().any(|(id, _)| group["id"] == **id))
+            .collect(),
+        "usergroups/search" => usergroups()
+            .into_iter()
+            .filter(|group| holds(&group["handle"]) || holds(&group["name"]))
             .collect(),
         "channels/info" => wanted()
             .filter(|(id, _)| {

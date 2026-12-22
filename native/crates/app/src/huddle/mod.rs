@@ -314,7 +314,7 @@ fn came_in(s: &mut State, entry: Entry, tx: &mut Tx) {
     live.events = Some(events);
 }
 
-fn devices(s: &State) -> Devices {
+pub fn devices(s: &State) -> Devices {
     if rune::is_headless() || cfg!(test) {
         return Devices {
             fake: Some(Fake {
@@ -328,11 +328,18 @@ fn devices(s: &State) -> Devices {
         input: s.prefs.microphone.clone(),
         output: s.prefs.speaker.clone(),
         fake: None,
+        only_records: false,
     }
 }
 
+/// Whether this machine has a microphone, as far as the app knows.
+pub fn has_microphone(s: &State) -> bool {
+    let known = s.huddle.devices.lock();
+    rune::is_headless() || cfg!(test) || known.is_ok_and(|known| !known.inputs.is_empty())
+}
+
 /// Asks the system for its microphones and speakers, which can take a while.
-fn look_for_devices(s: &State) {
+pub fn look_for_devices(s: &State) {
     if rune::is_headless() || cfg!(test) {
         return;
     }

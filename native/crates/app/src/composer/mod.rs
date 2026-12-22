@@ -1,5 +1,6 @@
 //! The message box.
 
+mod clip;
 mod complete;
 pub mod draft;
 pub mod forward;
@@ -29,7 +30,7 @@ use crate::icons::Icon;
 use crate::menus::{self, Item};
 use crate::overlay::{self, Confirm, Never, Overlay};
 use crate::state::State;
-use crate::{blocks, emoji_picker, sections, theme, times, ui};
+use crate::{blocks, emoji_picker, huddle, sections, theme, times, ui};
 
 pub use complete::view as suggestions;
 use upload::Attached;
@@ -131,6 +132,7 @@ pub struct Ui {
     /// The message that the user edits.
     editing: Option<Spot>,
     typed: Option<(Spot, f64)>,
+    clip: clip::Ui,
     complete: complete::Ui,
     forward: forward::Ui,
     link: link::Ui,
@@ -149,6 +151,7 @@ impl Default for Ui {
             last: None,
             editing: None,
             typed: None,
+            clip: clip::Ui::default(),
             complete: complete::Ui::default(),
             forward: forward::Ui::default(),
             link: link::Ui::default(),
@@ -172,6 +175,11 @@ impl Ui {
 
     fn text_mut(&mut self, spot: &Spot) -> &mut TextEdit {
         &mut self.draft_mut(spot).text
+    }
+
+    /// A number for a picture on this machine that no other picture has.
+    pub fn next_file(&mut self) -> u64 {
+        self.upload.next()
     }
 
     /// Whether the user wrote something here that is not sent, for a mark in the sidebar.
@@ -215,6 +223,7 @@ fn in_code(edit: &TextEdit) -> bool {
 /// Another conversation opened.
 pub fn opened(s: &mut State, tx: &mut Tx) {
     s.composer.complete.close();
+    clip::prepare(s);
     sync::flush(s, tx);
     if let Some(channel) = s.shared.open.borrow().channel.clone() {
         s.composer.last = Some(Spot::new(&channel, None));
@@ -434,7 +443,7 @@ pub fn uploaded(s: &mut State, id: u64, progress: &Progress, _: &mut Tx) {
 /// Runs what waits for a time. Returns whether something visible changed.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     sync::tick(s, now, tx);
-    preview::tick(s, now) | complete::tick(s, now)
+    preview::tick(s, now) | complete::tick(s, now) | clip::tick(s, now, tx)
 }
 
 // ---- typing ----
@@ -1620,6 +1629,9 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
     } else {
         line.w_full()
     };
+    if clip::records(s, spot) {
+        return line.children(clip::view(s));
+    }
     let at = |name: &str| format!("{}-{name}", key(spot));
     if spot.is_new() {
         line = line.child(plus(s, spot).mr(-2.0));
@@ -1683,11 +1695,18 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
                 tx.focus(key(&slashed), false);
             })
         };
-        if shows("slash") {
-            line = line
-                .child(el().w(1.0).h(20.0).mx(2.0).fill(theme::border()))
-                .child(slash);
+        let spoken = spot.clone();
+        let speaks = shows("audio") && huddle::has_microphone(s);
+        let audio = speaks.then(|| {
+            tool(at("audio"), "Record audio clip", Icon::Mic, false)
+                .on_press(move |s: &mut State, tx: &mut Tx| clip::start(s, &spoken, tx))
+        });
+        if audio.is_some() || shows("slash") {
+            line = line.child(el().w(1.0).h(20.0).mx(2.0).fill(theme::border()));
         }
+        line = line
+            .children(audio)
+            .children(shows("slash").then_some(slash));
     }
     if spot.thread.is_some() && spot.edit.is_none() && broadcast_place(s) == "button" {
         let on = draft.is_some_and(|draft| draft.broadcast);

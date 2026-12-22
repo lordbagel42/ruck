@@ -231,3 +231,35 @@ fn a_poll_counts_the_votes() {
     window.click(&vote);
     window.until("the vote shows", |s| poll(s).contains("<@U0ME>"));
 }
+
+#[test]
+fn a_voice_message_is_recorded_and_sent() {
+    let mut window = window();
+    window.click("composer-audio");
+    window.until("the clip has a second", |s| {
+        super::clip::length(s).is_some_and(|length| length.as_secs() >= 1)
+    });
+    window.click("clip-stop");
+    window.write("listen");
+    window.press(Key::Enter);
+    let file = |s: &State| {
+        let channel = s.shared.open.borrow().channel.clone().unwrap();
+        let store = s.store();
+        let last = store.timeline(&channel).unwrap().messages.last().cloned();
+        last.and_then(|message| message.files.first().cloned())
+    };
+    window.until("the clip is sent", |s| file(s).is_some());
+    let sent = file(&window.rt.state).unwrap();
+    assert!(sent.is_audio(), "{sent:?}");
+}
+
+#[test]
+fn escape_drops_a_voice_message() {
+    let mut window = window();
+    window.write("still here");
+    window.click("composer-audio");
+    window.until("it records", |s| super::clip::length(s).is_some());
+    window.press(Key::Escape);
+    assert!(super::clip::length(&window.rt.state).is_none());
+    assert_eq!(typed(&window), "still here");
+}

@@ -4733,6 +4733,7 @@ dependencies = [
  "axum",
  "futures-util",
  "pulldown-cmark",
+ "rustix 1.1.7",
  "serde_json",
  "str0m",
  "taut-huddle",

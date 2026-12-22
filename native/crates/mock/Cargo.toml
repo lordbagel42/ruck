@@ -15,5 +15,8 @@ str0m.workspace = true
 taut-huddle.workspace = true
 tokio.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["process"] }
+
 [lints]
 workspace = true

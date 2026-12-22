@@ -1,5 +1,11 @@
 //! Pictures drawn from a number, so the server needs no binary files.
 
+use std::collections::HashMap;
+use std::sync::{LazyLock, mpsc};
+
+use axum::body::Bytes;
+use tokio::sync::oneshot;
+
 /// A small deterministic random source.
 #[derive(Clone)]
 pub struct Rng(pub u64);
@@ -62,6 +68,35 @@ pub fn avatar(seed: &str) -> Vec<u8> {
         let [r, g, b] = if on { front } else { back };
         [r, g, b, 1.0]
     })
+}
+
+/// How many drawn pictures to keep.
+const KEPT: usize = 256;
+
+/// The picture with this name, drawn on a thread that leaves most of the time to others. A real
+/// server has its own computer, so a busy one here must not slow the app that the tests measure.
+pub async fn aside(name: String, draw: impl FnOnce() -> Vec<u8> + Send + 'static) -> Bytes {
+    type Job = Box<dyn FnOnce(&mut HashMap<String, Bytes>) + Send>;
+    static PAINTER: LazyLock<mpsc::Sender<Job>> = LazyLock::new(|| {
+        let (jobs, queue) = mpsc::channel::<Job>();
+        std::thread::spawn(move || {
+            #[cfg(target_os = "linux")]
+            rustix::process::setpriority_process(None, 10).ok();
+            let mut kept = HashMap::new();
+            queue.into_iter().for_each(|job| job(&mut kept));
+        });
+        jobs
+    });
+    let (done, picture) = oneshot::channel();
+    let job = move |kept: &mut HashMap<String, Bytes>| {
+        if kept.len() > KEPT {
+            kept.clear();
+        }
+        let picture = kept.entry(name).or_insert_with(|| draw().into());
+        done.send(picture.clone()).ok();
+    };
+    PAINTER.send(Box::new(job)).ok();
+    picture.await.unwrap_or_default()
 }
 
 /// A landscape: a sky, a sun and three rows of hills.

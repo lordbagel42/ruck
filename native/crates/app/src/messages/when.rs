@@ -1,12 +1,34 @@
 //! Times as Slack writes them.
 
+use std::cell::RefCell;
+use std::time::Instant;
+
 use rune::LocalTime;
+use rustc_hash::FxHashMap;
 use taut_slack::Ts;
 
 use crate::lang;
 
+/// Zones change their offset on a quarter of an hour.
+const QUARTER: i64 = 900;
+
+/// The time on the user's clock. Every row of a list asks for some, and the system reads a file
+/// for each answer, so the offsets stay here for some seconds.
 pub fn local(secs: i64) -> LocalTime {
-    LocalTime::at(secs * 1000)
+    thread_local! {
+        static OFFSETS: RefCell<(Option<Instant>, FxHashMap<i64, i32>)> = RefCell::default();
+    }
+    let offset = OFFSETS.with_borrow_mut(|(since, offsets)| {
+        // The user can move to another zone.
+        if since.is_none_or(|since| since.elapsed().as_secs() > 5) {
+            offsets.clear();
+            *since = Some(Instant::now());
+        }
+        let quarter = secs.div_euclid(QUARTER);
+        let ask = || LocalTime::at(quarter * QUARTER * 1000).offset;
+        *offsets.entry(quarter).or_insert_with(ask)
+    });
+    LocalTime::at_offset(secs * 1000, offset)
 }
 
 /// The number of the local day, for comparing two times.

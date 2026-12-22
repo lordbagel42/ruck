@@ -2415,12 +2415,15 @@ async fn file(
     }
     let content = state.lock().files.get(&id).cloned();
     let bytes = match content {
-        Some(Content::Bytes(bytes)) => bytes,
+        Some(Content::Bytes(bytes)) => bytes.into(),
         Some(Content::Scene {
             seed,
             width,
             height,
-        }) => art::scene(&seed, width, height),
+        }) => {
+            let name = format!("{seed} {width}x{height}");
+            art::aside(name, move || art::scene(&seed, width, height)).await
+        }
         None => return StatusCode::NOT_FOUND.into_response(),
     };
     let kind = [(header::CONTENT_TYPE, mimetype(&name))];
@@ -2432,7 +2435,7 @@ async fn file(
         return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
     }
     let range = [(header::CONTENT_RANGE, format!("bytes {from}-{to}/{total}"))];
-    let bytes = bytes[from..=to].to_vec();
+    let bytes = bytes.slice(from..=to);
     (StatusCode::PARTIAL_CONTENT, kind, range, bytes).into_response()
 }
 
@@ -2467,10 +2470,17 @@ fn part(headers: &HeaderMap, total: usize) -> Option<(usize, usize)> {
 }
 
 async fn public(Path((kind, name)): Path<(String, String)>) -> Response {
-    let stem = name
-        .rsplit_once('.')
-        .map_or(name.as_str(), |(stem, _)| stem);
-    let bytes = match kind.as_str() {
+    let mimetype = mimetype(&name);
+    let bytes = art::aside(format!("{kind}/{name}"), move || drawn(&kind, &name)).await;
+    if bytes.is_empty() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    ([(header::CONTENT_TYPE, mimetype)], bytes).into_response()
+}
+
+fn drawn(kind: &str, name: &str) -> Vec<u8> {
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    match kind {
         "avatar" => art::avatar(stem),
         "emoji" if name.ends_with(".gif") => art::spinner(),
         "emoji" => art::emoji(stem),
@@ -2486,9 +2496,8 @@ async fn public(Path((kind, name)): Path<(String, String)>) -> Response {
         "scene" if name.ends_with(".gif") => art::spinner(),
         "scene" => art::scene(stem, 320, 200),
         "gradient" => art::gradient(stem, 320, 200),
-        _ => return StatusCode::NOT_FOUND.into_response(),
-    };
-    ([(header::CONTENT_TYPE, mimetype(&name))], bytes).into_response()
+        _ => Vec::new(),
+    }
 }
 
 /// Makes things happen, for tests and for agents that need a certain state.

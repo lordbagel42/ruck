@@ -3,12 +3,12 @@
 use std::sync::Arc;
 
 use rune::Tx;
-use taut_slack::Id;
 use taut_slack::model::Message;
+use taut_slack::{Event, Id};
 
 use super::{Spot, dates, glance, viewer};
 use crate::composer;
-use crate::state::State;
+use crate::state::{Pane, State};
 
 /// The newest message of the open channel that fits.
 fn find(s: &State, fits: impl Fn(&Message) -> bool) -> Option<(Id, Arc<Message>)> {
@@ -22,6 +22,30 @@ fn find(s: &State, fits: impl Fn(&Message) -> bool) -> Option<(Id, Arc<Message>)
 pub fn thread(s: &mut State, tx: &mut Tx) {
     if let Some((channel, root)) = find(s, |message| message.reply_count > 0) {
         s.open_thread(&channel, root.ts, tx);
+    }
+}
+
+/// The menu of a moderator.
+pub fn moderation(s: &mut State, tx: &mut Tx) {
+    s.store_mut().moderates = Some(taut_slack::store::Moderates {
+        lock: true,
+        hide: true,
+    });
+    thread(s, tx);
+    if let Some(Pane::Thread { channel, root }) = s.pane.clone() {
+        super::moderation::open(s, &channel, root, tx);
+    }
+}
+
+pub fn paused_thread(s: &mut State, tx: &mut Tx) {
+    thread(s, tx);
+    if let Some(Pane::Thread { channel, root: ts }) = s.pane.clone() {
+        let news = Event::Locked {
+            channel,
+            ts,
+            locked: true,
+        };
+        s.store_mut().apply(news, std::time::Instant::now());
     }
 }
 

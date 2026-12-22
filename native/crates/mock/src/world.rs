@@ -275,6 +275,19 @@ impl World {
         Ok(())
     }
 
+    /// Stops the replies to a message, or permits them again.
+    pub fn lock(&mut self, channel: &str, at: u64, on: bool) -> Result<(), &'static str> {
+        self.change(channel, at, |message| {
+            message["is_locked"] = json!(on);
+            Ok(())
+        })?;
+        self.emit(
+            Audience::Channel(channel.into()),
+            json!({"type": "message", "subtype": "message_locked", "hidden": true, "channel": channel, "thread_ts": ts(at), "is_locked": on, "locked_by_team_id": self.team["id"]}),
+        );
+        Ok(())
+    }
+
     pub fn pin(
         &mut self,
         channel: &str,

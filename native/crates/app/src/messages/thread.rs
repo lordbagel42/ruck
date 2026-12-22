@@ -68,6 +68,7 @@ fn header(s: &State, channel: &Id, root: Ts) -> El {
         )
         .child(row().grow(1.0).shrink().pl(8.0).children(place))
         .children(s.plugins.thread_header::<State>(&open))
+        .children(super::moderation::button(s, channel, root))
         .child(
             ui::icon_button("thread-more", "More actions", Icon::More).on_press(
                 move |s: &mut State, tx: &mut Tx| {

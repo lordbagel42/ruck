@@ -1102,6 +1102,7 @@ impl State {
         }
         let cmd = self.store_mut().open_thread(channel, root);
         self.send(cmd);
+        messages::moderation::ask(self);
         // In the window of a thread, the next one takes its place.
         if self.in_window() && matches!(self.page, Page::Empty | Page::Thread { .. }) {
             self.go(

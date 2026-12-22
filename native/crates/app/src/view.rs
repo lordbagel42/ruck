@@ -516,6 +516,12 @@ pub const SCENES: &[Scene] = &[
     }),
     ("huddle-invite", |s| s.scene = Some(huddle::scenes::invite)),
     ("thread", |s| s.scene = Some(messages::scenes::thread)),
+    ("thread-moderation", |s| {
+        s.scene = Some(messages::scenes::moderation);
+    }),
+    ("thread-paused", |s| {
+        s.scene = Some(messages::scenes::paused_thread);
+    }),
     ("threads", |s| {
         s.scene = Some(|s, tx| s.open_threads(tx));
     }),

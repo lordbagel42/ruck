@@ -295,8 +295,19 @@ enum Pages {
     All,
 }
 
+/// What the user may do with the threads of others.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Moderates {
+    /// Stop the replies, and permit them again.
+    pub lock: bool,
+    /// Hide a thread from everyone.
+    pub hide: bool,
+}
+
 #[derive(Default)]
 pub struct Store {
+    /// None until someone asks Slack.
+    pub moderates: Option<Moderates>,
     pub me: Id,
     pub team: Team,
     /// The user set themselves to away.
@@ -1925,6 +1936,13 @@ impl Store {
                 user,
                 added,
             } => self.react(&channel, ts, &name, &user, added),
+            Event::Locked {
+                channel,
+                ts,
+                locked,
+            } => {
+                self.edit(&channel, ts, |message| message.locked = locked);
+            }
             Event::Pinned { channel, ts, by } => {
                 self.edit(&channel, ts, |message| message.pinned_by.clone_from(&by));
             }

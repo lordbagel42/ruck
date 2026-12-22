@@ -517,6 +517,12 @@ pub enum Event {
     },
     /// An answer to a slash command that only the user sees.
     Notice(String),
+    /// Moderators stopped the replies to a message, or permit them again.
+    Locked {
+        channel: Id,
+        ts: Ts,
+        locked: bool,
+    },
     Pinned {
         channel: Id,
         ts: Ts,
@@ -2813,6 +2819,11 @@ pub fn live_event(value: &Value) -> Option<Event> {
                 Some("message_changed" | "message_replied") => Event::Changed {
                     channel,
                     message: Arc::new(Message::from_json(&value["message"])?),
+                },
+                Some("message_locked") => Event::Locked {
+                    channel,
+                    ts: ts(&value["thread_ts"])?,
+                    locked: value["is_locked"] == true,
                 },
                 Some("message_deleted") => Event::Deleted {
                     channel,

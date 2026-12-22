@@ -1409,6 +1409,14 @@ fn closed(s: &State, channel: &Channel, thread: Option<Ts>) -> Option<El> {
             ),
         );
     }
+    let locked = |root| {
+        let store = s.store();
+        store.message(&channel.id, root).is_some_and(|it| it.locked)
+    };
+    if thread.is_some_and(locked) {
+        let line = "Replies and reactions have been turned off for this thread.";
+        return Some(note(line.to_owned()));
+    }
     if channel.is_read_only {
         return Some(note(format!("Only some people can write in {name}.")));
     }

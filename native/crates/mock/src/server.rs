@@ -1135,6 +1135,16 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 return Err("no_text");
             }
             let mut message = json!({"user": me, "text": body});
+            if let Some(root) = params.get("thread_ts").and_then(|root| micros(root)) {
+                let world = state.lock();
+                let root = world
+                    .channels
+                    .get(channel)
+                    .and_then(|it| it.messages.get(&root));
+                if root.is_some_and(|root| root["is_locked"] == true) {
+                    return Err("thread_locked");
+                }
+            }
             if attached[0].is_object() {
                 message["attachments"] = attached;
             }
@@ -1201,6 +1211,23 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         "chat.delete" => {
             let (channel, at) = (need("channel")?, at("ts")?);
             state.change(|world| world.delete(channel, at, Some(me)))?;
+            Ok(json!({}))
+        }
+        "moderation.locks.create" | "moderation.locks.remove" | "moderation.thread.hide" => {
+            let (channel, at) = (need("channel_id")?, at("thread_ts")?);
+            state.change(|world| {
+                if world
+                    .users
+                    .get(me)
+                    .is_none_or(|user| user["is_admin"] != true)
+                {
+                    return Err("not_allowed");
+                }
+                if method == "moderation.thread.hide" {
+                    return world.delete(channel, at, None);
+                }
+                world.lock(channel, at, method == "moderation.locks.create")
+            })?;
             Ok(json!({}))
         }
         "pins.add" | "pins.remove" => {
@@ -1730,12 +1757,18 @@ fn lookup(state: &State, what: &str, headers: &HeaderMap, body: &str) -> Json<Va
             .collect(),
         // Nobody may call everyone in #random.
         "permissions/info" => {
+            let admin = world.users[user]["is_admin"] == true;
             let channel = input["channel_id"].as_str();
             let channel = channel.and_then(|id| world.channels.get(id));
             let limited = channel.is_none_or(|channel| channel.info["name"] == "random");
             let wanted = input["permissions"].as_array().into_iter().flatten();
             let allowed: Vec<_> = wanted
                 .filter(|id| !limited || *id != "CAN_AT_CHANNEL")
+                .filter(|id| {
+                    admin
+                        || !["LOCK_THREADS", "REVIEW_FLAGGED_CONTENT"]
+                            .contains(&id.as_str().unwrap_or(""))
+                })
                 .collect();
             return Json(json!({"ok": true, "allowed": allowed}));
         }

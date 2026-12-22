@@ -917,6 +917,9 @@ pub struct Message {
     pub pinned_by: Option<Id>,
     /// The user keeps it for later.
     pub saved: bool,
+    /// Moderators stopped the replies to it.
+    #[serde(default)]
+    pub locked: bool,
     /// Only the reader can see it.
     pub ephemeral: bool,
     pub client_msg_id: Option<String>,
@@ -1071,6 +1074,7 @@ impl Message {
             reply_count: value["reply_count"].as_u64().unwrap_or(0) as u32,
             reply_users: decode_each(value["reply_users"].clone()),
             latest_reply: ts("latest_reply"),
+            locked: value["is_locked"] == true,
             subscribed: value["subscribed"].as_bool().unwrap_or(false),
             last_read: ts("last_read"),
             edited: value["edited"]["ts"].as_str().and_then(Ts::parse),

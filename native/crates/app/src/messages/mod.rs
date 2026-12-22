@@ -12,6 +12,7 @@ mod links;
 pub mod list;
 mod look;
 pub mod media;
+pub mod moderation;
 mod reactions;
 pub mod row;
 pub mod scenes;

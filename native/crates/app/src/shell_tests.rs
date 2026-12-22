@@ -515,6 +515,62 @@ fn two_accounts_of_one_workspace_stay_apart() {
     std::fs::remove_dir_all(&data).ok();
 }
 
+#[test]
+fn a_moderator_stops_the_replies_to_a_thread() {
+    let mock = Mock::start(&Options {
+        chatter: false,
+        ..Options::default()
+    });
+    let mock = mock.unwrap();
+    let open = |user: &str| {
+        let mut window = Window::with_session(taut_slack::client::Session {
+            base_url: mock.url(),
+            token: Mock::token(user),
+            cookie: Mock::cookie(user),
+            ..Default::default()
+        });
+        window.run(|s, tx| s.open_channel(&"C0001GENERAL".into(), tx));
+        window.until("the messages", |s| {
+            let store = s.store();
+            let known = store.timeline("C0001GENERAL");
+            known.is_some_and(|known| known.messages.len() > 5)
+        });
+        window
+    };
+    let (mut admin, mut other) = (open("UESME"), open(ME));
+    for window in [&mut admin, &mut other] {
+        window.run(crate::messages::scenes::thread);
+        window.until("the rights", |s| s.store().moderates.is_some());
+    }
+    admin.until("the rights of the admin", |s| {
+        s.store().moderates.is_some_and(|may| may.lock && may.hide)
+    });
+    let has = |window: &Window, key: &str| {
+        let keys = window.rt.elements().into_iter();
+        keys.filter_map(|it| it.key).any(|known| known == key)
+    };
+    assert!(has(&admin, "thread-moderation"));
+    assert!(!has(&other, "thread-moderation"));
+
+    let locked = |s: &State| {
+        let Some(crate::state::Pane::Thread { channel, root }) = &s.pane else {
+            return false;
+        };
+        s.store()
+            .message(channel, *root)
+            .is_some_and(|it| it.locked)
+    };
+    admin.click("thread-moderation");
+    admin.press(Key::Down);
+    admin.press(Key::Enter);
+    admin.click("confirm-ok");
+    let note = "Replies and reactions have been turned off for this thread.";
+    for window in [&mut admin, &mut other] {
+        window.until("the lock", locked);
+        assert!(texts(window).iter().any(|text| text == note));
+    }
+}
+
 /// The newest message of a conversation.
 fn newest(s: &State, channel: &str) -> String {
     let store = s.store();

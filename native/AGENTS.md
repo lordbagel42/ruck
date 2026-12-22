@@ -43,7 +43,7 @@ The goal is a close copy of Slack's current desktop client in its dark theme, an
 
 - `native/scripts/slack-reference TEXT` prints the rules of Slack's live stylesheet whose selector contains `TEXT`. Take sizes, spacing, radii, colours and states from it. Colours are `--dt_color-*` tokens in `.sk-client-theme--dark`.
 - `native/scripts/slack-client/slack-client OUT_DIR [SCENE...]` photographs Slack's real client on the same mock workspace: 41 views in 2 minutes, or one in 10 seconds. It needs `taut-mock` on port 4040. No sign-in, and no request reaches Slack's API. Scenes are in `scenes.mjs`. Make our snapshot at the same size and put the two side by side before you call a view done.
-- `--css SELECTOR` prints the computed style and box of an element, `--steps FILE.mjs` drives the page with Playwright, `--light` and `--size WxH` change the look, `--log` lists each API call and which ones the mock lacks. Add missing answers to `stubs.mjs`, or to the mock when our app needs them too.
+- `--css SELECTOR` prints the computed style and box of an element, `--steps FILE.mjs` drives the page with Playwright, `--light` and `--size WxH` change the look, `--log` lists each API call and which ones the mock lacks. Add missing answers to the mock when our app needs them, else to `stubs.mjs`.
 - The files belong to Slack. Read values from them. Never commit them, their icons or their pictures: draw icons that match in shape and weight.
 - Text is Lato, which Slack uses: 400 for text, 700 for bold, 900 for names and titles.
 

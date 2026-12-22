@@ -23,6 +23,7 @@ fn session(mock: &Mock, user: &str) -> Session {
         base_url: mock.url(),
         token: Mock::token(user),
         cookie: Mock::cookie(user),
+        enterprise: None,
     }
 }
 

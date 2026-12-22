@@ -66,12 +66,10 @@ pub enum Cmd {
     },
     /// Loads the people whose names match.
     FindUsers {
-        team: Id,
         query: String,
     },
     /// Loads the channels whose names match.
     FindChannels {
-        team: Id,
         query: String,
     },
     Mute {
@@ -453,29 +451,46 @@ async fn boot(client: Client, out: Out, hurry: Arc<tokio::sync::Notify>) {
     }
 }
 
+const COUNT_PARAMS: [(&str, &str); 4] = [
+    ("thread_counts_by_channel", "true"),
+    ("org_wide_aware", "true"),
+    ("include_file_channels", "true"),
+    ("include_all_unreads", "true"),
+];
+
 async fn load_boot(client: &Client) -> Result<Boot, Error> {
-    let boot_params = [("return_all_relevant_mpdms", "true")];
-    let count_params = [
-        ("thread_counts_by_channel", "true"),
-        ("include_all_unreads", "true"),
-    ];
-    let (boot, counts, sections) = tokio::join!(
-        client.call("client.userBoot", &boot_params),
-        client.call("client.counts", &count_params),
-        client.call("users.channelSections.list", &[]),
+    let channel_params = [("return_all_relevant_mpdms", "true")];
+    let (boot, listed, counts) = tokio::join!(
+        client.call("client.init", &[]),
+        client.call("client.channels", &channel_params),
+        client.call("client.counts", &COUNT_PARAMS),
     );
-    let boot = boot?;
-    // Counts and sections make the sidebar better, but the client works without them.
+    let (boot, listed) = (boot?, listed?);
+    // Counts make the sidebar better, but the client works without them.
     let counts = counts.unwrap_or_default();
-    let sections = sections.unwrap_or_default();
-    let mut channels = channels(&boot["channels"]);
-    let ims = channels_iter(&boot["ims"]).map(|mut im| {
-        im.is_member = true;
-        im
-    });
-    channels.extend(ims);
-    let mut users: Vec<User> = users(&boot["users"]);
-    users.extend(User::from_json(&boot["self"]));
+    let mut channels = Vec::new();
+    let open: FxHashSet<&str> = listed["channels"]["is_open"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    // Every conversation in this answer is one that the user is in.
+    for kind in ["channels", "ims", "mpims"] {
+        channels.extend(
+            listed["channels"][kind]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Channel::from_json)
+                .map(|mut channel| {
+                    channel.is_member = true;
+                    channel.is_open = !channel.is_dm() || open.contains(channel.id.as_str());
+                    channel
+                }),
+        );
+    }
+    let users = Vec::from_iter(User::from_json(&boot["self"]));
     let prefs = &boot["prefs"];
     let mut muted = muted_list(&prefs["muted_channels"]);
     muted.extend(muted_prefs(&prefs["all_notifications_prefs"]).unwrap_or_default());
@@ -494,7 +509,7 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
         },
         channels,
         users,
-        sections: self::sections(&sections),
+        sections: self::sections(&listed["sections"]),
         muted,
         threads_unread: counts["threads"]["has_unreads"] == true,
         thread_mentions: counts["threads"]["mention_count"].as_u64().unwrap_or(0) as u32,
@@ -515,16 +530,13 @@ fn muted_prefs(value: &Value) -> Option<Vec<Id>> {
     Some(muted.map(|(id, _)| Id::new(id)).collect())
 }
 
-fn channels_iter(value: &Value) -> impl Iterator<Item = Channel> {
+fn channels(value: &Value) -> Vec<Channel> {
     value
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Channel::from_json)
-}
-
-fn channels(value: &Value) -> Vec<Channel> {
-    channels_iter(value).collect()
+        .collect()
 }
 
 fn users(value: &Value) -> Vec<User> {
@@ -544,7 +556,8 @@ fn counts(mut value: Value) -> Vec<Count> {
     out
 }
 
-/// Slack sends sections as a linked list. This puts them in order.
+/// `users.channelSections.list` sends sections as a linked list with pages of channels.
+/// `client.channels` sends them in order with their channels. This reads both.
 fn sections(value: &Value) -> Vec<Section> {
     let raw = value["channel_sections"].as_array();
     let raw: Vec<&Value> = raw.into_iter().flatten().collect();
@@ -577,7 +590,10 @@ fn sections(value: &Value) -> Vec<Section> {
             kind: section["type"].as_str().unwrap_or_default().to_owned(),
             name: section["name"].as_str().unwrap_or_default().to_owned(),
             emoji: section["emoji"].as_str().unwrap_or_default().to_owned(),
-            channels: decode_each(section["channel_ids_page"]["channel_ids"].clone()),
+            channels: decode_each(match &section["channel_ids"] {
+                Value::Null => section["channel_ids_page"]["channel_ids"].clone(),
+                ids => ids.clone(),
+            }),
         })
         .collect()
 }
@@ -775,14 +791,14 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 out.send(Event::Previews(previews.collect()));
             }
         }
-        Cmd::FindUsers { team, query } => {
+        Cmd::FindUsers { query } => {
             // The people who are already here still match, so a failure needs no message.
-            if let Ok(found) = client.find(&team, "users", &query).await {
+            if let Ok(found) = client.find("users", &query).await {
                 out.send(Event::Users(users(&found)));
             }
         }
-        Cmd::FindChannels { team, query } => {
-            if let Ok(found) = client.find(&team, "channels", &query).await {
+        Cmd::FindChannels { query } => {
+            if let Ok(found) = client.find("channels", &query).await {
                 out.send(Event::Channels(channels(&found)));
             }
         }
@@ -1084,19 +1100,13 @@ async fn user_loader(client: Client, mut queue: UnboundedReceiver<Vec<Id>>, out:
             let out = out.clone();
             let chunk = chunk.to_vec();
             tokio::spawn(async move {
-                let ids: Vec<&str> = chunk.iter().map(Id::as_str).collect();
-                let ids = ids.join(",");
-                let mut found = match client.call("users.info", &[("users", &ids)]).await {
-                    Ok(page) => users(&page["users"]),
+                // Zero asks for each person even where Slack has not changed them.
+                let ids: Value = chunk.iter().map(|id| (id.to_string(), json!(0))).collect();
+                let args = json!({"check_interaction": true, "include_profile_only_users": true, "updated_ids": ids});
+                let found = match client.edge("users/info", args).await {
+                    Ok(page) => users(&page["results"]),
                     Err(_) => Vec::new(),
                 };
-                if found.is_empty() {
-                    for id in &chunk {
-                        if let Ok(info) = client.call("users.info", &[("user", id)]).await {
-                            found.extend(User::from_json(&info["user"]));
-                        }
-                    }
-                }
                 if !found.is_empty() {
                     out.send(Event::Users(found));
                 }
@@ -1158,10 +1168,32 @@ async fn listen(
     first: &mut bool,
 ) -> Result<(), Error> {
     let network = |error: tungstenite::Error| Error::Network(error.to_string());
-    let params = [("batch_presence_aware", "1"), ("presence_sub", "true")];
-    let connect = client.call("rtm.connect", &params).await?;
-    let url = connect["url"].as_str().unwrap_or_default();
-    let mut request = tungstenite::client::IntoClientRequest::into_client_request(url)
+    let address = client.call("client.getWebSocketURL", &[]).await?;
+    let start = "?agent=client&org_wide_aware=true&eac_cache_ts=true&cache_ts=0&name_tagging=true\
+                 &only_self_subteams=true&connect_only=true&ms_latest=true";
+    let mut url = reqwest::Url::parse(
+        address["primary_websocket_url"]
+            .as_str()
+            .unwrap_or_default(),
+    )
+    .map_err(|error| Error::Network(error.to_string()))?;
+    url.query_pairs_mut()
+        .append_pair("token", &client.session().token)
+        .append_pair("sync_desync", "1")
+        .append_pair("slack_client", "desktop")
+        .append_pair("start_args", start)
+        .append_pair("no_query_on_subscribe", "1")
+        .append_pair("flannel", "3")
+        .append_pair("lazy_channels", "1")
+        .append_pair("batch_presence_aware", "1");
+    if let Some(context) = address["routing_context"].as_str() {
+        url.query_pairs_mut().append_pair("gateway_server", context);
+    }
+    if let Some(enterprise) = &client.session().enterprise {
+        url.query_pairs_mut()
+            .append_pair("enterprise_id", enterprise);
+    }
+    let mut request = tungstenite::client::IntoClientRequest::into_client_request(url.as_str())
         .map_err(|error| Error::Network(error.to_string()))?;
     let cookie = format!("d={}", client.session().cookie);
     for (name, value) in [
@@ -1244,11 +1276,7 @@ async fn refresh_sections(client: Client, out: Out) {
 
 fn refresh_counts(client: Client, out: Out) {
     tokio::spawn(async move {
-        let params = [
-            ("thread_counts_by_channel", "true"),
-            ("include_all_unreads", "true"),
-        ];
-        if let Ok(value) = client.call("client.counts", &params).await {
+        if let Ok(value) = client.call("client.counts", &COUNT_PARAMS).await {
             out.send(Event::Counts(counts(value)));
         }
     });

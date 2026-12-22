@@ -67,6 +67,7 @@ impl Launch {
             base_url: url.trim_end_matches('/').to_owned(),
             token: Mock::token(&user),
             cookie: Mock::cookie(&user),
+            ..Session::default()
         });
         Ok(launch)
     }

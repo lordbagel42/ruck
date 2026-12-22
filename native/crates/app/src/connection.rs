@@ -70,6 +70,7 @@ impl State {
                     base_url: mock.url(),
                     token: Mock::token(ME),
                     cookie: Mock::cookie(ME),
+                    ..Session::default()
                 };
                 self.connect(session, false);
                 self.shared.test_origin.replace(mock.url());

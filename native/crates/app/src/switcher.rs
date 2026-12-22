@@ -110,12 +110,10 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             if now >= *at {
                 s.switcher.ask_at = None;
                 s.switcher.asked.clone_from(&text);
-                let team = s.store().team.id.clone();
                 s.send(Cmd::FindUsers {
-                    team: team.clone(),
                     query: text.clone(),
                 });
-                s.send(Cmd::FindChannels { team, query: text });
+                s.send(Cmd::FindChannels { query: text });
             }
         }
         _ => {

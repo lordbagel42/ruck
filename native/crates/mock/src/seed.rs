@@ -200,7 +200,7 @@ pub struct Options {
 fn user(id: &str, handle: &str, name: &str, title: &str, pronouns: &str, base: &str) -> Value {
     let avatar = format!("{base}/public/avatar/{id}.png");
     json!({
-        "id": id, "team_id": "T0MOCK", "name": handle, "real_name": name, "deleted": false,
+        "id": id, "team_id": "T0MOCK0001", "name": handle, "real_name": name, "deleted": false,
         "color": format!("{:06x}", art::hash(id) & 0xff_ffff),
         "tz": "Europe/Amsterdam", "tz_label": "Central European Time",
         "tz_offset": (art::hash(id) % 24) as i64 * 3600 - 43_200, "is_bot": false,
@@ -208,7 +208,7 @@ fn user(id: &str, handle: &str, name: &str, title: &str, pronouns: &str, base: &
         "profile": {
             "real_name": name, "display_name": handle, "title": title, "pronouns": pronouns,
             "email": format!("{handle}@example.com"), "phone": "", "status_text": "", "status_emoji": "",
-            "image_48": avatar, "image_72": avatar, "image_192": avatar, "image_512": avatar,
+            "team": "T0MOCK0001", "avatar_hash": format!("m{}", id.to_lowercase()), "image_48": avatar, "image_72": avatar, "image_192": avatar, "image_512": avatar,
         },
     })
 }
@@ -216,8 +216,8 @@ fn user(id: &str, handle: &str, name: &str, title: &str, pronouns: &str, base: &
 pub fn world(options: &Options, base: &str) -> World {
     let mut rng = Rng(options.seed);
     let mut world = World {
-        team: json!({"id": "T0MOCK", "name": "Test Workspace", "domain": "test-workspace", "url": base,
-            "icon": {"image_88": format!("{base}/public/avatar/T0MOCK.png"), "image_132": format!("{base}/public/avatar/T0MOCK.png")}}),
+        team: json!({"id": "T0MOCK0001", "name": "Test Workspace", "domain": "test-workspace", "url": base,
+            "icon": {"image_88": format!("{base}/public/avatar/T0MOCK0001.png"), "image_132": format!("{base}/public/avatar/T0MOCK0001.png")}}),
         ..World::default()
     };
     let mut ids: Vec<String> = Vec::new();
@@ -328,7 +328,7 @@ pub fn world(options: &Options, base: &str) -> World {
     .into_iter()
     .enumerate()
     {
-        let id = format!("D{:04}", index + 1);
+        let id = format!("D{:04}DIRECT", index + 1);
         world.channels.insert(
             id.clone(),
             Channel {
@@ -369,7 +369,7 @@ pub fn world(options: &Options, base: &str) -> World {
         };
         world.reads.insert((ME.into(), id), read);
     }
-    let group = "G0001";
+    let group = "G0001GROUP";
     let members = [ME, "UGRACE", "UTOMO", "UDMITRI"].map(str::to_owned).into();
     world.channels.insert(
         group.into(),

@@ -80,8 +80,8 @@ pub async fn serve(listener: tokio::net::TcpListener, state: State) {
     let app = Router::new()
         .route("/", get(page))
         .route("/api/{method}", any(api))
+        .route("/cache/{team}/{*what}", post(edge))
         .route("/rtm", get(socket))
-        .route("/cache/{team}/{what}/search", post(find))
         .route("/upload/{id}", post(upload))
         .route("/files/{id}/{name}", get(file))
         .route("/public/{kind}/{name}", get(public))
@@ -224,20 +224,60 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 json!({"url": state.base, "team": world.team["name"], "team_id": world.team["id"], "user": world.users[me]["name"], "user_id": me}),
             )
         }
-        "client.userBoot" => {
+        "client.init" => {
             let world = state.lock();
-            let mine: Vec<Value> = world
-                .channels
-                .iter()
-                .filter(|(_, channel)| channel.members.contains(me))
-                .filter_map(|(id, _)| world.channel_info(me, id))
-                .collect();
-            let (ims, channels): (Vec<_>, Vec<_>) = mine
-                .into_iter()
-                .partition(|channel| channel["is_im"] == true);
             Ok(json!({
-                "self": world.users[me], "team": world.team, "channels": channels, "ims": ims,
+                "self": world.users[me], "team": world.team, "teams": [world.team],
+                "default_workspace": world.team["id"], "slack_route": world.team["id"],
                 "prefs": {"muted_channels": if me == ME { world.muted.join(",") } else { String::new() }},
+            }))
+        }
+        "client.channels" => {
+            let world = state.lock();
+            let mut out = json!({"channels": [], "ims": [], "mpims": [], "is_open": []});
+            for id in world.channels.keys() {
+                if !world.channels[id].members.contains(me) {
+                    continue;
+                }
+                let Some(info) = world.channel_info(me, id) else {
+                    continue;
+                };
+                let kind = if info["is_im"] == true {
+                    "ims"
+                } else if info["is_mpim"] == true {
+                    "mpims"
+                } else {
+                    "channels"
+                };
+                if kind != "channels" {
+                    push(&mut out["is_open"], json!(id));
+                }
+                push(&mut out[kind], info);
+            }
+            // Here Slack lists a section's channels directly, and gives the sections in order.
+            let sections: Vec<Value> = world
+                .sections
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|_| me == ME)
+                .map(|section| {
+                    let mut section = section.clone();
+                    let page = section["channel_ids_page"].take();
+                    section["channel_ids"] = page["channel_ids"].clone();
+                    section
+                })
+                .collect();
+            Ok(json!({"channels": out, "sections": {"channel_sections": sections, "entities": []}}))
+        }
+        "api.getFlannelHttpUrl" => Ok(json!({
+            "url": format!("{}/cache/{}", state.base, state.lock().team["id"].as_str().unwrap_or_default()), "ttl_seconds": 86_400,
+        })),
+        "client.getWebSocketURL" => {
+            let url = format!("{}/rtm", state.base.replacen("http", "ws", 1));
+            Ok(json!({
+                "primary_websocket_url": url, "fallback_websocket_url": url, "ttl_seconds": 86_400,
+                "routing_context": state.lock().team["id"],
             }))
         }
         "client.counts" => {
@@ -256,9 +296,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                     "channels"
                 };
                 let entry = json!({"id": id, "last_read": ts(world.last_read(me, id)), "latest": ts(newest), "mention_count": mentions, "has_unreads": unread > 0});
-                if let Some(list) = out[kind].as_array_mut() {
-                    list.push(entry);
-                }
+                push(&mut out[kind], entry);
             }
             let unread = threads(&world, me)
                 .iter()
@@ -298,9 +336,6 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             Ok(json!({"channel_sections": sections}))
         }
         "emoji.list" => Ok(json!({"emoji": state.lock().emoji})),
-        "rtm.connect" => Ok(json!({
-            "url": format!("{}/rtm?user={me}", state.base.replacen("http", "ws", 1)), "self": {"id": me},
-        })),
         "users.info" => {
             let world = state.lock();
             if let Some(ids) = params.get("users") {
@@ -621,6 +656,91 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
     }
 }
 
+fn push(list: &mut Value, item: Value) {
+    if let Some(list) = list.as_array_mut() {
+        list.push(item);
+    }
+}
+
+/// Slack's lookup service for people and channels, which its own code calls Flannel.
+async fn edge(
+    Shared(state): Shared<State>,
+    Path((_, what)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Json<Value> {
+    let refuse = |error: &str| Json(json!({"ok": false, "error": error}));
+    let Ok(input) = serde_json::from_slice::<Value>(&body) else {
+        return refuse("invalid_json");
+    };
+    let user = input["token"]
+        .as_str()
+        .and_then(|token| token.strip_prefix("xoxc-mock-"))
+        .unwrap_or_default();
+    let world = state.lock();
+    if cookie(&headers) != Some(&format!("xoxd-mock-{user}")) || !world.users.contains_key(user) {
+        return refuse("invalid_auth");
+    }
+    let wanted = || input["updated_ids"].as_object().into_iter().flatten();
+    let query = input["query"].as_str().unwrap_or_default().to_lowercase();
+    let holds = |value: &Value| {
+        value
+            .as_str()
+            .is_some_and(|text| text.to_lowercase().contains(&query))
+    };
+    let found: Vec<Value> = match what.as_str() {
+        "users/info" => wanted()
+            .filter_map(|(id, _)| world.users.get(id).cloned())
+            .collect(),
+        "channels/info" => wanted()
+            .filter_map(|(id, _)| world.channel_info(user, id))
+            .collect(),
+        "users/list" => {
+            let member = |id: &str| {
+                let channels = input["channels"].as_array();
+                channels.is_none_or(|channels| {
+                    channels.iter().all(|channel| {
+                        let channel = channel.as_str().and_then(|id| world.channels.get(id));
+                        channel.is_some_and(|channel| channel.members.contains(id))
+                    })
+                })
+            };
+            world
+                .users
+                .iter()
+                .filter(|(id, _)| member(id))
+                .map(|(_, user)| user.clone())
+                .collect()
+        }
+        "users/search" => world
+            .users
+            .values()
+            .filter(|user| {
+                holds(&user["name"])
+                    || holds(&user["real_name"])
+                    || holds(&user["profile"]["display_name"])
+            })
+            .cloned()
+            .collect(),
+        "channels/search" => world
+            .channels
+            .iter()
+            .filter(|(_, channel)| {
+                channel.info["is_channel"] == true
+                    && holds(&channel.info["name"])
+                    && (channel.info["is_private"] != true || channel.members.contains(user))
+            })
+            .filter_map(|(id, _)| world.channel_info(user, id))
+            .collect(),
+        _ => return refuse("unknown_method"),
+    };
+    let failed: Vec<&String> = wanted()
+        .map(|(id, _)| id)
+        .filter(|id| !found.iter().any(|item| item["id"] == id.as_str()))
+        .collect();
+    Json(json!({"ok": true, "results": found, "failed_ids": failed, "pending_ids": []}))
+}
+
 fn mimetype(name: &str) -> &'static str {
     match name.rsplit_once('.').map_or("", |(_, extension)| extension) {
         "png" => "image/png",
@@ -672,45 +792,6 @@ fn threads(world: &World, me: &str) -> Vec<Value> {
     });
     out.truncate(20);
     out
-}
-
-/// Slack's search for people and channels by name, which its own client uses.
-async fn find(
-    Shared(state): Shared<State>,
-    Path((_, what)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Json<Value> {
-    let input: Value = serde_json::from_slice(&body).unwrap_or_default();
-    let text = |key: &str| input[key].as_str().unwrap_or_default();
-    let me = text("token").trim_start_matches("xoxc-mock-");
-    if me.is_empty() || cookie(&headers) != Some(&format!("xoxd-mock-{me}")) {
-        return Json(json!({"ok": false, "error": "invalid_auth"}));
-    }
-    let query = text("query").to_lowercase();
-    let holds = |value: &Value| {
-        let name = value.as_str().unwrap_or_default().to_lowercase();
-        name.contains(&query)
-    };
-    let world = state.lock();
-    let results: Vec<Value> = if what == "users" {
-        let people = world.users.values().filter(|user| {
-            let profile = &user["profile"];
-            holds(&user["name"]) || holds(&user["real_name"]) || holds(&profile["display_name"])
-        });
-        people.take(30).cloned().collect()
-    } else {
-        let found = world.channels.iter().filter(|(_, channel)| {
-            channel.info["is_channel"] == true
-                && (channel.info["is_private"] != true || channel.members.contains(me))
-                && holds(&channel.info["name"])
-        });
-        let found = found.take(30);
-        found
-            .filter_map(|(id, _)| world.channel_info(me, id))
-            .collect()
-    };
-    Json(json!({"ok": true, "results": results}))
 }
 
 /// Finds messages that hold every word. Understands `from:@name`, `in:#name` and `in:@name`.
@@ -874,7 +955,11 @@ async fn socket(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    let user = params.get("user").cloned().unwrap_or_default();
+    let user = params
+        .get("token")
+        .and_then(|token| token.strip_prefix("xoxc-mock-"))
+        .unwrap_or_default()
+        .to_owned();
     if cookie(&headers) != Some(&format!("xoxd-mock-{user}")) {
         return StatusCode::FORBIDDEN.into_response();
     }

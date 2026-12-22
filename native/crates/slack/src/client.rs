@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,6 +16,9 @@ pub struct Session {
     pub token: String,
     /// The value of the `d` cookie.
     pub cookie: String,
+    /// The organization that owns the workspace, on Enterprise Grid.
+    #[serde(default)]
+    pub enterprise: Option<String>,
 }
 
 // Keeps credentials out of logs and panic messages.
@@ -67,7 +70,11 @@ impl From<reqwest::Error> for Error {
     }
 }
 
-pub const USER_AGENT: &str = concat!("Taut/", env!("CARGO_PKG_VERSION"));
+/// Slack's pages refuse a client that does not look like a browser, which blocks sign-in.
+pub const USER_AGENT: &str = concat!(
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36 Taut/",
+    env!("CARGO_PKG_VERSION")
+);
 
 /// How often one call is retried after Slack rate-limits it.
 const MAX_RETRIES: u32 = 4;
@@ -81,6 +88,8 @@ pub struct Client {
     /// Follows no redirects. For plugins.
     plain: reqwest::Client,
     session: Arc<Session>,
+    /// Where Slack answers lookups of people and channels, and until when that holds.
+    edge: Arc<tokio::sync::Mutex<Option<(String, Instant)>>>,
 }
 
 impl Client {
@@ -90,6 +99,7 @@ impl Client {
             http: http().build()?,
             plain: http().redirect(reqwest::redirect::Policy::none()).build()?,
             session: Arc::new(session),
+            edge: Arc::default(),
         })
     }
 
@@ -137,31 +147,50 @@ impl Client {
 
     /// Searches the workspace's people or channels, as Slack's own client does. `what` is `users`
     /// or `channels`.
-    pub async fn find(&self, team: &str, what: &str, query: &str) -> Result<Value, Error> {
-        let base = reqwest::Url::parse(&self.session.base_url).ok();
-        let slack = base.is_some_and(|base| base.host_str().is_some_and(is_slack));
-        let host = if slack {
-            "https://edgeapi.slack.com"
-        } else {
-            &self.session.base_url
-        };
-        let body = serde_json::json!({
-            "token": self.session.token, "query": query, "count": 30, "fuzz": 1,
-            "include_profile_only_users": true, "check_membership": true,
+    pub async fn find(&self, what: &str, query: &str) -> Result<Value, Error> {
+        let args = serde_json::json!({
+            "query": query, "count": 30, "fuzz": 1, "include_profile_only_users": true, "check_membership": true,
         });
+        let mut value = self.edge(&format!("{what}/search"), args).await?;
+        Ok(value["results"].take())
+    }
+
+    /// Looks people or channels up in the service that Slack's own client uses, such as
+    /// `users/info`. It takes many IDs in one call, which the Web API does not.
+    pub async fn edge(&self, what: &str, mut args: Value) -> Result<Value, Error> {
+        let base = {
+            // One caller asks for the address and the others wait for it.
+            let mut edge = self.edge.lock().await;
+            match &*edge {
+                Some((base, until)) if Instant::now() < *until => base.clone(),
+                _ => {
+                    let answer = self.call("api.getFlannelHttpUrl", &[]).await?;
+                    let base = answer["url"].as_str().unwrap_or_default().to_owned();
+                    let life = Duration::from_secs(answer["ttl_seconds"].as_u64().unwrap_or(3600));
+                    *edge = Some((base.clone(), Instant::now() + life));
+                    base
+                }
+            }
+        };
+        let url = reqwest::Url::parse(&format!("{base}/{what}"))
+            .map_err(|error| Error::Network(error.to_string()))?;
+        if !self.owns(&url) {
+            return Err(Error::Network("Slack gave an address outside Slack".into()));
+        }
+        args["token"] = self.session.token.as_str().into();
         let response = self
             .http
-            .post(format!("{host}/cache/{team}/{what}/search"))
+            .post(url)
             .header("Cookie", format!("d={}", self.session.cookie))
             .header("Content-Type", "text/plain;charset=UTF-8")
-            .body(body.to_string())
+            .body(args.to_string())
             .send()
-            .await?
-            .error_for_status()?;
-        let mut value: Value = serde_json::from_slice(&response.bytes().await?)
-            .map_err(|error| Error::Network(error.to_string()))?;
+            .await?;
+        let status = response.status();
+        let value: Value = serde_json::from_slice(&response.bytes().await?)
+            .map_err(|_| Error::Network(format!("{what} answered with HTTP {status}")))?;
         if value["ok"] == true {
-            return Ok(value["results"].take());
+            return Ok(value);
         }
         let code = value["error"].as_str().unwrap_or("unknown_error");
         Err(Error::Slack(code.to_owned()))
@@ -420,6 +449,7 @@ pub async fn sign_in_with_token(
         base_url,
         token: token.trim().to_owned(),
         cookie: encode_cookie(cookie),
+        enterprise: None,
     };
     let found = Client::new(session.clone())?.call("auth.test", &[]).await?;
     if !known {
@@ -433,23 +463,47 @@ pub async fn sign_in_with_token(
 pub async fn sign_in(workspace: &str, cookie: &str) -> Result<Session, Error> {
     let base_url = origin(workspace)?;
     let cookie = encode_cookie(cookie);
-    let page = http()
-        .build()?
-        .get(&base_url)
-        .header("Cookie", format!("d={cookie}"))
-        .send()
-        .await?
-        .text()
-        .await?;
-    let token = page
-        .split_once("\"api_token\":\"")
-        .and_then(|(_, rest)| rest.split_once('"'))
-        .map(|(token, _)| token.to_owned())
-        .ok_or_else(|| Error::Slack("invalid_auth".into()))?;
+    // Slack sends the members of an organization on to its own address. The HTTP client drops the
+    // cookie when the host changes, so this follows the redirects itself.
+    let http = http().redirect(reqwest::redirect::Policy::none()).build()?;
+    let bad = |error: <reqwest::Url as std::str::FromStr>::Err| Error::Network(error.to_string());
+    let mut url = reqwest::Url::parse(&base_url).map_err(bad)?;
+    let home = url.origin();
+    let mut hops = 0;
+    let page = loop {
+        let slack = url.scheme() == "https" && url.host_str().is_some_and(is_slack);
+        if !slack && url.origin() != home {
+            return Err(Error::Network(
+                "the workspace sent us to another site".into(),
+            ));
+        }
+        let response = http
+            .get(url.clone())
+            .header("Cookie", format!("d={cookie}"))
+            .send()
+            .await?;
+        let next = response
+            .headers()
+            .get("Location")
+            .and_then(|to| to.to_str().ok());
+        match next.filter(|_| response.status().is_redirection() && hops < 8) {
+            Some(next) => url = url.join(next).map_err(bad)?,
+            None => break response.text().await?,
+        }
+        hops += 1;
+    };
+    let base_url = url.origin().ascii_serialization();
+    let value = |key: &str| {
+        let (_, rest) = page.split_once(&format!("\"{key}\":\""))?;
+        Some(rest.split_once('"')?.0.to_owned())
+    };
+    let token = value("api_token").ok_or_else(|| Error::Slack("invalid_auth".into()))?;
+    let enterprise = value("enterprise_id").filter(|id| id.starts_with('E'));
     Ok(Session {
         base_url,
         token,
         cookie,
+        enterprise,
     })
 }
 
@@ -504,6 +558,7 @@ mod tests {
             base_url: "https://a.slack.com".into(),
             token: "xoxc-secret".into(),
             cookie: "xoxd-secret".into(),
+            enterprise: None,
         };
         assert!(!format!("{session:?}").contains("secret"));
     }

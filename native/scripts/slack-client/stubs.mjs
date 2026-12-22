@@ -11,10 +11,9 @@ const call = (method, args = {}) =>
     },
     body: new URLSearchParams({ token: 'xoxc-mock-' + ME, ...args }),
   }).then((r) => r.json())
-const boot = await call('client.userBoot')
+const boot = await call('client.init')
 const team = {
   ...boot.team,
-  id: TEAM,
   url: 'https://test-workspace.slack.com/',
   email_domain: '',
   plan: 'plus',
@@ -55,6 +54,7 @@ const prefs = {
   tab_ui_return_selects: true,
   client_dark_mode: 'dark',
 }
+const listed = (await call('client.channels')).channels
 const channel = (c) => ({
   ...c,
   context_team_id: TEAM,
@@ -71,51 +71,15 @@ const channel = (c) => ({
   pending_connected_team_ids: [],
   previous_names: [],
 })
-const user = (u) => ({
-  ...u,
-  team_id: TEAM,
-  profile: { ...u.profile, team: TEAM, avatar_hash: 'm' + u.id.toLowerCase() },
-})
-const all = [...boot.channels, ...boot.ims]
-const users = (await call('users.list')).members.map(user)
-const nav = []
-const pick = (list, body) => {
-  const wanted = Object.keys(body.updated_ids ?? body.updated_channels ?? {})
-  const ids = wanted.length ? wanted : (body.ids ?? [])
-  const results = list.filter((x) => ids.includes(x.id))
-  return {
-    ok: true,
-    results,
-    failed_ids: ids.filter((id) => !results.some((x) => x.id === id)),
-    pending_ids: [],
-    member_ids: ids.filter((id) => all.some((c) => c.id === id)),
-  }
-}
+const all = [...listed.channels, ...listed.ims, ...listed.mpims]
+const users = (await call('users.list')).members
 const emoji = Object.entries((await call('emoji.list')).emoji).map(
   ([name, value]) => ({ name, value, updated: 1 })
 )
-const sections = (await call('users.channelSections.list')).channel_sections
-sections.push({
-  channel_section_id: 'S5',
-  type: 'recent_apps',
-  name: '',
-  emoji: '',
-  channel_ids_page: { channel_ids: ['D0009'], count: 1 },
-})
-const match = (q, ...texts) =>
-  texts.some((t) => (t ?? '').toLowerCase().includes((q ?? '').toLowerCase()))
 export default {
-  flannel(what, body) {
+  // Answers for what the mock's own lookup service does not know.
+  edge(what, body) {
     switch (what) {
-      case 'users/info':
-        return pick(users, body)
-      case 'users/list':
-        return { ok: true, results: users, next_marker: '' }
-      case 'users/search':
-        return {
-          ok: true,
-          results: users.filter((u) => match(body.query, u.name, u.real_name)),
-        }
       case 'users/counts':
         return {
           ok: true,
@@ -124,13 +88,6 @@ export default {
             people: users.filter((u) => !u.is_bot).length,
           },
           api: { ok: true },
-        }
-      case 'channels/info':
-        return pick(all.map(channel), body)
-      case 'channels/search':
-        return {
-          ok: true,
-          results: all.map(channel).filter((c) => match(body.query, c.name)),
         }
       case 'channels/membership':
         return { ok: true, channel: body.channel, non_members: [] }
@@ -165,18 +122,6 @@ export default {
         return { ok: true, results: [], empty: true }
     }
   },
-  'api.getFlannelHttpUrl': () => ({
-    ok: true,
-    url: `https://edgeapi.slack.com/cache/${TEAM}`,
-    ttl_seconds: 86400,
-  }),
-  'client.getWebSocketURL': () => ({
-    ok: true,
-    primary_websocket_url: 'wss://wss-primary.slack.com/',
-    fallback_websocket_url: 'wss://wss-backup.slack.com/',
-    ttl_seconds: 86400,
-    routing_context: TEAM,
-  }),
   'conversations.genericInfo': (_, form) => {
     const ids = Object.keys(JSON.parse(form.updated_channels ?? '{}'))
     return {
@@ -185,13 +130,6 @@ export default {
       unchanged_channel_ids: [],
     }
   },
-  'users.channelSections.list': () => ({
-    ok: true,
-    channel_sections: sections,
-    last_updated: 1,
-    count: sections.length,
-    cursor: '',
-  }),
   'users.prefs.get': () => ({ ok: true, prefs }),
   'drafts.list': () => ({ ok: true, drafts: [], has_more: false }),
   'bookmarks.list': () => ({ ok: true, bookmarks: [] }),
@@ -202,7 +140,7 @@ export default {
 
   'client.init': () => ({
     ok: true,
-    self: { ...user(boot.self), prefs, created: 1700000000 },
+    self: { ...boot.self, prefs, created: 1700000000 },
     team,
     teams: [team],
     prefs,
@@ -230,27 +168,11 @@ export default {
     channels: [],
     is_open: all.map((c) => c.id),
   }),
-  'client.channels': () => ({
-    ok: true,
-    channels: {
-      channels: boot.channels
-        .filter((c) => c.is_member !== false && !c.is_mpim)
-        .map(channel),
-      ims: boot.ims.map(channel),
-      mpims: boot.channels.filter((c) => c.is_mpim).map(channel),
-      is_open: all.map((c) => c.id),
-    },
-    sections: {
-      channel_sections: sections.map((s) => ({
-        ...s,
-        channel_ids: (s.channel_ids_page?.channel_ids ?? []).filter((id) =>
-          all.some((c) => c.id === id && (c.is_im || c.is_member !== false))
-        ),
-        channel_ids_page: undefined,
-      })),
-      entities: [],
-    },
-  }),
+  'client.channels': (real) => {
+    for (const kind of ['channels', 'ims', 'mpims'])
+      real.channels[kind] = real.channels[kind].map(channel)
+    return real
+  },
   // Counts that land before the channels mark the conversations as missing, and the sidebar then fails.
   'client.counts': async (real) => {
     await new Promise((r) => setTimeout(r, 1500))

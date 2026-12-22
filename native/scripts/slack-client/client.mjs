@@ -51,12 +51,11 @@ fs.mkdirSync(outDir, { recursive: true })
 const MOCK = 'http://127.0.0.1:4040',
   TEAM = 'T0MOCK0001',
   ME = 'U0ME'
-// Slack's client rejects conversation IDs shorter than 9 characters.
-const back = (s) => s.replace(/\b([DG]\d{4})XMOCK\b/g, '$1')
+// Answers name the mock's address, which the page must see as Slack's.
 const out = (s) =>
   s
-    .replace(/\b([DG]\d{4})\b/g, '$1XMOCK')
-    .replaceAll('T0MOCK"', TEAM + '"')
+    .replaceAll(MOCK.replace('http', 'ws'), 'wss://wss-primary.slack.com')
+    .replaceAll(`${MOCK}/cache/`, 'https://edgeapi.slack.com/cache/')
     .replaceAll(MOCK, 'https://test-workspace.slack.com')
 const exe = execSync(
   'ls -d ~/.agent-browser/browsers/chrome-*/chrome | sort -V | tail -1'
@@ -177,14 +176,14 @@ await context.route('**/*', async (route) => {
       body: new URLSearchParams(
         Object.entries(form).map(([k, v]) => [
           k,
-          back(typeof v === 'string' ? v : JSON.stringify(v)),
+          typeof v === 'string' ? v : JSON.stringify(v),
         ])
       ),
     })
     let json = await real.json().catch(() => ({ ok: false }))
     const known = json.ok && !stubs[method]
     if (stubs[method])
-      json = await stubs[method](json, JSON.parse(back(JSON.stringify(form))))
+      json = await stubs[method](json, JSON.parse(JSON.stringify(form)))
     else if (!known) json = { ok: true }
     seen[method] ??= {
       n: 0,
@@ -206,12 +205,19 @@ await context.route('**/*', async (route) => {
     const what = url.pathname.replace(/^\/cache\/[^/]+\/+/, '')
     let body = {}
     try {
-      body = JSON.parse(back(req.postData() ?? '{}'))
+      body = JSON.parse(req.postData() ?? '{}')
     } catch {}
-    const json = stubs.flannel(what, body)
+    body.token = 'xoxc-mock-' + ME
+    let json = await fetch(`${MOCK}/cache/${TEAM}/${what}`, {
+      method: 'POST',
+      headers: { cookie: 'd=xoxd-mock-' + ME },
+      body: JSON.stringify(body),
+    }).then((r) => r.json())
+    const known = json.ok
+    if (!known) json = stubs.edge(what, body)
     seen['~' + what] ??= {
       n: 0,
-      known: json.empty ? 'EMPTY' : 'edge',
+      known: known ? 'mock' : json.empty ? 'EMPTY' : 'stub',
       form: JSON.stringify(body).slice(0, 300),
     }
     seen['~' + what].n++
@@ -231,16 +237,16 @@ await context.route('**/*', async (route) => {
   return route.fulfill({ status: 200, body: '' })
 })
 await context.routeWebSocket(/.*/, (ws) => {
-  const real = new WebSocket(`${MOCK.replace('http', 'ws')}/rtm?user=${ME}`)
+  const real = new WebSocket(
+    `${MOCK.replace('http', 'ws')}/rtm?token=xoxc-mock-${ME}`
+  )
   const queue = []
   real.onopen = () => {
     for (const m of queue.splice(0)) real.send(m)
   }
   real.onmessage = (m) => ws.send(out(String(m.data)))
   ws.onMessage((m) =>
-    real.readyState === 1
-      ? real.send(back(String(m)))
-      : queue.push(back(String(m)))
+    real.readyState === 1 ? real.send(String(m)) : queue.push(String(m))
   )
   ws.onClose(() => real.close())
 })

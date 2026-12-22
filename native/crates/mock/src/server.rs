@@ -2573,6 +2573,11 @@ async fn connected(state: State, user: String, socket: WebSocket) {
                         let ids = frame["ids"].as_array().into_iter().flatten();
                         watched.extend(ids.filter_map(|id| id.as_str().map(str::to_owned)));
                     }
+                    "subscription_update" if frame["subtype"] == "user_change_unsubscribe_request" => {
+                        for id in frame["ids"].as_array().into_iter().flatten().filter_map(|id| id.as_str()) {
+                            watched.remove(id);
+                        }
+                    }
                     "temp_channel_sub" => {
                         watched.extend(frame["channel_id"].as_str().map(str::to_owned));
                     }

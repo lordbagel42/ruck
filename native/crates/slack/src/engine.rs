@@ -2444,54 +2444,75 @@ struct Watched {
     people: VecDeque<Id>,
     /// The same people.
     known: FxHashSet<Id>,
+    /// Those of them that Slack does not know about yet.
+    asks: Vec<Id>,
+    /// People that Slack still tells about, but that left the list.
+    drops: Vec<Id>,
     lists: Vec<Id>,
 }
 
-/// A new socket asks for the news of at most this many people.
-const MOST_PEOPLE: usize = 2_000;
+/// Slack refuses to tell about more people than this, with "Too many event subscriptions".
+const MOST_PEOPLE: usize = 900;
+/// It also refuses more than a few of these requests in a short time.
+const ASK_FOR_PEOPLE_EVERY: Duration = Duration::from_secs(2);
 
 impl Watched {
-    /// Keeps what the next socket must ask for. Gives the frames that ask on this one.
-    fn add(&mut self, signal: Signal) -> Vec<Value> {
+    /// Keeps what the next socket must ask for. Gives the frame that asks on this one.
+    fn add(&mut self, signal: Signal) -> Option<Value> {
         match signal {
             Signal::Presence(ids) if ids != self.presence => {
                 self.presence = ids;
-                vec![presence_frame(&self.presence)]
+                Some(presence_frame(&self.presence))
             }
             Signal::People(mut ids) => {
                 ids.retain(|id| self.known.insert(id.clone()));
-                self.people.extend(ids.iter().cloned());
+                self.asks.extend(ids.iter().cloned());
+                self.people.extend(ids);
                 let old = self.people.len().saturating_sub(MOST_PEOPLE);
                 for id in self.people.drain(..old) {
                     self.known.remove(&id);
+                    match self.asks.iter().position(|ask| *ask == id) {
+                        Some(at) => drop(self.asks.remove(at)),
+                        None => self.drops.push(id),
+                    }
                 }
-                people_frames(&ids).collect()
+                None
             }
             Signal::List(id) if !self.lists.contains(&id) => {
                 self.lists.push(id.clone());
-                vec![list_frame(&id)]
+                Some(list_frame(&id))
             }
-            _ => Vec::new(),
+            _ => None,
         }
     }
 
-    fn all(&self) -> Vec<Value> {
+    /// What a new socket asks for at once. The people follow with [`Self::next_people`].
+    fn renew(&mut self) -> Vec<Value> {
+        self.drops.clear();
+        self.asks = self.people.iter().cloned().collect();
         let presence = (!self.presence.is_empty()).then(|| presence_frame(&self.presence));
         let lists = self.lists.iter().map(list_frame);
-        let people: Vec<Id> = self.people.iter().cloned().collect();
-        let others = people_frames(&people).chain(lists);
-        presence.into_iter().chain(others).collect()
+        presence.into_iter().chain(lists).collect()
+    }
+
+    fn has_people(&self) -> bool {
+        !self.asks.is_empty() || !self.drops.is_empty()
+    }
+
+    /// The next request about people. Those who left the list make room first.
+    fn next_people(&mut self) -> Value {
+        let (from, kind) = if self.drops.is_empty() {
+            (&mut self.asks, "user_change_subscribe_request")
+        } else {
+            (&mut self.drops, "user_change_unsubscribe_request")
+        };
+        let ids = from.split_off(from.len().saturating_sub(USERS_PER_CALL));
+        json!({"type": "subscription_update", "subtype": kind, "ids": ids})
     }
 }
 
 fn presence_frame(ids: &[Id]) -> Value {
     json!({"type": "presence_sub", "ids": ids})
-}
-
-fn people_frames(ids: &[Id]) -> impl Iterator<Item = Value> {
-    let kind = "user_change_subscribe_request";
-    ids.chunks(USERS_PER_CALL)
-        .map(move |ids| json!({"type": "subscription_update", "subtype": kind, "ids": ids}))
 }
 
 fn list_frame(id: &Id) -> Value {
@@ -2674,6 +2695,9 @@ async fn listen(
     client.learn(response.headers());
     let text = |frame: Value| tungstenite::Message::text(frame.to_string());
     let mut ping = tokio::time::interval(PING_EVERY);
+    let mut people = tokio::time::interval(ASK_FOR_PEOPLE_EVERY);
+    people.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut greeted = false;
     let mut heard = Instant::now();
     let mut ping_id = 0u64;
     let woken = woken();
@@ -2694,6 +2718,7 @@ async fn listen(
                     continue;
                 };
                 let kind = value["type"].as_str().unwrap_or_default();
+                greeted |= kind == "hello";
                 // Many of them come, and they say nothing.
                 let mut span = match kind {
                     "pong" => Span::none(),
@@ -2720,7 +2745,7 @@ async fn listen(
                         } else {
                             otel::spawn(boot_again(client.clone(), out.clone()));
                         }
-                        for frame in watched.all() {
+                        for frame in watched.renew() {
                             stream.send(text(frame)).await.map_err(network)?;
                         }
                         otel::spawn(refresh_huddles(client.clone(), out.clone()));
@@ -2776,11 +2801,14 @@ async fn listen(
                 Some(Signal::Frame(frame)) => stream.send(text(frame)).await.map_err(network)?,
                 Some(Signal::Reconnect) | None => return Ok(End::Closed),
                 Some(signal) => {
-                    for frame in watched.add(signal) {
+                    if let Some(frame) = watched.add(signal) {
                         stream.send(text(frame)).await.map_err(network)?;
                     }
                 }
             },
+            _ = people.tick(), if greeted && watched.has_people() => {
+                stream.send(text(watched.next_people())).await.map_err(network)?;
+            }
             _ = ping.tick() => {
                 if heard.elapsed() > SILENCE_LIMIT {
                     return Err(Error::Network("Slack stopped answering".into()));
@@ -3060,5 +3088,47 @@ mod tests {
         let channels = sections.iter().map(|section| &*section.channels);
         let ids = |ids: &[&str]| Vec::from_iter(ids.iter().copied().map(Id::new));
         assert_eq!(Vec::from_iter(channels), [ids(&["C1"]), ids(&["C2", "C3"])]);
+    }
+
+    #[test]
+    fn slack_tells_about_the_people_that_the_app_met_last() {
+        let person = |at: usize| Id::new(&format!("U{at}"));
+        let mut watched = Watched::default();
+        let mut told = FxHashSet::default();
+        // The user goes through many channels, and then back to the first.
+        for start in (0..2_500).step_by(50).chain([0]) {
+            watched.add(Signal::People((start..start + 50).map(person).collect()));
+            // Slack takes less than what comes.
+            for _ in 0..usize::from(start % 100 == 0) {
+                ask(&mut watched, &mut told);
+            }
+        }
+        while watched.has_people() {
+            ask(&mut watched, &mut told);
+        }
+        let last = (0..50).chain(2_500 - (MOST_PEOPLE - 50)..2_500);
+        assert_eq!(told, last.map(person).collect());
+
+        // A new socket knows nobody.
+        watched.renew();
+        let mut again = FxHashSet::default();
+        while watched.has_people() {
+            ask(&mut watched, &mut again);
+        }
+        assert_eq!(again, told);
+    }
+
+    fn ask(watched: &mut Watched, told: &mut FxHashSet<Id>) {
+        let frame = watched.next_people();
+        let ids = frame["ids"].as_array().unwrap();
+        assert!(!ids.is_empty() && ids.len() <= USERS_PER_CALL);
+        for id in ids.iter().filter_map(Value::as_str).map(Id::new) {
+            if frame["subtype"] == "user_change_subscribe_request" {
+                told.insert(id);
+            } else {
+                assert!(told.remove(&id), "Slack never told about {id:?}");
+            }
+        }
+        assert!(told.len() <= MOST_PEOPLE);
     }
 }

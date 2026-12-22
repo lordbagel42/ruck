@@ -4,12 +4,15 @@
 //! has a window of its own (`window.rs`); `parts.rs` draws what the main window shows of it.
 //! `video.rs` holds the cameras and screens, and `stage.rs` draws a shared screen.
 
+mod health;
+pub mod moods;
 mod panels;
 mod parts;
 pub mod scenes;
 mod stage;
 #[cfg(test)]
 mod tests;
+mod themes;
 mod video;
 mod window;
 
@@ -75,6 +78,10 @@ pub struct Ui {
     topic: TextEdit,
     /// Whether the direct message that opens next starts a huddle.
     waits_for_dm: bool,
+    checkup: health::Checkup,
+    themes: themes::Themes,
+    /// The part of the picker behind the smiley that was open last.
+    mood: moods::Mood,
     /// Whether a scene already sent its guests.
     met: bool,
     /// Whether a scene still waits for its guests.
@@ -85,12 +92,14 @@ pub struct Ui {
     pub poses: bool,
 }
 
-/// The microphones and speakers of this machine, as they were at the last look.
+/// What this machine has to hear, speak and show with, as it was at the last look.
 #[derive(Clone, Default)]
 struct Known {
     inputs: Vec<Device>,
     outputs: Vec<Device>,
     cameras: Vec<Device>,
+    /// The screens to choose from. There are none when the system itself asks the user.
+    screens: Vec<Device>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +127,7 @@ pub struct Live {
     /// When each person spoke last.
     spoke: FxHashMap<Id, f64>,
     pub reactions: Vec<Reaction>,
+    effects: Vec<moods::Effect>,
     stickers: FxHashMap<Id, (String, f64)>,
     pub thread: Option<Ts>,
     pub shows_thread: bool,
@@ -128,6 +138,14 @@ pub struct Live {
     pub hides_self: bool,
     pub page: usize,
     pub videos: video::Videos,
+    pub health: Option<taut_huddle::Health>,
+    /// For how many seconds the connection was bad without a pause.
+    faulty: u32,
+    /// How loud the microphone is while the connection panel shows it, from 0 to 1.
+    voice: f32,
+    /// Whether the user turned all cameras off, and whether their own was on before.
+    pub audio_only: bool,
+    had_camera: bool,
     pub look: stage::Look,
     repeat_at: f64,
     status_at: f64,
@@ -281,6 +299,7 @@ fn go_in(s: &mut State, channel: &Id, tx: &mut Tx) {
         }],
         spoke: FxHashMap::default(),
         reactions: Vec::new(),
+        effects: Vec::new(),
         stickers: FxHashMap::default(),
         thread: None,
         shows_thread: true,
@@ -289,12 +308,18 @@ fn go_in(s: &mut State, channel: &Id, tx: &mut Tx) {
         hides_self: false,
         page: 0,
         videos: video::Videos::default(),
+        health: None,
+        faulty: 0,
+        voice: 0.0,
+        audio_only: false,
+        had_camera: false,
         look: stage::Look::default(),
         repeat_at: 0.0,
         status_at: f64::INFINITY,
         wrote_status: false,
         count: 0,
     });
+    themes::load(s);
     s.huddle.callers.remove(channel);
     s.send(Cmd::JoinHuddle(channel.clone()));
     look_for_devices(s);
@@ -395,7 +420,7 @@ pub fn has_camera(s: &State) -> bool {
     !known_cameras(s).is_empty()
 }
 
-/// Asks the system for its microphones and speakers, which can take a while.
+/// Asks the system for its microphones, speakers, cameras and screens, which can take a while.
 pub fn look_for_devices(s: &State) {
     if rune::is_headless() || cfg!(test) {
         s.huddle
@@ -409,10 +434,12 @@ pub fn look_for_devices(s: &State) {
     std::thread::spawn(move || {
         let (inputs, outputs) = taut_huddle::audio::list();
         let cameras = video::cameras();
+        let screens = taut_huddle::screens();
         *known.lock().unwrap_or_else(|p| p.into_inner()) = Known {
             inputs,
             outputs,
             cameras,
+            screens,
         };
         if let Some(waker) = waker {
             waker();
@@ -593,11 +620,15 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= load_thread(s);
     changed |= video::tick(s, now, tx);
+    health::tick(s, now, tx);
     let me = s.store().me.clone();
     let Some(live) = &mut s.huddle.live else {
         return true;
     };
     let (speakers, reactions) = (live.spoke.len(), live.reactions.len());
+    let effects = live.effects.len();
+    live.effects.retain(|effect| effect.until > now);
+    changed |= effects != live.effects.len();
     live.spoke.retain(|_, at| now - *at < SPEAKS);
     live.reactions.retain(|reaction| reaction.until > now);
     changed |= speakers != live.spoke.len() || reactions != live.reactions.len();
@@ -618,6 +649,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     let speech = live.spoke.values().map(|at| at + SPEAKS);
     let marks = live.reactions.iter().map(|reaction| reaction.until);
+    let marks = marks.chain(live.effects.iter().map(|effect| effect.until));
     if let Some(due) = speech.chain(marks).reduce(f64::min) {
         tx.wake_at(due);
     }
@@ -644,6 +676,8 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
             }
         }
         Heard::Reconnecting => live.link = Link::Broken,
+        Heard::Health(health) => return health::heard(s, health),
+        Heard::Heard(level) => return health::listened(s, level),
         Heard::People(people) => {
             let mut list: Vec<Person> = Vec::with_capacity(people.len());
             for person in people {
@@ -740,6 +774,13 @@ fn told(s: &mut State, from: &Id, peer: &Peer, now: f64) -> bool {
     let Some(live) = &mut s.huddle.live else {
         return false;
     };
+    if let Some(reaction) = &peer.reaction
+        && reaction.kind == ReactionKind::Effect as i32
+    {
+        moods::play(live, &reaction.emoji, now);
+        react_from(live, from, &reaction.emoji, now);
+        return true;
+    }
     if let Some(reaction) = &peer.reaction
         && reaction.kind == ReactionKind::Standard as i32
     {

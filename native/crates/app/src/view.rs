@@ -273,6 +273,25 @@ pub const SCENES: &[Scene] = &[
     }),
     ("huddle-people", |s| s.scene = Some(huddle::scenes::people)),
     ("huddle-health", |s| s.scene = Some(huddle::scenes::health)),
+    ("huddle-health-network", |s| {
+        s.scene = Some(huddle::scenes::network)
+    }),
+    ("huddle-health-system", |s| {
+        s.scene = Some(huddle::scenes::system)
+    }),
+    ("huddle-health-devices", |s| {
+        s.scene = Some(huddle::scenes::devices)
+    }),
+    ("huddle-audio-only", |s| {
+        s.scene = Some(huddle::scenes::audio_only)
+    }),
+    ("huddle-themes", |s| s.scene = Some(huddle::scenes::themes)),
+    ("huddle-effects", |s| {
+        s.scene = Some(huddle::scenes::effects)
+    }),
+    ("huddle-confetti", |s| {
+        s.scene = Some(huddle::scenes::confetti)
+    }),
     ("huddle-more", |s| s.scene = Some(huddle::scenes::more)),
     ("huddle-audio", |s| s.scene = Some(huddle::scenes::audio)),
     ("huddle-cameras", |s| {

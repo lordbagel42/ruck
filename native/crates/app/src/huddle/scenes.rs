@@ -5,9 +5,10 @@ use rune::Tx;
 use taut_huddle::Voice;
 use taut_slack::Id;
 
-use super::{Link, Panel, RAISED_HAND, panels, react, set_sticker, video};
-use crate::overlay;
+use super::health::{self, Section};
+use super::{Link, Panel, RAISED_HAND, moods, panels, react, set_sticker, video};
 use crate::state::State;
+use crate::{emoji_picker, overlay};
 
 /// Goes into the huddle of #general, then does more once two others are there.
 fn then(s: &mut State, tx: &mut Tx, run: fn(&mut State, &mut Tx)) {
@@ -146,6 +147,52 @@ pub fn people(s: &mut State, tx: &mut Tx) {
 
 pub fn health(s: &mut State, tx: &mut Tx) {
     pose(s, tx, |s, tx| panels::open(s, Panel::Health, tx));
+}
+
+/// One part of the connection panel is open.
+fn section(s: &mut State, section: Section, tx: &mut Tx) {
+    panels::open(s, Panel::Health, tx);
+    s.huddle.checkup.section = Some(section);
+}
+
+/// The picker behind the smiley shows the effects.
+pub fn effects(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, tx| {
+        s.huddle.mood = moods::Mood::Effects;
+        let target = emoji_picker::Target::Huddle;
+        emoji_picker::open(s, target, "huddle-emoji", tx);
+    });
+}
+
+pub fn themes(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, super::themes::open);
+}
+
+/// Confetti for everyone.
+pub fn confetti(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, tx| moods::show(s, "tada", tx));
+}
+
+pub fn network(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, tx| section(s, Section::Network, tx));
+}
+
+pub fn system(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, tx| section(s, Section::System, tx));
+}
+
+pub fn devices(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, tx| section(s, Section::Devices, tx));
+}
+
+/// The videos are off, although two people have their cameras on.
+pub fn audio_only(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, tx| {
+        film(s, &[("UADA", false)]);
+        s.huddle.films = 0;
+        health::set_audio_only(s, true, tx);
+        panels::open(s, Panel::Health, tx);
+    });
 }
 
 pub fn more(s: &mut State, tx: &mut Tx) {

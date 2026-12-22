@@ -139,6 +139,10 @@ palette! {
     surface_strong: alpha(hex(0xf8_f8_f8), 0.25), alpha(INK, 0.25);
     /// `content-hgl-2`: the dot of a person who is there.
     active: hex(0x3d_aa_7c), hex(0x00_7a_5a);
+    /// `plt-jade-70`, `plt-honeycomb-90` and `plt-flamingo-80`: how well something works.
+    good: hex(0x63_c2_9a), hex(0x00_7a_5a);
+    weak: hex(0xed_d1_99), hex(0x73_49_00);
+    bad: hex(0xe6_a7_ba), hex(0x9e_0b_2e);
     yellow: hex(0xec_b2_2e), hex(0xec_b2_2e);
     /// The edge of the message box.
     box_edge: hex(0x56_58_56), alpha(hex(0x5e_5d_60), 0.45);
@@ -279,6 +283,7 @@ plates! {
     jade_plate: 0x00_55_3d, 0xb0_e4_ce, 0xc3_f6_e0, 0x0e_67_4d;
     ocean_plate: 0x0b_43_79, 0xb0_d3_ed, 0xc2_e6_fd, 0x0b_4c_8c;
     honeycomb_plate: 0x7c_4c_00, 0xed_d1_99, 0xfd_e3_aa, 0x8e_5b_00;
+    lagoon_plate: 0x00_2f_4b, 0x87_cc_e3, 0xe6_f5_fe, 0x12_64_a3;
     tomato_plate: 0x82_1d_0b, 0xef_c2_c0, 0xff_d6_d5, 0x92_22_0c;
 }
 

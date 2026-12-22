@@ -18,12 +18,18 @@ sonora = "0.3"
 str0m.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
+yuv = "0.8"
+zune-jpeg = "0.5"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.14", default-features = false, features = ["screencast", "tokio"] }
 pipewire = "0.10"
-yuv = "0.8"
-zune-jpeg = "0.5"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+nokhwa = { version = "0.10.11", default-features = false, features = ["input-native"] }
+# These systems have no OpenSSL of their own.
+str0m = { workspace = true, features = ["vendored"] }
+xcap = "0.10"
 
 [dev-dependencies]
 serde_json.workspace = true

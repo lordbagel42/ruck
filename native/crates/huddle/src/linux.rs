@@ -59,7 +59,7 @@ impl Source for Capture {
     fn run(self: Box<Self>, feed: &Arc<Feed>) -> Result<(), Error> {
         pipewire::init();
         match &self.0.input {
-            Input::Screen => {
+            Input::Screen(_) => {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?;

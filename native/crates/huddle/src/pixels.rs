@@ -11,8 +11,9 @@ use zune_jpeg::{
 
 use crate::{codec::Error, picture::Frame};
 
-/// How the pixels of a picture lie in memory.
+/// How the pixels of a picture lie in memory. Only PipeWire gives them all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub enum Layout {
     I420,
     Nv12,

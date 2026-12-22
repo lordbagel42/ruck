@@ -144,6 +144,23 @@ pub struct Audio {
     started: Instant,
     /// How many samples the fake devices have moved.
     moved: usize,
+    /// The loudness of the microphone, from 0 to 1, whether muted or not.
+    pub level: f32,
+    /// How far the test sound is.
+    test: Option<usize>,
+    /// The sound that waits in the speaker's ring.
+    waiting: Duration,
+}
+
+/// The sample of the test sound at a time, in samples: two soft bells.
+fn bell(at: usize) -> Option<f32> {
+    const NOTES: [(usize, f32); 2] = [(0, 659.3), (ms(180), 987.8)];
+    let note = |(start, hz): (usize, f32)| {
+        let time = at.checked_sub(start)? as f32 / RATE as f32;
+        let fade = (time * 200.0).min(1.0) * (-time * 6.0).exp();
+        Some(0.2 * fade * (time * hz * TAU).sin())
+    };
+    (at < ms(900)).then(|| NOTES.into_iter().filter_map(note).sum())
 }
 
 impl Audio {
@@ -183,6 +200,9 @@ impl Audio {
             last: now,
             started: now,
             moved: 0,
+            level: 0.0,
+            test: None,
+            waiting: Duration::ZERO,
         };
         audio.open(now);
         Ok(audio)
@@ -198,6 +218,37 @@ impl Audio {
         }
         self.devices = devices;
         self.open(Instant::now());
+    }
+
+    /// Plays a short sound to the user.
+    pub fn test_speaker(&mut self) {
+        self.test = Some(0);
+    }
+
+    /// The time from the arrival of a sound until it plays.
+    pub fn delay(&self) -> Duration {
+        self.playout.delay() + self.waiting
+    }
+
+    /// Adds the next part of the test sound.
+    fn mix_test(test: &mut Option<usize>, out: &mut [f32]) {
+        let Some(at) = test else { return };
+        for sample in out {
+            let Some(more) = bell(*at) else {
+                *test = None;
+                return;
+            };
+            *sample += more;
+            *at += 1;
+        }
+    }
+
+    /// Follows the loudness of a block from the microphone: up at once, and slowly down.
+    fn listen(level: &mut f32, block: &[f32]) {
+        let power = block.iter().map(|s| s * s).sum::<f32>() / block.len().max(1) as f32;
+        // Speech is from about -50 dB to -10 dB.
+        let now = (10.0 * power.max(1e-13).log10() + 50.0) / 40.0;
+        *level = now.clamp(0.0, 1.0).max(*level - 0.03);
     }
 
     pub fn has_mic(&self) -> bool {
@@ -272,6 +323,7 @@ impl Audio {
                 self.playout.pull(&mut out);
             }
             self.moved += out.len();
+            Self::mix_test(&mut self.test, &mut out);
             // A minute is enough for every test, and a long call must not grow.
             if let Ok(mut heard) = fake.heard.lock()
                 && heard.len() < RATE as usize * 60
@@ -284,6 +336,8 @@ impl Audio {
                 fake.voice
             };
             let from = self.moved - out.len();
+            let real = (from..self.moved).map(|at| fake.voice.sample(at));
+            Self::listen(&mut self.level, &real.collect::<Vec<_>>());
             self.voice
                 .extend((from..self.moved).map(|at| voice.sample(at)));
             return;
@@ -297,6 +351,7 @@ impl Audio {
         while speaker.rate.input(capacity - speaker.ring.slots()) < goal {
             let from = self.playing.len();
             self.playout.pull(&mut self.playing);
+            Self::mix_test(&mut self.test, &mut self.playing[from..]);
             let new = &self.playing[from..];
             speaker.rate.convert(new, |sample| {
                 let _ = speaker.ring.push(sample);
@@ -311,6 +366,7 @@ impl Audio {
             }
         }
         let waiting = speaker.rate.input(capacity - speaker.ring.slots()) * 1000 / RATE as usize;
+        self.waiting = Duration::from_millis(waiting as u64);
         let _ = self
             .cleaner
             .set_stream_delay_ms((waiting as i32 + 20).min(500));
@@ -332,6 +388,7 @@ impl Audio {
             let _ = self
                 .cleaner
                 .process_capture_f32(&[&block[..]], &mut [&mut clean[..]]);
+            Self::listen(&mut self.level, &clean);
             if self.muted {
                 clean.fill(0.0);
             }

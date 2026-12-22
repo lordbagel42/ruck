@@ -7,8 +7,9 @@ use rune::{
 };
 use taut_slack::Id;
 
-use super::{Link, Live, Panel, RAISED_HAND, Reaction, stage, video};
+use super::{Link, Live, Panel, RAISED_HAND, Reaction, health, moods, stage, themes, video};
 use crate::icons::Icon;
+use crate::keys::MAC;
 use crate::menus::{self, Item, Row};
 use crate::messages::{body, list, row::Spot};
 use crate::overlay::{self, Overlay};
@@ -55,6 +56,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(stage::view(s, live, share, size.0, size.1))
             .child(bubbles(s, live).pin(None, None, Some(10.0), Some(TOOLBAR + 10.0)))
             .child(tools)
+            .child(moods::flying(s, live, size))
             .children(overlay::view(s, cx));
         live.videos.sweep();
         return root;
@@ -122,6 +124,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(content)
                 .child(toolbar(s, live, large, size.0)),
         )
+        .child(moods::flying(s, live, size))
         .children(overlay::view(s, cx));
     live.videos.sweep();
     root
@@ -155,7 +158,8 @@ fn title(s: &State, live: &Live, large: bool) -> El {
         .key("huddle-title")
         .w_full()
         .h(TITLE)
-        .pl(27.0)
+        // The system draws its three buttons there on macOS.
+        .pl(if MAC { 80.0 } else { 27.0 })
         .pr(20.0)
         .center_y()
         .window_drag()
@@ -340,6 +344,7 @@ fn tiles(s: &State, live: &Live, large: bool, width: f32, height: f32) -> El {
         .label("People in the huddle")
         .w_full()
         .min_h(0.0)
+        .children(themes::backdrop(s, live))
         .child(
             col()
                 .w_full()
@@ -364,6 +369,7 @@ fn tiles(s: &State, live: &Live, large: bool, width: f32, height: f32) -> El {
 /// The person's camera, or else their picture.
 pub fn face(s: &State, live: &Live, user: &Id, size: f32, radius: f32) -> El {
     let camera = live.videos.camera_of(user, &s.store().me);
+    let camera = camera.filter(|_| !live.audio_only);
     let film = camera.map(|place| place.el(size, size, live.videos.scale.get(), SurfaceFit::Fill));
     // The call sends the video once a view shows its place, so the place is there from the start.
     if let Some(film) = film
@@ -779,18 +785,19 @@ pub fn toggle_thread(s: &mut State, tx: &mut Tx) {
 
 /// How strong the connection is. It opens the details.
 fn signal(live: &Live) -> El {
-    ui::plain_button("huddle-signal", "Connection")
+    ui::plain_button("huddle-signal", "Open troubleshooting panel")
         .size(32.0, 28.0)
         .radius(8.0)
         .fill(theme::WHITE)
         .hover_brightness(0.95)
-        .child(Icon::Signal.el(18.0, ink_of(live.link)))
+        .child(Icon::Signal.el(18.0, ink_of(live)))
         .on_press(|s: &mut State, tx: &mut Tx| super::panels::open(s, Panel::Health, tx))
         .pin(None, Some(17.0), Some(24.0), None)
 }
 
-fn ink_of(link: Link) -> rune::Color {
-    match link {
+fn ink_of(live: &Live) -> rune::Color {
+    match live.link {
+        Link::Good if health::is_unstable(live) => theme::hex(0xb8_6b_00),
         Link::Good => theme::BLACK,
         Link::Connecting => theme::hex(0x86_86_86),
         Link::Broken => theme::red(),
@@ -872,6 +879,11 @@ fn toolbar(s: &State, live: &Live, large: bool, width: f32) -> El {
             ("Turn off video", Icon::VideoFilled)
         } else {
             ("Turn on video", Icon::VideoOff)
+        };
+        let label = if live.audio_only {
+            "Audio only mode will be disabled if you turn on your camera"
+        } else {
+            label
         };
         let main = ui::plain_button("huddle-camera", label)
             .checked(on)
@@ -987,18 +999,23 @@ fn toolbar(s: &State, live: &Live, large: bool, width: f32) -> El {
             tool(
                 s,
                 "huddle-signal",
-                "Connection",
+                "Open troubleshooting panel",
                 Icon::Signal,
                 matches!(s.overlay, Some(Overlay::Huddle(Panel::Health))),
             )
-            .children((live.link == Link::Broken).then(|| {
-                el().size(8.0, 8.0).radius(4.0).fill(theme::red()).pin(
-                    None,
-                    Some(4.0),
-                    Some(4.0),
-                    None,
-                )
-            }))
+            .children(
+                (live.link == Link::Broken || health::is_unstable(live)).then(|| {
+                    let ink = if live.link == Link::Broken {
+                        theme::red()
+                    } else {
+                        theme::yellow()
+                    };
+                    el().size(8.0, 8.0)
+                        .radius(4.0)
+                        .fill(ink)
+                        .pin(None, Some(4.0), Some(4.0), None)
+                }),
+            )
             .on_press(|s: &mut State, tx: &mut Tx| super::panels::open(s, Panel::Health, tx)),
         )
         .child(

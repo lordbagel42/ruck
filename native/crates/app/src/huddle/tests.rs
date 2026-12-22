@@ -320,3 +320,88 @@ fn a_shared_screen_shows_large_until_the_user_goes_back() {
             .is_empty()
     });
 }
+
+#[test]
+fn audio_only_mode_turns_the_cameras_off_and_on_again() {
+    let mut window = inside();
+    turn(&mut window);
+    come(&window, "UADA", Voice::Silence, false);
+    window.until("ada is here", |s| count(s) == 2);
+    film(&window, "UADA", false, true);
+    window.click("huddle-camera");
+    let both = |s: &State| {
+        let videos = &s.huddle.live.as_ref().unwrap().videos;
+        has_picture(videos.camera_of("UADA", "U0ME"))
+            && has_picture(videos.camera_of("U0ME", "U0ME"))
+    };
+    window.until("both pictures", both);
+    window.click("huddle-signal");
+    window.click("huddle-audio-only");
+    window.until("the call sends no video to the user", |s| {
+        let live = s.huddle.live.as_ref().unwrap();
+        live.videos.camera.is_none() && live.videos.watches_nobody()
+    });
+    let live = window.rt.state.huddle.live.as_ref().unwrap();
+    assert_eq!(live.sticker.as_deref(), Some("speaker"));
+    window.click("huddle-audio-only");
+    window.until("both pictures again", both);
+    let live = window.rt.state.huddle.live.as_ref().unwrap();
+    assert!(live.sticker.is_none() && !live.videos.watches_nobody());
+}
+
+#[test]
+fn the_connection_panel_measures_and_helps() {
+    let mut window = inside();
+    turn(&mut window);
+    window.click("huddle-signal");
+    window.click("huddle-section-Network");
+    window.until("numbers of the network", |s| {
+        s.huddle.live.as_ref().unwrap().health.is_some()
+    });
+    window.frame();
+    let texts = |window: &mut Window| {
+        window.frame();
+        let texts = window.rt.elements().into_iter().filter_map(|it| it.text);
+        texts.map(|text| format!("{text}\n")).collect::<String>()
+    };
+    assert!(texts(&mut window).contains("Latency\n"));
+    window.rt.wheel(200.0, 500.0, -300.0);
+    window.frame();
+    window.click("huddle-help-0");
+    // The old page leaves with a motion.
+    for _ in 0..30 {
+        window.frame();
+    }
+    let page = texts(&mut window);
+    assert!(
+        page.contains("Try a different microphone") && !page.contains("Latency\n"),
+        "{page}"
+    );
+    window.click("huddle-help-back");
+    window.click("huddle-signal");
+    assert!(window.rt.state.huddle.checkup.section.is_none());
+}
+
+#[test]
+fn an_effect_flies_and_a_theme_changes_for_everyone() {
+    let mut window = inside();
+    turn(&mut window);
+    window.click("huddle-emoji");
+    window.click("huddle-mood-Effects");
+    window.click("huddle-effect-tada");
+    let live = window.rt.state.huddle.live.as_ref().unwrap();
+    assert_eq!(live.effects.len(), 1);
+    assert_eq!(live.reactions.len(), 1);
+    window.run(super::themes::open);
+    window.until("the themes", |s| {
+        s.overlay.is_some() && !s.huddle.themes.is_empty()
+    });
+    window.click("huddle-theme-RED_DESERT");
+    window.click("huddle-theme-save");
+    let channel = general(&window);
+    window.until("slack tells about the theme", move |s| {
+        let store = s.store();
+        let huddle = store.huddle(&channel);
+        huddle.is_some_and(|huddle| huddle.theme == "RED_DESERT")
+    });
+}

@@ -9,22 +9,26 @@ pub mod audio;
 mod call;
 pub mod clip;
 mod codec;
+#[cfg(not(target_os = "linux"))]
+mod desktop;
 mod fake;
 mod film;
 #[cfg(target_os = "linux")]
 mod linux;
 mod mp4;
 mod picture;
-#[cfg(target_os = "linux")]
 mod pixels;
 mod playout;
 pub mod signal;
+#[cfg(test)]
+mod speed;
 mod view;
 
 pub use audio::{Device, Devices, Fake, Voice};
 pub use fake::Scene;
-pub use film::{Film, Input, cameras};
+pub use film::{Film, Input, cameras, screens};
 pub use picture::{Picture, Pool, Show};
+use std::time::Duration;
 use tokio::sync::mpsc;
 pub use view::Watch;
 
@@ -93,8 +97,25 @@ pub enum Event {
     /// Every video of the others, after each change.
     Videos(Vec<Video>),
     Film(Filming),
+    /// How well the connection works, once a second.
+    Health(Health),
+    /// How loud the microphone is, from 0 to 1, also while muted. It comes after
+    /// [`Command::Listen`], ten times a second.
+    Heard(f32),
     /// The last event.
     Ended(End),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Health {
+    /// The time to the server and back.
+    pub latency: Option<Duration>,
+    /// How unevenly the sound arrives.
+    pub jitter: Duration,
+    /// The part of the sound that got lost in either direction, from 0 to 1.
+    pub lost: f32,
+    /// The time from the arrival of a sound until the speaker plays it.
+    pub delay: Duration,
 }
 
 /// Why a call ended.
@@ -123,6 +144,10 @@ pub enum Command {
     Watch(Vec<Watch>),
     /// Turns our own video on or off.
     Film(Option<Film>),
+    /// Starts or stops [`Event::Heard`].
+    Listen(bool),
+    /// Plays a short sound that only the user hears.
+    TestSpeaker,
     Leave,
 }
 

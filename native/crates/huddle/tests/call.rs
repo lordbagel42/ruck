@@ -398,6 +398,22 @@ fn two_people_hear_each_other_mute_talk_and_leave() {
     ada.until_people("mute", |people| people.iter().any(|p| sams(p) && p.muted));
     std::thread::sleep(Duration::from_millis(300));
     assert!(ada.hears(700.0) < 0.01, "a muted person is heard");
+    sam.call.send(Command::Listen(true));
+    sam.until(
+        "own voice",
+        |event| matches!(event, Event::Heard(level) if *level > 0.5),
+    );
+    sam.call.send(Command::Listen(false));
+    sam.call.send(Command::TestSpeaker);
+    // The second bell fades, so its mean over the time is low.
+    assert!(sam.hears(987.8) > 0.02, "the test sound does not play");
+    assert!(ada.hears(987.8) < 0.01, "a test sound is heard by others");
+    let health = ada.until("health", |event| matches!(event, Event::Health(_)));
+    let Event::Health(health) = health else {
+        unreachable!()
+    };
+    assert!(health.latency.is_some_and(|time| time.as_millis() < 500));
+    assert!(health.lost < 0.05, "{health:?}");
     sam.call.send(Command::Mute(false));
     ada.until_hears(700.0);
 

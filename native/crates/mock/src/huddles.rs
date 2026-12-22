@@ -410,13 +410,22 @@ impl World {
                 });
             }
             "huddles.listBackgrounds" => {
-                return Ok(json!({
-                    "categories": [{"id": "CALM", "name": "Calm places", "order": 1}],
-                    "backgrounds": [
-                        {"id": "GARDEN_OFFICE", "name": "Garden office", "category_id": "CALM", "url": "", "preview_url": ""},
-                        {"id": "NIGHT_SKY", "name": "Night sky", "category_id": "CALM", "url": "", "preview_url": ""},
-                    ],
-                }));
+                let places = [
+                    ("Calm places", "Garden office"),
+                    ("Calm places", "Night sky"),
+                    ("Calm places", "Quiet harbour"),
+                    ("Calm places", "Pine hills"),
+                    ("Far away", "Red desert"),
+                    ("Far away", "Ice field"),
+                ];
+                let list = places.iter().enumerate().map(|(at, (category, name))| {
+                    let picture = format!("{base}/public/scene/theme-{at}.png");
+                    json!({"id": name.to_uppercase().replace(' ', "_"), "name": name, "artist": null,
+                        "category_id": category, "category_name": category,
+                        "category_order": i32::from(*category != "Calm places"),
+                        "url": picture, "preview_url": picture})
+                });
+                return Ok(json!({"backgrounds": list.collect::<Vec<_>>()}));
             }
             _ => return Err("unknown_method"),
         }

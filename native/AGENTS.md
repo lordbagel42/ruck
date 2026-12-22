@@ -57,7 +57,7 @@ The goal is a close copy of Slack's current desktop client in its dark theme, an
 ## Where things live
 
 - `crates/slack`: protocol, sync engine (network threads) and `Store` (UI thread). No UI.
-- `crates/huddle`: calls over Amazon Chime, with sound and video. No Slack and no UI. It needs `nasm` to build, and on Linux also `clang` and `libpipewire-0.3-dev`.
+- `crates/huddle`: calls over Amazon Chime, with sound and video. No Slack and no UI. It needs `nasm` to build, and on Linux also `clang` and `libpipewire-0.3-dev`. `linux.rs` takes pictures from cameras and screens on Linux, and `desktop.rs` on macOS and Windows.
 - `crates/mock`: the test workspace. `chime.rs` is the media server of its huddles.
 - `crates/app/src/testing.rs`: `Window` runs the whole app without a screen on its own test workspace. Tests click, type and read back what the server has. `canvas/tests.rs` shows how.
 - `crates/plugins`: the plugin host. `api.js` is the `taut` module that plugins import.

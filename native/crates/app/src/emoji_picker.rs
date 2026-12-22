@@ -405,14 +405,18 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .anchored(ui.anchor.clone(), Side::Top, Align::Center, 7.0)
             .anchored_margin(14.0)
     };
-    picker
+    let picker = picker
         .modal_tx(true, overlay::close)
         .w(362.0)
         // The huddle's window can be low.
         .h(470.0_f32.min(cx.window_height() - 70.0))
         .radius(8.0)
         .fill(theme::bg())
-        .clip_rounded(8.0)
+        .clip_rounded(8.0);
+    if ui.target == Target::Huddle {
+        return crate::huddle::moods::picker(s, picker, || vec![search(s), grid(s), footer(s)]);
+    }
+    picker
         .child(tabs(ui))
         .child(search(s))
         .child(grid(s))

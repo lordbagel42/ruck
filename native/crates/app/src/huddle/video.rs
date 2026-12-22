@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use rune::native_surface::{
     ByteFrame, ColorGamut, ColorInfo, Format, Matrix, PlaneRecycler, Transfer,
 };
-use rune::{El, NativeSurface, SurfaceFit, Tx, Waker, el};
+use rune::{Align, El, NativeSurface, Side, SurfaceFit, Tx, Waker, el};
 use taut_huddle::{
     Call, Command, Device, End, Event, Film, Filming, Input, Picture, Pool, Scene, Show, Video,
     Watch,
@@ -16,6 +16,8 @@ use taut_huddle::{
 use taut_slack::{Id, huddles};
 
 use super::{Panel, stage};
+use crate::icons::Icon;
+use crate::menus::{self, Item};
 use crate::overlay::{self, Overlay};
 use crate::state::State;
 
@@ -197,6 +199,11 @@ impl Videos {
         places.filter(|place| place.size().is_some()).count()
     }
 
+    #[cfg(test)]
+    pub fn watches_nobody(&self) -> bool {
+        self.watched.is_empty()
+    }
+
     /// Every shared screen, the user's own last.
     pub fn shares(&self, me: &Id) -> Vec<Share<'_>> {
         let others = self.others.iter().filter(|other| other.video.screen);
@@ -282,12 +289,18 @@ pub fn cameras() -> Vec<Device> {
     taut_huddle::cameras()
 }
 
-fn film(s: &State, screen: bool, place: &Arc<Place>) -> Film {
-    let input = match (pretends(), screen) {
-        (true, true) => Input::Fake(Scene::Screen),
-        (true, false) => Input::Fake(FACE),
-        (false, true) => Input::Screen,
-        (false, false) => Input::Camera(s.prefs.camera.clone()),
+fn camera(id: Option<String>, place: &Arc<Place>) -> Film {
+    let input = match pretends() {
+        true => Input::Fake(FACE),
+        false => Input::Camera(id),
+    };
+    Film::new(input, Some(place.clone()))
+}
+
+fn share(id: Option<String>, place: &Arc<Place>) -> Film {
+    let input = match pretends() {
+        true => Input::Fake(Scene::Screen),
+        false => Input::Screen(id),
     };
     Film::new(input, Some(place.clone()))
 }
@@ -296,15 +309,18 @@ fn film(s: &State, screen: bool, place: &Arc<Place>) -> Film {
 pub fn own_film(s: &State, screen: bool) -> (Arc<Place>, Film) {
     let place = Place::new(s.waker.clone(), &Arc::default());
     place.mirror(!screen);
-    let film = film(s, screen, &place);
+    let film = match screen {
+        true => share(None, &place),
+        false => camera(s.prefs.camera.clone(), &place),
+    };
     (place, film)
 }
 
-pub fn toggle_camera(s: &mut State, _: &mut Tx) {
+pub fn toggle_camera(s: &mut State, tx: &mut Tx) {
     let on = s.huddle.live.as_ref();
     match on.is_some_and(|live| live.videos.camera.is_some()) {
         true => stop_camera(s),
-        false => start_camera(s),
+        false => start_camera(s, tx),
     }
 }
 
@@ -315,11 +331,17 @@ fn stop_camera(s: &mut State) {
     }
 }
 
-fn start_camera(s: &mut State) {
+fn start_camera(s: &mut State, tx: &mut Tx) {
+    if let Some(live) = &mut s.huddle.live
+        && live.audio_only
+    {
+        live.had_camera = false;
+        super::health::set_audio_only(s, false, tx);
+    }
     let Some(live) = &s.huddle.live else { return };
     let place = Place::new(s.waker.clone(), &live.videos.hidden);
-    place.surface.set_mirrored(true);
-    let film = film(s, false, &place);
+    place.mirror(true);
+    let film = camera(s.prefs.camera.clone(), &place);
     if let Some(live) = &mut s.huddle.live {
         live.send(Command::Film(Some(film)));
         live.videos.camera = Some(Own { place, call: None });
@@ -337,18 +359,14 @@ pub struct Preview {
 }
 
 /// Shows a camera to the user alone. None is the one that the system uses.
-pub fn look_at(s: &mut State, camera: Option<String>) {
+pub fn look_at(s: &mut State, id: Option<String>) {
     // Two films cannot always use one camera.
     s.huddle.preview = None;
     let place = Place::new(s.waker.clone(), &Arc::default());
-    place.surface.set_mirrored(true);
-    let input = match pretends() {
-        true => Input::Fake(FACE),
-        false => Input::Camera(camera.clone()),
-    };
+    place.mirror(true);
     let (sender, news) = mpsc::channel();
     let waker = s.waker.clone();
-    let film = Film::new(input, Some(place.clone()));
+    let film = camera(id.clone(), &place);
     let film = taut_huddle::preview(film, move |event| {
         if let Filming::Failed(why) = event {
             let _ = sender.send(why);
@@ -360,7 +378,7 @@ pub fn look_at(s: &mut State, camera: Option<String>) {
     let problem = film.as_ref().err().map(ToString::to_string);
     s.huddle.preview = Some(Preview {
         place,
-        camera,
+        camera: id,
         news,
         problem,
         _film: film.ok(),
@@ -368,9 +386,9 @@ pub fn look_at(s: &mut State, camera: Option<String>) {
 }
 
 /// Shows a camera to everyone, and uses it from now on.
-pub fn use_camera(s: &mut State, id: Option<String>) {
+pub fn use_camera(s: &mut State, id: Option<String>, tx: &mut Tx) {
     s.prefs.camera = id;
-    start_camera(s);
+    start_camera(s, tx);
 }
 
 pub fn toggle_screen(s: &mut State, tx: &mut Tx) {
@@ -381,11 +399,30 @@ pub fn toggle_screen(s: &mut State, tx: &mut Tx) {
     if live.videos.screen.take().is_some() {
         return;
     }
+    let known = s.huddle.devices.lock();
+    let screens = known.map_or_else(|_| Vec::new(), |known| known.screens.clone());
+    if pretends() || screens.len() < 2 {
+        return share_screen(s, None, tx);
+    }
+    let rows = screens.into_iter().map(|screen| {
+        let share = move |s: &mut State, tx: &mut Tx| {
+            share_screen(s, Some(screen.id.clone()), tx);
+        };
+        Item::new(screen.name, Icon::Screen, share).into()
+    });
+    menus::show(s, rows.collect(), [0.0; 2], tx);
+    menus::beside(s, "huddle-share", Side::Top, Align::Center);
+}
+
+fn share_screen(s: &mut State, screen: Option<String>, tx: &mut Tx) {
+    let Some(live) = &s.huddle.live else {
+        return;
+    };
     let Some(credentials) = live.credentials.clone() else {
         return s.toast("The huddle is not connected yet".to_owned(), tx);
     };
     let place = Place::new(s.waker.clone(), &live.videos.hidden);
-    let film = film(s, true, &place);
+    let film = share(screen, &place);
     let (sender, events) = mpsc::channel();
     let waker = s.waker.clone();
     let call = taut_huddle::share(&credentials, film, move |event| {

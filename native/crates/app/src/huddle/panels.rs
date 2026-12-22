@@ -1,10 +1,9 @@
 //! What opens over the buttons of the huddle's window.
 
 use rune::{Align, Cx, El, Side, SurfaceFit, TextEdit, Tx, col, el, row, spacer, text};
-use taut_huddle::Device;
 use taut_slack::Id;
 
-use super::{Link, video};
+use super::{health, themes, video};
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body;
@@ -17,6 +16,7 @@ use crate::{invite, theme};
 pub enum Panel {
     Stickers,
     People,
+    Themes,
     /// The connection and the devices.
     Health,
     Topic,
@@ -43,13 +43,14 @@ pub fn view(s: &State, panel: Panel, cx: &mut Cx<State>) -> El {
     match panel {
         Panel::Stickers => stickers(s),
         Panel::People => people(s),
-        Panel::Health => health(s),
+        Panel::Health => health::view(s, cx),
         Panel::Topic => topic(s),
+        Panel::Themes => themes::view(s),
         Panel::Camera => camera(s, cx.env().scale),
     }
 }
 
-fn panel(key: &'static str, label: &str, anchor: &str, align: Align) -> El {
+pub fn panel(key: &'static str, label: &str, anchor: &str, align: Align) -> El {
     ui::surface(col())
         .key(key)
         .role("dialog")
@@ -213,56 +214,6 @@ fn open_invite(s: &mut State, tx: &mut Tx) {
     invite::open_huddle(s, &channel, tx);
 }
 
-fn health(s: &State) -> El {
-    let Some(live) = &s.huddle.live else {
-        return el();
-    };
-    let known = s.huddle.devices.lock().unwrap_or_else(|p| p.into_inner());
-    let named = |devices: &[Device], id: &Option<String>| {
-        let found = devices
-            .iter()
-            .find(|device| Some(&device.id) == id.as_ref());
-        found
-            .map_or("System default", |device| device.name.as_str())
-            .to_owned()
-    };
-    let good = theme::active();
-    let network = match live.link {
-        Link::Good => ("Good".to_owned(), good),
-        Link::Connecting => ("Connecting…".to_owned(), theme::muted()),
-        Link::Broken => ("Reconnecting…".to_owned(), theme::danger()),
-    };
-    let microphone = if live.microphone {
-        (named(&known.inputs, &s.prefs.microphone), good)
-    } else {
-        ("Not found".to_owned(), theme::danger())
-    };
-    let speaker = (named(&known.outputs, &s.prefs.speaker), good);
-    let line = |label: &str, (value, color): (String, rune::Color)| {
-        row()
-            .w_full()
-            .h(32.0)
-            .gap(16.0)
-            .center_y()
-            .child(text(label).font(theme::BODY_BOLD).color(theme::text()))
-            .child(spacer())
-            .child(
-                text(value)
-                    .font(theme::BODY_BOLD)
-                    .color(color)
-                    .shrink()
-                    .truncate(),
-            )
-    };
-    panel("huddle-health", "Connection", "huddle-signal", Align::Start)
-        .w(380.0)
-        .px(20.0)
-        .py(14.0)
-        .child(line("Network", network))
-        .child(line("Microphone", microphone))
-        .child(line("Speaker", speaker))
-}
-
 // ---- menus ----
 
 fn device_rows(s: &State, input: bool) -> Vec<Row> {
@@ -392,10 +343,66 @@ fn camera(s: &State, scale: f32) -> El {
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     let preview = s.huddle.preview.take();
                     overlay::close(s, tx);
-                    video::use_camera(s, preview.and_then(|preview| preview.camera));
+                    video::use_camera(s, preview.and_then(|preview| preview.camera), tx);
                 }),
             ),
     )
+}
+
+/// The name of the microphone or speaker in use.
+pub fn device_name(s: &State, input: bool) -> String {
+    let known = s.huddle.devices.lock().unwrap_or_else(|p| p.into_inner());
+    let (devices, used) = if input {
+        (&known.inputs, &s.prefs.microphone)
+    } else {
+        (&known.outputs, &s.prefs.speaker)
+    };
+    let mut devices = devices.iter();
+    let found = devices.find(|device| Some(&device.id) == used.as_ref());
+    found
+        .map_or("System default", |device| device.name.as_str())
+        .to_owned()
+}
+
+pub fn choose_device(s: &mut State, input: bool, tx: &mut Tx) {
+    let rows = device_rows(s, input);
+    menus::show(s, rows, [0.0; 2], tx);
+    let anchor = if input {
+        "huddle-check-microphone"
+    } else {
+        "huddle-check-speaker"
+    };
+    menus::beside(s, anchor, Side::Bottom, Align::Start);
+}
+
+/// Chooses the camera for the next video, or switches the running one.
+pub fn choose_default_camera(s: &mut State, tx: &mut Tx) {
+    let used = s.prefs.camera.clone();
+    let rows = camera_rows(s, used.as_ref(), |s, id, tx| {
+        let live = s.huddle.live.as_ref();
+        if live.is_some_and(|live| live.videos.camera.is_some()) {
+            video::use_camera(s, Some(id), tx);
+        } else {
+            s.prefs.camera = Some(id);
+        }
+    });
+    if rows.is_empty() {
+        return;
+    }
+    menus::show(s, rows, [0.0; 2], tx);
+    menus::beside(s, "huddle-check-camera", Side::Bottom, Align::Start);
+}
+
+fn camera_rows(s: &State, used: Option<&String>, run: fn(&mut State, String, &mut Tx)) -> Vec<Row> {
+    let known = s.huddle.devices.lock().unwrap_or_else(|p| p.into_inner());
+    let rows = known.cameras.iter().enumerate().map(|(at, camera)| {
+        let id = camera.id.clone();
+        let on = Some(&id) == used || used.is_none() && at == 0;
+        Item::plain(camera.name.clone(), move |s, tx| run(s, id.clone(), tx))
+            .checked(on)
+            .into()
+    });
+    rows.collect()
 }
 
 fn choose_camera(s: &mut State, tx: &mut Tx) {
@@ -405,21 +412,8 @@ fn choose_camera(s: &mut State, tx: &mut Tx) {
         .as_ref()
         .map(|preview| preview.camera.clone());
     let used = used.flatten();
-    let known = s
-        .huddle
-        .devices
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
-    let rows = known.cameras.iter().enumerate().map(|(at, camera)| {
-        let id = camera.id.clone();
-        let on = Some(&id) == used.as_ref() || used.is_none() && at == 0;
-        let item = Item::plain(camera.name.clone(), move |s, _| {
-            video::look_at(s, Some(id.clone()));
-        });
-        Row::from(item.checked(on))
-    });
-    menus::show(s, rows.collect(), [0.0; 2], tx);
+    let rows = camera_rows(s, used.as_ref(), |s, id, _| video::look_at(s, Some(id)));
+    menus::show(s, rows, [0.0; 2], tx);
     menus::beside(s, "huddle-camera-source", Side::Bottom, Align::Start);
 }
 
@@ -455,6 +449,7 @@ pub fn open_more(s: &mut State, tx: &mut Tx) {
         .into(),
         Row::Line,
         Item::plain(topic, open_topic).into(),
+        Item::plain("Choose a huddle theme", themes::open).into(),
         Item::plain("Connection and devices", |s, tx| open(s, Panel::Health, tx)).into(),
         Item::plain(
             if hidden {

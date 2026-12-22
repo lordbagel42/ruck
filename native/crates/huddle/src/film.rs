@@ -21,8 +21,9 @@ use crate::{
 pub enum Input {
     /// A camera by its ID, or the first one.
     Camera(Option<String>),
-    /// A screen or a window. The system asks the user which one.
-    Screen,
+    /// A screen by its ID, or the first one. On Linux the system asks the user for a screen or a
+    /// window.
+    Screen(Option<String>),
     /// A made-up picture that moves, for tests and for machines without a camera.
     Fake(Scene),
 }
@@ -42,7 +43,7 @@ pub struct Film {
 impl Film {
     /// A video with the numbers that fit its kind: a screen needs sharp text, a face needs motion.
     pub fn new(input: Input, preview: Option<Arc<dyn Show>>) -> Self {
-        let screen = matches!(input, Input::Screen | Input::Fake(Scene::Screen));
+        let screen = matches!(input, Input::Screen(_) | Input::Fake(Scene::Screen));
         Self {
             input,
             most: if screen { (1920, 1080) } else { (1280, 720) },
@@ -53,7 +54,7 @@ impl Film {
     }
 
     pub fn is_screen(&self) -> bool {
-        matches!(self.input, Input::Screen | Input::Fake(Scene::Screen))
+        matches!(self.input, Input::Screen(_) | Input::Fake(Scene::Screen))
     }
 
     /// The size on the network of a picture of this size.
@@ -206,9 +207,9 @@ fn open(film: &Film) -> Box<dyn Source> {
     match &film.input {
         Input::Fake(scene) => Box::new(scene.source(film.most, film.fps)),
         #[cfg(target_os = "linux")]
-        Input::Camera(_) | Input::Screen => Box::new(crate::linux::Capture(film.clone())),
+        Input::Camera(_) | Input::Screen(_) => Box::new(crate::linux::Capture(film.clone())),
         #[cfg(not(target_os = "linux"))]
-        Input::Camera(_) | Input::Screen => Box::new(Missing),
+        Input::Camera(_) | Input::Screen(_) => Box::new(crate::desktop::Capture(film.clone())),
     }
 }
 
@@ -217,17 +218,15 @@ pub fn cameras() -> Vec<crate::Device> {
     #[cfg(target_os = "linux")]
     return crate::linux::cameras();
     #[cfg(not(target_os = "linux"))]
-    Vec::new()
+    crate::desktop::cameras()
 }
 
-#[cfg(not(target_os = "linux"))]
-struct Missing;
-
-#[cfg(not(target_os = "linux"))]
-impl Source for Missing {
-    fn run(self: Box<Self>, _: &Arc<Feed>) -> Result<(), Error> {
-        Err("Taut cannot take pictures on this system yet".into())
-    }
+/// The screens to choose from. There are none on Linux, where the system asks the user.
+pub fn screens() -> Vec<crate::Device> {
+    #[cfg(target_os = "linux")]
+    return Vec::new();
+    #[cfg(not(target_os = "linux"))]
+    crate::desktop::screens()
 }
 
 /// How long an unchanged picture waits before it goes out again. A screen gives no new picture

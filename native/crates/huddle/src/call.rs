@@ -26,7 +26,8 @@ use tokio_tungstenite::{
 };
 
 use crate::{
-    Command, Credentials, Devices, End, Event, Film, Filming, Message, Person, Video, Watch,
+    Command, Credentials, Devices, End, Event, Film, Filming, Health, Message, Person, Video,
+    Watch,
     audio::Audio,
     film::{News, Sent, Studio},
     signal::{self, CONTENT, Duplex, Frame, Kind, Media, PingKind},
@@ -84,6 +85,7 @@ pub async fn run(
         inside,
         news,
         no_video: false,
+        listens: false,
     };
     let mut since: Option<Instant> = None;
     let mut wait = Duration::from_millis(500);
@@ -132,6 +134,8 @@ struct Shared {
     news: mpsc::UnboundedReceiver<Inside>,
     /// The server refused our videos, so the call goes on with the sound alone.
     no_video: bool,
+    /// Whether somebody wants to know how loud the microphone is.
+    listens: bool,
 }
 
 /// Our own video.
@@ -159,6 +163,8 @@ impl Shared {
             Command::Devices(devices) => self.audio.set_devices(devices),
             Command::Watch(watches) => self.watch(watches),
             Command::Film(film) => self.film(film),
+            Command::Listen(on) => self.listens = on,
+            Command::TestSpeaker => self.audio.test_speaker(),
             Command::Send { .. } | Command::Leave => {}
         }
     }
@@ -326,6 +332,12 @@ struct Link<'a> {
     pings: u32,
     started: Instant,
     heard: Instant,
+    /// How unevenly the sound arrived at the last look.
+    jitter: Duration,
+    /// The part of the sound that got lost on its way here and there. The numbers for the whole
+    /// connection also count the padding of a video, which nobody reports as received.
+    lost: [f32; 2],
+    ticks: u32,
 }
 
 /// A line of the offer that receives a video.
@@ -347,6 +359,7 @@ impl<'a> Link<'a> {
             .clear_codecs()
             .enable_opus(true, false)
             .enable_bwe(Some(START))
+            .set_stats_interval(Some(Duration::from_secs(1)))
             // The playout buffer deals with lost packets, so do not hold sound back for long.
             .set_reordering_size_audio(2)
             .set_reordering_timeout_audio(Some(Duration::from_millis(30)));
@@ -378,6 +391,9 @@ impl<'a> Link<'a> {
             pings: 0,
             started: now,
             heard: now,
+            jitter: Duration::ZERO,
+            lost: [0.0; 2],
+            ticks: 0,
         })
     }
 
@@ -488,7 +504,7 @@ impl<'a> Link<'a> {
                 self.shared.settings(command);
                 return self.renew().await;
             }
-            Command::Devices(_) | Command::Leave => {
+            Command::Devices(_) | Command::Listen(_) | Command::TestSpeaker | Command::Leave => {
                 self.shared.settings(command);
                 return Ok(());
             }
@@ -889,6 +905,10 @@ impl<'a> Link<'a> {
                 packet.data,
             );
         });
+        self.ticks = self.ticks.wrapping_add(1);
+        if self.shared.listens && self.ticks.is_multiple_of(10) {
+            (self.shared.event)(Event::Heard(self.shared.audio.level));
+        }
         let microphone = Some(self.shared.audio.has_mic());
         if self.shared.microphone != microphone {
             self.shared.microphone = microphone;
@@ -956,6 +976,26 @@ impl<'a> Link<'a> {
                         // The sound and lost packets need a part of it.
                         take.studio.limit((estimate.as_f64() * 0.0009) as u32);
                     }
+                }
+                Output::Event(str0m::Event::MediaIngressStats(stats))
+                    if stats.mid == self.audio =>
+                {
+                    self.jitter = Duration::from_micros(u64::from(stats.jitter) * 1000 / 48);
+                    self.lost[0] = stats.loss.unwrap_or(0.0);
+                }
+                Output::Event(str0m::Event::MediaEgressStats(stats)) if stats.mid == self.audio => {
+                    self.lost[1] = stats.loss.unwrap_or(0.0);
+                }
+                Output::Event(str0m::Event::PeerStats(stats)) if self.connected => {
+                    let pair = stats.selected_candidate_pair;
+                    (self.shared.event)(Event::Health(Health {
+                        latency: pair
+                            .and_then(|pair| pair.current_round_trip_time)
+                            .or(stats.rtt),
+                        jitter: self.jitter,
+                        lost: self.lost[0].max(self.lost[1]),
+                        delay: self.shared.audio.delay(),
+                    }));
                 }
                 Output::Event(_) => {}
             }

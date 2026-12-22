@@ -522,6 +522,9 @@ pub const SCENES: &[Scene] = &[
     ("huddle-invite", |s| s.scene = Some(huddle::scenes::invite)),
     ("lines", |s| s.scene = Some(messages::scenes::lines)),
     ("todos", |s| s.scene = Some(messages::scenes::todos)),
+    ("thread-find", |s| {
+        s.scene = Some(messages::scenes::thread_find);
+    }),
     ("thread", |s| s.scene = Some(messages::scenes::thread)),
     ("thread-moderation", |s| {
         s.scene = Some(messages::scenes::moderation);

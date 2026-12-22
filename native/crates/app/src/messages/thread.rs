@@ -8,9 +8,9 @@ use taut_slack::model::{Message, ThreadPreview};
 use taut_slack::store::Load;
 use taut_slack::{Id, Ts};
 
-use super::list;
 use super::reactions::join;
 use super::row::{self as message_row, Spot};
+use super::{find, list};
 use crate::icons::Icon;
 use crate::plugin_ui::{blur_of, blurred};
 use crate::state::State;
@@ -32,7 +32,8 @@ pub fn view(s: &State, channel: &Id, root: Ts, cx: &mut Cx<State>) -> El {
                 .shrink()
                 .min_h(0.0)
                 .items_stretch()
-                .child(list::scroller(s, &spot)),
+                .child(list::scroller(s, &spot))
+                .children(find::view(s, &spot)),
         )
         .child(composer::view(s, channel, Some(root), cx))
 }
@@ -57,6 +58,7 @@ fn header(s: &State, channel: &Id, root: Ts) -> El {
         .child(row().grow(1.0).shrink().pl(8.0).children(place))
         .children(s.plugins.thread_header::<State>(&open))
         .children(super::moderation::button(s, channel, root))
+        .child(find::button(s, &Spot::new(s, channel, Some(root))))
         .child(
             ui::icon_button("thread-more", "More actions", Icon::More).on_press(
                 move |s: &mut State, tx: &mut Tx| {

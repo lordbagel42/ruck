@@ -127,6 +127,10 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
         .map(|_| crate::huddle::is_in(s, &spot.channel))
         .hash(&mut hash);
     s.blocks.version.hash(&mut hash);
+    let marks = ui.find.marks(spot, message.ts);
+    marks
+        .map(|(words, color)| (words, color.a.to_bits()))
+        .hash(&mut hash);
     let cards = !message.attachments.is_empty();
     (cards && spot.is_narrow(s)).hash(&mut hash);
     if let Some(latest) = message.latest_reply {
@@ -919,6 +923,7 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, moves: &[Mov
         color: if quiet { theme::muted() } else { theme::body() },
         edited: message.edited.is_some(),
         host: Some(Host::Message(&spot.channel, message)),
+        find: s.messages.find.marks(spot, message.ts),
         ..Paint::default()
     };
     let mut content = look.body.as_ref().unwrap_or(&message.body);

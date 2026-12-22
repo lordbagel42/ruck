@@ -166,3 +166,9 @@ pub fn todos(s: &mut State, tx: &mut Tx) {
     let spot = Spot::new(s, &channel, None);
     super::hover(s, &spot, fresh, true, tx.clock());
 }
+
+/// The words of a thread that the reader looks for.
+pub fn thread_find(s: &mut State, tx: &mut Tx) {
+    thread(s, tx);
+    super::find::scene(s, "the", tx);
+}

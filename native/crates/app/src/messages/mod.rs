@@ -7,6 +7,7 @@ pub mod code;
 pub mod dates;
 pub mod files;
 mod film;
+mod find;
 pub mod glance;
 mod links;
 pub mod list;
@@ -82,6 +83,7 @@ pub struct Ui {
     pub viewer: viewer::Ui,
     pub media: media::Ui,
     page: thread::Page,
+    find: find::Find,
     pub source: source::Ui,
 }
 
@@ -656,6 +658,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= media::poll(s, tx);
     changed |= thread::read_visible(s);
     changed |= source::poll(s);
+    changed |= find::poll(s);
     let pictures = s.pictures.changes();
     if pictures != s.messages.pictures_seen {
         s.messages.pictures_seen = pictures;

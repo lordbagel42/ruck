@@ -12,7 +12,7 @@ use taut_slack::body::{self, Block, Body, Inline, Style};
 use taut_slack::model::ChannelKind;
 use taut_slack::{Id, Ts, emoji};
 
-use super::{apps, files, look, when};
+use super::{apps, files, find, look, when};
 use crate::blocks::{self, Host};
 use crate::icons::Icon;
 use crate::state::State;
@@ -38,6 +38,8 @@ pub struct Paint<'a> {
     pub jumbo: bool,
     /// Marks the words that the user searched for.
     pub found: bool,
+    /// Marks these words, which the user looks for in a thread.
+    pub find: Option<(&'a str, Color)>,
     /// Who hears what the user does with the controls of an app.
     pub host: Option<Host<'a>>,
 }
@@ -50,6 +52,7 @@ impl Default for Paint<'_> {
             edited: false,
             jumbo: true,
             found: false,
+            find: None,
             host: None,
         }
     }
@@ -301,6 +304,7 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                     edited: false,
                     jumbo: false,
                     found: paint.found,
+                    find: paint.find,
                     host: None,
                 };
                 let high = if icons.is_empty() { 22.5 } else { 25.5 };
@@ -940,6 +944,12 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
     if paint.found {
         let marks = search::matches(s.search.query(), &run.text);
         let mark = SpanBox::new().bg(theme::mention_wash()).radius(2.0);
+        run.boxes
+            .extend(marks.into_iter().map(|range| (range, mark)));
+    }
+    if let Some((words, color)) = paint.find {
+        let mark = SpanBox::new().bg(color);
+        let marks = find::places(words, &run.text);
         run.boxes
             .extend(marks.into_iter().map(|range| (range, mark)));
     }

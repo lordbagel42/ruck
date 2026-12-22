@@ -391,6 +391,45 @@ fn a_message_becomes_a_to_do_and_is_done() {
     assert!(!store.message(&channel, ts).unwrap().saved);
 }
 
+#[test]
+fn words_in_a_thread_are_counted_while_replies_arrive() {
+    let mut reader = Reader::new("cats");
+    let root = reader.say("Which ink is dry?");
+    let channel = reader.spot.channel.clone();
+    let open = channel.clone();
+    reader.window.run(|s, tx| s.open_thread(&open, root, tx));
+    reader.spot.thread = Some(root);
+    reader.rest();
+    let reply = |reader: &mut Reader, text: &str| {
+        let secs = root.to_string();
+        reader.post(json!({"type": "message", "user": "UADA", "text": text, "thread_ts": secs}));
+    };
+    let count = |reader: &Reader| {
+        let shown = texts(&reader.window);
+        let found = shown
+            .iter()
+            .find(|text| text.contains(" of ") || *text == "No results");
+        found.cloned()
+    };
+    reply(&mut reader, "The blue one");
+    reader.window.click("thread-search");
+    reader.rest();
+    reader.window.write("INK");
+    reader.rest();
+    assert_eq!(count(&reader).as_deref(), Some("1 of 1"));
+
+    reply(&mut reader, "Blue ink dries first");
+    assert_eq!(count(&reader).as_deref(), Some("2 of 2"));
+    reader.window.press(rune::Key::Enter);
+    reader.rest();
+    assert_eq!(count(&reader).as_deref(), Some("1 of 2"));
+
+    reader.window.press(rune::Key::Escape);
+    reader.rest();
+    assert_eq!(count(&reader), None);
+    assert!(reader.window.rt.state.pane.is_some());
+}
+
 /// Slack's messages often name a group only by its ID.
 #[test]
 fn a_mention_of_a_group_shows_its_handle() {

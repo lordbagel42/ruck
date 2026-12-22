@@ -258,7 +258,7 @@ fn sound_select(s: &State, setting: &'static str, off: bool) -> El {
         move |s: &mut State, _: &mut Tx| {
             set(s, setting, value);
             if let Some(sound) = Sound::find(value) {
-                sound.play();
+                sounds::play(s, sound);
             }
         }
     };

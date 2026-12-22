@@ -1,18 +1,23 @@
 //! Desktop notifications for direct messages, mentions and followed threads.
 
+use std::mem::Discriminant;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use rune::{LocalTime, Tx};
-use rune_notify::{Click, Identity, Notification};
+use rune_notify::{Click, Identity};
 use rustc_hash::{FxHashMap, FxHashSet};
+use taut_banner::Banner;
 use taut_slack::engine::Event;
 use taut_slack::model::Message;
 use taut_slack::{Id, Store, Ts};
 
 use crate::menus::{Item, Row};
 use crate::messages::body;
+use crate::messages::media::network;
+use crate::sounds::Sound;
 use crate::state::State;
 use crate::{settings, sounds, times, ui};
 
@@ -26,8 +31,8 @@ pub struct Notifier {
     shown: FxHashSet<Id>,
     /// When each conversation or thread last made a sound.
     pub heard: FxHashMap<(Id, Option<Ts>), Instant>,
-    /// When each sound of a huddle was last heard.
-    pub cues: FxHashMap<sounds::Cue, Instant>,
+    /// When each kind of sound of a huddle was last heard.
+    pub cues: FxHashMap<Discriminant<sounds::Cue>, Instant>,
 }
 
 /// When the pause ends, in words.
@@ -254,18 +259,53 @@ fn has_keyword(store: &Store, text: &str) -> bool {
 
 /// Shows what a notification looks like.
 pub fn example(s: &mut State, tx: &mut Tx) {
-    let mut example = Notification::new("example", "Nice! This is a notification").sound(false);
+    let mut example = Banner {
+        id: "example".into(),
+        title: "Nice! This is a notification".into(),
+        ..Banner::default()
+    };
     if shows_text(s) {
-        example = example.body("You will see the message here.");
-    }
-    if let Some(sound) = sounds::chosen(s, "desktop_sound").filter(|_| !sounds::mutes(s)) {
-        sound.play();
+        example.body = "You will see the message here.".into();
     }
     if rune::is_headless() {
-        s.toast("Nice! This is a notification".into(), tx);
+        s.toast(example.title, tx);
     } else {
-        std::thread::spawn(move || rune_notify::post(&example));
+        let sound = sounds::chosen(s, "desktop_sound").filter(|_| !sounds::mutes(s));
+        post(s, example, sound);
     }
+}
+
+/// How long a notification waits for its sound, which comes from Slack the first time.
+const DOWNLOAD: Duration = Duration::from_secs(5);
+
+/// Shows a notification with its sound, unless the system is not to disturb the user.
+fn post(s: &State, mut banner: Banner, sound: Option<&'static Sound>) {
+    if rune::is_headless() {
+        return;
+    }
+    let Some((client, runtime)) = network(s) else {
+        return;
+    };
+    runtime.spawn(async move {
+        let file = match sound {
+            Some(sound) => tokio::time::timeout(DOWNLOAD, sound.load(&client)).await,
+            None => Ok(None),
+        };
+        let file = file.ok().flatten();
+        let name = file.as_deref().and_then(Path::file_name);
+        banner.sound = name.map(|name| name.to_string_lossy().into_owned());
+        // The system's notification service can be slow to answer.
+        std::thread::spawn(move || {
+            banner.post();
+            // macOS decides about the sound itself. If it shows nothing, it also plays nothing.
+            if let Some(file) = file
+                && !taut_banner::PLAYS
+                && rune_notify::interruptions_allowed() != Some(false)
+            {
+                sounds::play_file(file, 1.0);
+            }
+        });
+    });
 }
 
 fn shows_text(s: &State) -> bool {
@@ -359,15 +399,12 @@ pub fn landed(s: &mut State, event: &Event) {
 }
 
 fn show(s: &mut State, channel: &Id, message: &Message) {
-    let Some(notification) = compose(s, channel, message) else {
+    let Some(banner) = compose(s, channel, message) else {
         return;
     };
     s.notifier.shown.insert(channel.clone());
-    sounds::notify(s, channel, message);
-    if !rune::is_headless() {
-        // The system's notification service can be slow to answer.
-        std::thread::spawn(move || rune_notify::post(&notification));
-    }
+    let sound = sounds::notify(s, channel, message);
+    post(s, banner, sound);
 }
 
 /// Somebody asks the user to come into a huddle.
@@ -378,19 +415,19 @@ pub fn huddle(s: &mut State, channel: &Id, from: &Id) {
         return;
     }
     let title = format!("{} invites you to a huddle", s.user_name(from));
-    let notification = Notification::new(format!("{channel}-huddle"), title)
-        .body(place(s, channel))
-        .group(channel.as_str())
-        .sound(false)
-        .info("channel", channel.as_str());
+    let banner = Banner {
+        id: format!("{channel}-huddle"),
+        title,
+        body: place(s, channel),
+        group: channel.to_string(),
+        info: vec![("channel", channel.to_string())],
+        sound: None,
+    };
     s.notifier.shown.insert(channel.clone());
-    sounds::call(s);
-    if !rune::is_headless() {
-        std::thread::spawn(move || rune_notify::post(&notification));
-    }
+    post(s, banner, sounds::call(s));
 }
 
-fn compose(s: &State, channel: &Id, message: &Message) -> Option<Notification> {
+fn compose(s: &State, channel: &Id, message: &Message) -> Option<Banner> {
     let author = ui::author(s, message);
     let direct = s.store().channel(channel)?.user.is_some();
     let title = match (direct, message.is_reply()) {
@@ -424,18 +461,22 @@ fn compose(s: &State, channel: &Id, message: &Message) -> Option<Notification> {
         text.truncate(end);
         text.push('…');
     }
-    let mut notification = Notification::new(format!("{channel}-{}", message.ts), title)
-        .body(text)
-        .group(channel.as_str())
-        // Taut plays the sound that the user picked.
-        .sound(false)
-        .info("team", s.link.account.as_str())
-        .info("channel", channel.as_str())
-        .info("ts", message.ts.to_string());
+    let mut info = vec![
+        ("team", s.link.account.to_string()),
+        ("channel", channel.to_string()),
+        ("ts", message.ts.to_string()),
+    ];
     if let Some(root) = message.thread_ts.filter(|_| message.is_reply()) {
-        notification = notification.info("thread", root.to_string());
+        info.push(("thread", root.to_string()));
     }
-    Some(notification)
+    Some(Banner {
+        id: format!("{channel}-{}", message.ts),
+        title,
+        body: text,
+        group: channel.to_string(),
+        info,
+        sound: None,
+    })
 }
 
 fn place(s: &State, channel: &Id) -> String {

@@ -1,0 +1,130 @@
+//! A desktop notification that can bring its own sound.
+//!
+//! macOS plays that sound itself, so Do Not Disturb and the user's settings for the app count.
+//! `rune_notify` only knows the usual sound of the system. It still hears the clicks and takes
+//! notifications away.
+
+/// Whether the system plays `Banner::sound`. Elsewhere the app has to.
+pub const PLAYS: bool = cfg!(target_os = "macos");
+
+#[derive(Clone, Default)]
+pub struct Banner {
+    /// A later notification with the same name replaces this one.
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub group: String,
+    /// What a click gives back.
+    pub info: Vec<(&'static str, String)>,
+    /// The name of a file in `~/Library/Sounds`, for macOS.
+    pub sound: Option<String>,
+}
+
+impl Banner {
+    /// Shows it. The system can be slow to answer. macOS asks the user the first time.
+    pub fn post(self) {
+        if rune_notify::available() {
+            system::post(self);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod system {
+    use rune_notify::Notification;
+
+    pub fn post(banner: super::Banner) {
+        let mut notification = Notification::new(banner.id, banner.title)
+            .body(banner.body)
+            .group(banner.group)
+            .sound(false);
+        for (name, value) in banner.info {
+            notification = notification.info(name, value);
+        }
+        rune_notify::post(&notification);
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod system {
+    use std::ptr;
+
+    use rune_objc::cf::NSString;
+    use rune_objc::{
+        AnyObject, BOOL, Block, RcBlock, Retained, autoreleasepool, class, from_objc_bool, msg_send,
+    };
+
+    use super::Banner;
+
+    #[link(name = "UserNotifications", kind = "framework")]
+    unsafe extern "C" {}
+
+    /// `UNAuthorizationOptions`: badge, sound and alert.
+    const OPTIONS: usize = 1 | 1 << 1 | 1 << 2;
+
+    pub fn post(banner: Banner) {
+        let done = RcBlock::new(move |granted: BOOL, _: *mut AnyObject| {
+            if from_objc_bool(granted) {
+                add(&banner);
+            }
+        });
+        autoreleasepool(|| {
+            // SAFETY: `available` says that the app has a bundle, without which the center throws.
+            // The center copies the block, whose arguments are those of the completion handler.
+            unsafe {
+                let _: () = msg_send![
+                    center(),
+                    requestAuthorizationWithOptions: OPTIONS,
+                    completionHandler: done.as_ptr()
+                ];
+            }
+        });
+    }
+
+    /// The caller has checked `available`.
+    unsafe fn center() -> *mut AnyObject {
+        // SAFETY: the app has a bundle.
+        unsafe { msg_send![class!(UNUserNotificationCenter), currentNotificationCenter] }
+    }
+
+    fn add(banner: &Banner) {
+        let text = NSString::from_str;
+        // SAFETY: each message has the arguments of its method in Apple's headers. The strings and
+        // `content` live until the end, and the objects of the other methods until the pool ends.
+        autoreleasepool(|| unsafe {
+            let content: *mut AnyObject = msg_send![class!(UNMutableNotificationContent), new];
+            let Some(content) = Retained::from_retained(content) else {
+                return;
+            };
+            let content = content.as_ptr();
+            let _: () = msg_send![content, setTitle: text(&banner.title).as_objc_ptr()];
+            let _: () = msg_send![content, setBody: text(&banner.body).as_objc_ptr()];
+            let _: () = msg_send![content, setThreadIdentifier: text(&banner.group).as_objc_ptr()];
+            let info: *mut AnyObject = msg_send![class!(NSMutableDictionary), dictionary];
+            for (name, value) in &banner.info {
+                let _: () = msg_send![
+                    info,
+                    setObject: text(value).as_objc_ptr(),
+                    forKey: text(name).as_objc_ptr()
+                ];
+            }
+            let _: () = msg_send![content, setUserInfo: info];
+            if let Some(name) = &banner.sound {
+                let sound: *mut AnyObject =
+                    msg_send![class!(UNNotificationSound), soundNamed: text(name).as_objc_ptr()];
+                let _: () = msg_send![content, setSound: sound];
+            }
+            let request: *mut AnyObject = msg_send![
+                class!(UNNotificationRequest),
+                requestWithIdentifier: text(&banner.id).as_objc_ptr(),
+                content: content,
+                trigger: ptr::null::<AnyObject>()
+            ];
+            let _: () = msg_send![
+                center(),
+                addNotificationRequest: request,
+                withCompletionHandler: ptr::null::<Block<dyn Fn(*mut AnyObject)>>()
+            ];
+        });
+    }
+}

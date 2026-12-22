@@ -21,12 +21,14 @@ material-colors = { version = "0.5.0", default-features = false, features = ["st
 procwatch.workspace = true
 qrcodegen = "1.8.0"
 rune.workspace = true
+rune-audio.workspace = true
 rune-highlights.workspace = true
 rune-notify.workspace = true
 rune-psychoscript = { workspace = true, features = ["runtime"] }
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+taut-banner.workspace = true
 taut-huddle.workspace = true
 taut-mock.workspace = true
 taut-plugins.workspace = true

@@ -23,8 +23,8 @@ use crate::ui::{self, Look, modal};
 const NONE: &str = "";
 const BLUR: &str = "BLUR";
 const CUSTOM: &str = "CUSTOM";
-/// Where Slack's own client loads its pictures from.
-const SLACK: &str = "https://a.slack-edge.com/bv1-13-br";
+/// Where Slack's own client loads its pictures and sounds from.
+pub const SLACK: &str = "https://a.slack-edge.com/bv1-13-br";
 /// The largest picture that is worth a try, in bytes.
 const LIMIT: usize = 64 << 20;
 

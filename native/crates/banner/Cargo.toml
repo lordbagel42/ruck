@@ -1,0 +1,16 @@
+[package]
+name = "taut-banner"
+description = "A desktop notification with a sound of its own"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rune-notify.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rune-objc.workspace = true
+
+# The workspace forbids unsafe code. This crate is only the way to a few functions of macOS, so it
+# has no `[lints]`.

@@ -562,7 +562,7 @@ pub fn leave(s: &mut State, tx: &mut Tx) {
         // What still waits is about a huddle that is over.
         s.huddle.news.borrow_mut().clear();
         emit(s, json!({"type": "exit"}));
-        sounds::huddle(s, Cue::Leave);
+        sounds::huddle(s, Cue::Leave { own: true });
     }
     if !live.room.is_empty() {
         let team = live.team.clone();
@@ -828,7 +828,7 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
             live.tell(huddles::STAYS, &Peer::ask(&live.room, &me));
             if first {
                 renew_status(s, now);
-                sounds::huddle(s, Cue::Join);
+                sounds::huddle(s, Cue::Join { own: true });
             }
         }
         Heard::Reconnecting => live.link = Link::Broken,
@@ -890,10 +890,10 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
             let joined = has_new(&before, &live.people);
             let left = has_new(&live.people, &before);
             if joined {
-                sounds::huddle(s, Cue::Join);
+                sounds::huddle(s, Cue::Join { own: false });
             }
             if left {
-                sounds::huddle(s, Cue::Leave);
+                sounds::huddle(s, Cue::Leave { own: false });
             }
         }
         Heard::Levels(levels) => {
@@ -961,7 +961,7 @@ fn told(s: &mut State, from: &Id, attendee: &str, peer: &Peer, now: f64) -> bool
     {
         moods::play(live, &reaction.emoji, now);
         react_from(live, from, &reaction.emoji, now);
-        sounds::huddle(s, Cue::Reaction);
+        sounds::huddle(s, Cue::Reaction { effect: true });
         return true;
     }
     if let Some(reaction) = &peer.reaction
@@ -979,7 +979,7 @@ fn told(s: &mut State, from: &Id, attendee: &str, peer: &Peer, now: f64) -> bool
             s,
             json!({"type": "reaction", "user": &**from, "emoji": emoji}),
         );
-        sounds::huddle(s, Cue::Reaction);
+        sounds::huddle(s, Cue::Reaction { effect: false });
         return true;
     }
     if let Some(state) = &peer.state
@@ -1111,7 +1111,7 @@ pub fn react(s: &mut State, emoji: &str) {
         live.tell(huddles::MOMENTS, &peer);
         react_from(live, &me, emoji, now);
         emit(s, json!({"type": "reaction", "user": &*me, "emoji": emoji}));
-        sounds::huddle(s, Cue::Reaction);
+        sounds::huddle(s, Cue::Reaction { effect: false });
     }
 }
 

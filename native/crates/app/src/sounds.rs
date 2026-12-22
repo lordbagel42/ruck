@@ -1,209 +1,114 @@
-//! Short sounds, made from a few notes. Slack's own recordings belong to Slack, so these share
-//! only their names, which keeps the setting the same in every app of the user.
+//! The sounds of messages and huddles.
+//!
+//! Slack's recordings belong to Slack, so Taut has none of its own. It gets each one from Slack when
+//! it is first heard, as Slack's client does, and keeps it on this computer.
 
+use std::mem::discriminant;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rune::media::{AudioOutput, AudioOutputSpec, SampleFormat};
+use rune_audio::mp3::{Mp3Limits, decode_mp3_into};
+use rune_audio::wav::decode_wav;
 use taut_slack::Id;
+use taut_slack::client::Client;
 use taut_slack::model::Message;
 
-use crate::profile;
+use crate::huddle::scenery::SLACK;
+use crate::messages::media::network;
 use crate::state::State;
+use crate::{persist, profile};
 
-const RATE: u32 = 48_000;
-/// How loud the loudest moment is.
-const LEVEL: f32 = 0.35;
+/// The largest recording that is worth a try, in bytes.
+const LIMIT: usize = 1 << 20;
 
+/// A sound that the user can pick.
 pub struct Sound {
     /// What Slack saves.
     pub value: &'static str,
     pub name: &'static str,
-    notes: &'static [Note],
+    /// Its name on Slack's server, which changes with what is in it.
+    file: &'static str,
 }
 
-struct Note {
-    /// Seconds from the start of the sound.
-    at: f32,
-    lasts: f32,
-    /// The pitch slides between these, in hertz.
-    from: f32,
-    to: f32,
-    tone: Tone,
-}
-
-#[derive(Clone, Copy)]
-enum Tone {
-    /// Rings, and fades slowly.
-    Bell,
-    /// Short and dry.
-    Wood,
-    /// Holds its level, as somebody who hums.
-    Voice,
-}
-
-const fn note(at: f32, lasts: f32, from: f32, to: f32, tone: Tone) -> Note {
-    Note {
-        at,
-        lasts,
-        from,
-        to,
-        tone,
-    }
-}
-
-const fn sound(value: &'static str, name: &'static str, notes: &'static [Note]) -> Sound {
-    Sound { value, name, notes }
+const fn sound(value: &'static str, name: &'static str, file: &'static str) -> Sound {
+    Sound { value, name, file }
 }
 
 /// Every sound of a message, in Slack's order.
-pub const SOUNDS: [Sound; 14] = {
-    use Tone::{Bell, Voice, Wood};
-    [
-        sound("b2.mp3", "Ding", &[note(0.0, 0.9, 1568.0, 1568.0, Bell)]),
-        sound(
-            "animal_stick.mp3",
-            "Boing",
-            &[
-                note(0.0, 0.16, 180.0, 420.0, Voice),
-                note(0.16, 0.28, 420.0, 240.0, Voice),
-            ],
-        ),
-        sound(
-            "been_tree.mp3",
-            "Drop",
-            &[note(0.0, 0.22, 520.0, 1250.0, Wood)],
-        ),
-        sound(
-            "complete_quest_requirement.mp3",
-            "Ta-da",
-            &[
-                note(0.0, 0.14, 587.3, 587.3, Voice),
-                note(0.16, 0.7, 784.0, 784.0, Bell),
-                note(0.16, 0.7, 987.8, 987.8, Bell),
-                note(0.16, 0.7, 1174.7, 1174.7, Bell),
-            ],
-        ),
-        sound(
-            "confirm_delivery.mp3",
-            "Plink",
-            &[note(0.0, 0.35, 2093.0, 2093.0, Bell)],
-        ),
-        sound(
-            "flitterbug.mp3",
-            "Wow",
-            &[
-                note(0.0, 0.2, 260.0, 560.0, Voice),
-                note(0.2, 0.3, 560.0, 230.0, Voice),
-            ],
-        ),
-        sound(
-            "here_you_go_lighter.mp3",
-            "Here you go",
-            &[
-                note(0.0, 0.12, 659.3, 659.3, Wood),
-                note(0.11, 0.12, 784.0, 784.0, Wood),
-                note(0.22, 0.4, 1046.5, 1046.5, Bell),
-            ],
-        ),
-        sound(
-            "hi_flowers_hit.mp3",
-            "Hi",
-            &[note(0.0, 0.3, 740.0, 554.4, Voice)],
-        ),
-        sound(
-            "knock_brush.mp3",
-            "Knock Brush",
-            &[
-                note(0.0, 0.09, 340.0, 300.0, Wood),
-                note(0.11, 0.09, 340.0, 300.0, Wood),
-                note(0.22, 0.16, 510.0, 450.0, Wood),
-            ],
-        ),
-        sound(
-            "save_and_checkout.mp3",
-            "Whoa!",
-            &[
-                note(0.0, 0.18, 480.0, 700.0, Voice),
-                note(0.18, 0.36, 700.0, 330.0, Voice),
-            ],
-        ),
-        sound(
-            "item_pickup.mp3",
-            "Yoink",
-            &[note(0.0, 0.18, 300.0, 1300.0, Voice)],
-        ),
-        sound(
-            "hummus.mp3",
-            "Hummus",
-            &[
-                note(0.0, 0.18, 392.0, 392.0, Voice),
-                note(0.2, 0.26, 329.6, 311.1, Voice),
-            ],
-        ),
-        sound("boop.mp3", "Boop", &[note(0.0, 0.2, 440.0, 415.0, Voice)]),
-        sound(
-            "boop_remix.mp3",
-            "Boop Plus",
-            &[
-                note(0.0, 0.16, 440.0, 415.0, Voice),
-                note(0.18, 0.3, 587.3, 554.4, Voice),
-            ],
-        ),
-    ]
-};
+pub const SOUNDS: [Sound; 14] = [
+    sound("b2.mp3", "Ding", "b2-5fd58e3"),
+    sound("animal_stick.mp3", "Boing", "animal_stick-caaec1f"),
+    sound("been_tree.mp3", "Drop", "been_tree-6428cfb"),
+    sound(
+        "complete_quest_requirement.mp3",
+        "Ta-da",
+        "complete_quest_requirement-74d22f6",
+    ),
+    sound("confirm_delivery.mp3", "Plink", "confirm_delivery-7da5529"),
+    sound("flitterbug.mp3", "Wow", "flitterbug-a658890"),
+    sound(
+        "here_you_go_lighter.mp3",
+        "Here you go",
+        "here_you_go_lighter-313ec4e",
+    ),
+    sound("hi_flowers_hit.mp3", "Hi", "hi_flowers_hit-8fa995c"),
+    sound("knock_brush.mp3", "Knock Brush", "knock_brush-ac2b6e8"),
+    sound(
+        "save_and_checkout.mp3",
+        "Whoa!",
+        "save_and_checkout-3792bb8",
+    ),
+    sound("item_pickup.mp3", "Yoink", "item_pickup-b0e3113"),
+    sound("hummus.mp3", "Hummus", "hummus-2e2613c"),
+    sound("boop.mp3", "Boop", "boop-0ccd0e9"),
+    sound("boop_remix.mp3", "Boop Plus", "boop_remix-fbf4aad"),
+];
 
 /// What Slack plays until the user picks another sound.
 const USUAL: &str = "knock_brush.mp3";
 const USUAL_CALL: &str = "boop_remix.mp3";
 
 /// What happens in the huddle that the user is in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug)]
 pub enum Cue {
-    Join,
-    Leave,
+    Join {
+        own: bool,
+    },
+    Leave {
+        own: bool,
+    },
     Mute,
     Unmute,
-    Reaction,
+    /// An effect fills the window.
+    Reaction {
+        effect: bool,
+    },
 }
 
 impl Cue {
-    fn sound(self) -> &'static Sound {
-        use Tone::{Bell, Voice, Wood};
-        const JOIN: Sound = sound(
-            "",
-            "",
-            &[
-                note(0.0, 0.14, 392.0, 392.0, Voice),
-                note(0.12, 0.4, 587.3, 587.3, Bell),
-            ],
-        );
-        const LEAVE: Sound = sound(
-            "",
-            "",
-            &[
-                note(0.0, 0.14, 587.3, 587.3, Voice),
-                note(0.12, 0.4, 392.0, 392.0, Bell),
-            ],
-        );
-        const MUTE: Sound = sound("", "", &[note(0.0, 0.12, 330.0, 262.0, Wood)]);
-        const UNMUTE: Sound = sound("", "", &[note(0.0, 0.12, 392.0, 494.0, Wood)]);
-        const REACTION: Sound = sound("", "", &[note(0.0, 0.16, 880.0, 1175.0, Bell)]);
+    /// The recording that Slack plays.
+    fn file(self) -> &'static str {
         match self {
-            Self::Join => &JOIN,
-            Self::Leave => &LEAVE,
-            Self::Mute => &MUTE,
-            Self::Unmute => &UNMUTE,
-            Self::Reaction => &REACTION,
+            Self::Join { own: true } => "you_joined_call_v2-7029418",
+            Self::Join { own: false } => "they_joined_call_v2-570b169",
+            Self::Leave { own: true } => "you_left_call_v2-1bc1290",
+            Self::Leave { own: false } => "they_left_call_v2-95d3260",
+            Self::Mute => "channel_message-a6a20ac",
+            Self::Unmute => "channel_message_2x-30383b9",
+            Self::Reaction { effect: true } => "save_and_checkout-3792bb8",
+            Self::Reaction { effect: false } => "bop_soft-d482391",
         }
     }
 
-    /// For how long the same sound is not heard again, in seconds, so that a crowd that arrives
-    /// makes one sound.
+    /// For how long the same kind of sound is not heard again, in seconds, so that a crowd that
+    /// arrives makes one sound.
     fn rests(self) -> u64 {
         match self {
-            Self::Join | Self::Leave => 7,
+            Self::Join { .. } | Self::Leave { .. } => 7,
             Self::Mute | Self::Unmute => 0,
-            Self::Reaction => 5,
+            Self::Reaction { .. } => 5,
         }
     }
 }
@@ -213,75 +118,119 @@ impl Sound {
         SOUNDS.iter().find(|sound| sound.value == value)
     }
 
-    /// The samples of the sound, one channel.
-    fn samples(&self) -> Vec<f32> {
-        let rate = RATE as f32;
-        let ends = self.notes.iter().map(|note| note.at + note.lasts);
-        let length = ends.fold(0.0, f32::max);
-        let mut out = vec![0.0_f32; (length * rate) as usize];
-        for note in self.notes {
-            let count = (note.lasts * rate) as usize;
-            let mut phase = 0.0_f32;
-            let start = (note.at * rate) as usize;
-            for (at, sample) in out.iter_mut().skip(start).take(count).enumerate() {
-                let part = at as f32 / count as f32;
-                phase = (phase + (note.from + (note.to - note.from) * part) / rate).fract();
-                let wave = |times: f32| (phase * times * std::f32::consts::TAU).sin();
-                // A start and an end without a click.
-                let edge = (part * count as f32 / 150.0).min(1.0) * ((1.0 - part) * 12.0).min(1.0);
-                *sample += edge
-                    * match note.tone {
-                        Tone::Bell => {
-                            (-5.0 * part).exp()
-                                * (wave(1.0)
-                                    + 0.35 * (-6.0 * part).exp() * wave(3.0)
-                                    + 0.15 * (-12.0 * part).exp() * wave(5.0))
-                        }
-                        Tone::Wood => {
-                            (-7.0 * part).exp()
-                                * (wave(1.0) + 0.5 * (-20.0 * part).exp() * wave(3.0))
-                        }
-                        Tone::Voice => {
-                            (1.0 - part * 0.6) * (wave(1.0) + 0.3 * wave(2.0) + 0.12 * wave(3.0))
-                        }
-                    };
-            }
-        }
-        let loudest = out.iter().fold(0.01, |most: f32, it| most.max(it.abs()));
-        for sample in &mut out {
-            *sample *= LEVEL / loudest;
-        }
-        out
+    pub async fn load(&self, client: &Client) -> Option<PathBuf> {
+        load(self.file, client).await
     }
+}
 
-    /// Plays on a thread of its own, because a sound card can be slow to open.
-    pub fn play(&'static self) {
-        self.play_at(1.0);
+/// A recording on this computer. The first time, it comes from Slack.
+async fn load(file: &str, client: &Client) -> Option<PathBuf> {
+    let path = folder()?.join(format!("taut-{file}.wav"));
+    if !path.is_file() {
+        let url = format!("{SLACK}/{file}.mp3");
+        let mp3 = client.download(&url, LIMIT).await.ok()?;
+        keep(&path, &wav(&mp3)?).ok()?;
     }
+    Some(path)
+}
 
-    /// Plays at a part of the usual loudness.
-    fn play_at(&'static self, loudness: f32) {
-        if rune::is_headless() {
+/// Where the recordings are. macOS finds the sound of a notification only in its own folder.
+fn folder() -> Option<PathBuf> {
+    if taut_banner::PLAYS {
+        std::env::home_dir().map(|home| home.join("Library/Sounds"))
+    } else {
+        persist::default_folder().map(|folder| folder.join("sounds"))
+    }
+}
+
+/// Writes a file all at once, because two messages can want the same sound.
+fn keep(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    let part = path.with_extension(format!("{}-{next}.part", std::process::id()));
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(&part, bytes)
+        .and_then(|()| std::fs::rename(&part, path))
+        .inspect_err(|_| drop(std::fs::remove_file(&part)))
+}
+
+/// Turns an MP3 file into a WAV file with 16 bits. macOS does not promise to play an MP3 file with
+/// a notification.
+fn wav(mp3: &[u8]) -> Option<Vec<u8>> {
+    let mut samples = Vec::new();
+    let info = decode_mp3_into(mp3, &Mp3Limits::default(), &mut samples).ok()?;
+    let size = u32::try_from(samples.len() * 2).ok()?;
+    let frame = info.channels * 2;
+    let mut out = Vec::with_capacity(44 + samples.len() * 2);
+    out.extend(b"RIFF");
+    out.extend((36 + size).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16_u32.to_le_bytes());
+    out.extend(1_u16.to_le_bytes());
+    out.extend(info.channels.to_le_bytes());
+    out.extend(info.sample_rate.to_le_bytes());
+    out.extend((info.sample_rate * u32::from(frame)).to_le_bytes());
+    out.extend(frame.to_le_bytes());
+    out.extend(16_u16.to_le_bytes());
+    out.extend(b"data");
+    out.extend(size.to_le_bytes());
+    for sample in samples {
+        let sample = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
+        out.extend(sample.to_le_bytes());
+    }
+    Some(out)
+}
+
+/// Plays a sound, whatever the system says about disturbing the user. A notification goes through
+/// `notify` instead.
+pub fn play(s: &State, sound: &'static Sound) {
+    start(s, sound.file, 1.0);
+}
+
+/// Plays a recording at a part of its loudness.
+fn start(s: &State, file: &'static str, loudness: f32) {
+    if rune::is_headless() {
+        return;
+    }
+    let Some((client, runtime)) = network(s) else {
+        return;
+    };
+    runtime.spawn(async move {
+        if let Some(path) = load(file, &client).await {
+            play_file(path, loudness);
+        }
+    });
+}
+
+/// Plays on a thread of its own, because a sound card can be slow to open.
+pub fn play_file(path: PathBuf, loudness: f32) {
+    std::thread::spawn(move || {
+        let wav = std::fs::read(path).ok();
+        let Some(mut audio) = wav.and_then(|wav| decode_wav(&wav).ok()) else {
             return;
-        }
-        std::thread::spawn(move || {
-            let mut samples = self.samples();
-            samples.iter_mut().for_each(|sample| *sample *= loudness);
-            let lasts = Duration::from_secs_f32(samples.len() as f32 / RATE as f32);
-            let spec = AudioOutputSpec::new(SampleFormat::F32, RATE, 1)
-                .app_name("Taut")
-                .stream_name("Notification");
-            // Without a sound card there is nothing to hear.
-            let Ok(output) = AudioOutput::open(spec) else {
-                return;
-            };
-            output.push_f32(&samples).ok();
-            output.play();
-            output.finish();
-            // The output stops when it is dropped. The rest is the delay of the device.
-            std::thread::sleep(lasts + Duration::from_millis(400));
-        });
-    }
+        };
+        audio
+            .samples
+            .iter_mut()
+            .for_each(|sample| *sample *= loudness);
+        let (rate, channels) = (audio.info.sample_rate, audio.info.channels);
+        let frames = audio.samples.len() as f32 / f32::from(channels);
+        let spec = AudioOutputSpec::new(SampleFormat::F32, rate, channels)
+            .app_name("Taut")
+            .stream_name("Notification");
+        // Without a sound card there is nothing to hear.
+        let Ok(output) = AudioOutput::open(spec) else {
+            return;
+        };
+        output.push_f32(&audio.samples).ok();
+        output.play();
+        output.finish();
+        // The output stops when it is dropped. The rest is the delay of the device.
+        let lasts = Duration::from_secs_f32(frames / rate as f32);
+        std::thread::sleep(lasts + Duration::from_millis(400));
+    });
 }
 
 /// The sound of a setting, if it has one. An empty value is "None".
@@ -306,27 +255,25 @@ fn mutes_huddles(s: &State) -> bool {
 }
 
 /// The sound of an invitation to a huddle.
-pub fn call(s: &State) {
-    if let Some(sound) = chosen(s, CALL).filter(|_| !mutes_huddles(s)) {
-        sound.play();
-    }
+pub fn call(s: &State) -> Option<&'static Sound> {
+    chosen(s, CALL).filter(|_| !mutes_huddles(s))
 }
 
 /// The sound of something that happens in the user's huddle.
 pub fn huddle(s: &mut State, cue: Cue) {
-    let quiet = cue == Cue::Reaction && !s.store().pref_on("huddles_reactions_play_sound", false);
+    let reaction = matches!(cue, Cue::Reaction { .. });
+    let quiet = reaction && !s.store().pref_on("huddles_reactions_play_sound", false);
     if quiet || mutes_huddles(s) {
         return;
     }
     let now = std::time::Instant::now();
-    let last = s.notifier.cues.get(&cue);
+    let last = s.notifier.cues.get(&discriminant(&cue));
     if last.is_some_and(|last| now - *last < Duration::from_secs(cue.rests())) {
         return;
     }
-    s.notifier.cues.insert(cue, now);
+    s.notifier.cues.insert(discriminant(&cue), now);
     // Slack plays reactions softly, because people talk.
-    cue.sound()
-        .play_at(if cue == Cue::Reaction { 0.25 } else { 1.0 });
+    start(s, cue.file(), if reaction { 0.25 } else { 1.0 });
 }
 
 pub fn mutes(s: &State) -> bool {
@@ -334,25 +281,23 @@ pub fn mutes(s: &State) -> bool {
 }
 
 /// The sound of a notification for this message.
-pub fn notify(s: &mut State, channel: &Id, message: &Message) {
+pub fn notify(s: &mut State, channel: &Id, message: &Message) -> Option<&'static Sound> {
     if mutes(s) {
-        return;
+        return None;
     }
     // Slack plays one sound for messages that follow each other.
     let place = (channel.clone(), message.thread_ts);
     let now = std::time::Instant::now();
     let last = s.notifier.heard.insert(place, now);
     if last.is_some_and(|last| now - last < Duration::from_secs(5)) {
-        return;
+        return None;
     }
     let vip = message
         .user
         .as_ref()
         .is_some_and(|id| profile::is_vip(s, id));
     let special = vip.then(|| chosen(s, "priority_desktop_sound")).flatten();
-    if let Some(sound) = special.or_else(|| chosen(s, "desktop_sound")) {
-        sound.play();
-    }
+    special.or_else(|| chosen(s, "desktop_sound"))
 }
 
 /// The sound for a message that the user sends, or sees arrive.
@@ -363,24 +308,6 @@ pub fn message(s: &State, mine: bool) {
         "a11y_play_sound_for_incoming_dm_choice"
     };
     if let Some(sound) = chosen(s, setting).filter(|_| !mutes(s)) {
-        sound.play();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_sound_is_short_and_ends_quietly() {
-        for sound in &SOUNDS {
-            let samples = sound.samples();
-            let name = sound.name;
-            assert!(samples.len() > 4_000 && samples.len() < 50_000, "{name}");
-            let loudest = samples.iter().fold(0.0, |most: f32, it| most.max(it.abs()));
-            assert!((loudest - LEVEL).abs() < 0.001, "{name} {loudest}");
-            assert!(samples[0].abs() < 0.01, "{name}");
-            assert!(samples[samples.len() - 1].abs() < 0.01, "{name}");
-        }
+        play(s, sound);
     }
 }

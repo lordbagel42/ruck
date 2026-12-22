@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 taut-slack = { path = "crates/slack" }
+taut-banner = { path = "crates/banner" }
 taut-enclave = { path = "crates/enclave" }
 taut-huddle = { path = "crates/huddle" }
 taut-mock = { path = "crates/mock" }
@@ -24,6 +25,8 @@ rune-fs-watch = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290
 rune-highlights = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
 procwatch = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
+rune-audio = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
+rune-objc = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
 
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"

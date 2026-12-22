@@ -3872,6 +3872,11 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=af2e602af290ded351091bb03aab8a2fccae90db#af2e602af290ded351091bb03aab8a2fccae90db"
 
 [[package]]
+name = "rune-audio"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=af2e602af290ded351091bb03aab8a2fccae90db#af2e602af290ded351091bb03aab8a2fccae90db"
+
+[[package]]
 name = "rune-codecs"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=af2e602af290ded351091bb03aab8a2fccae90db#af2e602af290ded351091bb03aab8a2fccae90db"
@@ -5434,6 +5439,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rune",
+ "rune-audio",
  "rune-highlights",
  "rune-notify",
  "rune-psychoscript",
@@ -5442,12 +5448,21 @@ dependencies = [
  "serde",
  "serde_json",
  "tar",
+ "taut-banner",
  "taut-huddle",
  "taut-mock",
  "taut-plugins",
  "taut-slack",
  "tokio",
  "tzdb",
+]
+
+[[package]]
+name = "taut-banner"
+version = "0.1.0"
+dependencies = [
+ "rune-notify",
+ "rune-objc",
 ]
 
 [[package]]

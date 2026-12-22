@@ -6,18 +6,24 @@
 use std::collections::HashMap;
 
 use axum::extract::{Query, State as Shared};
-use axum::http::header;
+use axum::http::{HeaderMap, Method, Uri, header};
 use axum::response::{Html, IntoResponse, Json, Redirect, Response};
 use serde_json::{Map, json};
 
-use crate::enterprise;
 use crate::server::State;
+use crate::{bound, enterprise};
 
 /// Secrets that nobody used yet, and whose they are.
 #[derive(Default)]
 pub struct Links {
     last: u32,
-    open: HashMap<String, String>,
+    open: HashMap<String, Secret>,
+}
+
+struct Secret {
+    user: String,
+    /// The link said that the session must be bound to a device.
+    bound: bool,
 }
 
 impl State {
@@ -35,7 +41,9 @@ impl State {
             links.last += 1;
             let secret = format!("{}-mock{:08x}", links.last, crate::world::now() as u32);
             let whole = format!("z-app-{team}-{secret}");
-            links.open.insert(whole.clone(), user.to_owned());
+            let user = user.to_owned();
+            let bound = self.has_org();
+            links.open.insert(whole.clone(), Secret { user, bound });
             (secret, whole)
         };
         if self.has_org() {
@@ -98,6 +106,7 @@ pub async fn done(
 pub async fn exchange(
     Shared(state): Shared<State>,
     Query(params): Query<HashMap<String, String>>,
+    (method, uri, head): (Method, Uri, HeaderMap),
 ) -> Response {
     let secrets = params.get("magic_tokens").map_or("", String::as_str);
     if secrets.is_empty() || params.get("ssb").is_none_or(|ssb| ssb != "1") {
@@ -105,9 +114,23 @@ pub async fn exchange(
     }
     let mut results = Map::new();
     let mut cookie = None;
+    let mut key = None;
     for secret in secrets.split(',') {
-        let user = state.links().open.remove(secret);
+        let known = state.links().open.remove(secret);
+        let mut refused = None;
+        if known.as_ref().is_some_and(|known| known.bound) && key.is_none() {
+            match bound::key(&head, &method, &uri) {
+                Ok(shown) => key = Some(shown),
+                Err(problem) => refused = Some(problem),
+            }
+        }
+        let user = known.map(|known| known.user);
         let result = match &user {
+            // What Slack says then is not known.
+            Some(_) if refused.is_some() => {
+                state.bound().ended.extend(refused.map(str::to_owned));
+                json!({"ok": false, "error": "invalid_dpop_proof"})
+            }
             Some(user) => {
                 let mut team = state.lock().team.clone();
                 team["url"] = format!("{}/", state.base).into();
@@ -118,13 +141,16 @@ pub async fn exchange(
             }
             None => json!({"ok": false, "error": "invalid_token"}),
         };
-        cookie = cookie.or(user);
+        cookie = cookie.or(user.filter(|_| refused.is_none()));
         results.insert(secret.to_owned(), result);
     }
     let answer = Json(json!({"ok": true, "token_results": results}));
     match cookie {
         Some(user) => {
-            let cookie = crate::Mock::cookie(&user);
+            let cookie = match key {
+                Some(key) => state.bound().start(&user, key),
+                None => crate::Mock::cookie(&user),
+            };
             let cookie = format!("d={cookie}; path=/; HttpOnly; SameSite=Lax");
             ([(header::SET_COOKIE, cookie)], answer).into_response()
         }

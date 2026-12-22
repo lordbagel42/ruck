@@ -59,6 +59,7 @@ pub struct State {
     pub(crate) guests: Arc<Mutex<Vec<crate::chime::Guest>>>,
     org: Option<Arc<Org>>,
     links: Arc<Mutex<crate::sign_in::Links>>,
+    bound: Arc<Mutex<crate::bound::Bound>>,
 }
 
 impl State {
@@ -82,6 +83,7 @@ impl State {
             guests: Arc::default(),
             org: org.map(Arc::new),
             links: Arc::default(),
+            bound: Arc::default(),
         }
     }
 
@@ -97,6 +99,10 @@ impl State {
 
     pub(crate) fn links(&self) -> MutexGuard<'_, crate::sign_in::Links> {
         self.links.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn bound(&self) -> MutexGuard<'_, crate::bound::Bound> {
+        self.bound.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub(crate) fn has_org(&self) -> bool {
@@ -154,6 +160,10 @@ pub async fn serve(listener: tokio::net::TcpListener, state: State) {
             weather::pass,
         ))
         .layer(DefaultBodyLimit::max(200 << 20))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::bound::check,
+        ))
         .with_state(state);
     if let Err(error) = axum::serve(listener, app).await {
         eprintln!("taut-mock: {error}");

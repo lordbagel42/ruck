@@ -2042,6 +2042,7 @@ impl Store {
                 self.sidebar_version += 1;
             }
             Event::SignedOut(_)
+            | Event::Session(_)
             | Event::HuddleEntry { .. }
             | Event::HuddleInvite { .. }
             | Event::HuddleInviteGone(_)

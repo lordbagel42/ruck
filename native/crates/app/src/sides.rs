@@ -383,6 +383,7 @@ impl State {
                 return;
             }
             Event::Upload { id, progress } => composer::uploaded(self, *id, progress, tx),
+            Event::Session(session) => return self.session_changed((**session).clone()),
             Event::SignedOut(_) => {
                 self.engine = None;
                 let team = std::mem::take(&mut self.store_mut().team);

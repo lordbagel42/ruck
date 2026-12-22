@@ -7,6 +7,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
+use reqwest::header::HeaderValue;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Map, Value, json};
 use tokio::sync::OnceCell;
@@ -353,6 +354,8 @@ pub enum Event {
         retry_in: Duration,
     },
     SignedOut(String),
+    /// Slack changed what the session needs, so what is saved must follow.
+    Session(Box<Session>),
     Emoji(CustomEmoji),
     /// People that Slack does not know, or does not show to this user.
     Nobody(Vec<Id>),
@@ -672,6 +675,15 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
         async move {
             let reason = client.session_ended().await;
             out.send(Event::SignedOut(reason.to_string()));
+        }
+    });
+    tokio::spawn({
+        let (client, out) = (client.clone(), out.clone());
+        async move {
+            loop {
+                client.changed.notified().await;
+                out.send(Event::Session(Box::new(client.current())));
+            }
         }
     });
     tokio::spawn(finder(
@@ -2551,15 +2563,12 @@ async fn listen(
     }
     let mut request = tungstenite::client::IntoClientRequest::into_client_request(url.as_str())
         .map_err(|error| Error::Network(error.to_string()))?;
-    let cookie = format!("d={}", client.session().cookie);
-    for (name, value) in [
-        ("Cookie", cookie.as_str()),
-        ("User-Agent", crate::client::USER_AGENT),
-    ] {
-        if let Ok(value) = value.parse() {
-            request.headers_mut().insert(name, value);
-        }
-    }
+    let head = request.headers_mut();
+    head.insert(
+        "User-Agent",
+        HeaderValue::from_static(crate::client::USER_AGENT),
+    );
+    client.stamp("GET", &url, true, head).await?;
     let (mut stream, _) = timeout(
         Duration::from_secs(15),
         tokio_tungstenite::connect_async(request),

@@ -558,6 +558,7 @@ impl State {
             Event::Failed { what, error } => {
                 self.toast(format!("Could not {what}. {error}"), tx);
             }
+            Event::Session(session) => return self.session_changed((**session).clone()),
             Event::SignedOut(reason) => {
                 self.signed_out(&reason.clone());
                 return;

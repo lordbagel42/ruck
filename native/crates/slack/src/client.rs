@@ -1,15 +1,19 @@
 //! Slack's web API over one pooled HTTP client.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::multipart::{Form, Part};
+use reqwest::{Method, StatusCode};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
+use crate::proof::{self, Kept, Key};
 use crate::{Id, magic, report};
 
 /// Where to connect and how to prove who the user is. The mock server and real Slack only differ
@@ -30,6 +34,13 @@ pub struct Session {
     /// The token for one workspace of an organization, beside the token for all of it.
     #[serde(default)]
     pub workspace: Option<WorkspaceToken>,
+    /// The other cookies of a session that a link started, which follow what Slack says. A cookie
+    /// that the user copied has none, and stays as it is.
+    #[serde(default)]
+    pub cookies: Option<BTreeMap<String, String>>,
+    /// The key of this device that the session is bound to. See [`proof`].
+    #[serde(default)]
+    pub key: Option<Kept>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,7 +89,7 @@ impl Error {
     pub fn is_signed_out(&self) -> bool {
         matches!(self, Self::Slack(code) if matches!(
             code.as_str(),
-            "invalid_auth" | "not_authed" | "token_revoked" | "token_expired" | "account_inactive"
+            proof::NO_KEY | "invalid_auth" | "not_authed" | "token_revoked" | "token_expired" | "account_inactive"
                 | "user_removed_from_team" | "user_in_no_workspaces" | "org_login_required"
                 | "two_factor_setup_required" | "mobile_login_required"
         ))
@@ -109,9 +120,13 @@ fn words(code: &str) -> Option<&'static str> {
             "Slack took the link, but did not open the workspace. Open the browser again, or use a \
              cookie"
         }
-        magic::NEEDS_PROOF => {
-            "Slack wants to bind this session to your device, and Taut cannot do that yet. Taut did \
-             not use the link. Sign in with a cookie from Safari or Firefox"
+        magic::OTHER_BINDING => {
+            "Slack wants to bind this session to your device in a way that Taut does not know. Taut \
+             did not use the session"
+        }
+        proof::NO_KEY => {
+            "Taut cannot read the key of this session in the key store of your system, so it sent \
+             nothing to Slack. Unlock the key store and open the workspace, or sign in again"
         }
         "invalid_token" => {
             "This link does not work any longer. A link works one time only. Open the browser again"
@@ -224,6 +239,10 @@ pub struct Client {
     /// Follows no redirects. For plugins.
     plain: reqwest::Client,
     session: Arc<Session>,
+    pass: Arc<Mutex<Pass>>,
+    key: Arc<tokio::sync::OnceCell<Key>>,
+    /// Slack changed the cookies or the binding of the session.
+    pub(crate) changed: Arc<tokio::sync::Notify>,
     /// Where Slack answers lookups of people and channels, and until when that holds.
     edge: Arc<tokio::sync::Mutex<Option<(String, Instant)>>>,
     /// The socket names each file here when Slack has made it.
@@ -231,6 +250,64 @@ pub struct Client {
     /// Methods that need the token of the workspace, not the one of the organization.
     for_workspace: Arc<Mutex<FxHashSet<String>>>,
     pauses: Arc<Mutex<FxHashMap<String, Pause>>>,
+}
+
+/// What a request shows to be a part of the session. Slack can change it with an answer.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct Pass {
+    /// The value of the `d` cookie.
+    pub cookie: String,
+    pub cookies: Option<BTreeMap<String, String>>,
+    pub key: Option<Kept>,
+}
+
+impl Pass {
+    /// An HTTP client for the session. With a proof, each redirect needs a new one.
+    fn http(&self) -> Result<reqwest::Client, Error> {
+        let follows = match self.key {
+            Some(_) => reqwest::redirect::Policy::none(),
+            None => reqwest::redirect::Policy::default(),
+        };
+        Ok(http().redirect(follows).build()?)
+    }
+
+    fn header(&self) -> String {
+        let more = self.cookies.iter().flatten();
+        let more = more.map(|(name, value)| format!("; {name}={value}"));
+        format!("d={}{}", self.cookie, more.collect::<String>())
+    }
+
+    /// Takes over the cookies of an answer. Only those that the scripts of a page cannot read are
+    /// for the session. The others count visits.
+    pub fn learn(&mut self, head: &HeaderMap) {
+        let Some(cookies) = &mut self.cookies else {
+            return;
+        };
+        for text in head.get_all("Set-Cookie") {
+            let Some((cookie, about)) = text.to_str().ok().and_then(|text| text.split_once(';'))
+            else {
+                continue;
+            };
+            let about = about.to_ascii_lowercase();
+            let is = |word: &str| about.split(';').any(|part| part.trim() == word);
+            let Some((name, value)) = cookie.trim().split_once('=') else {
+                continue;
+            };
+            let gone = value.is_empty() || is("max-age=0");
+            match name {
+                // Slack says in its next answer that the session ended.
+                "d" if gone => {}
+                "d" => value.clone_into(&mut self.cookie),
+                _ if !is("httponly") => {}
+                _ if gone => {
+                    cookies.remove(name);
+                }
+                _ => {
+                    cookies.insert(name.to_owned(), value.to_owned());
+                }
+            }
+        }
+    }
 }
 
 /// When Slack takes the next request for a method that it limited. The calls that wait for it hold
@@ -259,14 +336,27 @@ pub enum FileKind {
 }
 
 impl Client {
-    pub fn new(mut session: Session) -> Result<Self, Error> {
+    pub fn new(session: Session) -> Result<Self, Error> {
+        Self::with_key(session, None)
+    }
+
+    /// Without the key of a bound session, the client reads it before its first request.
+    fn with_key(mut session: Session, key: Option<Key>) -> Result<Self, Error> {
         session.base_url = session.base_url.trim_end_matches('/').to_owned();
+        let pass = Pass {
+            cookie: session.cookie.clone(),
+            cookies: session.cookies.clone(),
+            key: session.key.clone(),
+        };
         Ok(Self {
-            http: Arc::new(Mutex::new(http().build()?)),
+            http: Arc::new(Mutex::new(pass.http()?)),
             renewed: tokio::sync::watch::channel(0).0,
             doubted: Arc::default(),
             plain: http().redirect(reqwest::redirect::Policy::none()).build()?,
             session: Arc::new(session),
+            pass: Arc::new(Mutex::new(pass)),
+            key: Arc::new(tokio::sync::OnceCell::new_with(key)),
+            changed: Arc::default(),
             edge: Arc::default(),
             created: tokio::sync::broadcast::channel(256).0,
             for_workspace: Arc::default(),
@@ -283,7 +373,7 @@ impl Client {
     /// says so: a request on one of them would wait for a minute. Questions that wait for an
     /// answer go out again.
     pub(crate) fn renew(&self) {
-        if let Ok(new) = http().build() {
+        if let Ok(new) = self.pass().http() {
             *self.http.lock().unwrap_or_else(PoisonError::into_inner) = new;
             self.renewed.send_modify(|times| *times += 1);
         }
@@ -304,6 +394,115 @@ impl Client {
 
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    fn pass(&self) -> Pass {
+        let pass = self.pass.lock().unwrap_or_else(PoisonError::into_inner);
+        pass.clone()
+    }
+
+    /// The session with what Slack changed since the start.
+    pub(crate) fn current(&self) -> Session {
+        let Pass {
+            cookie,
+            cookies,
+            key,
+        } = self.pass();
+        Session {
+            cookie,
+            cookies,
+            key,
+            ..(*self.session).clone()
+        }
+    }
+
+    /// Makes a request a part of the session, with the cookies and a proof where it needs one. A
+    /// proof is for one request, so one that goes out again needs this again.
+    pub(crate) async fn stamp(
+        &self,
+        method: &str,
+        url: &reqwest::Url,
+        cookies: bool,
+        head: &mut HeaderMap,
+    ) -> Result<(), Error> {
+        let bad = |_| Error::Slack("cannot_be_sent".into());
+        let pass = self.pass();
+        if let Some(kept) = &pass.key {
+            let key = self.key.get_or_try_init(|| Key::load(kept.clone())).await?;
+            let proof = key.prove(method, url, false)?;
+            head.insert(proof::HEADER, HeaderValue::from_str(&proof).map_err(bad)?);
+        }
+        if cookies {
+            let cookies = HeaderValue::from_str(&pass.header()).map_err(bad)?;
+            head.insert("Cookie", cookies);
+        }
+        Ok(())
+    }
+
+    /// Follows what an answer says about the session.
+    fn learn(&self, head: &HeaderMap) {
+        let unbound = head
+            .get(proof::UNBIND)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+        let mut pass = self.pass.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = pass.clone();
+        pass.learn(head);
+        if unbound {
+            pass.key = None;
+        }
+        if *pass != before {
+            self.changed.notify_one();
+        }
+    }
+
+    /// Sends a request of the session. Every one must go through here, because Slack ends a bound
+    /// session at the first request without a proof. On a failure it says whether Slack can have
+    /// got the request.
+    async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+        cookies: bool,
+    ) -> Result<reqwest::Response, (bool, Error)> {
+        let (http, request) = request.build_split();
+        let mut request = request.map_err(|error| (false, error.into()))?;
+        let mut hops = 0;
+        loop {
+            let (url, method) = (request.url().clone(), request.method().clone());
+            let own = self.owns(&url);
+            if own {
+                let head = request.headers_mut();
+                let stamped = self.stamp(method.as_str(), &url, cookies, head).await;
+                stamped.map_err(|error| (false, error))?;
+            }
+            let copy = request.try_clone();
+            let response = http.execute(request).await;
+            let response = response.map_err(|error| (!error.is_connect(), error.into()))?;
+            if own {
+                self.learn(response.headers());
+            }
+            // Only for a bound session. For others the HTTP client does it, but it would send the
+            // same proof to the next address.
+            let next = next_hop(&url, &response).filter(|_| hops < MAX_REDIRECTS);
+            let (Some(next), Some(mut again)) = (next, copy) else {
+                return Ok(response);
+            };
+            if response.status().as_u16() < 307 && method != Method::HEAD {
+                *again.method_mut() = Method::GET;
+                *again.body_mut() = None;
+                again.headers_mut().remove("Content-Type");
+                again.headers_mut().remove("Content-Length");
+            }
+            let head = again.headers_mut();
+            head.remove("Cookie");
+            head.remove(proof::HEADER);
+            if next.origin() != url.origin() {
+                head.remove("Authorization");
+            }
+            *again.url_mut() = next;
+            request = again;
+            hops += 1;
+        }
     }
 
     /// Calls a method and returns its response once Slack says `ok`.
@@ -384,14 +583,13 @@ impl Client {
                 tokio::time::sleep(left).await;
             }
             let mut renewed = self.renewed.subscribe();
-            let sent = request().header("Cookie", format!("d={}", self.session.cookie));
             let sent = async {
-                match sent.send().await {
+                match self.send(request(), true).await {
                     Ok(response) => {
                         let wait = retry_after(&response);
                         (true, wait, answer(method, plugin, response).await)
                     }
-                    Err(error) => (!error.is_connect(), None, Err(error.into())),
+                    Err((reached, error)) => (reached, None, Err(error)),
                 }
             };
             let (reached, wait, result) = tokio::select! {
@@ -595,7 +793,13 @@ impl Client {
         let workspace = session.workspace.as_ref();
         if secret(&session.token)
             || workspace.is_some_and(|one| secret(&one.token))
-            || secret(&session.cookie)
+            || secret(&self.pass().cookie)
+            || self
+                .pass()
+                .cookies
+                .iter()
+                .flatten()
+                .any(|(_, value)| secret(value))
             || kinds.into_iter().any(secret)
         {
             *text = "[hidden by Taut]".to_owned();
@@ -624,11 +828,10 @@ impl Client {
             request = request.header("Range", format!("bytes={from}-"));
         }
         if self.owns(url) {
-            request = request
-                .bearer_auth(&self.session.token)
-                .header("Cookie", format!("d={}", self.session.cookie));
+            request = request.bearer_auth(&self.session.token);
         }
-        let response = still(request.send()).await?;
+        let sent = async { self.send(request, true).await.map_err(|(_, error)| error) };
+        let response = still(sent).await?;
         let status = response.status();
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             let wait = retry_after(&response).unwrap_or_default();
@@ -750,15 +953,13 @@ impl Client {
                     .post(url)
                     .timeout(UPLOAD_LIMIT)
                     .multipart(Form::new().part("file", part));
-                let end = sent.send().await.and_then(|got| got.error_for_status());
+                let end = self.send(sent, false).await.map_err(|(_, error)| error);
+                let status = end.as_ref().map_or(StatusCode::OK, |got| got.status());
                 match (end, again.next()) {
-                    (Ok(_), _) => break,
-                    (Err(error), Some(wait))
-                        if !error.status().is_some_and(|s| s.is_client_error()) =>
-                    {
-                        tokio::time::sleep(wait).await;
-                    }
-                    (Err(error), _) => return Err(error.into()),
+                    (Ok(_), _) if status.is_success() => break,
+                    (_, Some(wait)) if !status.is_client_error() => tokio::time::sleep(wait).await,
+                    (Ok(got), _) => got.error_for_status().map(|_| ())?,
+                    (Err(error), _) => return Err(error),
                 }
             }
             before += size;
@@ -861,9 +1062,9 @@ fn disk(error: std::io::Error) -> Error {
 }
 
 /// Ends a download that stands still.
-async fn still<T>(work: impl Future<Output = Result<T, reqwest::Error>>) -> Result<T, Error> {
+async fn still<T, E: Into<Error>>(work: impl Future<Output = Result<T, E>>) -> Result<T, Error> {
     match tokio::time::timeout(STALL, work).await {
-        Ok(end) => Ok(end?),
+        Ok(end) => end.map_err(Into::into),
         Err(_) => Err(Error::Network("the download stands still".into())),
     }
 }
@@ -895,6 +1096,14 @@ fn only_asks(method: &str) -> bool {
         || words
             .iter()
             .any(|word| last.strip_prefix(word).is_some_and(is_word))
+}
+
+/// Where a redirect leads.
+fn next_hop(from: &reqwest::Url, response: &reqwest::Response) -> Option<reqwest::Url> {
+    let followed = matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308);
+    let to = response.headers().get("Location").filter(|_| followed)?;
+    let to = from.join(to.to_str().ok()?).ok()?;
+    matches!(to.scheme(), "http" | "https").then_some(to)
 }
 
 fn parse_url(url: &str) -> Result<reqwest::Url, Error> {
@@ -997,12 +1206,27 @@ pub async fn sign_in_with_token(
 /// address of the organization first. What the pages hold for a user who is signed in is from
 /// other clients and from the code of Slack's client.
 pub async fn sign_in(workspace: &str, cookie: &str) -> Result<Session, Error> {
+    let pass = Pass {
+        cookie: encode_cookie(cookie),
+        ..Pass::default()
+    };
+    open(workspace, pass, None).await
+}
+
+pub(crate) async fn open(workspace: &str, pass: Pass, key: Option<Key>) -> Result<Session, Error> {
     let base_url = origin(workspace)?;
-    let cookie = encode_cookie(cookie);
+    let session = Session {
+        base_url: base_url.clone(),
+        cookie: pass.cookie,
+        cookies: pass.cookies,
+        key: pass.key,
+        ..Session::default()
+    };
+    let client = Client::with_key(session, key)?;
     let mut result = Err(Error::Slack(NO_TOKEN.into()));
     // The first page is the one that hands the session on to a desktop client.
     for path in ["/ssb/redirect", "/"] {
-        result = read_page(&base_url, path, &cookie).await;
+        result = read_page(&client, path).await;
         if !matches!(&result, Err(Error::Slack(code)) if code == NO_TOKEN) {
             break;
         }
@@ -1013,7 +1237,8 @@ pub async fn sign_in(workspace: &str, cookie: &str) -> Result<Session, Error> {
     result
 }
 
-async fn read_page(base_url: &str, path: &str, cookie: &str) -> Result<Session, Error> {
+async fn read_page(client: &Client, path: &str) -> Result<Session, Error> {
+    let base_url = &client.session.base_url;
     // Slack sends the members of an organization on to its own address. The HTTP client drops the
     // cookie when the host changes, so this follows the redirects itself.
     let http = http().redirect(reqwest::redirect::Policy::none()).build()?;
@@ -1031,11 +1256,15 @@ async fn read_page(base_url: &str, path: &str, cookie: &str) -> Result<Session, 
         if url.host_str() != Some("app.slack.com") {
             home = url.origin();
         }
-        let response = http
-            .get(url.clone())
-            .header("Cookie", format!("d={cookie}"))
-            .send()
+        let mut request = http.get(url.clone()).build()?;
+        client
+            .stamp("GET", &url, true, request.headers_mut())
             .await?;
+        let response = http.execute(request).await?;
+        client.learn(response.headers());
+        if client.session.cookies.is_some() && magic::binds_elsewhere(response.headers()) {
+            return Err(Error::Slack(magic::OTHER_BINDING.into()));
+        }
         let next = response
             .headers()
             .get("Location")
@@ -1072,10 +1301,10 @@ async fn read_page(base_url: &str, path: &str, cookie: &str) -> Result<Session, 
     Ok(Session {
         base_url: home.ascii_serialization(),
         token,
-        cookie: cookie.to_owned(),
         enterprise,
         team,
         workspace,
+        ..client.current()
     })
 }
 
@@ -1184,6 +1413,29 @@ mod tests {
         }
         assert_eq!(encode_cookie("d=xoxd-a/b+c=="), "xoxd-a%2Fb%2Bc%3D%3D");
         assert_eq!(encode_cookie("xoxd-a%2Fb"), "xoxd-a%2Fb");
+    }
+
+    #[test]
+    fn a_session_follows_the_cookies_of_slack() {
+        let mut head = HeaderMap::new();
+        for cookie in [
+            "d=xoxd-2; path=/; HttpOnly",
+            "d-s=17; path=/; secure; HttpOnly",
+            "old=deleted; Max-Age=0; path=/; HttpOnly",
+            "b=9; path=/; secure",
+        ] {
+            head.append("Set-Cookie", HeaderValue::from_static(cookie));
+        }
+        let mut pass = Pass {
+            cookie: "xoxd-1".into(),
+            cookies: Some(BTreeMap::from([("old".into(), "1".into())])),
+            key: None,
+        };
+        pass.learn(&head);
+        assert_eq!(pass.header(), "d=xoxd-2; d-s=17");
+        let end = HeaderValue::from_static("d=; Max-Age=0; path=/; HttpOnly");
+        pass.learn(&HeaderMap::from_iter([(reqwest::header::SET_COOKIE, end)]));
+        assert_eq!(pass.header(), "d=xoxd-2; d-s=17");
     }
 
     #[test]

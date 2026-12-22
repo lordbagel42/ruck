@@ -5,6 +5,7 @@ use std::fmt::Write;
 
 use rune::{Cx, El, Tx, col, row, spacer, text};
 use taut_slack::Ts;
+use taut_slack::proof::Kept;
 use taut_slack::report::{self, Problem};
 
 use crate::documents::history;
@@ -75,6 +76,14 @@ pub fn written(s: &State) -> String {
     };
     let version = env!("CARGO_PKG_VERSION");
     let mut out = format!("Taut {version} on {}, {kind}\n", std::env::consts::OS);
+    if let Some(session) = &s.link.session {
+        out.push_str(match (&session.key, &session.cookies) {
+            (Some(Kept::System(_)), _) => "Session: bound to a key in the key store\n",
+            (Some(Kept::Here(_)), _) => "Session: bound to a key in Taut's folder\n",
+            (None, Some(_)) => "Session: from a link, not bound\n",
+            (None, None) => "Session: from a cookie\n",
+        });
+    }
     for problem in report::problems() {
         let Problem {
             what,

@@ -15,6 +15,8 @@ use tokio::net::TcpListener;
 struct Server {
     url: String,
     asked: Arc<Mutex<Vec<String>>>,
+    /// The requests as they came, in small letters.
+    heads: Arc<Mutex<Vec<String>>>,
 }
 
 type Reply = (&'static str, String);
@@ -24,16 +26,20 @@ impl Server {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let asked = Arc::<Mutex<Vec<String>>>::default();
+        let heads = Arc::<Mutex<Vec<String>>>::default();
         let (reply, seen, here) = (Arc::new(reply), asked.clone(), url.clone());
+        let kept = heads.clone();
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let (reply, seen, here) = (reply.clone(), seen.clone(), here.clone());
+                let kept = kept.clone();
                 tokio::spawn(async move {
                     let mut text = vec![0; 16 << 10];
                     let size = stream.read(&mut text).await.unwrap_or(0);
                     let text = String::from_utf8_lossy(&text[..size]).into_owned();
                     let path = text.split(' ').nth(1).unwrap_or_default().to_owned();
                     seen.lock().unwrap().push(path.clone());
+                    kept.lock().unwrap().push(text);
                     let (head, body) = reply(&path);
                     let body = body.replace("HERE", &here);
                     let answer = format!(
@@ -44,7 +50,18 @@ impl Server {
                 });
             }
         });
-        Self { url, asked }
+        Self { url, asked, heads }
+    }
+
+    /// The value of a header in each request, or nothing.
+    fn heads(&self, name: &str) -> Vec<Option<String>> {
+        let heads = self.heads.lock().unwrap();
+        let find = |text: &String| {
+            let mut lines = text.lines().filter_map(|line| line.split_once(": "));
+            let found = lines.find(|(key, _)| key.eq_ignore_ascii_case(name));
+            found.map(|(_, value)| value.to_owned())
+        };
+        heads.iter().map(find).collect()
     }
 
     fn asked(&self) -> usize {
@@ -358,4 +375,134 @@ async fn a_link_that_fails_says_why_and_keeps_its_secret() {
     let shown = nobody.unwrap_err().to_string();
     assert!(!shown.contains("secret"), "{shown}");
     assert!(!format!("{link:?}").contains("secret"));
+}
+
+/// What a proof says about its request.
+fn read(proof: &Option<String>) -> (serde_json::Value, serde_json::Value) {
+    use base64::Engine;
+    let proof = proof.as_deref().expect("a proof");
+    let mut parts = proof.split('.').map(|part| {
+        let bytes = base64::prelude::BASE64_URL_SAFE_NO_PAD.decode(part);
+        serde_json::from_slice(&bytes.unwrap()).unwrap_or_default()
+    });
+    (parts.next().unwrap(), parts.next().unwrap())
+}
+
+const BOUND: &str = "slack://T0000ONE1/magic-login/1-secret?dpop=1";
+const ONE: &str = r#"{"ok":true,"token_results":{"z-app-T0000ONE1-1-secret":{"ok":true,"team":{"url":"HERE/"}}}}"#;
+
+#[tokio::test]
+async fn each_step_of_a_bound_session_has_its_own_proof() {
+    let other = Server::start(|_| ("200 OK", "a file".into())).await;
+    let away: &'static str = format!("302 Found\r\nLocation: {}/cdn", other.url).leak();
+    let server = Server::start(move |path| match path {
+        "/ssb/redirect" => ("302 Found\r\nLocation: /client?a=b", String::new()),
+        "/client?a=b" => ("200 OK", page("T0000ONE1")),
+        "/files/a" => ("302 Found\r\nLocation: /files/b?t=1", String::new()),
+        "/files/b?t=1" => (away, String::new()),
+        _ => (COOKIE, ONE.into()),
+    })
+    .await;
+    let link = Link::find(BOUND).unwrap();
+    let mut got = magic::exchange(&link, Some(&server.url)).await.unwrap();
+    let session = got.sessions.remove(0);
+    let client = Client::new(session.clone()).unwrap();
+    assert_eq!(client.download("/files/a", 100).await.unwrap(), b"a file");
+
+    let proofs = server.heads("dpop");
+    let read: Vec<_> = proofs.iter().map(read).collect();
+    let places: Vec<_> = read
+        .iter()
+        .map(|(_, body)| body["htu"].as_str().unwrap().replace(&server.url, ""))
+        .collect();
+    let paths = [
+        "/api/auth.loginMagicBulk",
+        "/ssb/redirect",
+        "/client",
+        "/files/a",
+        "/files/b",
+    ];
+    assert_eq!(places, paths);
+    assert!(read.iter().all(|(_, body)| body["htm"] == "GET"));
+    let mut ids: Vec<_> = read.iter().map(|(_, body)| body["jti"].as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 5, "a proof was used twice");
+    // Slack's app shows the public key one time only.
+    let shows: Vec<_> = read
+        .iter()
+        .map(|(head, _)| !head["jwk"].is_null())
+        .collect();
+    assert_eq!(shows, [true, false, false, false, false]);
+    assert!(read[0].0["jwk"]["d"].is_null());
+    let gone = [
+        other.heads("dpop"),
+        other.heads("cookie"),
+        other.heads("authorization"),
+    ];
+    assert_eq!(gone, [[None], [None], [None]], "another host gets nothing");
+
+    // What is saved works after a restart, and nothing shows the key.
+    let saved = serde_json::to_string(&session).unwrap();
+    let again: Session = serde_json::from_str(&saved).unwrap();
+    let client = Client::new(again).unwrap();
+    client.download("/files/b?t=1", 100).await.unwrap();
+    assert!(server.heads("dpop")[5].is_some());
+}
+
+#[tokio::test]
+async fn a_link_that_asks_for_no_proof_gets_none() {
+    let server = Server::start(|path| match path.starts_with("/api/") {
+        true => (COOKIE, ONE.into()),
+        false => ("200 OK", page("T0000ONE1")),
+    })
+    .await;
+    let got = exchange(&server).await.unwrap();
+    assert!(got.sessions[0].key.is_none());
+    assert_eq!(server.heads("dpop"), [None, None]);
+}
+
+#[tokio::test]
+async fn a_binding_that_taut_does_not_know_ends_the_sign_in() {
+    let head = "200 OK\r\nSecure-Session-Registration: (ES256);path=\"/x\"\r\nSet-Cookie: d=xoxd-1; path=/; HttpOnly";
+    let server = Server::start(move |_| (head, ONE.into())).await;
+    let shown = exchange(&server).await.unwrap_err().to_string();
+    assert!(
+        shown.contains("in a way that Taut does not know"),
+        "{shown}"
+    );
+    assert_eq!(server.asked(), 1, "the session must stay unused");
+}
+
+#[tokio::test]
+async fn a_session_whose_key_is_gone_sends_nothing() {
+    let server = Server::start(|_| ("200 OK", r#"{"ok":true}"#.into())).await;
+    let session = serde_json::json!({
+        "base_url": server.url, "token": "xoxc-1", "cookie": "xoxd-1", "key": {"here": "AAAA"},
+    });
+    let client = Client::new(serde_json::from_value(session).unwrap()).unwrap();
+    let error = client.call("auth.test", &[]).await.unwrap_err();
+    assert!(error.is_signed_out(), "{error}");
+    assert_eq!(server.asked(), 0);
+}
+
+#[tokio::test]
+async fn a_session_of_an_older_taut_still_works_and_sends_the_same() {
+    let server = Server::start(|_| {
+        let head = "200 OK\r\nSet-Cookie: d=xoxd-new; path=/; HttpOnly";
+        (head, r#"{"ok":true}"#.into())
+    })
+    .await;
+    // As 0.1.0 saved it.
+    let saved = format!(
+        r#"{{"base_url":"{}","token":"xoxc-1","cookie":"xoxd-1%2Fa","enterprise":"E1","team":"E1","workspace":{{"id":"T1","token":"xoxc-2"}}}}"#,
+        server.url
+    );
+    let client = Client::new(serde_json::from_str(&saved).unwrap()).unwrap();
+    for _ in 0..2 {
+        client.call("auth.test", &[]).await.unwrap();
+    }
+    let cookie = || Some("d=xoxd-1%2Fa".to_owned());
+    assert_eq!(server.heads("cookie"), [cookie(), cookie()]);
+    assert_eq!(server.heads("dpop"), [None, None]);
 }

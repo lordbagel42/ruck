@@ -30,7 +30,7 @@ const PRESENCE: usize = 300;
 /// The connection to one workspace.
 #[derive(Default)]
 pub struct Link {
-    session: Option<Session>,
+    pub session: Option<Session>,
     /// Keep the workspace for the next start. Test workspaces are not kept.
     keep: bool,
     /// Another workspace is open.
@@ -255,7 +255,7 @@ impl State {
             self.leave_workspace();
         }
         self.drop_side(id);
-        self.workspaces.list.retain(|workspace| workspace.id != *id);
+        self.workspaces.remove(id);
         self.files.forget_copy(id);
         let next = self.places().into_iter().next().map(|place| place.id);
         if open {
@@ -320,6 +320,14 @@ impl State {
         self.link.keep = false;
         self.leave_workspace();
         self.sign_in = sign_in::Ui::again(address.filter(|_| !test), reason);
+    }
+
+    /// Follows what Slack changed about the session, so that it still works after a restart.
+    pub fn session_changed(&mut self, session: Session) {
+        self.link.session = Some(session);
+        if !self.store().team.id.is_empty() {
+            self.remember();
+        }
     }
 
     /// Saves the session, now that Slack said which workspace it is.

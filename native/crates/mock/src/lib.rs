@@ -5,6 +5,7 @@
 
 mod apps;
 pub mod art;
+mod bound;
 mod builder;
 mod canvas;
 mod channel_admin;
@@ -253,6 +254,16 @@ impl Mock {
     /// The link that a browser opens after the default user signed in there.
     pub fn sign_in_link(&self) -> String {
         self.state.sign_in_link(&self.me())
+    }
+
+    /// Why bound sessions ended. A client that proves each request ends none.
+    pub fn ended_sessions(&self) -> Vec<String> {
+        self.state.bound().ended.clone()
+    }
+
+    /// Takes the binding from all sessions, with the next answer that each of them gets.
+    pub fn unbind_sessions(&self) {
+        self.state.bound().unbind();
     }
 
     /// The user that a client signs in as by default.

@@ -10,7 +10,7 @@ use rune::{Key, Mods, Tx};
 use serde_json::Value;
 use taut_mock::Mock;
 use taut_slack::engine::{Cmd, Source};
-use taut_slack::{Id, Ts};
+use taut_slack::{Id, Ts, magic};
 
 use crate::menus::{self, Target};
 use crate::state::{Page, State, Tab};
@@ -647,6 +647,15 @@ fn start(organization: bool) -> (Window, Mock, Vec<Value>) {
     let mut session = crate::connection::test_session(&mock);
     // Then only the token of the organization is there, and nothing can be asked with another one.
     session.workspace = None;
+    if organization {
+        // A bound session, which ends at the first request without a proof.
+        let link = magic::Link::find(&mock.sign_in_link()).expect("a link");
+        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+        let got = runtime.block_on(magic::exchange(&link, Some(&mock.url())));
+        session = got.expect("a session").sessions.remove(0);
+        session.workspace = None;
+        mock.requests();
+    }
     let mut window = Window::with_session(session);
     rest(&mut window);
     rest(&mut window);
@@ -684,7 +693,7 @@ fn no_act_needs_what_an_organization_refuses() {
     let slack = std::fs::read_to_string(SLACK).expect("a record");
     let slack: Vec<Value> = serde_json::from_str(&slack).expect("a record");
     let only = std::env::var("ACTS").unwrap_or_default();
-    let (mut window, _mock, _) = start(true);
+    let (mut window, mock, _) = start(true);
     for act in &slack {
         let name = act["act"].as_str().expect("a name");
         if name == "start" || !only.is_empty() && !only.split(',').any(|one| one == name) {
@@ -701,4 +710,5 @@ fn no_act_needs_what_an_organization_refuses() {
     let refused = taut_slack::report::problems();
     let refused = refused.iter().filter(|p| p.code.ends_with("_restricted"));
     assert_eq!(refused.map(|p| &*p.what).collect::<Vec<_>>(), [""; 0]);
+    assert_eq!(mock.ended_sessions(), [""; 0]);
 }

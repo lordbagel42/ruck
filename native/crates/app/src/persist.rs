@@ -15,6 +15,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use taut_slack::client::Session;
+use taut_slack::proof;
 use taut_slack::store::Snapshot;
 use taut_slack::{Id, Store};
 
@@ -216,9 +217,29 @@ impl Workspaces {
 
     /// Adds a workspace, or replaces the one with the same ID in its place.
     pub fn put(&mut self, workspace: Workspace) {
-        match self.list.iter_mut().find(|known| known.id == workspace.id) {
-            Some(known) => *known = workspace,
-            None => self.list.push(workspace),
+        let known = self.list.iter_mut().find(|known| known.id == workspace.id);
+        let Some(known) = known else {
+            return self.list.push(workspace);
+        };
+        let before = std::mem::replace(known, workspace);
+        self.drop_key(before.session);
+    }
+
+    pub fn remove(&mut self, id: &Id) {
+        let at = self.list.iter().position(|workspace| workspace.id == *id);
+        if let Some(at) = at {
+            let gone = self.list.remove(at);
+            self.drop_key(gone.session);
+        }
+    }
+
+    /// Deletes the key of a session from the key store of the system, if no workspace needs it.
+    fn drop_key(&self, session: Session) {
+        if let Some(key) = session.key {
+            let used = |workspace: &Workspace| workspace.session.key.as_ref() == Some(&key);
+            if !self.list.iter().any(used) {
+                proof::forget(key);
+            }
         }
     }
 }

@@ -6,6 +6,7 @@ pub mod body;
 pub mod code;
 pub mod dates;
 pub mod files;
+pub mod glance;
 mod links;
 pub mod list;
 mod look;
@@ -55,6 +56,7 @@ pub struct Ui {
     /// When an arrow key last went to a message. Then `hovered` is not where the pointer is.
     stepped: Option<f64>,
     hint: Option<reactions::Hint>,
+    glance: Option<glance::Glance>,
     /// The pointer left the message for a menu that it opened.
     hover_held: bool,
     marked: Option<(Spot, Ts, f64)>,

@@ -281,3 +281,47 @@ fn messages_of_a_hidden_person_wait_for_a_press() {
     reader.rest();
     assert!(!texts(&reader).contains("asked"));
 }
+
+#[test]
+fn the_large_card_of_a_link_opens_after_a_rest_and_stays_under_the_pointer() {
+    let mut reader = Reader::new("general");
+    let page = "https://blog.example.org/pens";
+    let mock = reader.window.rt.state.mock.as_ref().unwrap();
+    let before = reader.newest();
+    let preview = |id: u32, text: &str| json!({"id": id, "from_url": page, "original_url": page, "title": format!("Title {id}"), "text": text});
+    let message = json!({"type": "message", "user": "UADA", "text": page,
+        "attachments": [preview(1, "Words of the page"), preview(2, "")]});
+    mock.say(&reader.spot.channel, message);
+    let spot = reader.spot.clone();
+    reader.window.until("the message arrives", |s| {
+        let store = s.store();
+        let timeline = super::timeline(&store, &spot).unwrap();
+        timeline.messages.last().is_some_and(|m| m.ts > before)
+    });
+    reader.rest();
+    let ts = reader.newest();
+    let middle = |reader: &Reader, key: &str| {
+        let elements = reader.window.rt.elements().into_iter();
+        let mut found = elements.filter(|element| element.key.as_deref() == Some(key));
+        let [x, y, width, height] = found.next()?.rect;
+        Some((x + width / 2.0, y + height / 2.0))
+    };
+    let at = |reader: &mut Reader, (x, y): (f32, f32), secs: f32| {
+        reader.window.rt.pointer_move(x, y);
+        for _ in 0..(secs * 60.0) as u32 {
+            reader.window.frame();
+        }
+        middle(reader, "glance")
+    };
+    let link = middle(&reader, &super::glance::key(&spot, ts, 1)).expect("the link has a card");
+    let bare = middle(&reader, &super::glance::key(&spot, ts, 2)).expect("so has the other one");
+    let away = (900.0, 12.0);
+    assert!(at(&mut reader, link, 0.2).is_none(), "it opened at once");
+    let card = at(&mut reader, link, 0.3).expect("it opens after a rest");
+    assert!(at(&mut reader, card, 1.0).is_some(), "it stays");
+    assert!(at(&mut reader, away, 0.5).is_none(), "it closes");
+    assert!(
+        at(&mut reader, bare, 1.0).is_none(),
+        "there is no more to say"
+    );
+}

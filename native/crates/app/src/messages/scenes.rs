@@ -6,7 +6,7 @@ use rune::Tx;
 use taut_slack::Id;
 use taut_slack::model::Message;
 
-use super::{dates, viewer};
+use super::{Spot, dates, glance, viewer};
 use crate::composer;
 use crate::state::State;
 
@@ -81,4 +81,13 @@ pub fn hidden(s: &mut State, _: &mut Tx) {
     let shown = find(s, |message| message.user.as_deref() == Some("UQUINN"));
     let shown = shown.map(|(channel, message)| (channel, message.ts));
     s.messages.unveiled.extend(shown);
+}
+
+/// The larger card over the preview of a link.
+pub fn link(s: &mut State, _: &mut Tx) {
+    let has = |message: &Message| message.attachments.iter().any(glance::is_worth_it);
+    let found = find(s, |message| has(message) && message.text.contains("pens"));
+    if let Some((channel, message)) = found {
+        glance::open(s, &Spot::new(s, &channel, None), &message);
+    }
 }

@@ -921,6 +921,15 @@ fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
     );
     add(
         world,
+        json!({"user": "UADA", "text": "Read this before you buy pens: <https://blog.example.org/pens>", "attachments": [{
+            "id": 1, "from_url": "https://blog.example.org/pens", "original_url": "https://blog.example.org/pens", "title_link": "https://blog.example.org/pens", "fallback": "Which pens a plotter likes",
+            "service_name": "Example Blog", "service_icon": format!("{base}/public/emoji/blob-yay.png"), "title": "Which pens a plotter likes",
+            "text": "We drew the same spiral with 40 pens and looked at every line under a microscope. Gel pens skip, ballpoints drag, and the cheapest felt pen in the shop was better than all of them. This is the full table, with the speeds that we used.",
+            "fields": [{"title": "Reading time", "value": "6 minutes", "short": true}, {"title": "Pens", "value": "40", "short": true}],
+            "thumb_url": format!("{base}/public/scene/pens.png"), "thumb_width": 480, "thumb_height": 300}]}),
+    );
+    add(
+        world,
         json!({"user": "UMINA", "text": "<!here> the docs sprint starts in 10 minutes in <#C0013EVENTS>. <@U0ME> you are on the list :sparkles:",
         "reactions": [{"name": "wave::skin-tone-4", "count": 2, "users": ["UPRIYA", "UQUINN"]}]}),
     );

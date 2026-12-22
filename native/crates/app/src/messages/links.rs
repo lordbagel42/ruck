@@ -3,7 +3,7 @@
 use rune::{Cursor, El, SurfaceFit, Tx, col, el, row, text};
 use taut_slack::model::{Attachment, Message};
 
-use super::{Spot, body, files};
+use super::{Spot, body, files, glance};
 use crate::icons::Icon;
 use crate::menus::{self, Item};
 use crate::state::State;
@@ -88,8 +88,9 @@ pub fn view(
     let link = attachment.title_link.clone();
     let link = link.or(attachment.original_url.clone()).unwrap_or_default();
     let copied = link.clone();
+    let id = attachment.id;
     let card = card
-        .key(format!("link-{}", attachment.id))
+        .key(glance::key(spot, message.ts, id))
         .role("link")
         .label(title)
         .radius(12.0)
@@ -99,7 +100,10 @@ pub fn view(
         .hover_group()
         .cursor(Cursor::Pointer)
         .mb(6.0)
-        .on_press(move |s: &mut State, tx: &mut Tx| body::follow(s, &link, tx))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            glance::close(s);
+            body::follow(s, &link, tx);
+        })
         .on_secondary_press(move |s: &mut State, at, tx| {
             let link = copied.clone();
             let copy = Item::plain("Copy link", move |s, tx| {
@@ -107,6 +111,12 @@ pub fn view(
             });
             menus::show(s, vec![copy.into()], [at.x, at.y], tx);
         });
+    let card = if kind == Kind::Page && glance::is_worth_it(attachment) {
+        let (spot, ts) = (spot.clone(), message.ts);
+        card.on_hover_change(move |s: &mut State, on, tx| glance::hover(s, &spot, ts, id, on, tx))
+    } else {
+        card
+    };
     hold(s, spot, message, attachment, card)
 }
 
@@ -160,7 +170,12 @@ fn words(s: &State, attachment: &Attachment, lines: usize) -> Option<El> {
 }
 
 /// The site, with its picture.
-fn site(s: &State, attachment: &Attachment, sign: Option<Icon>, name: Option<&str>) -> Option<El> {
+pub(super) fn site(
+    s: &State,
+    attachment: &Attachment,
+    sign: Option<Icon>,
+    name: Option<&str>,
+) -> Option<El> {
     let name = name.or(attachment.footer.as_deref());
     let name = name.or(attachment.service.as_deref());
     let name = name.or(attachment.author.as_deref())?;

@@ -204,7 +204,10 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.overlay.is_none() {
         s.overlays.below.clear();
     }
-    let card = profile::tick(s, now) | profile::said::tick(s, now, tx) | crate::peek::tick(s, now);
+    let card = profile::tick(s, now)
+        | profile::said::tick(s, now, tx)
+        | crate::peek::tick(s, now)
+        | crate::messages::glance::tick(s, now);
     let toasts = &mut s.overlays.toasts;
     let before = toasts.len();
     toasts.retain(|toast| toast.until > now);
@@ -278,6 +281,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
     }
     out.extend(crate::peek::view(s));
     out.extend(profile::card_view(s, cx));
+    out.extend(crate::messages::glance::view(s));
     if let Some(top) = &s.overlay {
         let below = s.overlays.below.iter().chain([top]);
         out.extend(below.map(|overlay| window(s, overlay, cx)));

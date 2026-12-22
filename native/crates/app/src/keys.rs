@@ -197,6 +197,7 @@ pub fn unhandled(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match &event.key {
         Key::Escape if s.overlay.is_some() => s.overlay = None,
+        Key::Escape if messages::glance::close(s) => {}
         Key::Escape if s.sidebar.drawer => s.sidebar.drawer = false,
         Key::Escape if event.mods.shift => {
             let unread = sidebar::unread(s);

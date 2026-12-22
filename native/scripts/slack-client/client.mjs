@@ -1,0 +1,317 @@
+// Runs Slack's real web client against taut-mock and photographs it, to compare our app with it.
+// No request reaches Slack's API and no cookie leaves this machine: only static files from the CDN
+// and the client's HTML page load from the network.
+//
+//   slack-client [--light] [--size WxH] [--css SELECTOR] [--steps FILE.mjs] [--log] OUT_DIR [SCENE...]
+//
+// Without a scene it takes all of them. --css prints the computed style and box of each match.
+// --steps runs the file's default function with the Playwright page.
+
+import { execSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { parseArgs } from 'node:util'
+import { chromium } from 'playwright-core'
+import scenes from './scenes.mjs'
+import stubs from './stubs.mjs'
+
+const {
+  values: opt,
+  positionals: [outDir = '/tmp/shots/slack', ...names],
+} = parseArgs({
+  allowPositionals: true,
+  options: {
+    light: { type: 'boolean' },
+    log: { type: 'boolean' },
+    size: { type: 'string', default: '1280x800' },
+    css: { type: 'string' },
+    steps: { type: 'string' },
+  },
+})
+const [width, height] = opt.size.split('x').map(Number)
+const jobs = opt.steps
+  ? [
+      [
+        path.basename(opt.steps, '.mjs'),
+        (await import(path.resolve(opt.steps))).default,
+      ],
+    ]
+  : (names.length ? names : opt.css ? ['main'] : Object.keys(scenes)).map(
+      (n) => [
+        n,
+        scenes[n] ??
+          (() => {
+            throw Error(
+              `no scene ${n}; scenes: ${Object.keys(scenes).join(' ')}`
+            )
+          }),
+      ]
+    )
+fs.mkdirSync(outDir, { recursive: true })
+const MOCK = 'http://127.0.0.1:4040',
+  TEAM = 'T0MOCK0001',
+  ME = 'U0ME'
+// Slack's client rejects conversation IDs shorter than 9 characters.
+const back = (s) => s.replace(/\b([DG]\d{4})XMOCK\b/g, '$1')
+const out = (s) =>
+  s
+    .replace(/\b([DG]\d{4})\b/g, '$1XMOCK')
+    .replaceAll('T0MOCK"', TEAM + '"')
+    .replaceAll(MOCK, 'https://test-workspace.slack.com')
+const exe = execSync(
+  'ls -d ~/.agent-browser/browsers/chrome-*/chrome | sort -V | tail -1'
+)
+  .toString()
+  .trim()
+const LC = Math.floor(Date.now() / 1000)
+const browser = await chromium.launch({
+  executablePath: exe,
+  args: [
+    '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
+  ],
+})
+const context = await browser.newContext({
+  permissions: ['notifications'],
+  viewport: { width, height },
+  deviceScaleFactor: 2,
+  colorScheme: opt.light ? 'light' : 'dark',
+  userAgent:
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36',
+  serviceWorkers: 'block',
+})
+await context.addCookies([
+  { name: 'lc', value: String(LC), domain: '.slack.com', path: '/' },
+  {
+    name: 'd',
+    value: 'xoxd-mock-' + ME,
+    domain: '.slack.com',
+    path: '/',
+    httpOnly: true,
+    secure: true,
+  },
+])
+const seen = {}
+await context.addInitScript(
+  ([TEAM, ME, LC, theme]) => {
+    localStorage.setItem(
+      'localConfig_v2',
+      JSON.stringify({
+        teams: {
+          [TEAM]: {
+            id: TEAM,
+            name: 'Test Workspace',
+            url: 'https://test-workspace.slack.com/',
+            domain: 'test-workspace',
+            token: 'xoxc-mock-' + ME,
+            user_id: ME,
+            user_locale: 'en-US',
+            icon: { image_default: true },
+            color: '#4a154b',
+          },
+        },
+        orderedTeamIds: [TEAM],
+        lastActiveTeamId: TEAM,
+        isTeamsMigrated: true,
+        lc: LC,
+        lastFetched: Date.now(),
+      })
+    )
+    localStorage.setItem('slack-client-theme', theme)
+  },
+  [TEAM, ME, LC, opt.light ? 'light' : 'dark']
+)
+await context.route('**/*', async (route) => {
+  const req = route.request(),
+    url = new URL(req.url())
+  const asset = async (path) => {
+    const r = await fetch(MOCK + path, {
+      headers: {
+        cookie: 'd=xoxd-mock-' + ME,
+        authorization: 'Bearer xoxc-mock-' + ME,
+      },
+    })
+    return route.fulfill({
+      status: r.status,
+      contentType: r.headers.get('content-type') ?? 'image/png',
+      headers: { 'access-control-allow-origin': '*' },
+      body: Buffer.from(await r.arrayBuffer()),
+    })
+  }
+  if (url.hostname === 'ca.slack-edge.com')
+    return asset(`/public/avatar/${url.pathname.split('-')[1]}.png`)
+  if (url.hostname === 'slack-imgs.com')
+    return asset(new URL(url.searchParams.get('url')).pathname)
+  if (url.hostname.endsWith('slack-edge.com')) return route.continue()
+  if (
+    url.hostname === 'app.slack.com' &&
+    req.method() === 'GET' &&
+    !url.pathname.startsWith('/api')
+  ) {
+    // No cookie leaves this machine.
+    const headers = { ...req.headers() }
+    delete headers.cookie
+    return route.continue({ headers })
+  }
+  if (url.pathname.includes('/api/')) {
+    const method = url.pathname.split('/api/')[1].replace(/\/$/, '')
+    let form = {}
+    const body = req.postData() ?? ''
+    if (body.includes('form-data;'))
+      for (const m of body.matchAll(/name="([^"]+)"\r\n\r\n([\s\S]*?)\r\n--/g))
+        form[m[1]] = m[2]
+    else
+      try {
+        form = JSON.parse(body)
+      } catch {
+        form = Object.fromEntries(new URLSearchParams(body))
+      }
+    form.token = 'xoxc-mock-' + ME
+    let text
+    const real = await fetch(`${MOCK}/api/${method}`, {
+      method: 'POST',
+      headers: {
+        cookie: 'd=xoxd-mock-' + ME,
+        authorization: 'Bearer xoxc-mock-' + ME,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams(
+        Object.entries(form).map(([k, v]) => [
+          k,
+          back(typeof v === 'string' ? v : JSON.stringify(v)),
+        ])
+      ),
+    })
+    let json = await real.json().catch(() => ({ ok: false }))
+    const known = json.ok && !stubs[method]
+    if (stubs[method])
+      json = await stubs[method](json, JSON.parse(back(JSON.stringify(form))))
+    else if (!known) json = { ok: true }
+    seen[method] ??= {
+      n: 0,
+      known: known ? 'mock' : stubs[method] ? 'stub' : 'EMPTY',
+      form: JSON.stringify(form).slice(0, 160),
+    }
+    seen[method].n++
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: {
+        'access-control-allow-origin': 'https://app.slack.com',
+        'access-control-allow-credentials': 'true',
+      },
+      body: out(JSON.stringify(json)),
+    })
+  }
+  if (url.hostname === 'edgeapi.slack.com') {
+    const what = url.pathname.replace(/^\/cache\/[^/]+\/+/, '')
+    let body = {}
+    try {
+      body = JSON.parse(back(req.postData() ?? '{}'))
+    } catch {}
+    const json = stubs.flannel(what, body)
+    seen['~' + what] ??= {
+      n: 0,
+      known: json.empty ? 'EMPTY' : 'edge',
+      form: JSON.stringify(body).slice(0, 300),
+    }
+    seen['~' + what].n++
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: {
+        'access-control-allow-origin': 'https://app.slack.com',
+        'access-control-allow-credentials': 'true',
+      },
+      body: out(JSON.stringify(json)),
+    })
+  }
+  if (/^\/(files|public)\//.test(url.pathname)) {
+    return asset(url.pathname)
+  }
+  return route.fulfill({ status: 200, body: '' })
+})
+await context.routeWebSocket(/.*/, (ws) => {
+  const real = new WebSocket(`${MOCK.replace('http', 'ws')}/rtm?user=${ME}`)
+  const queue = []
+  real.onopen = () => {
+    for (const m of queue.splice(0)) real.send(m)
+  }
+  real.onmessage = (m) => ws.send(out(String(m.data)))
+  ws.onMessage((m) =>
+    real.readyState === 1
+      ? real.send(back(String(m)))
+      : queue.push(back(String(m)))
+  )
+  ws.onClose(() => real.close())
+})
+const errors = new Map()
+const err = (s) =>
+  errors.set(s.slice(0, 260), (errors.get(s.slice(0, 260)) ?? 0) + 1)
+async function shoot([name, steps]) {
+  const page = await context.newPage()
+  page.on(
+    'console',
+    (m) => ['error', 'warning'].includes(m.type()) && err(m.text())
+  )
+  page.on('pageerror', (e) => err('PAGE ' + (e.stack ?? e.message)))
+  page.setDefaultTimeout(8000)
+  try {
+    await page.goto(`https://app.slack.com/client/${TEAM}/C0001GENERAL`, {
+      waitUntil: 'domcontentloaded',
+    })
+    await page.waitForSelector('[data-qa="channel_sidebar_name_random"]', {
+      timeout: 40000,
+    })
+    await page.waitForSelector('[data-qa="message_container"]', {
+      timeout: 20000,
+    })
+    await page.waitForTimeout(2500)
+    await steps(page)
+    await page.waitForTimeout(1500)
+  } catch (e) {
+    console.log(name, 'FAILED', e.message.split('\n')[0])
+  }
+  const file = `${outDir}/${name}.png`
+  await page.screenshot({ path: file })
+  console.log(file)
+  if (opt.css)
+    console.log(JSON.stringify(await page.evaluate(css, opt.css), null, 1))
+  await page.close()
+}
+// Only what differs from a plain element of the same kind.
+function css(selector) {
+  return [...document.querySelectorAll(selector)].slice(0, 8).map((e) => {
+    const plain = document.body.appendChild(
+        document.createElement(e.localName)
+      ),
+      base = getComputedStyle(plain),
+      style = getComputedStyle(e),
+      r = e.getBoundingClientRect(),
+      out = {
+        element: e.className,
+        text: e.innerText?.slice(0, 40),
+        box: [r.x, r.y, r.width, r.height].join(' '),
+      }
+    for (const key of style)
+      if (
+        style[key] !== base[key] &&
+        !/^(-webkit|inline|block|perspective|transform-origin|width|height|min-|border-(block|inline|start|end)|column-rule|row-rule|caret|outline-color|text-emphasis|text-decoration-color|font-variant|text-wrap)/.test(
+          key
+        )
+      )
+        out[key] = style[key]
+    plain.remove()
+    return out
+  })
+}
+await Promise.all(
+  [...Array(4)].map(async () => {
+    while (jobs.length) await shoot(jobs.shift())
+  })
+)
+if (opt.log) {
+  for (const [k, v] of Object.entries(seen))
+    console.log(v.known.padEnd(6), k, v.n, v.known === 'mock' ? '' : v.form)
+  for (const [k, n] of errors) console.log('ERR', n, k)
+}
+await browser.close()

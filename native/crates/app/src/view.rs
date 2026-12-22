@@ -598,7 +598,7 @@ pub const SCENES: &[Scene] = &[
         });
     }),
     ("peek", |s| {
-        s.scene = Some(|s, tx| peek::hover(s, Tab::Dms, "tab-dms", true, tx));
+        s.scene = Some(|s, tx| peek::hover(s, Tab::Dms, true, tx));
     }),
     ("simple-tour", |s| s.scene = Some(simple::start)),
     ("simple-list", |s| {

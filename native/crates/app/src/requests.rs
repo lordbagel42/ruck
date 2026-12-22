@@ -77,6 +77,11 @@ const KNOWN: &[(&str, &str)] = &[
         "Not checked: false seems to be the default",
     ),
     (
+        "client.dms.exclude_bots",
+        "Slack’s client sends false where agents show among the direct messages. The record comes \
+         from a client without that experiment",
+    ),
+    (
         "connectInvites.list.",
         "Taut also asks for requests, as the page for invitations in Slack’s client does",
     ),

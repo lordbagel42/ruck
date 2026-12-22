@@ -1580,7 +1580,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                     ("count", "250"),
                     ("include_closed", "true"),
                     ("include_channel", "true"),
-                    ("exclude_bots", "true"),
+                    ("exclude_bots", "false"),
                     ("priority_mode", "priority"),
                     ("cursor", marker.as_str()),
                 ];

@@ -476,7 +476,7 @@ fn follow_marks(s: &mut State, event: &Event) {
 
 /// Tells if the ages of the open list are out of date.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    if s.tab != Tab::Activity || now < s.activity.counted {
+    if !matches!(s.tab, Tab::Activity | Tab::Dms) || now < s.activity.counted {
         return false;
     }
     s.activity.counted = now + 60.0;

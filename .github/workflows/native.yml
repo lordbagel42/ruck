@@ -38,7 +38,7 @@ jobs:
       # as in .agents/setup, and GStreamer for the tests with video
       - run: |
           sudo apt-get update
-          sudo apt-get install -y cmake nasm clang pkg-config libasound2-dev libpipewire-0.3-dev libssl-dev \
+          sudo apt-get install -y --no-install-recommends cmake nasm clang pkg-config libasound2-dev libpipewire-0.3-dev libssl-dev \
             gstreamer1.0-{plugins-base,plugins-good,plugins-bad,libav,alsa}
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2

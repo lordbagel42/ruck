@@ -3,15 +3,23 @@
 //! `State` owns the connection, the plugins and what the window shows. Each view module owns its
 //! part of the window and its own `Ui` state inside `State`.
 
+mod chrome;
 mod composer;
+mod connection;
+mod details;
+mod directory;
+mod dms;
 mod emoji_picker;
 mod header;
 mod icons;
 mod images;
+mod keys;
 mod launch;
 mod menus;
 mod messages;
+mod notify;
 mod overlay;
+mod persist;
 mod plugin_ui;
 mod profile;
 mod search;
@@ -25,6 +33,7 @@ mod ui;
 mod view;
 
 pub use launch::Launch;
+pub use notify::register;
 pub use state::State;
 
 use rune::{App, AppSpec};
@@ -41,5 +50,9 @@ pub fn app(launch: Launch) -> App<State> {
         on_key: Some(State::on_key),
         ..AppSpec::without_init("Taut", (1280.0, 800.0), view::view)
     };
-    App::new_with(spec, move || State::new(launch)).app_id("app.taut.native")
+    App::new_with(spec, move || State::new(launch))
+        .on_key_capture(keys::capture)
+        .app_id("app.taut.native")
+        .on_focus(|s, focused, _| s.window_focused = focused)
+        .on_quit(|s, _| s.quit())
 }

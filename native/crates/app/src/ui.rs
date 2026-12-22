@@ -1,10 +1,16 @@
 //! Small parts that every view uses.
 
-use rune::{Cursor, El, IntoMemoKey, SurfaceFit, el, row, text};
-use taut_slack::model::User;
+use rune::{
+    Align, Cursor, El, IntoMemoKey, LocalTime, ScrollSpec, Side, SurfaceFit, TextEdit, col, el,
+    row, text, text_input,
+};
+use taut_plugins::Tag;
+use taut_slack::model::{Message, User};
+use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::images::Pictures;
+use crate::state::State;
 use crate::theme;
 
 pub fn avatar(pictures: &Pictures, user: Option<&User>, size: f32) -> El {
@@ -20,6 +26,244 @@ pub fn avatar(pictures: &Pictures, user: Option<&User>, size: f32) -> El {
         Some(image) => square.pixels_fit(image.pixels(), SurfaceFit::Fill),
         None => square,
     }
+}
+
+/// A person's picture with the dot that says whether they are there.
+pub fn avatar_with_presence(s: &State, user: &str, size: f32) -> El {
+    let store = s.store();
+    let picture = avatar(&s.pictures, store.user(user).map(|user| &**user), size);
+    let dot = (size * 0.4).max(7.0);
+    let at = size - dot * 0.3;
+    let hole = dot / 2.0 + 1.5;
+    let mark = presence_dot(store.is_active(user), dot).pin(
+        Some(at - dot / 2.0),
+        Some(at - dot / 2.0),
+        None,
+        None,
+    );
+    el().size(size, size)
+        .child(picture.cutout_circle([at, at], hole, hole))
+        .child(mark)
+}
+
+/// How many mentions wait.
+pub fn badge(s: &State, count: u32) -> El {
+    let label = if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    };
+    row()
+        .h(18.0)
+        .min_w(18.0)
+        .px(5.0)
+        .center()
+        .radius(9.0)
+        .fill(s.prefs.chrome().badge)
+        .child(
+            text(label)
+                .font(theme::SMALL_BOLD)
+                .color(s.prefs.chrome().on_badge),
+        )
+}
+
+/// A plugin's label beside a name.
+pub fn tag(tag: &Tag) -> El {
+    let color = tag.color.as_deref().and_then(theme::color);
+    let label = text(tag.text.clone()).font(theme::SMALL);
+    let label = if tag.chip {
+        label
+            .color(theme::STRONG)
+            .px(5.0)
+            .radius(4.0)
+            .fill(color.unwrap_or(theme::PRESS))
+    } else {
+        label.color(color.unwrap_or(theme::MUTED))
+    };
+    match &tag.help {
+        Some(help) => label.help(help.clone()),
+        None => label,
+    }
+}
+
+/// A one-line text field. Add `on_edit` to it.
+pub fn field(edit: &TextEdit, key: &'static str, label: &str, placeholder: &str) -> El {
+    text_input(edit, theme::BODY)
+        .key(key)
+        .label(label)
+        .single_line()
+        .placeholder(placeholder, theme::MUTED)
+        .color(theme::TEXT)
+        .w_full()
+        .h(38.0)
+        .px(12.0)
+        .py(7.0)
+        .radius(8.0)
+        .border(1.0, theme::BORDER)
+        .focus_within_ring(2.0, 0.0, theme::LINK)
+}
+
+/// What a list shows in place of its content: nothing found, or an error.
+pub fn notice(icon: Icon, title: &str, detail: &str) -> El {
+    col()
+        .w_full()
+        .items_center()
+        .gap(6.0)
+        .px(32.0)
+        .py(48.0)
+        .child(icon.el(32.0, theme::MUTED).mb(6.0))
+        .child(text(title).font(theme::BODY_BOLD).color(theme::STRONG))
+        .child(
+            text(detail)
+                .font(theme::LABEL)
+                .color(theme::MUTED)
+                .max_w(420.0)
+                .align(Align::Center)
+                .wrap(),
+        )
+}
+
+/// A dark layer over the window with one dialog on it. Escape and a press outside close it.
+pub fn dialog(
+    key: &'static str,
+    label: &str,
+    width: f32,
+    content: impl IntoIterator<Item = El>,
+) -> El {
+    el().key(format!("{key}-scrim"))
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(theme::SCRIM)
+        .center()
+        .child(
+            col()
+                .key(key)
+                .role("dialog")
+                .label(label)
+                .modal(true, |s: &mut State| s.overlay = None)
+                .w(width)
+                .max_w_frac(0.94)
+                .max_h_frac(0.88)
+                .min_h(0.0)
+                .radius(12.0)
+                .clip_rounded(12.0)
+                .fill(theme::BG)
+                .border(1.0, theme::BORDER)
+                .shadow(8.0, 40.0, theme::SHADOW)
+                .children(content),
+        )
+}
+
+/// A dialog's title with the button that closes it.
+pub fn dialog_title(title: &str) -> El {
+    row()
+        .w_full()
+        .pl(28.0)
+        .pr(16.0)
+        .pt(18.0)
+        .pb(14.0)
+        .gap(12.0)
+        .center_y()
+        .child(
+            text(title)
+                .role("heading")
+                .font(theme::HEADING)
+                .color(theme::STRONG)
+                .grow(1.0)
+                .shrink()
+                .truncate(),
+        )
+        .child(
+            icon_button("close-dialog", "Close", Icon::Close)
+                .size(36.0, 36.0)
+                .on_press(|s: &mut State| s.overlay = None),
+        )
+}
+
+/// A column that scrolls when its content is taller than its place.
+pub fn scroller(key: impl IntoMemoKey) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .min_h(0.0)
+        .shrink()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+}
+
+/// A menu that opens beside the element with the key `anchor`.
+pub fn popover(key: &'static str, label: &str, anchor: &str, side: Side, align: Align) -> El {
+    col()
+        .key(key)
+        .role("menu")
+        .label(label)
+        .focus_group()
+        .modal(true, |s: &mut State| s.overlay = None)
+        .anchored(anchor, side, align, 6.0)
+        .py(12.0)
+        .radius(8.0)
+        .fill(theme::RAISED)
+        .border(1.0, theme::BORDER)
+        .shadow(4.0, 24.0, theme::SHADOW)
+}
+
+/// One line of a menu, without content.
+pub fn menu_row(key: impl IntoMemoKey, label: &str) -> El {
+    row()
+        .key(key)
+        .role("menuitem")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .h(28.0)
+        .px(20.0)
+        .gap(8.0)
+        .center_y()
+        .focus_highlight(theme::SELECTED)
+}
+
+pub fn menu_item(key: impl IntoMemoKey, icon: Option<Icon>, label: &str) -> El {
+    menu_row(key, label)
+        .children(icon.map(|icon| icon.el(18.0, theme::MUTED)))
+        .child(
+            text(label)
+                .font(theme::BODY)
+                .color(theme::TEXT)
+                .grow(1.0)
+                .shrink()
+                .truncate(),
+        )
+}
+
+/// The shortcut at the end of a menu item.
+pub fn menu_keys(keys: &str) -> El {
+    text(keys).font(theme::LABEL).color(theme::MUTED)
+}
+
+/// A shortcut in a frame.
+pub fn keycap(keys: &str) -> El {
+    text(keys)
+        .font(theme::SMALL_BOLD)
+        .color(theme::MUTED)
+        .px(6.0)
+        .py(2.0)
+        .radius(4.0)
+        .border(1.0, theme::EDGE)
+}
+
+pub fn presence_dot(active: bool, size: f32) -> El {
+    let dot = el().size(size, size).radius(size / 2.0);
+    if active {
+        dot.fill(theme::ACTIVE)
+    } else {
+        dot.border(1.5, theme::MUTED)
+    }
+}
+
+pub fn separator() -> El {
+    el().w_full().h(1.0).my(8.0).fill(theme::BORDER)
 }
 
 pub fn icon_button(key: impl IntoMemoKey, label: &str, icon: Icon) -> El {
@@ -63,4 +307,237 @@ pub fn button(key: impl IntoMemoKey, label: &str, look: Look) -> El {
         Look::Danger => button.fill(theme::RED).hover_brightness(1.1),
     };
     button.child(text(label).font(theme::LABEL_BOLD).color(theme::STRONG))
+}
+
+/// The bar with a page's title.
+pub fn page_header(title: &str) -> El {
+    row()
+        .w_full()
+        .h(49.0)
+        .pl(18.0)
+        .pr(16.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER)
+        .child(
+            text(title)
+                .role("heading")
+                .font(theme::TITLE)
+                .color(theme::STRONG)
+                .shrink()
+                .truncate(),
+        )
+}
+
+/// A page's tabs under its title.
+pub fn tabs(tabs: impl IntoIterator<Item = El>) -> El {
+    row()
+        .role("tablist")
+        .w_full()
+        .h(36.0)
+        .px(12.0)
+        .gap(4.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER)
+        .children(tabs)
+}
+
+pub fn tab(key: impl IntoMemoKey, label: &str, here: bool) -> El {
+    let (font, color) = if here {
+        (theme::LABEL_BOLD, theme::STRONG)
+    } else {
+        (theme::LABEL_BOLD, theme::MUTED)
+    };
+    let line = el()
+        .pin(Some(8.0), None, Some(8.0), Some(0.0))
+        .h(2.0)
+        .radius(1.0)
+        .fill(theme::STRONG);
+    row()
+        .key(key)
+        .role("tab")
+        .label(label)
+        .focus_selected(here)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(36.0)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .radius(6.0)
+        .hover_fill(theme::HOVER)
+        .child(text(label).font(font).color(color))
+        .children(here.then_some(line))
+}
+
+/// A filter that is on or off.
+pub fn pill(key: impl IntoMemoKey, label: &str, on: bool) -> El {
+    let pill = row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(8.0);
+    let (pill, color) = if on {
+        (pill.fill(theme::SELECTED), theme::STRONG)
+    } else {
+        (
+            pill.border(1.0, theme::BORDER).hover_fill(theme::HOVER),
+            theme::MUTED,
+        )
+    };
+    pill.child(text(label).font(theme::LABEL).color(color))
+}
+
+/// Grey lines in place of a list that loads.
+pub fn loading(label: &str) -> El {
+    col()
+        .key("loading")
+        .role("status")
+        .label(label)
+        .w_full()
+        .px(20.0)
+        .py(20.0)
+        .gap(24.0)
+        .children([0.7, 0.5, 0.8, 0.6, 0.45].map(|width| {
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(el().size(36.0, 36.0).radius(8.0).fill(theme::HOVER))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(8.0)
+                        .py(4.0)
+                        .child(el().w(140.0).h(10.0).radius(5.0).fill(theme::PRESS))
+                        .child(el().w_frac(width).h(10.0).radius(5.0).fill(theme::HOVER)),
+                )
+        }))
+}
+
+/// A square picture from an address.
+pub fn picture(pictures: &Pictures, url: &str, size: f32) -> El {
+    let square = el()
+        .size(size, size)
+        .radius(size * 0.22)
+        .fill(theme::RAISED);
+    match pictures.get(url) {
+        Some(image) => square.pixels_fit(image.pixels(), SurfaceFit::Fill),
+        None => square,
+    }
+}
+
+/// The name to show for the author of a message.
+pub fn author(s: &State, message: &Message) -> String {
+    match (&message.username, &message.user) {
+        (Some(name), _) => name.clone(),
+        (None, Some(user)) => s.user_name(user).to_string(),
+        (None, None) => message.app_name.clone().unwrap_or_default(),
+    }
+}
+
+/// `1 member`, `2 members`, `1,200 members`.
+pub fn count(count: usize, noun: &str) -> String {
+    let digits = count.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{out} {noun}{plural}")
+}
+
+/// A short time for a list: the hour today, else the day.
+pub fn when(ts: Ts) -> String {
+    let then = LocalTime::at(ts.secs() * 1000);
+    let now = Ts::now().secs();
+    let days = |at: i64, offset: i32| (at + i64::from(offset)).div_euclid(86_400);
+    let ago = days(now, then.offset) - days(ts.secs(), then.offset);
+    let half = if then.hour < 12 { "AM" } else { "PM" };
+    match ago {
+        ..=0 => format!("{}:{:02} {half}", (then.hour + 11) % 12 + 1, then.minute),
+        1 => "Yesterday".to_owned(),
+        2..=6 => {
+            let day = days(ts.secs(), then.offset).rem_euclid(7);
+            let names = [
+                "Thursday",
+                "Friday",
+                "Saturday",
+                "Sunday",
+                "Monday",
+                "Tuesday",
+                "Wednesday",
+            ];
+            names[day as usize].to_owned()
+        }
+        _ => {
+            let months = [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ];
+            let month = months[(then.month as usize - 1).min(11)];
+            if LocalTime::at(now * 1000).year == then.year {
+                format!("{month} {}", then.day)
+            } else {
+                format!("{month} {}, {}", then.day, then.year)
+            }
+        }
+    }
+}
+
+/// A switch with its label.
+pub fn switch(s: &State, key: impl IntoMemoKey, label: &str, on: bool) -> El {
+    let track = row()
+        .w(28.0)
+        .h(16.0)
+        .px(2.0)
+        .center_y()
+        .radius(8.0)
+        .fill(if on { theme::ACTIVE } else { theme::white(0.3) })
+        .child(
+            el().size(12.0, 12.0)
+                .radius(6.0)
+                .ml(if on { 12.0 } else { 0.0 })
+                .fill(theme::STRONG),
+        );
+    row()
+        .key(key)
+        .role("switch")
+        .label(label)
+        .checked(on)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(28.0)
+        .gap(6.0)
+        .center_y()
+        .child(text(label).font(theme::LABEL).color(s.prefs.chrome().text))
+        .child(track)
+}
+
+/// The pictures of two people of a group, one over the other.
+pub fn faces(s: &State, people: &[Id], size: f32) -> El {
+    let store = s.store();
+    let mut others = people.iter().filter(|id| **id != store.me);
+    let small = size * 0.67;
+    let face = |id: Option<&Id>| {
+        let user = id.and_then(|id| store.user(id));
+        avatar(&s.pictures, user.map(|user| &**user), small)
+    };
+    let (first, second) = (others.next(), others.next());
+    el().size(size, size)
+        .child(face(first).pin(Some(0.0), Some(0.0), None, None))
+        .child(
+            face(second)
+                .border(1.5, theme::white(0.25))
+                .pin(None, None, Some(0.0), Some(0.0)),
+        )
 }

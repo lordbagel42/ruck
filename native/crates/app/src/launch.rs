@@ -1,16 +1,21 @@
 //! Command-line flags. Rune reads its own flags, such as `--snap`, from the same line.
 
+use std::path::PathBuf;
+
 use taut_mock::{ME, Mock};
 use taut_slack::client::Session;
 
+use crate::persist;
+
 const HELP: &str = "\
-usage: taut [--mock | --connect URL [--user ID]] [--quiet] [--messages N]
+usage: taut [--mock | --connect URL [--user ID]] [--quiet] [--messages N] [--data DIR]
 
   --mock          open a local test workspace, no sign-in needed
   --quiet         with --mock: nobody else talks
   --messages N    with --mock: messages in #general
   --connect URL   use a taut-mock server that already runs
-  --user ID       with --connect: who to sign in as (default U0ME)";
+  --user ID       with --connect: who to sign in as (default U0ME)
+  --data DIR      keep settings, workspaces and plugins in this folder";
 
 #[derive(Clone, Debug, Default)]
 pub struct Launch {
@@ -18,9 +23,25 @@ pub struct Launch {
     pub mock: Option<taut_mock::Options>,
     /// Use this session instead of the saved one.
     pub session: Option<Session>,
+    pub data: Option<PathBuf>,
 }
 
 impl Launch {
+    /// Where to keep files. A test workspace has its own place, so that it never changes the
+    /// user's settings. Snapshots keep nothing, so that they repeat.
+    pub fn folder(&self) -> Option<PathBuf> {
+        if self.data.is_some() || rune::is_headless() {
+            return self.data.clone();
+        }
+        let folder = persist::default_folder()?;
+        let test = self.mock.is_some() || self.session.is_some();
+        Some(if test {
+            folder.with_file_name("taut-test")
+        } else {
+            folder
+        })
+    }
+
     pub fn from_args(args: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut launch = Self::default();
         let (mut quiet, mut messages, mut url, mut user) = (false, None, None, ME.to_owned());
@@ -33,6 +54,7 @@ impl Launch {
                 "--messages" => messages = Some(value()?.parse().map_err(|_| HELP.to_owned())?),
                 "--connect" => url = Some(value()?),
                 "--user" => user = value()?,
+                "--data" => launch.data = Some(value()?.into()),
                 "--help" | "-h" => return Err(HELP.to_owned()),
                 _ => {}
             }

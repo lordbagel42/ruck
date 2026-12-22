@@ -1,0 +1,189 @@
+//! Slack's keyboard shortcuts for the whole window.
+
+use rune::{Key, KeyEvent, Tx};
+use taut_slack::Id;
+
+use crate::overlay::Overlay;
+use crate::state::{Page, State, Tab};
+use crate::{directory, search, sidebar, switcher};
+
+const MAC: bool = cfg!(target_os = "macos");
+
+/// The primary shortcut key with `key`, as this system writes it.
+pub fn name(key: &str) -> String {
+    match (MAC, key.strip_prefix("Shift+")) {
+        (true, Some(key)) => format!("⇧⌘{key}"),
+        (true, None) => format!("⌘{key}"),
+        (false, _) => format!("Ctrl+{key}"),
+    }
+}
+
+fn alt(key: &str) -> String {
+    match (MAC, key.strip_prefix("Shift+")) {
+        (true, Some(key)) => format!("⌥⇧{key}"),
+        (true, None) => format!("⌥{key}"),
+        (false, _) => format!("Alt+{key}"),
+    }
+}
+
+/// The shortcuts that the help window lists.
+pub fn list() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
+    vec![
+        (
+            "Navigation",
+            vec![
+                ("Jump to a conversation", name("K")),
+                ("Search", name("G")),
+                ("Search the open conversation", name("F")),
+                ("Back in history", name("[")),
+                ("Forward in history", name("]")),
+                ("Previous channel or DM", alt("↑")),
+                ("Next channel or DM", alt("↓")),
+                ("Previous unread channel or DM", alt("Shift+↑")),
+                ("Next unread channel or DM", alt("Shift+↓")),
+                ("Browse channels", name("Shift+L")),
+                ("Open direct messages", name("Shift+K")),
+                ("Open threads", name("Shift+T")),
+                ("Switch workspace", name("1–9")),
+            ],
+        ),
+        (
+            "Window",
+            vec![
+                ("New message", name("N")),
+                ("Show or hide the sidebar", name("Shift+D")),
+                ("Show or hide the right pane", name(".")),
+                ("Channel details", name("Shift+I")),
+                ("Set your status", name("Shift+Y")),
+                ("Preferences", name(",")),
+                ("Keyboard shortcuts", name("/")),
+            ],
+        ),
+        (
+            "Messages",
+            vec![
+                ("Mark the channel as read", "Esc".to_owned()),
+                ("Mark everything as read", "Shift+Esc".to_owned()),
+                ("Edit your last message", "↑".to_owned()),
+                ("Upload a file", name("U")),
+            ],
+        ),
+    ]
+}
+
+/// Keys that work wherever the focus is. Runs before the focused part sees them.
+pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.engine.is_none() || matches!(s.overlay, Some(Overlay::Plugin { .. })) {
+        return false;
+    }
+    let shift = event.mods.shift;
+    if !shift && event.is_command('k') {
+        if matches!(s.overlay, Some(Overlay::Switcher)) {
+            s.overlay = None;
+        } else {
+            switcher::open(s, tx);
+        }
+        return true;
+    }
+    if s.overlay.is_some() {
+        return false;
+    }
+    let arrow = match event.key {
+        Key::Up => Some(false),
+        Key::Down => Some(true),
+        _ => None,
+    };
+    if let Some(down) = arrow.filter(|_| event.mods.alt && !event.mods.cmd) {
+        return step(s, down, shift, tx);
+    }
+    let Key::Command(key) = event.key else {
+        return false;
+    };
+    if event.mods.alt {
+        return false;
+    }
+    match (key, shift) {
+        ('g', false) => switcher::open_search(s, "", tx),
+        ('f', false) => {
+            let query = match &s.page {
+                Page::Channel(channel) => search::scope(s, channel),
+                _ => String::new(),
+            };
+            switcher::open_search(s, &query, tx);
+        }
+        ('[', false) => s.travel(false, tx),
+        (']', false) => s.travel(true, tx),
+        ('n', false) => switcher::open_people(s, tx),
+        (',', false) => s.overlay = Some(Overlay::Settings),
+        ('/', false) => s.overlay = Some(Overlay::Shortcuts),
+        ('.', false) if s.pane.is_some() => s.open_pane(None, tx),
+        ('l', true) => directory::open(s, tx),
+        ('t', true) => s.open_threads(tx),
+        ('d', true) => sidebar::toggle(s),
+        ('1'..='9', false) if s.workspaces.list.len() > 1 => {
+            let at = key as usize - '1' as usize;
+            let Some(id) = s.workspaces.list.get(at).map(|known| known.id.clone()) else {
+                return false;
+            };
+            if s.store().team.id != id {
+                s.open_workspace(&id);
+            }
+        }
+        ('1', false) => s.open_tab(Tab::Home, tx),
+        _ => return false,
+    }
+    true
+}
+
+/// Keys that nothing focused took.
+pub fn unhandled(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    match &event.key {
+        Key::Escape if s.overlay.is_some() => s.overlay = None,
+        Key::Escape if s.sidebar.drawer => s.sidebar.drawer = false,
+        Key::Escape if event.mods.shift => {
+            let unread = sidebar::unread(s);
+            for channel in &unread {
+                read(s, channel);
+            }
+        }
+        Key::Escape if s.pane.is_some() => s.open_pane(None, tx),
+        Key::Escape => {
+            let Page::Channel(channel) = s.page.clone() else {
+                return false;
+            };
+            read(s, &channel);
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn read(s: &mut State, channel: &Id) {
+    let cmd = s.store_mut().mark_read(channel);
+    s.send(cmd);
+}
+
+/// Opens the conversation before or after this one in the sidebar.
+fn step(s: &mut State, down: bool, unread: bool, tx: &mut Tx) -> bool {
+    let order = sidebar::order(s);
+    let at = match &s.page {
+        Page::Channel(open) => order.iter().position(|id| id == open),
+        _ => None,
+    };
+    let count = order.len();
+    let start = at.unwrap_or(if down { count.wrapping_sub(1) } else { 0 });
+    let next = (1..=count)
+        .map(|step| {
+            let step = if down { step } else { count - step };
+            &order[(start + step) % count]
+        })
+        .find(|id| {
+            let store = s.store();
+            !unread || store.channel(id).is_some_and(|c| store.is_unread(c))
+        })
+        .cloned();
+    if let Some(next) = next {
+        s.open_channel(&next, tx);
+    }
+    true
+}

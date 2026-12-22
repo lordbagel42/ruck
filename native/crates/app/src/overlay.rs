@@ -6,13 +6,22 @@ use rune::{Cx, El, Tx, el, text};
 use taut_plugins::Modal;
 
 use crate::state::State;
-use crate::{emoji_picker, menus, settings, switcher, theme};
+use crate::{chrome, details, emoji_picker, menus, settings, switcher, theme};
 
 pub enum Overlay {
     Switcher,
     Settings,
     EmojiPicker,
     Menu,
+    /// The menus of the rail, the top bar and the workspace's name.
+    Switch,
+    Workspace,
+    Account,
+    More,
+    Create,
+    History,
+    Shortcuts,
+    Details,
     /// A window that a plugin opened.
     Plugin {
         plugin: Rc<str>,
@@ -37,6 +46,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
             Overlay::Settings => settings::view(s, cx),
             Overlay::EmojiPicker => emoji_picker::view(s, cx),
             Overlay::Menu => menus::view(s, cx),
+            Overlay::Switch => chrome::switch_menu(s),
+            Overlay::Workspace => chrome::workspace_menu(s),
+            Overlay::Account => chrome::account_menu(s),
+            Overlay::More => chrome::more_menu(s),
+            Overlay::Create => chrome::create_menu(s),
+            Overlay::History => chrome::history_menu(s),
+            Overlay::Details => details::view(s, cx),
+            Overlay::Shortcuts => chrome::shortcuts(s),
             Overlay::Plugin { plugin, modal } => el()
                 .key("plugin-modal")
                 .children(s.plugins.render_modal::<State>(plugin, &modal.render)),

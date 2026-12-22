@@ -1,0 +1,393 @@
+//! What Taut keeps between runs: workspaces, settings, plugin data and a copy of each workspace.
+//!
+//! A thread writes the files, each one to a temporary file that then takes the real one's place.
+//! Only the owner can read them, because they hold tokens and messages.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+
+use rune::Waker;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use taut_slack::client::Session;
+use taut_slack::store::Snapshot;
+use taut_slack::{Id, Store};
+
+use crate::theme::{CHROMES, Chrome};
+
+/// The app's own settings. Change them in `State::prefs`; `State::poll` saves them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    /// Show a desktop notification for direct messages and mentions.
+    pub notifications: bool,
+    pub notification_sound: bool,
+    pub sidebar_hidden: bool,
+    pub sidebar_width: f32,
+    pub pane_width: f32,
+    /// The name of one of `theme::CHROMES`.
+    pub sidebar_theme: String,
+    /// IDs of the sidebar sections that are closed.
+    pub collapsed: BTreeSet<String>,
+    /// What the user searched for, newest first.
+    pub searches: Vec<String>,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            notifications: true,
+            notification_sound: true,
+            sidebar_hidden: false,
+            sidebar_width: 260.0,
+            pane_width: 400.0,
+            sidebar_theme: String::new(),
+            collapsed: BTreeSet::new(),
+            searches: Vec::new(),
+        }
+    }
+}
+
+impl Prefs {
+    /// The colours of the rail and the sidebar.
+    pub fn chrome(&self) -> &'static Chrome {
+        let picked = |chrome: &&Chrome| chrome.name == self.sidebar_theme;
+        CHROMES.iter().find(picked).unwrap_or(&CHROMES[0])
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub app: Prefs,
+    pub plugins: taut_plugins::Settings,
+}
+
+/// A workspace the user signed in to.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: Id,
+    pub name: String,
+    pub icon: Option<String>,
+    pub session: Session,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Workspaces {
+    /// The one to open at the next start.
+    pub active: Option<Id>,
+    pub list: Vec<Workspace>,
+}
+
+impl Workspaces {
+    pub fn get(&self, id: &str) -> Option<&Workspace> {
+        self.list.iter().find(|workspace| *workspace.id == *id)
+    }
+
+    /// Adds a workspace, or replaces the one with the same ID in its place.
+    pub fn put(&mut self, workspace: Workspace) {
+        match self.list.iter_mut().find(|known| known.id == workspace.id) {
+            Some(known) => *known = workspace,
+            None => self.list.push(workspace),
+        }
+    }
+}
+
+/// A workspace as the user left it.
+#[derive(Serialize, Deserialize)]
+pub struct Saved {
+    pub open: Option<Id>,
+    pub recent: Vec<Id>,
+    pub store: Snapshot,
+}
+
+/// Where the files are. Without a folder, nothing is read or written.
+#[derive(Default)]
+pub struct Files {
+    folder: Option<PathBuf>,
+    writer: Option<Writer>,
+}
+
+const SETTINGS: &str = "settings.json";
+const WORKSPACES: &str = "workspaces.json";
+const STORAGE: &str = "plugin-data.json";
+
+impl Files {
+    pub fn new(folder: Option<PathBuf>) -> Self {
+        let Some(folder) = folder else {
+            return Self::default();
+        };
+        if let Err(error) = private_folder(&folder) {
+            eprintln!("taut: cannot use {}: {error}", folder.display());
+            return Self::default();
+        }
+        Self {
+            writer: Writer::start().ok(),
+            folder: Some(folder),
+        }
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.read(SETTINGS)
+    }
+
+    pub fn save_settings(&self, settings: Settings) {
+        self.write(SETTINGS, settings);
+    }
+
+    pub fn workspaces(&self) -> Workspaces {
+        self.read(WORKSPACES)
+    }
+
+    pub fn save_workspaces(&self, workspaces: Workspaces) {
+        self.write(WORKSPACES, workspaces);
+    }
+
+    pub fn storage(&self) -> Map<String, Value> {
+        self.read(STORAGE)
+    }
+
+    pub fn save_storage(&self, data: Map<String, Value>) {
+        self.write(STORAGE, data);
+    }
+
+    /// Reads a workspace's copy on another thread and wakes the app when it is there.
+    pub fn load_copy(&self, workspace: &Id, waker: Option<Waker>) -> Option<mpsc::Receiver<Saved>> {
+        let path = self.folder.as_ref()?.join(copy_name(workspace));
+        let (send, receive) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("taut-copy".into())
+            .spawn(move || {
+                // An old or damaged copy only makes this start slower.
+                if let Ok(bytes) = fs::read(path)
+                    && let Ok(copy) = serde_json::from_slice(&bytes)
+                    && send.send(copy).is_ok()
+                    && let Some(waker) = waker
+                {
+                    waker();
+                }
+            })
+            .ok()?;
+        Some(receive)
+    }
+
+    pub fn save_copy(&self, store: &Store, open: Option<Id>, recent: Vec<Id>) {
+        if self.writer.is_some() {
+            let copy = Saved {
+                open,
+                recent,
+                store: store.snapshot(),
+            };
+            self.write(&copy_name(&store.team.id), copy);
+        }
+    }
+
+    pub fn forget_copy(&self, workspace: &Id) {
+        if let (Some(folder), Some(writer)) = (&self.folder, &self.writer) {
+            writer.send(folder.join(copy_name(workspace)), None);
+        }
+    }
+
+    /// Waits until everything is on the disk. Only for the end of the app.
+    pub fn finish(&mut self) {
+        self.writer = None;
+    }
+
+    fn read<T: DeserializeOwned + Default>(&self, name: &str) -> T {
+        let Some(path) = self.folder.as_ref().map(|folder| folder.join(name)) else {
+            return T::default();
+        };
+        let Ok(bytes) = fs::read(&path) else {
+            return T::default();
+        };
+        serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            // Keeps the user's file, because the next save writes over it.
+            eprintln!("taut: {} is damaged: {error}", path.display());
+            fs::rename(&path, path.with_extension("json.broken")).ok();
+            T::default()
+        })
+    }
+
+    fn write(&self, name: &str, value: impl Serialize + Send + 'static) {
+        if let (Some(folder), Some(writer)) = (&self.folder, &self.writer) {
+            let encode = move || serde_json::to_vec(&value).unwrap_or_default();
+            writer.send(folder.join(name), Some(Box::new(encode)));
+        }
+    }
+}
+
+fn copy_name(workspace: &Id) -> String {
+    let safe: String = workspace
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    format!("workspace-{safe}.json")
+}
+
+type Encode = Box<dyn FnOnce() -> Vec<u8> + Send>;
+
+/// The thread that writes. `None` as content deletes the file.
+struct Writer {
+    jobs: Option<mpsc::Sender<(PathBuf, Option<Encode>)>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Writer {
+    fn start() -> io::Result<Self> {
+        let (jobs, queue) = mpsc::channel::<(PathBuf, Option<Encode>)>();
+        let thread = std::thread::Builder::new()
+            .name("taut-files".into())
+            .spawn(move || {
+                while let Ok(first) = queue.recv() {
+                    // Only the newest content of a file matters.
+                    let waiting: BTreeMap<_, _> =
+                        std::iter::once(first).chain(queue.try_iter()).collect();
+                    for (path, encode) in waiting {
+                        let result = match encode {
+                            Some(encode) => replace(&path, &encode()),
+                            None => fs::remove_file(&path),
+                        };
+                        if let Err(error) = result
+                            && error.kind() != io::ErrorKind::NotFound
+                        {
+                            eprintln!("taut: cannot save {}: {error}", path.display());
+                        }
+                    }
+                }
+            })?;
+        Ok(Self {
+            jobs: Some(jobs),
+            thread: Some(thread),
+        })
+    }
+
+    fn send(&self, path: PathBuf, encode: Option<Encode>) {
+        if let Some(jobs) = &self.jobs {
+            // The thread ends only when `jobs` is dropped.
+            jobs.send((path, encode)).ok();
+        }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.jobs = None;
+        if let Some(thread) = self.thread.take() {
+            thread.join().ok();
+        }
+    }
+}
+
+/// Writes a file that only its owner can read, all at once or not at all.
+fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temporary = path.with_extension("tmp");
+    // A file from an earlier crash may have other permissions.
+    fs::remove_file(&temporary).ok();
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temporary, path)
+}
+
+fn private_folder(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
+/// Taut's folder in the place where this system keeps settings.
+pub fn default_folder() -> Option<PathBuf> {
+    let from = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    if cfg!(target_os = "windows") {
+        from("APPDATA").map(|path| path.join("Taut"))
+    } else if cfg!(target_os = "macos") {
+        from("HOME").map(|home| home.join("Library/Application Support/Taut"))
+    } else {
+        from("XDG_CONFIG_HOME")
+            .or_else(|| from("HOME").map(|home| home.join(".config")))
+            .map(|path| path.join("taut"))
+    }
+}
+
+/// The folder of the user's own plugins. Creates it, so that Taut can watch it.
+pub fn plugin_folder(folder: &Path) -> Option<PathBuf> {
+    let plugins = folder.join("plugins");
+    private_folder(&plugins).ok()?;
+    Some(plugins)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("taut-{name}-{}", std::process::id()));
+        fs::remove_dir_all(&path).ok();
+        path
+    }
+
+    #[test]
+    fn files_come_back_and_are_private() {
+        let path = folder("files");
+        let workspace = Workspace {
+            id: "T1".into(),
+            session: Session {
+                token: "xoxc-1".into(),
+                ..Session::default()
+            },
+            ..Workspace::default()
+        };
+        let mut files = Files::new(Some(path.clone()));
+        for name in ["old", "new"] {
+            let mut workspaces = Workspaces::default();
+            workspaces.put(Workspace {
+                name: name.into(),
+                ..workspace.clone()
+            });
+            files.save_workspaces(workspaces);
+        }
+        files.finish();
+        let read = Files::new(Some(path.clone())).workspaces();
+        assert_eq!(read.list.len(), 1);
+        assert_eq!(read.list[0].name, "new");
+        assert_eq!(read.list[0].session.token, "xoxc-1");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path.join(WORKSPACES)), 0o600);
+            assert_eq!(mode(&path), 0o700);
+        }
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_aside() {
+        let path = folder("damaged");
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join(SETTINGS), "{\"app\": oops").unwrap();
+        assert_eq!(
+            Files::new(Some(path.clone())).settings(),
+            Settings::default()
+        );
+        assert!(path.join("settings.json.broken").exists());
+        fs::remove_dir_all(path).unwrap();
+    }
+}

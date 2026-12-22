@@ -1,39 +1,129 @@
-//! The window: sidebar, page, side pane and what lies over them.
+//! The window: the bar and rail around it, sidebar, page, side pane and what lies over them.
 
-use rune::{Cx, El, Key, KeyEvent, Tx, col, el, row, text};
+use rune::{Cx, El, Tx, col, el, row, text};
 use taut_plugins::Hook;
 
+use crate::icons::Icon;
 use crate::overlay::Overlay;
-use crate::state::{Page, Pane, State};
-use crate::{composer, header, messages, overlay, profile, search, sidebar, sign_in, theme};
+use crate::state::{Page, Pane, State, Tab};
+use crate::ui::Look;
+use crate::{
+    chrome, composer, directory, header, messages, overlay, profile, search, sidebar, sign_in,
+    switcher, theme, ui,
+};
 
 /// States for `--scene NAME --snap FILE`, reached from a loaded workspace. Use `--mock --quiet`.
 pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("main", |_| {}),
-    ("switcher", |s| {
-        s.scene = Some(|s, _| s.overlay = Some(Overlay::Switcher));
+    ("switcher", |s| s.scene = Some(switcher::open)),
+    ("switcher-search", |s| {
+        s.scene = Some(|s, tx| switcher::open_search(s, "deploy", tx));
+    }),
+    ("search", |s| {
+        s.scene = Some(|s, tx| search::open(s, "deploy", tx));
+    }),
+    ("search-empty", |s| {
+        s.scene = Some(|s, tx| search::open(s, "zzzz", tx));
+    }),
+    ("browse", |s| s.scene = Some(directory::open)),
+    ("dms", |s| {
+        s.scene = Some(|s, tx| s.open_tab(Tab::Dms, tx));
+    }),
+    ("sign-in", |s| {
+        s.scene = Some(|s, _| s.sign_in = sign_in::Ui::more());
+    }),
+    ("account", |s| {
+        s.scene = Some(|s, _| s.overlay = Some(Overlay::Account));
+    }),
+    ("workspace-menu", |s| {
+        s.scene = Some(|s, _| s.overlay = Some(Overlay::Workspace));
+    }),
+    ("workspaces", |s| {
+        s.scene = Some(|s, _| s.overlay = Some(Overlay::Switch));
+    }),
+    ("shortcuts", |s| {
+        s.scene = Some(|s, _| s.overlay = Some(Overlay::Shortcuts));
+    }),
+    ("offline", |s| {
+        s.scene = Some(|s, _| s.link.offline = true);
     }),
 ];
 
+/// The least width in which a page is still useful beside the side pane.
+const MIN_PAGE: f32 = 360.0;
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let root = el().key("root").w_full().h_full().fill(theme::BG);
-    if s.engine.is_none() {
-        return root.child(sign_in::view(s, cx));
-    }
-    let mut shell = row()
-        .key("shell")
+    let root = el()
+        .key("root")
         .w_full()
         .h_full()
-        .min_h(0.0)
-        .child(sidebar::view(s, cx))
-        .child(page(s, cx));
-    if let Some(pane) = &s.pane {
-        shell = shell.child(match pane {
+        .fill(s.prefs.chrome().window);
+    if s.engine.is_none() || s.sign_in.open {
+        return root.child(sign_in::view(s, cx));
+    }
+    sidebar::measure(s, cx);
+    let room = cx.window_width() - chrome::RAIL - 4.0;
+    let pane_width = s.prefs.pane_width.clamp(300.0, (room * 0.6).max(300.0));
+    let pane_alone = s.pane.is_some() && room - pane_width < MIN_PAGE;
+    let pane = s.pane.as_ref().map(|pane| {
+        let content = match pane {
             Pane::Thread { channel, root } => messages::thread::view(s, channel, *root, cx),
             Pane::Profile(user) => profile::view(s, user, cx),
-        });
-    }
-    let mut root = root.child(shell);
+        };
+        let edge = chrome::edge(
+            "pane-edge",
+            "Side pane width",
+            -1.0,
+            |s| s.prefs.pane_width,
+            |s, width| s.prefs.pane_width = width.clamp(300.0, 900.0).round(),
+        );
+        let place = el()
+            .key("pane")
+            .h_full()
+            .min_h(0.0)
+            .fill(theme::BG)
+            .child(content.w_full());
+        if pane_alone {
+            place.grow(1.0).shrink()
+        } else {
+            place
+                .w(pane_width)
+                .border_sides([0.0, 0.0, 0.0, 1.0], theme::BORDER)
+                .child(edge.pin(Some(-4.0), Some(0.0), None, Some(0.0)))
+        }
+    });
+    let panes = row()
+        .key("panes")
+        .grow(1.0)
+        .shrink()
+        .h_full()
+        .min_h(0.0)
+        .radius(6.0)
+        .clip_rounded(6.0)
+        .border(1.0, theme::BORDER)
+        .fill(theme::BG)
+        .children(sidebar::docked(s))
+        .children((!pane_alone).then(|| page(s, cx)))
+        .children(pane);
+    let mut root = root.child(
+        col()
+            .key("shell")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(chrome::top(s, cx))
+            .child(
+                row()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .pr(4.0)
+                    .pb(4.0)
+                    .child(chrome::rail(s))
+                    .child(panes),
+            ),
+    );
+    root = root.children(sidebar::drawer(s));
     if s.plugins.draws(Hook::WindowOverlay) {
         root = root.children(s.plugins.window_overlay::<State>());
     }
@@ -47,30 +137,68 @@ fn page(s: &State, cx: &mut Cx<State>) -> El {
         .grow(1.0)
         .shrink()
         .h_full()
-        .min_h(0.0);
+        .min_h(0.0)
+        .children(offline(s));
     match &s.page {
-        Page::Empty => page
-            .center()
-            .child(text("Loading…").font(theme::BODY).color(theme::MUTED)),
+        Page::Empty => match &s.link.error {
+            Some(error) => page.center().child(
+                ui::notice(
+                    Icon::Offline,
+                    "The workspace did not load",
+                    &format!("{error}. Taut tries again by itself."),
+                )
+                .child(
+                    ui::button("retry", "Try now", Look::Plain)
+                        .mt(12.0)
+                        .on_press(|s: &mut State| s.reconnect()),
+                ),
+            ),
+            None => page.child(ui::loading("Loading the workspace")),
+        },
         Page::Channel(channel) => page
             .child(header::view(s, channel, cx))
             .child(messages::view(s, channel, cx))
             .child(composer::view(s, channel, None, cx)),
-        Page::Threads => page.child(messages::thread::all(s, cx)),
+        Page::Threads => page
+            .child(ui::page_header("Threads"))
+            .child(messages::thread::all(s, cx)),
         Page::Search => page.child(search::view(s, cx)),
-        Page::Browse => page.child(search::browse(s, cx)),
+        Page::Browse => page.child(directory::view(s, cx)),
     }
 }
 
-/// Keys that nothing focused took.
-pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    let command = event.mods.cmd || event.mods.ctrl;
-    match &event.key {
-        Key::Text(text) if command && text == "k" => s.overlay = Some(Overlay::Switcher),
-        Key::Text(text) if command && text == "," => s.overlay = Some(Overlay::Settings),
-        Key::Escape if s.overlay.is_some() => s.overlay = None,
-        Key::Escape if s.pane.is_some() => s.open_pane(None, tx),
-        _ => return false,
-    }
-    true
+/// Says that the connection is gone, over the page that still shows the last known content.
+fn offline(s: &State) -> Option<El> {
+    (s.link.offline && s.page != Page::Empty).then(|| {
+        row()
+            .key("offline")
+            .role("status")
+            .w_full()
+            .min_h(36.0)
+            .px(18.0)
+            .gap(8.0)
+            .center_y()
+            .fill(theme::RAISED)
+            .border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER)
+            .child(Icon::Offline.el(18.0, theme::YELLOW))
+            .child(
+                text("No connection to Slack. Taut tries again by itself.")
+                    .font(theme::LABEL)
+                    .color(theme::TEXT)
+                    .grow(1.0)
+                    .shrink()
+                    .truncate(),
+            )
+            .child(
+                text("Reconnect now")
+                    .key("reconnect")
+                    .role("button")
+                    .font(theme::LABEL_BOLD)
+                    .color(theme::LINK)
+                    .focusable(true)
+                    .press_on_return()
+                    .cursor(rune::Cursor::Pointer)
+                    .on_press(|s: &mut State, _: &mut Tx| s.reconnect()),
+            )
+    })
 }

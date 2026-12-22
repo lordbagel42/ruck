@@ -59,8 +59,6 @@ pub const fn white(a: f32) -> Color {
 pub const BG: Color = hex(0x1a1d21);
 /// `base-ter`: menus, dialogs, pills and hovered rows.
 pub const RAISED: Color = hex(0x212428);
-/// The window behind the page, with the tab rail and the sidebar.
-pub const SIDEBAR: Color = hex(0x19171d);
 /// `content-pry`: names, titles and message text.
 pub const TEXT: Color = hex(0xf8f8f8);
 pub const STRONG: Color = TEXT;
@@ -70,6 +68,7 @@ pub const MUTED: Color = hex(0xb9babd);
 pub const FAINT: Color = hex(0x9a9b9e);
 /// `content-hgl-1`.
 pub const LINK: Color = hex(0x2ba5ce);
+/// The row under the keyboard in menus and lists. The sidebar has its own, in `Chrome`.
 pub const SELECTED: Color = hex(0x1164a3);
 /// `base-inv-hgl-2`: primary buttons.
 pub const GREEN: Color = hex(0x177e56);
@@ -83,6 +82,49 @@ pub const EDGE: Color = alpha(hex(0x797c81), 0.5);
 /// `base-pry-hover` and `base-pry-pressed`.
 pub const HOVER: Color = alpha(hex(0xf8f8f8), 0.08);
 pub const PRESS: Color = alpha(hex(0xf8f8f8), 0.18);
+/// `content-imp`: the text of actions that destroy something.
+pub const DANGER: Color = hex(0xe8_6a_8a);
+/// What lies behind cards in a dialog.
+pub const CANVAS: Color = hex(0x16_18_1b);
+/// The dot of a person who is there.
+pub const ACTIVE: Color = hex(0x3daa7c);
+pub const YELLOW: Color = hex(0xecb22e);
+/// What lies under a dialog.
+pub const SCRIM: Color = alpha(hex(0x000000), 0.6);
+pub const SHADOW: Color = alpha(hex(0x000000), 0.5);
+
+/// The colours around the pages: the tab rail, the top bar and the sidebar. The user picks them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chrome {
+    pub name: &'static str,
+    /// The window, with the rail and the top bar.
+    pub window: Color,
+    pub sidebar: Color,
+    /// The open conversation in the sidebar and the text on it.
+    pub selected: Color,
+    pub on_selected: Color,
+    /// Text of what is read. What waits for the user is `TEXT`.
+    pub text: Color,
+    pub badge: Color,
+    pub on_badge: Color,
+}
+
+/// The first one is the default, as in Slack.
+pub const CHROMES: &[Chrome] = &[Chrome {
+    name: "Aubergine",
+    window: hex(0x43_13_49),
+    sidebar: hex(0x24_12_29),
+    selected: hex(0x7d_39_86),
+    on_selected: hex(0xef_e1_f5),
+    text: alpha(hex(0xe3_ce_eb), 0.8),
+    badge: hex(0xcf_a1_de),
+    on_badge: hex(0x20_02_21),
+}];
+
+/// Titles and icons on the window and the sidebar.
+pub const ON_CHROME: Color = TEXT;
+pub const CHROME_HOVER: Color = white(0.1);
+pub const CHROME_EDGE: Color = white(0.13);
 
 /// Message text.
 pub const BODY: TextStyle = style(15.0, 400.0, 22.0);
@@ -90,9 +132,14 @@ pub const BODY_BOLD: TextStyle = style(15.0, 700.0, 22.0);
 /// An author's name.
 pub const NAME: TextStyle = style(15.0, 900.0, 22.0);
 pub const TITLE: TextStyle = style(18.0, 900.0, 24.0);
+pub const DISPLAY: TextStyle = style(32.0, 900.0, 40.0);
+pub const HEADING: TextStyle = style(22.0, 900.0, 28.0);
+/// The label under a tab of the rail.
+pub const TINY_BOLD: TextStyle = style(11.0, 700.0, 12.0);
 pub const LABEL: TextStyle = style(13.0, 400.0, 18.0);
 pub const LABEL_BOLD: TextStyle = style(13.0, 700.0, 18.0);
 pub const SMALL: TextStyle = style(12.0, 400.0, 16.0);
+pub const SMALL_BOLD: TextStyle = style(12.0, 700.0, 16.0);
 pub const CODE: TextStyle = TextStyle {
     family: Family::Mono,
     ..style(12.0, 400.0, 18.0)
@@ -110,7 +157,7 @@ pub fn color(name: &str) -> Option<Color> {
         "muted" => MUTED,
         "red" => RED,
         "orange" => ORANGE,
-        "green" => hex(0x3daa7c),
+        "green" => ACTIVE,
         "blue" => LINK,
         _ => {
             let digits = name.trim_start_matches('#');

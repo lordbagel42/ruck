@@ -1,12 +1,708 @@
-//! Jumps to a conversation or person by name.
+//! The search window at the top. It jumps to a conversation or person, and starts a search.
 
-use rune::{Cx, El, el};
+use std::cell::RefCell;
+use std::rc::Rc;
 
+use rune::{Cursor, Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
+use taut_slack::Id;
+use taut_slack::engine::Cmd;
+use taut_slack::model::{Channel, ChannelKind, User};
+
+use crate::icons::Icon;
+use crate::overlay::Overlay;
 use crate::state::State;
+use crate::{search, sidebar, theme, ui};
+
+const SHOWN: usize = 24;
+/// How long the user must stop typing before Slack is asked for more people and channels.
+const PAUSE: f64 = 0.15;
+/// Shorter texts match too much to ask Slack for.
+const ASK_FROM: usize = 2;
 
 #[derive(Default)]
-pub struct Ui {}
+pub struct Ui {
+    edit: TextEdit,
+    mode: Mode,
+    /// The row under the keyboard, valid while the text is `at_for`.
+    at: usize,
+    at_for: String,
+    asked: String,
+    ask_at: Option<(String, f64)>,
+    index: RefCell<Index>,
+}
 
-pub fn view(_: &State, _: &mut Cx<State>) -> El {
-    el().key("switcher")
+/// Which row the return key takes first.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Mode {
+    #[default]
+    Jump,
+    Search,
+}
+
+/// Names in lower case. Folding thousands of names on every key would be slow.
+#[derive(Default)]
+struct Index {
+    version: Option<(u64, u64)>,
+    entries: Rc<[Entry]>,
+    found_for: Option<(String, Mode)>,
+    found: Rc<[Row]>,
+}
+
+struct Entry {
+    target: Target,
+    /// Every name to match, the shown one first.
+    names: Vec<String>,
+    /// Added to the score, so that places the user knows come first.
+    bonus: i32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    Channel(Id),
+    User(Id),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Row {
+    /// Search messages for the text.
+    Query(String),
+    Go(Target),
+    /// Puts this in place of the last word.
+    Complete(String, Option<Target>, &'static str),
+}
+
+/// Opens it to jump somewhere.
+pub fn open(s: &mut State, tx: &mut Tx) {
+    show(s, Mode::Jump, "", tx);
+}
+
+/// Opens it to search messages for `query`.
+pub fn open_search(s: &mut State, query: &str, tx: &mut Tx) {
+    show(s, Mode::Search, query, tx);
+}
+
+/// Opens it to start a conversation with someone.
+pub fn open_people(s: &mut State, tx: &mut Tx) {
+    show(s, Mode::Jump, "", tx);
+}
+
+fn show(s: &mut State, mode: Mode, query: &str, tx: &mut Tx) {
+    s.switcher.mode = mode;
+    s.switcher.edit = TextEdit::default();
+    s.switcher.edit.insert(query);
+    s.switcher.at = 0;
+    s.switcher.index.borrow_mut().found_for = None;
+    s.overlay = Some(Overlay::Switcher);
+    tx.focus_when_shown("switcher-field", false);
+}
+
+/// Asks Slack for names that are not here yet, once the user stops typing.
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if !matches!(s.overlay, Some(Overlay::Switcher)) {
+        return false;
+    }
+    let text = needle(&s.switcher.edit.text);
+    if text.chars().count() < ASK_FROM || text == s.switcher.asked {
+        return false;
+    }
+    match &s.switcher.ask_at {
+        Some((waiting, at)) if *waiting == text => {
+            if now >= *at {
+                s.switcher.ask_at = None;
+                s.switcher.asked.clone_from(&text);
+                let team = s.store().team.id.clone();
+                s.send(Cmd::FindUsers {
+                    team: team.clone(),
+                    query: text.clone(),
+                });
+                s.send(Cmd::FindChannels { team, query: text });
+            }
+        }
+        _ => {
+            s.switcher.ask_at = Some((text, now + PAUSE));
+            tx.wake_at(now + PAUSE);
+        }
+    }
+    false
+}
+
+/// What to match names with: the last word where the text ends in a filter, else all of it.
+fn needle(text: &str) -> String {
+    let last = text.rsplit(' ').next().unwrap_or_default();
+    let filter = ["from:", "in:", "with:", "to:"]
+        .iter()
+        .find_map(|name| last.strip_prefix(name));
+    let text = filter.unwrap_or(text).trim();
+    text.trim_start_matches(['#', '@']).to_lowercase()
+}
+
+fn entries(s: &State) -> Rc<[Entry]> {
+    let store = s.store();
+    let version = Some((store.names_version, store.order_version));
+    let mut index = s.switcher.index.borrow_mut();
+    if index.version != version {
+        index.version = version;
+        index.found_for = None;
+        let names = |user: &User| {
+            let mut names = vec![user.name().to_lowercase()];
+            for name in [&user.real_name, &user.handle] {
+                let name = name.to_lowercase();
+                if !name.is_empty() && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            names
+        };
+        let channel = |channel: &Channel| {
+            if channel.is_archived
+                || (channel.is_dm() && channel.latest.is_zero() && !channel.is_open)
+            {
+                return None;
+            }
+            let label = match (&channel.user, channel.kind) {
+                (Some(user), _) => names(store.user(user)?),
+                (None, ChannelKind::Mpim) => {
+                    let people = channel.people.iter().filter(|id| **id != store.me);
+                    let people = people.filter_map(|id| store.user(id));
+                    vec![
+                        people
+                            .map(|user| user.name().to_lowercase())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    ]
+                }
+                _ => vec![channel.name.to_lowercase()],
+            };
+            let bonus = if channel.is_member { 60 } else { 0 }
+                + if store.is_unread(channel) { 30 } else { 0 }
+                - if store.is_muted(&channel.id) { 40 } else { 0 }
+                - if channel.kind == ChannelKind::Mpim {
+                    60
+                } else {
+                    0
+                };
+            Some(Entry {
+                target: Target::Channel(channel.id.clone()),
+                names: label,
+                bonus,
+            })
+        };
+        let direct: rustc_hash::FxHashSet<&Id> = store
+            .channels()
+            .filter(|channel| channel.is_open || !channel.latest.is_zero())
+            .filter_map(|channel| channel.user.as_ref())
+            .collect();
+        let others = store
+            .users()
+            .filter(|user| !user.deleted && !direct.contains(&user.id));
+        let people = others.map(|user| Entry {
+            target: Target::User(user.id.clone()),
+            names: names(user),
+            bonus: if user.is_bot { -40 } else { 0 },
+        });
+        index.entries = store.channels().filter_map(channel).chain(people).collect();
+    }
+    index.entries.clone()
+}
+
+/// How well a name fits. `None` means not at all. Both are in lower case.
+fn fit(query: &str, name: &str) -> Option<i32> {
+    if name == query {
+        return Some(1000);
+    }
+    // Shorter names are closer to what the user typed.
+    let length = (name.len() as i32 - query.len() as i32).clamp(0, 60);
+    if name.starts_with(query) {
+        return Some(800 - length);
+    }
+    let separator = |c: char| matches!(c, ' ' | '-' | '_' | '.' | ',' | '/');
+    let inside = name.match_indices(query).map(|(at, _)| at).next();
+    if let Some(at) = inside {
+        let begins = name
+            .match_indices(query)
+            .any(|(at, _)| name[..at].ends_with(separator));
+        return Some(if begins {
+            600 - length
+        } else {
+            380 - length - (at as i32).min(40)
+        });
+    }
+    // Every word somewhere, as in "team rust" for "rust-team".
+    let words: Vec<&str> = query
+        .split(separator)
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.len() > 1 && words.iter().all(|word| name.contains(word)) {
+        return Some(320 - length);
+    }
+    // The letters in order, as in "gnrl" for "general". Gaps cost.
+    let mut rest = name.char_indices();
+    let mut last = None;
+    let mut gaps = 0;
+    for letter in query.chars().filter(|c| !separator(*c)) {
+        let (at, _) = rest.find(|(_, c)| *c == letter)?;
+        gaps += last.map_or(at as i32 * 2, |last| at as i32 - last as i32 - 1);
+        last = Some(at);
+    }
+    (gaps < 24).then_some(200 - gaps * 6 - length)
+}
+
+fn matching(s: &State, query: &str, allow: impl Fn(&Target) -> bool) -> Vec<Target> {
+    let entries = entries(s);
+    let place = |target: &Target| match target {
+        Target::Channel(id) => s.recent.iter().position(|known| known == id),
+        Target::User(_) => None,
+    };
+    if query.is_empty() {
+        let mut list: Vec<(i32, &Entry)> = entries
+            .iter()
+            .filter(|entry| allow(&entry.target))
+            .map(|entry| {
+                let recent = place(&entry.target).map_or(0, |at| 1000 - at as i32);
+                (recent + entry.bonus, entry)
+            })
+            .collect();
+        list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.names.cmp(&b.1.names)));
+        // The first recent one is open now, so the return key goes to the one before it.
+        if list.len() > 1 && list[0].0 >= 1000 && s.recent.len() > 1 {
+            list.swap(0, 1);
+        }
+        return list
+            .iter()
+            .take(SHOWN)
+            .map(|(_, entry)| entry.target.clone())
+            .collect();
+    }
+    let mut list: Vec<(i32, &Entry)> = entries
+        .iter()
+        .filter(|entry| allow(&entry.target))
+        .filter_map(|entry| {
+            let best = entry
+                .names
+                .iter()
+                .filter_map(|name| fit(query, name))
+                .max()?;
+            let recent = place(&entry.target).map_or(0, |at| 150 - (at as i32 * 3).min(140));
+            Some((best + entry.bonus + recent, entry))
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        let size = |entry: &Entry| entry.names[0].len();
+        b.0.cmp(&a.0)
+            .then_with(|| size(a.1).cmp(&size(b.1)))
+            .then_with(|| a.1.names.cmp(&b.1.names))
+    });
+    list.iter()
+        .take(SHOWN)
+        .map(|(_, entry)| entry.target.clone())
+        .collect()
+}
+
+const FILTERS: [(&str, &str); 7] = [
+    ("from:", "Messages from a person"),
+    ("in:", "Messages in a channel or DM"),
+    ("has:link", "Messages with a link"),
+    ("has:pin", "Pinned messages"),
+    ("is:thread", "Messages in threads"),
+    ("before:", "Messages before a date"),
+    ("after:", "Messages after a date"),
+];
+
+fn rows(s: &State) -> Rc<[Row]> {
+    let text = s.switcher.edit.text.trim_start().to_owned();
+    entries(s);
+    let key = Some((text.clone(), s.switcher.mode));
+    if s.switcher.index.borrow().found_for == key {
+        return s.switcher.index.borrow().found.clone();
+    }
+    let last = text.rsplit(' ').next().unwrap_or_default();
+    let query = needle(&text);
+    let mut rows = Vec::new();
+    let search = Row::Query(text.trim().to_owned());
+    if last.starts_with("from:") || last.starts_with("with:") || last.starts_with("to:") {
+        let filter = &last[..=last.find(':').unwrap_or(0)];
+        rows.push(search);
+        let people = matching(s, &query, |target| match target {
+            Target::User(_) => true,
+            Target::Channel(id) => s.store().channel(id).is_some_and(|c| c.user.is_some()),
+        });
+        rows.extend(people.into_iter().filter_map(|target| {
+            let store = s.store();
+            let user = match &target {
+                Target::User(id) => store.user(id),
+                Target::Channel(id) => store.user(store.channel(id)?.user.as_ref()?),
+            }?;
+            Some(Row::Complete(
+                format!("{filter}@{} ", user.handle),
+                Some(target),
+                "",
+            ))
+        }));
+    } else if last.starts_with("in:") {
+        rows.push(search);
+        let channels = matching(s, &query, |target| matches!(target, Target::Channel(_)));
+        rows.extend(channels.into_iter().filter_map(|target| {
+            let Target::Channel(id) = &target else {
+                return None;
+            };
+            let place = search::place(s, id);
+            Some(Row::Complete(format!("in:{place} "), Some(target), ""))
+        }));
+    } else {
+        let found = matching(s, &query, |_| true);
+        if s.switcher.mode == Mode::Search {
+            if text.trim().is_empty() {
+                rows.extend(s.prefs.searches.iter().take(5).cloned().map(Row::Query));
+                rows.extend(
+                    FILTERS
+                        .iter()
+                        .map(|(name, detail)| Row::Complete((*name).to_owned(), None, detail)),
+                );
+            } else {
+                rows.push(search);
+                rows.extend(found.into_iter().take(8).map(Row::Go));
+            }
+        } else {
+            let mut found = found.into_iter().map(Row::Go);
+            rows.extend(found.next());
+            rows.extend((!text.trim().is_empty()).then_some(search));
+            rows.extend(found);
+        }
+    }
+    let mut index = s.switcher.index.borrow_mut();
+    index.found = rows.into();
+    index.found_for = key;
+    index.found.clone()
+}
+
+fn at(s: &State, count: usize) -> usize {
+    if s.switcher.at_for == s.switcher.edit.text {
+        s.switcher.at.min(count.saturating_sub(1))
+    } else {
+        0
+    }
+}
+
+fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let rows = rows(s);
+    let count = rows.len();
+    let now = at(s, count);
+    let next = match event.key {
+        Key::Down => (now + 1) % count.max(1),
+        Key::Up => (now + count.max(1) - 1) % count.max(1),
+        Key::Tab => {
+            // Tab fills in what the row says, so that the user can type on.
+            if let Some(row @ Row::Complete(..)) = rows.get(now) {
+                take(s, row, tx);
+            } else if let Some(Row::Go(target)) = rows.get(now) {
+                let name = label(s, target).0;
+                s.switcher.edit = TextEdit::default();
+                s.switcher.edit.insert(&name);
+            }
+            return true;
+        }
+        Key::Enter => {
+            if let Some(row) = rows.get(now) {
+                take(s, row, tx);
+            }
+            return true;
+        }
+        _ => return false,
+    };
+    s.switcher.at = next;
+    s.switcher.at_for = s.switcher.edit.text.clone();
+    tx.scroll_into_view_in("switcher", format!("switcher-{next}"));
+    true
+}
+
+fn take(s: &mut State, row: &Row, tx: &mut Tx) {
+    match row {
+        Row::Query(query) => {
+            s.overlay = None;
+            if !query.is_empty() {
+                search::open(s, query, tx);
+            }
+        }
+        Row::Go(Target::Channel(channel)) => {
+            s.overlay = None;
+            s.open_channel(channel, tx);
+        }
+        Row::Go(Target::User(user)) => {
+            s.overlay = None;
+            s.message_people(std::slice::from_ref(user), tx);
+        }
+        Row::Complete(filled, ..) => {
+            let text = &s.switcher.edit.text;
+            let keep = text.rfind(' ').map_or(0, |at| at + 1);
+            let whole = format!("{}{filled}", &text[..keep]);
+            s.switcher.edit = TextEdit::default();
+            s.switcher.edit.insert(&whole);
+            tx.focus("switcher-field", false);
+        }
+    }
+}
+
+/// The name to show for a target and what to say after it.
+fn label(s: &State, target: &Target) -> (String, String) {
+    match target {
+        Target::Channel(id) => {
+            let name = s.channel_name(id).to_string();
+            let store = s.store();
+            let detail = match store.channel(id) {
+                Some(channel) => match &channel.user {
+                    Some(user) if *user == store.me => "you".to_owned(),
+                    Some(user) => store
+                        .user(user)
+                        .map_or_else(String::new, |user| full_name(user)),
+                    None if channel.is_member => String::new(),
+                    None => "Not joined".to_owned(),
+                },
+                None => String::new(),
+            };
+            (name, detail)
+        }
+        Target::User(id) => {
+            let detail = s
+                .store()
+                .user(id)
+                .map_or_else(String::new, |user| full_name(user));
+            (s.user_name(id).to_string(), detail)
+        }
+    }
+}
+
+fn full_name(user: &User) -> String {
+    if user.real_name == user.name() {
+        String::new()
+    } else {
+        user.real_name.clone()
+    }
+}
+
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let rows = rows(s);
+    let now = at(s, rows.len());
+    let width = (cx.window_width() * 0.5 + 60.0)
+        .clamp(420.0, 790.0)
+        .min(cx.window_width() - 16.0);
+    let team = s.store().team.name.clone();
+    let placeholder = match s.switcher.mode {
+        Mode::Jump => "Jump to a channel, person or message".to_owned(),
+        Mode::Search => format!("Search {team}"),
+    };
+    let field = row()
+        .w_full()
+        .h(44.0)
+        .px(16.0)
+        .gap(12.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme::BORDER)
+        .child(Icon::Search.el(18.0, theme::MUTED))
+        .child(
+            text_input(&s.switcher.edit, theme::BODY)
+                .key("switcher-field")
+                .label("Search")
+                .role("combobox")
+                .single_line()
+                .placeholder(placeholder, theme::FAINT)
+                .color(theme::TEXT)
+                .autofocus()
+                .no_focus_ring()
+                .on_edit(|s: &mut State| &mut s.switcher.edit)
+                .grow(1.0)
+                .shrink()
+                .h(24.0),
+        )
+        .child(
+            ui::icon_button("close-switcher", "Close", Icon::Close)
+                .on_press(|s: &mut State| s.overlay = None),
+        );
+    let list = ui::scroller("switcher-list")
+        .role("listbox")
+        .pt(8.0)
+        .pb(8.0)
+        .children(
+            rows.iter()
+                .enumerate()
+                .map(|(at, row)| draw(s, row, at, at == now)),
+        );
+    let empty = rows.is_empty().then(|| {
+        text("No matches")
+            .font(theme::BODY)
+            .color(theme::MUTED)
+            .px(16.0)
+            .py(16.0)
+    });
+    let hint = |keys: &str, label: &str| {
+        row()
+            .gap(6.0)
+            .center_y()
+            .child(ui::keycap(keys))
+            .child(text(label).font(theme::SMALL).color(theme::MUTED))
+    };
+    el().key("switcher-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(theme::SCRIM)
+        .child(
+            row().w_full().justify_center().pt(4.0).child(
+                col()
+                    .key("switcher")
+                    .role("dialog")
+                    .label("Search")
+                    .modal(true, |s: &mut State| s.overlay = None)
+                    .on_key_preview(on_key)
+                    .w(width)
+                    .max_h((cx.window_height() - 24.0).min(620.0))
+                    .min_h(0.0)
+                    .radius(8.0)
+                    .clip_rounded(8.0)
+                    .fill(theme::BG)
+                    .border(1.0, theme::BORDER)
+                    .shadow(8.0, 40.0, theme::SHADOW)
+                    .child(field)
+                    .child(list)
+                    .children(empty)
+                    .child(
+                        row()
+                            .w_full()
+                            .h(36.0)
+                            .px(16.0)
+                            .gap(16.0)
+                            .center_y()
+                            .border_sides([1.0, 0.0, 0.0, 0.0], theme::BORDER)
+                            .fill(theme::RAISED)
+                            .child(hint("↑ ↓", "Select"))
+                            .child(hint("↵", "Open"))
+                            .child(hint("Tab", "Complete")),
+                    ),
+            ),
+        )
+}
+
+fn draw(s: &State, item: &Row, at: usize, selected: bool) -> El {
+    let taken = item.clone();
+    let line = row()
+        .key(format!("switcher-{at}"))
+        .role("option")
+        .focus_selected(selected)
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .h(40.0)
+        .px(16.0)
+        .gap(12.0)
+        .center_y()
+        .hover_fill(theme::HOVER)
+        .on_press(move |s: &mut State, tx: &mut Tx| take(s, &taken, tx));
+    let line = if selected {
+        line.fill(theme::SELECTED)
+    } else {
+        line
+    };
+    let quiet = if selected {
+        theme::STRONG
+    } else {
+        theme::MUTED
+    };
+    let strong = |label: &str| {
+        text(label)
+            .font(theme::BODY)
+            .color(theme::STRONG)
+            .shrink()
+            .truncate()
+    };
+    let soft = |label: &str| {
+        text(label)
+            .font(theme::LABEL)
+            .color(quiet)
+            .shrink()
+            .truncate()
+    };
+    let icon = |icon: Icon| el().size(20.0, 20.0).center().child(icon.el(18.0, quiet));
+    match item {
+        Row::Query(query) => line
+            .label(format!("Search messages for {query}"))
+            .child(icon(Icon::Search))
+            .child(strong(query))
+            .child(rune::spacer())
+            .child(soft("Search messages")),
+        Row::Go(target) => {
+            let (name, detail) = label(s, target);
+            line.label(name.clone())
+                .child(mark(s, target, quiet))
+                .child(strong(&name))
+                .children((!detail.is_empty()).then(|| soft(&detail)))
+                .children(status(s, target))
+                .child(rune::spacer())
+                .children(badge(s, target))
+        }
+        Row::Complete(filled, target, detail) => {
+            let detail = match target {
+                Some(target) => label(s, target).0,
+                None => (*detail).to_owned(),
+            };
+            line.label(filled.trim().to_owned())
+                .child(match target {
+                    Some(target) => mark(s, target, quiet),
+                    None => icon(Icon::Filter),
+                })
+                .child(strong(filled.trim()))
+                .child(soft(&detail))
+        }
+    }
+}
+
+fn mark(s: &State, target: &Target, color: rune::Color) -> El {
+    match target {
+        Target::Channel(id) => match s.store().channel(id) {
+            Some(channel) => sidebar::channel_mark(s, channel, color),
+            None => el().size(20.0, 20.0),
+        },
+        Target::User(id) => ui::avatar_with_presence(s, id, 20.0),
+    }
+}
+
+fn status(s: &State, target: &Target) -> Option<El> {
+    let store = s.store();
+    let user = match target {
+        Target::User(id) => id,
+        Target::Channel(id) => store.channel(id)?.user.as_ref()?,
+    };
+    let emoji = &store.user(user)?.status_emoji;
+    (!emoji.is_empty()).then(|| crate::messages::body::emoji(s, emoji, 16.0))
+}
+
+fn badge(s: &State, target: &Target) -> Option<El> {
+    let Target::Channel(id) = target else {
+        return None;
+    };
+    let mentions = s.store().channel(id)?.mentions;
+    (mentions > 0).then(|| ui::badge(s, mentions))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    fn first<'a>(query: &str, names: &[&'a str]) -> &'a str {
+        let best = names
+            .iter()
+            .filter_map(|name| Some((fit(query, name)?, *name)));
+        best.max_by_key(|(score, _)| *score).unwrap().1
+    }
+
+    #[test]
+    fn closer_names_win() {
+        assert_eq!(
+            first("general", &["not-general", "general", "generally"]),
+            "general"
+        );
+        assert_eq!(
+            first("ship", &["friendship", "team-ship", "worship"]),
+            "team-ship"
+        );
+        assert_eq!(first("gnrl", &["great-narrow-rail", "general"]), "general");
+        assert_eq!(first("team rust", &["rust-team", "teamwork"]), "rust-team");
+        assert_eq!(fit("xyz", "general"), None);
+        assert!(fit("ß", "straße").is_some());
+    }
 }

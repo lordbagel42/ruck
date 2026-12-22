@@ -155,6 +155,13 @@ impl Mock {
         self.state.lock().canvases.get(id).map(canvas::Canvas::html)
     }
 
+    /// The people in a channel.
+    pub fn members(&self, channel: &str) -> Vec<String> {
+        let world = self.state.lock();
+        let members = world.channels.get(channel).map(|known| &known.members);
+        members.into_iter().flatten().cloned().collect()
+    }
+
     /// Changes cells of a list, as if somebody else did it.
     pub fn set_cells(&self, user: &str, list: &str, cells: &serde_json::Value) {
         self.state

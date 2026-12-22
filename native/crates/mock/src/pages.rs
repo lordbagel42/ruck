@@ -61,6 +61,9 @@ impl World {
             | "conversations.ignoreInvite"
             | "conversations.revokeSharedInvite" => self.connect_call(me, method, params),
             _ if method.starts_with("sharedInvites.") => self.connect_call(me, method, params),
+            "entities.refs.list" => {
+                Ok(self.links_to(params.get("entity_url").map_or("", String::as_str)))
+            }
             _ if method.starts_with("lists.") => self.list_call(me, method, params),
             "conversations.addTab" => {
                 let data: Value =
@@ -469,6 +472,10 @@ impl World {
                 .count();
             out.push((*latest, json!({"key": format!("thread-{id}-{root}"), "feed_ts": ts(*latest), "is_unread": unread > 0,
                 "item": {"type": "thread_v2", "bundle_info": {"payload": {"thread_entry": {"channel_id": id, "thread_ts": root_ts, "latest_ts": ts(*latest), "unread_msg_count": unread}}}}})));
+        }
+        for one in self.assigned(me) {
+            let item = json!({"key": one.key(), "feed_ts": ts(one.at), "is_unread": true, "item": one.item});
+            out.push((one.at, item));
         }
         out.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
         let items: Vec<Value> = out

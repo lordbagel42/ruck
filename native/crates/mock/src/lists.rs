@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
-use crate::world::{Audience, Channel, World, now, ts};
+use crate::world::{Audience, Channel, Content, World, now, ts};
 
 type Params = HashMap<String, String>;
 
@@ -12,6 +12,126 @@ type Params = HashMap<String, String>;
 pub struct Records {
     records: Vec<Value>,
     next: u32,
+    /// Who hears of changes, by record.
+    followers: HashMap<String, Vec<String>>,
+    /// Who got an item from whom, for the activity.
+    assigned: Vec<Assigned>,
+}
+
+pub struct Assigned {
+    pub user: String,
+    pub at: u64,
+    /// The item of the activity.
+    pub item: Value,
+}
+
+impl Assigned {
+    pub fn key(&self) -> String {
+        let row = &self.item["list_payload"]["row_id"];
+        format!("list-{}-{}", row.as_str().unwrap_or_default(), self.at)
+    }
+}
+
+/// Whether the people in a cell are the ones who do the work.
+fn is_owner(columns: &Value, cell: &Value) -> bool {
+    let mut columns = columns.as_array().into_iter().flatten();
+    columns.any(|column| {
+        let kind = column["type"].as_str().unwrap_or_default();
+        column["id"] == cell["column_id"] && (kind == "user" || kind == "todo_assignee")
+    })
+}
+
+/// The people that a cell names.
+fn people(cell: &Value) -> Vec<String> {
+    let people = cell["user"].as_array().into_iter().flatten();
+    people
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A template with its fields and a few items: ID, name, description, icon.
+const TEMPLATES: [(&str, &str, &str, &str); 3] = [
+    (
+        "Ft0PROJECT",
+        "Project tracker",
+        "Plan the steps of a project, and see who does what",
+        "dart",
+    ),
+    (
+        "Ft0IDEAS",
+        "Idea board",
+        "Collect ideas and vote for the best ones",
+        "bulb",
+    ),
+    (
+        "Ft0ONBOARD",
+        "Welcome plan",
+        "Everything that a new person needs in the first week",
+        "wave",
+    ),
+];
+
+/// The fields of a template, and what its items hold.
+fn template(id: &str) -> Option<(Value, Vec<Value>)> {
+    let text = |id: &str, name: &str| {
+        json!({"id": id, "key": if id == "Col0NAME" { "name" } else { id }, "name": name, "type": "text",
+            "is_primary_column": id == "Col0NAME", "options": {}})
+    };
+    let state = |labels: &[(&str, &str)]| {
+        let choices = labels.iter().enumerate().map(|(at, (label, color))| {
+            json!({"value": format!("Opt{at}"), "label": label, "color": color})
+        });
+        json!({"id": "Col0STATE", "key": "Col0STATE", "name": "Status", "type": "select",
+            "options": {"format": "single_select", "choices": choices.collect::<Vec<_>>()}})
+    };
+    let field = |id: &str, name: &str, kind: &str| json!({"id": id, "key": id, "name": name, "type": kind, "options": {}});
+    let steps = [
+        ("To do", "gray"),
+        ("In progress", "blue"),
+        ("Done", "green"),
+    ];
+    let item = |name: &str, state: &str| json!([{"column_id": "Col0NAME", "rich_text": words(name), "text": name}, {"column_id": "Col0STATE", "select": [state]}]);
+    Some(match id {
+        "Ft0PROJECT" => (
+            json!([
+                text("Col0NAME", "Task"),
+                state(&steps),
+                field("Col0OWNER", "Owner", "user"),
+                field("Col0DUE", "Due", "date")
+            ]),
+            vec![
+                item("Write down the goal", "Opt2"),
+                item("Draw the first sketch", "Opt1"),
+                item("Build a small version", "Opt0"),
+            ],
+        ),
+        "Ft0IDEAS" => (
+            json!([
+                text("Col0NAME", "Idea"),
+                state(&[("New", "yellow"), ("Chosen", "green")]),
+                field("Col0VOTES", "Votes", "vote")
+            ]),
+            vec![
+                item("A map of all workshops", "Opt0"),
+                item("A radio for the lab", "Opt1"),
+            ],
+        ),
+        "Ft0ONBOARD" => (
+            json!([
+                text("Col0NAME", "Step"),
+                state(&steps),
+                field("Col0OWNER", "Helper", "user"),
+                text("Col0NOTES", "Notes")
+            ]),
+            vec![
+                item("Say hello in #general", "Opt0"),
+                item("Get a key for the door", "Opt0"),
+                item("Choose a first project", "Opt0"),
+            ],
+        ),
+        _ => return None,
+    })
 }
 
 /// A place in a list, as Slack writes it.
@@ -88,10 +208,12 @@ pub fn seed(world: &mut World, now: u64) {
         ("Col0LINK", true, 220),
         ("Col0NOTES", true, 250),
         ("Col0EDIT", true, 200),
+        ("Col0FILES", true, 220),
+        ("Col0WHEN", true, 260),
     ];
     let mut cards = all;
-    for at in [6, 7, 8, 9] {
-        cards[at].1 = false;
+    for (_, visible, _) in &mut cards[6..] {
+        *visible = false;
     }
     let states = [
         ("Opt0IDEA", "Idea", "gray"),
@@ -116,6 +238,8 @@ pub fn seed(world: &mut World, now: u64) {
             {"id": "Col0LINK", "key": "Col0LINK", "name": "Link", "type": "link", "options": {}},
             {"id": "Col0NOTES", "key": "Col0NOTES", "name": "Notes", "type": "rich_text", "options": {}},
             {"id": "Col0EDIT", "key": "Col0EDIT", "name": "Last edited by", "type": "last_edited_by", "options": {}},
+            {"id": "Col0FILES", "key": "Col0FILES", "name": "Files", "type": "attachment", "options": {}},
+            {"id": "Col0WHEN", "key": "Col0WHEN", "name": "Work on it", "type": "date", "options": {"format": "range", "date_format": "default"}},
         ],
         "views": [
             {"id": "View0ALL", "name": "All items", "type": "table", "is_all_items_view": true, "default_view_key": "all_items", "position": place(0), "columns": shown(&all),
@@ -249,6 +373,15 @@ pub fn seed(world: &mut World, now: u64) {
             &["UADA", "UBRAM", "UESME", "UGRACE", "ULEO"],
         ),
     ];
+    let named = |name: &str| {
+        let mut files = world.file_info.values();
+        let file = files.find(|file| file["name"] == name);
+        file.map(|file| file["id"].clone())
+    };
+    let pictures: Vec<Value> = ["sunset-render.png"]
+        .into_iter()
+        .filter_map(named)
+        .collect();
     let records = tasks.map(|(task, state, owners, days, priority, budget, votes)| {
         let mut cells = vec![
             json!({"column_id": "Col0NAME", "rich_text": words(task), "text": task}),
@@ -263,6 +396,10 @@ pub fn seed(world: &mut World, now: u64) {
         }
         if state == "Opt0STUCK" {
             cells.push(json!({"column_id": "Col0NOTES", "rich_text": words("Waits for the bigger machine. Bram asked twice."), "text": ""}));
+        }
+        if task.starts_with("Record") {
+            cells.push(json!({"column_id": "Col0FILES", "attachment": pictures}));
+            cells.push(json!({"column_id": "Col0WHEN", "date": [due(-1), due(1)]}));
         }
         if task.starts_with("Move") {
             let link = json!([{"original_url": "https://example.com/docs", "display_as_url": false, "display_name": "The new docs"}]);
@@ -302,6 +439,27 @@ pub fn seed(world: &mut World, now: u64) {
         world
             .insert(&comments(&plan), reply)
             .expect("a seeded thread");
+    }
+
+    // Somebody shared the item in a conversation, which makes it a related thread.
+    let link = world.file_info[&plan]["permalink"]
+        .as_str()
+        .unwrap_or_default();
+    let text = format!(
+        "The load test is still stuck: <{link}?record_id={parent}|Load test with 10,000 people>"
+    );
+    let shared =
+        json!({"type": "message", "user": "UBRAM", "text": text, "ts": ts(now - 140 * 60_000_000)});
+    world.insert("C0004CODE", shared).expect("a seeded channel");
+    let old = json!([{"column_id": "Col0NAME", "rich_text": words("Pick a name for the release"), "text": "Pick a name for the release"},
+        {"column_id": "Col0STATE", "select": ["Opt0DONE"]}]);
+    let old = old.as_array().map_or(&[][..], Vec::as_slice);
+    world
+        .add_record("UADA", &plan, &place(90), "", old)
+        .expect("a seeded record");
+    let known = world.lists.get_mut(&plan).expect("a seeded list");
+    if let Some(record) = known.records.last_mut() {
+        record["archived"] = json!(true);
     }
 
     let columns = [
@@ -344,6 +502,18 @@ pub fn seed(world: &mut World, now: u64) {
     world
         .insert("C0013EVENTS", message)
         .expect("a seeded channel");
+
+    // One old assignment is enough news for each person.
+    for known in world.lists.values_mut() {
+        let mut told = Vec::new();
+        known.assigned.retain_mut(|one| {
+            let is_first = !told.contains(&one.user);
+            told.push(one.user.clone());
+            one.at = now - 300 * 60_000_000;
+            world.pages.seen.insert(one.key());
+            is_first
+        });
+    }
 }
 
 fn items(value: &mut Value) -> &mut Vec<Value> {
@@ -459,6 +629,11 @@ impl World {
         for cell in cells {
             set_cell(&mut record, &columns, cell)?;
         }
+        for cell in cells {
+            if is_owner(&columns, cell) {
+                known.assign(user, list, &id, cell, &[]);
+            }
+        }
         known.records.push(record.clone());
         let count = known.records.len();
         self.file_info.get_mut(list).ok_or("list_not_found")?["list_limits"]["row_count"] =
@@ -490,9 +665,16 @@ impl World {
                 .iter_mut()
                 .find(|record| record["id"] == cell["row_id"]);
             let record = record.ok_or("record_not_found")?;
+            let old = record["fields"].as_array().into_iter().flatten();
+            let mut old = old.filter(|old| old["column_id"] == cell["column_id"]);
+            let old = old.next().map_or(Vec::new(), people);
             set_cell(record, &columns, cell)?;
             record["updated_by"] = json!(user);
             record["updated_timestamp"] = json!((now() / 1_000_000).to_string());
+            let row = cell["row_id"].as_str().unwrap_or_default();
+            if is_owner(&columns, cell) {
+                known.assign(user, list, row, cell, &old);
+            }
         }
         self.emit(
             Audience::Everyone,
@@ -517,6 +699,19 @@ impl World {
         let json = |key: &str| params.get(key).map_or(Value::Null, |text| read(text));
         if method == "lists.create" {
             return self.create_list(me, params);
+        }
+        if method == "lists.import" {
+            return self.read_csv(params.get("file").map_or("", String::as_str));
+        }
+        if method == "lists.templates" {
+            let known = TEMPLATES.map(|(id, name, description, icon)| {
+                let (schema, items) = template(id).unwrap_or_default();
+                let records: Vec<Value> = items.iter().map(|cells| json!({"fields": cells})).collect();
+                json!({"id": id, "name": name, "description": description, "icon": icon, "schema": schema, "previewRecords": records})
+            });
+            return Ok(
+                json!({"templates": [], "starter_templates": [], "template_files": known, "starter_template_files": []}),
+            );
         }
         let list = if method == "lists.update" {
             text("id")
@@ -544,6 +739,19 @@ impl World {
                 let records: Vec<&Value> = records
                     .filter(|record| record["archived"] == archived)
                     .collect();
+                let followers = self.lists.get(&list).map(|known| &known.followers);
+                let follows = |id: &Value| {
+                    let followers = followers.and_then(|all| all.get(id.as_str()?));
+                    followers.is_some_and(|users| users.iter().any(|user| user == me))
+                };
+                let records: Vec<Value> = records
+                    .into_iter()
+                    .map(|record| {
+                        let mut record = record.clone();
+                        record["is_subscribed"] = json!(follows(&record["id"]));
+                        record
+                    })
+                    .collect();
                 Ok(json!({"records": records, "response_metadata": {"next_cursor": ""}}))
             }
             "lists.records.info" => {
@@ -553,6 +761,52 @@ impl World {
                     .find(|record| record["id"] == text("id"));
                 let record = record.ok_or("record_not_found")?;
                 Ok(json!({"record": record, "list": self.file_info[&list]}))
+            }
+            "lists.addToList" => {
+                let (channel, at) = (text("channel_id"), text("message_ts"));
+                let known = self.channels.get(channel).ok_or("channel_not_found")?;
+                let at: u64 = at
+                    .replace('.', "")
+                    .parse()
+                    .map_err(|_| "message_not_found")?;
+                let said = known.messages.get(&at).ok_or("message_not_found")?["text"].clone();
+                let said = said.as_str().unwrap_or_default().to_owned();
+                let file = self.file_info.get_mut(&list).ok_or("list_not_found")?;
+                let base = file["permalink"].as_str().unwrap_or_default();
+                let base = base.split("/lists/").next().unwrap_or_default();
+                let link = format!("{base}/archives/{channel}/p{at}");
+                let schema = items(&mut file["list_metadata"]["schema"]);
+                if !schema.iter().any(|column| column["type"] == "message") {
+                    schema.push(json!({"id": "Col0SAID", "key": "Col0SAID", "name": "Message", "type": "message", "options": {}}));
+                }
+                let id_of = |found: Option<&Value>| found.map(|column| column["id"].clone());
+                let message = id_of(schema.iter().find(|column| column["type"] == "message"));
+                let primary = id_of(
+                    schema
+                        .iter()
+                        .find(|column| column["is_primary_column"] == true),
+                );
+                let cells = [
+                    json!({"column_id": primary, "rich_text": words(&said), "text": said}),
+                    json!({"column_id": message, "message": [link]}),
+                ];
+                let count = self.records(&list).len();
+                let record = self.add_record(me, &list, &place(count), "", &cells)?;
+                Ok(json!({"record": record, "list": self.file_info[&list]}))
+            }
+            "lists.records.subscriptions.get"
+            | "lists.records.subscriptions.add"
+            | "lists.records.subscriptions.remove" => {
+                let known = self.lists.get_mut(&list).ok_or("list_not_found")?;
+                let users = known.followers.entry(text("id").to_owned()).or_default();
+                if method.ends_with("get") {
+                    return Ok(json!({"subscribers": users}));
+                }
+                users.retain(|user| user != me);
+                if method.ends_with("add") {
+                    users.push(me.to_owned());
+                }
+                Ok(json!({}))
             }
             "lists.cells.update" => {
                 self.set_cells(me, &list, &json("cells"))?;
@@ -644,6 +898,33 @@ impl World {
         } else {
             text("name")
         };
+        let copied = params.get("copy_from_list_id");
+        if let Some(from) = copied {
+            let mut about =
+                self.file_info.get(from).ok_or("list_not_found")?["list_metadata"].clone();
+            about["description"] = json!("");
+            let records = self.records(from).iter();
+            let records = records
+                .filter(|record| record["archived"] != true && record["parent_record_id"] == "")
+                .filter(|_| text("include_copied_list_records") == "true");
+            let records = records.map(|record| record["fields"].clone()).collect();
+            let id = self.add_list(me, title, about, records);
+            return Ok(json!({"list": self.file_info[&id]}));
+        }
+        if let Some((schema, items)) = template(text("template_file_id")) {
+            let known = TEMPLATES
+                .iter()
+                .find(|(id, ..)| *id == text("template_file_id"));
+            let about = json!({
+                "schema": schema, "icon": known.map(|(.., icon)| icon), "description": "", "default_view": "View001",
+                "views": [{"id": "View001", "name": "All items", "type": "table", "is_all_items_view": true, "default_view_key": "all_items", "position": place(0), "columns": []}],
+            });
+            let id = self.add_list(me, title, about, items);
+            return Ok(json!({"list": self.file_info[&id]}));
+        }
+        if params.contains_key("file") {
+            return self.import_list(me, title, params);
+        }
         let mut schema = json!([{"id": "Col0NAME001", "key": "name", "name": "Name", "type": "text", "is_primary_column": true, "options": {}}]);
         let todo = text("todo_mode") == "true";
         if todo {
@@ -661,6 +942,133 @@ impl World {
         let id = self.add_list(me, title, about, Vec::new());
         Ok(json!({"list": self.file_info[&id]}))
     }
+
+    /// The items that a user got from others, as the activity shows them.
+    pub fn assigned(&self, me: &str) -> impl Iterator<Item = &Assigned> {
+        let all = self.lists.values().flat_map(|known| &known.assigned);
+        all.filter(move |one| one.user == me)
+    }
+
+    /// What is in the file of a form, by its address.
+    fn text_of(&self, file: &str) -> Option<String> {
+        let id = file.split("/files/").nth(1)?.split('/').next()?;
+        match self.files.get(id)? {
+            Content::Bytes(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+            Content::Scene { .. } => None,
+        }
+    }
+
+    /// The columns of a CSV file, each with its name in the first row.
+    fn read_csv(&self, file: &str) -> Result<Value, &'static str> {
+        let csv = self.text_of(file).ok_or("file_not_found")?;
+        let rows: Vec<Vec<String>> = csv.lines().map(split).collect();
+        let names = rows.first().ok_or("invalid_file")?;
+        let columns = (0..names.len()).map(|at| {
+            let cells: Vec<&str> = rows
+                .iter()
+                .map(|row| row.get(at).map_or("", String::as_str))
+                .collect();
+            let is_number = cells[1..].iter().all(|cell| cell.parse::<f64>().is_ok());
+            json!({"rows": cells, "type": if is_number { "number" } else { "text" }})
+        });
+        Ok(json!({"columns": columns.collect::<Vec<_>>()}))
+    }
+
+    /// Makes a list of a CSV file with the fields that the user chose for its columns.
+    fn import_list(
+        &mut self,
+        me: &str,
+        title: &str,
+        params: &Params,
+    ) -> Result<Value, &'static str> {
+        let text = |key: &str| params.get(key).map_or("", String::as_str);
+        let csv = self.text_of(text("file")).ok_or("file_not_found")?;
+        let mut schema: Vec<Value> =
+            serde_json::from_str(text("schema")).map_err(|_| "invalid_schema")?;
+        for column in &mut schema {
+            let is_primary = column["key"] == "name";
+            column["id"] = if is_primary {
+                json!("Col0NAME")
+            } else {
+                column["key"].clone()
+            };
+            column["is_primary_column"] = json!(is_primary);
+        }
+        let records = csv.lines().skip(1).map(|line| {
+            let cells = split(line);
+            let cells = schema
+                .iter()
+                .zip(&cells)
+                .filter(|(_, cell)| !cell.is_empty());
+            let cells = cells.filter_map(|(column, cell)| {
+                let id = &column["id"];
+                Some(match column["type"].as_str()? {
+                    "number" => json!({"column_id": id, "number": [cell.parse::<f64>().ok()?]}),
+                    "select" => {
+                        let choices = column["options"]["choices"].as_array()?.iter();
+                        let labels: Vec<&str> = cell.split(',').map(str::trim).collect();
+                        let chosen = choices.filter(|one| {
+                            let label = one["label"].as_str().unwrap_or_default();
+                            label == cell || labels.contains(&label)
+                        });
+                        let chosen: Vec<&Value> = chosen.map(|one| &one["value"]).collect();
+                        json!({"column_id": id, "select": chosen})
+                    }
+                    _ => json!({"column_id": id, "rich_text": words(cell), "text": cell}),
+                })
+            });
+            cells.collect::<Value>()
+        });
+        let records = records.collect();
+        let about = json!({
+            "schema": schema, "icon": "", "description": text("description"), "default_view": "View001",
+            "views": [{"id": "View001", "name": "All items", "type": "table", "is_all_items_view": true, "default_view_key": "all_items", "position": place(0), "columns": []}],
+        });
+        let id = self.add_list(me, title, about, records);
+        Ok(json!({"list": self.file_info[&id]}))
+    }
+
+    /// The messages that link to an address, as `entities.refs.list` tells them.
+    pub fn links_to(&self, url: &str) -> Value {
+        let mut refs = Vec::new();
+        for (id, channel) in &self.channels {
+            for message in channel.messages.values() {
+                let text = message["text"].as_str().unwrap_or_default();
+                if !url.is_empty() && text.contains(url) {
+                    refs.push(json!({"channel_id": id, "timestamp": message["ts"]}));
+                }
+            }
+        }
+        json!({"refs": refs})
+    }
+}
+
+impl Records {
+    /// Keeps who got an item with this cell.
+    fn assign(&mut self, by: &str, list: &str, row: &str, cell: &Value, old: &[String]) {
+        let new = people(cell).into_iter();
+        for user in new.filter(|user| user != by && !old.contains(user)) {
+            let facts = json!({"list_id": list, "row_id": row, "column_id": cell["column_id"], "assigned_by": by});
+            self.assigned.push(Assigned {
+                user,
+                at: now(),
+                item: json!({"type": "list_record_assigned", "list_payload": facts}),
+            });
+        }
+    }
+}
+
+/// The cells of a line of a CSV file.
+fn split(line: &str) -> Vec<String> {
+    let (mut cells, mut quoted) = (vec![String::new()], false);
+    for letter in line.chars() {
+        match letter {
+            '"' => quoted = !quoted,
+            ',' if !quoted => cells.push(String::new()),
+            letter => cells.last_mut().expect("one is always there").push(letter),
+        }
+    }
+    cells
 }
 
 /// Changes the columns, the views or the name. Answers with the ID of what is new.
@@ -700,8 +1108,15 @@ fn change_about(
             let id = fresh(columns, "Col").ok_or("invalid_arguments")?;
             sent.insert("id".into(), json!(id));
             sent.insert("key".into(), json!(id));
-            sent.remove("position");
+            let to = sent.remove("position");
             columns.push(sent.into());
+            let columns = about["schema"].clone();
+            let views = items(&mut about["views"]).iter_mut();
+            for view in views.filter(|view| view["id"] == text("view_id")) {
+                let to = to.as_ref().and_then(|to| to.as_str()?.parse::<u64>().ok());
+                let change = json!({"key": id, "visible": true, "position": to});
+                change_shown(view, &columns, &change)?;
+            }
             return Ok(Some(id));
         }
         "lists.columns.update" => {

@@ -724,7 +724,7 @@ fn many_chip(
         (Some(one), 0) => format!("{label}: {one}"),
         (Some(_), more) => format!("{label}: {}", more + 1),
     };
-    let on = many(s, &[name]) != "";
+    let on = !many(s, &[name]).is_empty();
     menu_chip(key, icon, &label, on, rows)
 }
 

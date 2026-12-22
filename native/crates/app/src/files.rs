@@ -352,7 +352,7 @@ pub fn sidebar(s: &State) -> El {
                 Item::new("Canvas", Icon::Canvas, |s, _| new_canvas(s))
                     .detail("Create and share content")
                     .into(),
-                Item::new("List", Icon::CheckList, |s, tx| new_list(s, tx))
+                Item::new("List", Icon::CheckList, new_list)
                     .detail("Track and manage projects")
                     .into(),
             ];

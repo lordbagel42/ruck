@@ -1,8 +1,8 @@
-//! The Activity tab: mentions, replies in threads and reactions.
+//! The Activity tab: mentions, replies in threads, reactions, invitations and what apps wrote.
 
 use std::sync::Arc;
 
-use rune::{El, Tx, col, row};
+use rune::{Align, El, Side, Tx, col, row};
 use serde_json::Value;
 use taut_slack::engine::Event;
 use taut_slack::lists::number;
@@ -13,8 +13,8 @@ use crate::cards::{self, Line, Load};
 use crate::icons::Icon;
 use crate::messages::body;
 use crate::plugin_ui::blur_of;
-use crate::state::{Page, State};
-use crate::{lists, sidebar, times, ui};
+use crate::state::{Page, State, Tab};
+use crate::{connect, lists, menus, sidebar, times, ui};
 
 #[derive(Default)]
 pub struct Ui {
@@ -39,6 +39,8 @@ struct Item {
     thread: Option<Ts>,
     unread: bool,
     message: Option<Arc<Message>>,
+    /// The first message of a thread.
+    root: Option<Arc<Message>>,
 }
 
 enum What {
@@ -51,6 +53,10 @@ enum What {
         user: Id,
         name: String,
     },
+    /// Somebody added the user to a conversation.
+    Added,
+    /// An app wrote to the user.
+    App,
     /// Something about an item of a list.
     List(ListNews),
     Other,
@@ -107,12 +113,48 @@ enum Show {
     Mentions,
     Threads,
     Reactions,
+    Invitations,
+    Apps,
+}
+
+impl Show {
+    /// The ones that the last tab holds.
+    const MORE: [Self; 2] = [Self::Invitations, Self::Apps];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Mentions => "Mentions",
+            Self::Threads => "Threads",
+            Self::Reactions => "Reactions",
+            Self::Invitations => "Invitations",
+            Self::Apps => "Apps",
+        }
+    }
+
+    fn icon(self) -> Option<Icon> {
+        Some(match self {
+            Self::All => return None,
+            Self::Mentions => Icon::Mention,
+            Self::Threads => Icon::Thread,
+            Self::Reactions => Icon::Smile,
+            Self::Invitations => Icon::Send,
+            Self::Apps => Icon::Apps,
+        })
+    }
+}
+
+/// Only what apps wrote, for the snapshots.
+pub fn scene(s: &mut State, tx: &mut Tx) {
+    s.open_tab(Tab::Activity, tx);
+    s.activity.show = Show::Apps;
 }
 
 /// Slack needs a moment to put news on the list, and news often comes in groups.
 const PAUSE: f64 = 2.0;
 
 const TYPES: &str = "thread_v2,message_reaction,at_user,at_user_group,at_channel,at_everyone,keyword,\
+     internal_channel_invite,quietly_added_to_channel,bot_dm_bundle,\
      list_record_assigned,list_user_mentioned,list_record_edited,list_todo_notification";
 
 impl Item {
@@ -131,10 +173,15 @@ impl Item {
                 user: Id::new(item["reaction"]["user"].as_str()?),
                 name: item["reaction"]["name"].as_str()?.to_owned(),
             },
+            "internal_channel_invite" | "quietly_added_to_channel" => What::Added,
+            "bot_dm_bundle" => What::App,
             kind if kind.starts_with("list_") => What::List(ListNews::from_json(item)?),
             _ => What::Other,
         };
-        let message = &item["message"];
+        let message = match what {
+            What::App => &item["bundle_info"]["payload"]["message"],
+            _ => &item["message"],
+        };
         let at = ts(&value["feed_ts"])?;
         let (channel, place) = match &what {
             What::List(news) => (news.record.clone(), at),
@@ -157,7 +204,16 @@ impl Item {
             thread: ts(&message["thread_ts"]).or_else(|| ts(&entry["thread_ts"])),
             unread: value["is_unread"] == true,
             message: None,
+            root: None,
         })
+    }
+
+    /// The first message of the thread that it is about.
+    fn root(&self) -> Option<(Id, Ts)> {
+        let root = self
+            .thread
+            .filter(|_| matches!(self.what, What::Thread { .. }))?;
+        Some((self.channel.clone(), root))
     }
 
     fn shows(&self, show: Show) -> bool {
@@ -166,6 +222,8 @@ impl Item {
             Show::Mentions => matches!(self.what, What::Mention | What::Everyone),
             Show::Threads => matches!(self.what, What::Thread { .. }),
             Show::Reactions => matches!(self.what, What::Reaction { .. }),
+            Show::Invitations => matches!(self.what, What::Added),
+            Show::Apps => matches!(self.what, What::App),
         }
     }
 }
@@ -188,6 +246,7 @@ pub fn open(s: &mut State) {
     if s.activity.load != Load::Done {
         s.activity.load = Load::Now;
     }
+    connect::load_invites(s);
     let params = vec![
         ("types", TYPES.to_owned()),
         ("mode", "chrono_reads_and_unreads".into()),
@@ -207,12 +266,20 @@ pub fn open(s: &mut State) {
         let items = found["items"].as_array().into_iter().flatten();
         let mut items: Vec<Item> = items.filter_map(Item::from_json).collect();
         for item in &mut items {
-            item.message = s.store().message(&item.channel, item.ts).cloned();
+            let store = s.store();
+            item.message = store.message(&item.channel, item.ts).cloned();
+            let root = item.root();
+            item.root = root.and_then(|(channel, root)| store.message(&channel, root).cloned());
         }
         let missing: Vec<(Id, Ts)> = items
             .iter()
-            .filter(|item| item.message.is_none() && !matches!(item.what, What::List(_)))
-            .map(|item| (item.channel.clone(), item.ts))
+            .flat_map(|item| {
+                let lost = item.message.is_none() && !matches!(item.what, What::List(_));
+                let message = lost.then(|| (item.channel.clone(), item.ts));
+                message
+                    .into_iter()
+                    .chain(item.root().filter(|_| item.root.is_none()))
+            })
             .collect();
         s.activity.items = items;
         if missing.is_empty() {
@@ -224,6 +291,11 @@ pub fn open(s: &mut State) {
                 if item.message.is_none() {
                     let place = (item.channel.clone(), item.ts);
                     item.message = found.get(&place).cloned();
+                }
+                if item.root.is_none()
+                    && let Some(place) = item.root()
+                {
+                    item.root = found.get(&place).cloned();
                 }
             }
             s.activity.load = Load::Done;
@@ -315,26 +387,45 @@ pub fn view(s: &State) -> El {
             sidebar::tool(s, "activity-read", "Mark all as read", Icon::CheckBox)
                 .on_press(read_all),
         );
-    let tab = |key: &'static str, label: &str, show: Show| {
-        cards::tab(s, key, label, ui.show == show)
+    let tab = |key: &'static str, show: Show| {
+        cards::tab(s, key, show.icon(), show.label(), ui.show == show)
             .on_press(move |s: &mut State| s.activity.show = show)
     };
+    const MORE: &str = "activity-more";
+    let more = Some(ui.show).filter(|show| Show::MORE.contains(show));
+    let more = match more {
+        Some(show) => cards::tab(s, MORE, show.icon(), show.label(), true),
+        None => cards::tab(s, MORE, Some(Icon::Dots), "", false).label("More"),
+    };
+    let more = more.on_press(|s: &mut State, tx: &mut Tx| {
+        let rows = Show::MORE.map(|show| {
+            let item = menus::Item::plain(show.label(), move |s, _| s.activity.show = show);
+            let icon = show.icon().unwrap_or(Icon::Bell);
+            item.icon(icon).checked(s.activity.show == show).into()
+        });
+        menus::show(s, rows.into(), [0.0; 2], tx);
+        menus::width(s, 200.0);
+        menus::beside(s, MORE, Side::Bottom, Align::Start);
+    });
     let tabs = cards::tabs(
         s,
         [
-            tab("activity-all", "All", Show::All),
-            tab("activity-mentions", "Mentions", Show::Mentions),
-            tab("activity-threads", "Threads", Show::Threads),
-            tab("activity-reactions", "Reactions", Show::Reactions),
+            tab("activity-all", Show::All),
+            tab("activity-mentions", Show::Mentions),
+            tab("activity-threads", Show::Threads),
+            tab("activity-reactions", Show::Reactions),
+            more,
         ],
     );
+    let review = matches!(ui.show, Show::All | Show::Invitations);
+    let review = review.then(|| connect::to_review(s)).flatten();
     let shown: Vec<&Item> = ui
         .items
         .iter()
         .filter(|item| item.shows(ui.show) && (item.unread || !ui.unread_only))
         .collect();
     let page = col().w_full().h_full().min_h(0.0).child(header).child(tabs);
-    if shown.is_empty() || ui.load != Load::Done {
+    if shown.is_empty() && review.is_none() || ui.load != Load::Done {
         let (title, detail) = if ui.unread_only {
             ("You are all caught up", "New activity shows here.")
         } else {
@@ -343,11 +434,13 @@ pub fn view(s: &State) -> El {
                 "Mentions, replies in threads and reactions to your messages show here.",
             )
         };
-        return page.child(cards::notice(s, &ui.load, Icon::Bell, title, detail));
+        let notice = cards::notice(s, &ui.load, Icon::Bell, title, detail);
+        return page.child(cards::retry(notice, &ui.load, open));
     }
     page.child(
         ui::scroller("activity-list")
             .grow(1.0)
+            .children(review)
             .children(shown.into_iter().map(|item| line(s, item))),
     )
 }
@@ -355,7 +448,14 @@ pub fn view(s: &State) -> El {
 fn line(s: &State, item: &Item) -> El {
     let place = cards::place(s, &item.channel);
     let message = item.message.as_deref();
-    let icon = |icon: Icon| icon.el(14.0, s.prefs.chrome().text);
+    let quiet = |label: String| cards::head(s, label, item.unread);
+    let chrome = s.prefs.chrome();
+    let ink = if item.unread {
+        chrome.strong
+    } else {
+        chrome.text
+    };
+    let icon = |icon: Icon| icon.el(14.0, ink);
     let mut user = message.and_then(|message| message.user.clone());
     let mut name = message.map_or_else(|| "…".to_owned(), |message| ui::author(s, message));
     let mut text = message.map_or_else(
@@ -363,22 +463,35 @@ fn line(s: &State, item: &Item) -> El {
         |message| cards::words(s, message),
     );
     let mut mark = None;
+    let mut other = None;
+    let mut root = None;
+    let mut before = String::new();
     let head = match &item.what {
-        What::Mention => vec![
-            icon(Icon::Mention),
-            cards::quiet(s, format!("Mention in {place}")),
-        ],
+        What::Mention => vec![icon(Icon::Mention), quiet(format!("Mention in {place}"))],
         What::Everyone => vec![
             icon(Icon::Megaphone),
-            cards::quiet(s, format!("Notified everyone in {place}")),
+            quiet(format!("Notified everyone in {place}")),
         ],
         What::Thread { unread } => {
-            let mut head = vec![
-                icon(Icon::Thread),
-                cards::quiet(s, format!("Thread in {place}")),
-            ];
+            let mut head = vec![icon(Icon::Thread), quiet(format!("Thread in {place}"))];
             if *unread > 1 {
-                head.push(cards::quiet(s, format!("{unread} new replies")));
+                head.push(quiet(format!("{unread} new replies")));
+            }
+            if let Some(first) = &item.root {
+                before = format!("{name}: ");
+                root = Some(cards::words(s, first));
+                let me = s.store().me.clone();
+                let people: Vec<&Id> = first.reply_users.iter().filter(|id| **id != me).collect();
+                if let [one, two, rest @ ..] = people.as_slice() {
+                    let names = [s.user_name(one), s.user_name(two)];
+                    name = match rest.len() {
+                        0 => format!("{} and {}", names[0], names[1]),
+                        1 => format!("{}, {}, and 1 other", names[0], names[1]),
+                        more => format!("{}, {}, and {more} others", names[0], names[1]),
+                    };
+                    user = Some((*one).clone());
+                    other = Some((*two).clone());
+                }
             }
             head
         }
@@ -390,10 +503,7 @@ fn line(s: &State, item: &Item) -> El {
             text = format!("Reacted to “{text}”");
             name = s.user_name(who).to_string();
             user = Some(who.clone());
-            vec![
-                icon(Icon::Smile),
-                cards::quiet(s, format!("Reaction in {place}")),
-            ]
+            vec![icon(Icon::Smile), quiet(format!("Reaction in {place}"))]
         }
         What::List(news) => {
             let (item_name, value) = lists::peek(s, &news.list, &news.record, &news.column);
@@ -421,9 +531,18 @@ fn line(s: &State, item: &Item) -> El {
                 }
                 _ => (Icon::CheckList, format!("Update in {of}")),
             };
-            vec![icon(icon_of), cards::quiet(s, head)]
+            vec![icon(icon_of), quiet(head)]
         }
-        What::Other => vec![icon(Icon::Bell), cards::quiet(s, place)],
+        What::Added => {
+            text = format!("Added you to {place}");
+            if let Some(who) = message.and_then(|message| message.inviter.clone()) {
+                name = s.user_name(&who).to_string();
+                user = Some(who);
+            }
+            vec![icon(Icon::Send), quiet("Channel Invitation".into())]
+        }
+        What::App => vec![icon(Icon::Apps), quiet("App".into())],
+        What::Other => vec![icon(Icon::Bell), quiet(place)],
     };
     let about = match &item.what {
         What::List(news) => Some((news.list.clone(), news.record.clone())),
@@ -432,15 +551,29 @@ fn line(s: &State, item: &Item) -> El {
     let here = matches!(&s.page, Page::Channel(open) if *open == item.channel);
     let key = item.key.clone();
     let (channel, ts, thread) = (item.channel.clone(), item.ts, item.thread);
+    let said = cards::said(message).filter(|_| {
+        matches!(
+            item.what,
+            What::Mention | What::Everyone | What::Thread { .. } | What::App
+        )
+    });
+    let text = match said {
+        Some(_) => before,
+        None => before + &text,
+    };
     Line {
         key: format!("activity-{}", item.key),
         head,
         user: user.as_ref(),
+        other: other.as_ref(),
+        root,
         mark,
         name,
         text,
+        said,
         when: item.at,
         unread: item.unread,
+        count: u32::from(matches!(item.what, What::Mention | What::Everyone)),
         selected: here && s.activity.open.as_ref() == Some(&item.key),
         blur: blur_of(s, &item.channel),
     }

@@ -663,6 +663,8 @@ pub struct Message {
     pub icon_url: Option<String>,
     pub icon_emoji: Option<String>,
     pub subtype: Option<String>,
+    /// Who brought the author into the conversation, for a message that says so.
+    pub inviter: Option<Id>,
     /// The text as Slack sent it, in mrkdwn.
     pub text: String,
     pub body: Body,
@@ -778,6 +780,7 @@ impl Message {
                 .as_str()
                 .map(|name| name.trim_matches(':').to_owned()),
             subtype: some("subtype"),
+            inviter: value["inviter"].as_str().map(Id::new),
             text: text.to_owned(),
             body: content,
             files,

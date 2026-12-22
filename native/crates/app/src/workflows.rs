@@ -16,7 +16,7 @@ use crate::messages::when;
 use crate::overlay::{self, Confirm, Overlay};
 use crate::state::{Page, State};
 use crate::ui::{self, Look};
-use crate::{blocks, channel_tabs, sidebar, theme};
+use crate::{blocks, cards, channel_tabs, sidebar, theme};
 
 const ROW: f32 = 71.0;
 /// How many seconds the user must pause before Slack searches.
@@ -954,7 +954,7 @@ pub fn add_view(s: &State) -> El {
         "Try another word.",
     );
     let list = match empty {
-        Some(notice) => retry(notice, &ui.pick.load, |s| s.workflows.pick.asked = None),
+        Some(notice) => cards::retry(notice, &ui.pick.load, |s| s.workflows.pick.asked = None),
         None => col().role("listbox").w_full().children(rows),
     };
     let field = ui::search_field(
@@ -1144,16 +1144,6 @@ fn title(label: &str, button: El) -> El {
         .child(button)
 }
 
-/// Adds a button to the notice of a list that did not load.
-fn retry(notice: El, load: &Load, again: fn(&mut State)) -> El {
-    let failed = matches!(load, Load::Failed(_));
-    notice.children(failed.then(|| {
-        ui::button("retry", "Try again", Look::Plain)
-            .mt(12.0)
-            .on_press(move |s: &mut State, _: &mut Tx| again(s))
-    }))
-}
-
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let ui = &s.workflows;
     let tab = |key: &'static str, label: &str, tab: Tab| {
@@ -1189,7 +1179,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             let notice = ui
                 .mine_load
                 .view(mine.is_empty(), Icon::Bolt, empty.0, empty.1);
-            let notice = notice.map(|notice| retry(notice, &ui.mine_load, load_mine));
+            let notice = notice.map(|notice| cards::retry(notice, &ui.mine_load, load_mine));
             vec![el().h(20.0), notice.unwrap_or_else(|| list(&mine))]
         }
         Tab::All => {
@@ -1199,8 +1189,9 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                 "No workflows found.",
                 "Try another word, or build a new one.",
             );
-            let notice = notice
-                .map(|notice| retry(notice, &ui.find.load, |s| s.workflows.find.asked = None));
+            let notice = notice.map(|notice| {
+                cards::retry(notice, &ui.find.load, |s| s.workflows.find.asked = None)
+            });
             let all = notice.unwrap_or_else(|| list(&ui.find.list));
             if !query.is_empty() {
                 vec![heading("Results"), all]

@@ -760,6 +760,23 @@ pub fn line(s: &State, words: &str, style: TextStyle, color: Color) -> El {
     out
 }
 
+/// Draws all of a message as 2 lines at most, after some words of the app. Nothing in it reacts.
+pub fn preview(s: &State, lead: &str, content: &Body, paint: Paint) -> El {
+    let mut items = vec![Inline::Text(lead.to_owned(), Style::default())];
+    for block in content {
+        match block {
+            Block::Text(own) | Block::Quote(own) => items.extend(own.iter().cloned()),
+            other => {
+                let words = plain(s, &vec![other.clone()]).replace('\n', " ");
+                items.push(Inline::Text(words, Style::default()));
+            }
+        }
+        items.push(Inline::Text(" ".into(), Style::default()));
+    }
+    items.pop();
+    run(s, &items, paint).max_lines(2).inert()
+}
+
 /// Draws one paragraph.
 pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
     let mut run = Run::new(s, paint);

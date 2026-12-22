@@ -445,6 +445,35 @@ fn an_invitation_from_another_company_opens_its_channel() {
 }
 
 #[test]
+fn the_activity_tab_asks_about_invitations_and_names_the_people_of_threads() {
+    let mut window = Window::new();
+    window.run(|s, tx| s.open_tab(crate::state::Tab::Activity, tx));
+    window.until("the invitations", |s| {
+        s.directory.connect.waiting() == ["robot-arm", ""]
+    });
+    let shown = |window: &Window, part: &str| texts(window).iter().any(|it| it.contains(part));
+    for _ in 0..200 {
+        window.frame();
+        if shown(&window, "replied to:") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(shown(&window, "Invitations to review"));
+    assert!(shown(&window, "replied to:"));
+    window.click("review-I0ROBOTARM/accept");
+    window.until("the channel", |s| s.directory.connect.waiting() == [""]);
+    // The last tab holds the kinds that come rarely.
+    window.click("activity-more");
+    window.press(Key::Down);
+    window.press(Key::Down);
+    window.press(Key::Enter);
+    window.frame();
+    assert!(!shown(&window, "Invitations to review"));
+    assert!(shown(&window, "The weekly release is ready"));
+}
+
+#[test]
 fn the_end_of_the_people_loads_more_of_them() {
     let mut window = Window::new();
     window.run(crate::directory::open_people);

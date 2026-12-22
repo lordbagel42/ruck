@@ -9,9 +9,9 @@ use crate::state::{Page, Pane, State, Tab};
 use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
-    canvas, channel_tabs, chrome, compose, composer, details, directory, documents, drafts, files,
-    header, huddle, lists, messages, overlay, own_theme, peek, plugin_ui, profile, search,
-    settings, shortcuts, sidebar, sign_in, simple, switcher, theme, ui, unreads, workflows,
+    activity, canvas, channel_tabs, chrome, compose, composer, details, directory, documents,
+    drafts, files, header, huddle, lists, messages, overlay, own_theme, peek, plugin_ui, profile,
+    search, settings, shortcuts, sidebar, sign_in, simple, switcher, theme, ui, unreads, workflows,
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -145,6 +145,9 @@ pub const SCENES: &[Scene] = &[
     }),
     ("activity", |s| {
         s.scene = Some(|s, tx| s.open_tab(Tab::Activity, tx));
+    }),
+    ("activity-more", |s| {
+        s.scene = Some(activity::scene);
     }),
     ("later", |s| {
         s.scene = Some(|s, tx| s.open_tab(Tab::Later, tx));

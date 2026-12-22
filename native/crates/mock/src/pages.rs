@@ -504,10 +504,26 @@ impl World {
                 continue;
             }
             let read = self.last_read(me, id);
+            // What an app wrote to the user comes as one line.
+            if let Some((at, _)) = channel.messages.last_key_value()
+                && channel.info["is_im"] == true
+                && channel
+                    .members
+                    .iter()
+                    .any(|user| self.users[user]["is_bot"] == true)
+            {
+                let unread = channel.messages.range(read + 1..).count();
+                out.push((*at, json!({"key": format!("bot_dm_bundle-{id}"), "feed_ts": ts(*at), "is_unread": unread > 0,
+                    "item": {"type": "bot_dm_bundle", "bundle_info": {"unread_count": unread, "payload": {"message": {"channel": id, "ts": ts(*at)}}}}})));
+            }
             for (at, message) in &channel.messages {
                 let text = message["text"].as_str().unwrap_or_default();
                 let mine = message["user"] == me;
                 let place = json!({"ts": ts(*at), "channel": id, "thread_ts": message["thread_ts"], "author_user_id": message["user"]});
+                if mine && message["subtype"] == "channel_join" && message["inviter"].is_string() {
+                    out.push((*at, json!({"key": format!("invite-{id}-{at}"), "feed_ts": ts(*at), "is_unread": *at > read,
+                        "item": {"type": "internal_channel_invite", "message": place.clone()}})));
+                }
                 if !mine && !self.is_dm(id) {
                     let kind = if text.contains(&mention) {
                         "at_user"

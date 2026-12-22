@@ -96,12 +96,20 @@ pub struct Line<'a> {
     /// What happened and where, such as "Mention in #general".
     pub head: Vec<El>,
     pub user: Option<&'a Id>,
+    /// A second person, whose picture lies over the first one.
+    pub other: Option<&'a Id>,
+    /// What the text answers.
+    pub root: Option<String>,
     /// A mark on the picture, such as the emoji of a reaction.
     pub mark: Option<El>,
     pub name: String,
     pub text: String,
+    /// A message whose words follow the text.
+    pub said: Option<&'a Message>,
     pub when: Ts,
     pub unread: bool,
+    /// How many times it names the user. Without any, an unread line has a dot.
+    pub count: u32,
     pub selected: bool,
     pub blur: Blur,
 }
@@ -115,9 +123,21 @@ impl Line<'_> {
             chrome.text
         };
         let user = self.user.and_then(|user| s.store().user(user).cloned());
-        let photo = el()
-            .size(36.0, 36.0)
-            .child(ui::avatar(&s.pictures, user.as_deref(), 36.0))
+        let other = self.other.and_then(|user| s.store().user(user).cloned());
+        let photo = el().size(36.0, 36.0).child(ui::avatar(
+            &s.pictures,
+            user.as_deref(),
+            if other.is_some() { 24.0 } else { 36.0 },
+        ));
+        let photo = photo
+            .children(other.map(|other| {
+                el().size(28.0, 28.0)
+                    .center()
+                    .radius(7.0)
+                    .fill(chrome.sidebar)
+                    .child(ui::avatar(&s.pictures, Some(&other), 24.0))
+                    .pin(None, None, Some(-2.0), Some(-2.0))
+            }))
             .children(self.mark.map(|mark| {
                 el().size(20.0, 20.0)
                     .center()
@@ -140,13 +160,33 @@ impl Line<'_> {
             )
             .child(
                 text(ui::when(self.when))
-                    .font(theme::LABEL)
-                    .color(chrome.text),
+                    .font(if self.unread {
+                        theme::LABEL_BOLD
+                    } else {
+                        theme::LABEL
+                    })
+                    .color(ink),
             )
-            .children(
-                self.unread
-                    .then(|| el().size(8.0, 8.0).radius(4.0).fill(chrome.badge)),
-            );
+            .children(self.unread.then(|| {
+                if self.count > 0 {
+                    ui::badge(s, self.count)
+                } else {
+                    el().size(12.0, 12.0).radius(6.0).fill(chrome.badge)
+                }
+            }));
+        let words = match self.said {
+            Some(message) => {
+                let paint = body::Paint {
+                    color: ink,
+                    jumbo: false,
+                    ..body::Paint::default()
+                };
+                body::preview(s, &self.text, &message.body, paint)
+            }
+            None => body::line(s, &self.text, theme::BODY, ink)
+                .wrap()
+                .max_lines(2),
+        };
         let line = col()
             .key(self.key)
             .role("link")
@@ -156,7 +196,7 @@ impl Line<'_> {
             .press_on_return()
             .cursor(Cursor::Pointer)
             .w_full()
-            .px(16.0)
+            .px(12.0)
             .py(12.0)
             .gap(6.0)
             .border_sides([0.0, 0.0, 1.0, 0.0], chrome.edge())
@@ -174,12 +214,20 @@ impl Line<'_> {
                                 .truncate(),
                             self.blur.name,
                         ))
-                        .child(blurred(
-                            body::line(s, &self.text, theme::BODY, ink)
-                                .wrap()
-                                .max_lines(2),
-                            self.blur.text,
-                        )),
+                        .children(self.root.map(|root| {
+                            let small = |words: &str| body::line(s, words, theme::LABEL, ink);
+                            let bar = el().w(4.0).h(20.0).mr(5.0).radius(2.0).fill(chrome.text);
+                            let line = row()
+                                .w_full()
+                                .h(24.0)
+                                .gap(4.0)
+                                .center_y()
+                                .child(small("replied to:"))
+                                .child(bar)
+                                .child(small(&root).shrink().truncate());
+                            blurred(line, self.blur.text)
+                        }))
+                        .child(blurred(words, self.blur.text)),
                 ),
             );
         if self.selected {
@@ -192,15 +240,26 @@ impl Line<'_> {
 
 /// A quiet part of the first line.
 pub fn quiet(s: &State, label: impl Into<String>) -> El {
+    head(s, label, false)
+}
+
+/// A part of the first line, which is strong while the user did not read it.
+pub fn head(s: &State, label: impl Into<String>, unread: bool) -> El {
+    let chrome = s.prefs.chrome();
+    let (font, color) = if unread {
+        (theme::LABEL_BOLD, chrome.strong)
+    } else {
+        (theme::LABEL, chrome.text)
+    };
     text(label.into())
-        .font(theme::LABEL)
-        .color(s.prefs.chrome().text)
+        .font(font)
+        .color(color)
         .shrink()
         .truncate()
 }
 
 /// Tabs over a list in the sidebar's place.
-pub fn tab(s: &State, key: &'static str, label: &str, here: bool) -> El {
+pub fn tab(s: &State, key: &'static str, icon: Option<Icon>, label: &str, here: bool) -> El {
     let chrome = s.prefs.chrome();
     let color = if here { chrome.strong } else { chrome.text };
     row()
@@ -213,9 +272,17 @@ pub fn tab(s: &State, key: &'static str, label: &str, here: bool) -> El {
         .cursor(Cursor::Pointer)
         .h(36.0)
         .px(8.0)
+        .gap(4.0)
         .center_y()
         .hover_fill(chrome.hover())
-        .child(text(label).font(theme::LABEL_BOLD).color(color))
+        .children(icon.map(|icon| icon.el(15.0, color)))
+        .child(
+            text(label)
+                .font(theme::LABEL_BOLD)
+                .color(color)
+                .shrink()
+                .truncate(),
+        )
         .children(here.then(|| {
             el().h(2.0)
                 .fill(chrome.badge)
@@ -338,6 +405,21 @@ pub fn listed(found: &Value) -> impl Iterator<Item = (&str, &[Value])> {
         let messages = one["messages"].as_array().or(one.as_array());
         (channel.as_str(), messages.map_or(&[][..], Vec::as_slice))
     })
+}
+
+/// Adds a button to the notice of a list that did not load.
+pub fn retry(notice: El, load: &Load, again: fn(&mut State)) -> El {
+    let failed = matches!(load, Load::Failed(_));
+    notice.children(failed.then(|| {
+        ui::button("retry", "Try again", ui::Look::Plain)
+            .mt(12.0)
+            .on_press(move |s: &mut State, _: &mut Tx| again(s))
+    }))
+}
+
+/// The message, where it has words to show and not only files.
+pub fn said(message: Option<&Message>) -> Option<&Message> {
+    message.filter(|message| !message.body.is_empty())
 }
 
 /// The text of a message on one line.

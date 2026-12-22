@@ -767,6 +767,105 @@ pub fn invitations(s: &State, body: El) -> El {
     body.child(list)
 }
 
+/// The invitations that wait for an answer of the user, for the top of Activity.
+pub fn to_review(s: &State) -> Option<El> {
+    let ui = &s.directory.connect;
+    let chrome = s.prefs.chrome();
+    let open = |one: &&Rc<Invite>| one.incoming && one.stage == Stage::Open;
+    let cards = ui
+        .invites
+        .iter()
+        .filter(open)
+        .enumerate()
+        .map(|(at, invite)| {
+            let user = invite.from.as_ref();
+            let name = user.map_or("Somebody", |user| user.name());
+            let say = |words: String| text(words).font(theme::BODY).color(chrome.text);
+            let what = if invite.direct {
+                "invited you to direct message".to_owned()
+            } else {
+                format!("invited you to #{}", invite.channel_name)
+            };
+            let busy = ui.busy.as_ref() == Some(&invite.id);
+            let note = (!invite.message.is_empty()).then(|| {
+                row()
+                    .w_full()
+                    .pt(6.0)
+                    .gap(12.0)
+                    .child(el().w(4.0).h_full().radius(2.0).fill(chrome.text))
+                    .child(
+                        text(invite.message.clone())
+                            .font(theme::LABEL)
+                            .color(chrome.text)
+                            .shrink()
+                            .wrap(),
+                    )
+            });
+            let error = ui.error.as_ref().filter(|(id, _)| *id == invite.id);
+            let team = org_icon(s, invite.team_icon.as_deref(), 16.0);
+            let team = el()
+                .padding(2.0)
+                .radius(5.0)
+                .fill(chrome.sidebar)
+                .child(team);
+            let face = el()
+                .size(FACE, FACE)
+                .child(ui::avatar(&s.pictures, user, FACE))
+                .child(team.pin(None, None, Some(-4.0), Some(-4.0)));
+            row()
+                .key(format!("review-{}", invite.id))
+                .role("listitem")
+                .label(format!("{name} from {} {what}", invite.team))
+                .w_full()
+                .px(16.0)
+                .pt(if at == 0 { 4.0 } else { 14.0 })
+                .pb(16.0)
+                .gap(11.0)
+                .items_start()
+                .border_sides(
+                    [if at == 0 { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0],
+                    chrome.edge(),
+                )
+                .child(face)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .child(
+                            row()
+                                .w_full()
+                                .gap(4.0)
+                                .child(words(name, theme::BODY_BOLD, theme::link()))
+                                .child(say(format!("from {}", invite.team)).shrink().truncate()),
+                        )
+                        .child(say(what).shrink().truncate())
+                        .children(note)
+                        .child(row().pt(10.0).gap(4.0).children(actions(invite, busy)))
+                        .children(error.map(|(_, error)| ui::alert(error).mt(8.0))),
+                )
+        });
+    let cards: Vec<_> = cards.collect();
+    (!cards.is_empty()).then(|| {
+        col().w_full().px(16.0).py(16.0).child(
+            col()
+                .role("list")
+                .label("Invitations to review")
+                .w_full()
+                .radius(8.0)
+                .border(1.0, chrome.edge())
+                .fill(theme::alpha(theme::BLACK, 0.3))
+                .child(
+                    text("Invitations to review")
+                        .font(theme::LABEL_BOLD)
+                        .color(chrome.text)
+                        .px(16.0)
+                        .py(14.0),
+                )
+                .children(cards),
+        )
+    })
+}
+
 /// `Today at 9:00 AM`, or `Dec 19th`.
 fn sent(s: &State, secs: i64) -> String {
     let day = times::day_of(secs);

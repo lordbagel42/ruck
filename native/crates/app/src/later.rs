@@ -207,7 +207,7 @@ pub fn view(s: &State) -> El {
         } else {
             label.to_owned()
         };
-        cards::tab(s, key, &label, ui.here == tab).on_press(move |s: &mut State| show(s, tab))
+        cards::tab(s, key, None, &label, ui.here == tab).on_press(move |s: &mut State| show(s, tab))
     };
     let tabs = cards::tabs(
         s,
@@ -227,7 +227,8 @@ pub fn view(s: &State) -> El {
             Tab::Archived => ("Nothing is archived", "Archive what you do not need now."),
             Tab::Completed => ("Nothing is completed", "What you complete shows here."),
         };
-        return page.child(cards::notice(s, &ui.load, Icon::Later, title, detail));
+        let notice = cards::notice(s, &ui.load, Icon::Later, title, detail);
+        return page.child(cards::retry(notice, &ui.load, open));
     }
     page.child(
         ui::scroller("later-list")
@@ -302,18 +303,24 @@ fn line(s: &State, item: &Saved) -> El {
         );
     let here = matches!(&s.page, Page::Channel(open) if *open == item.channel);
     let thread = message.and_then(|message| message.thread_ts);
+    let said = cards::said(message);
     let line = Line {
         key: key(&place, "row"),
         head,
         user: user.as_ref(),
+        other: None,
+        root: None,
         mark: None,
         name: message.map_or_else(|| "…".to_owned(), |message| ui::author(s, message)),
-        text: message.map_or_else(
-            || "This message is not available".to_owned(),
-            |message| cards::words(s, message),
-        ),
+        text: match message {
+            Some(_) if said.is_some() => String::new(),
+            Some(message) => cards::words(s, message),
+            None => "This message is not available".to_owned(),
+        },
+        said,
         when: item.ts,
         unread: false,
+        count: 0,
         selected: here && s.later.open.as_ref() == Some(&place),
         blur: crate::plugin_ui::blur_of(s, &item.channel),
     };

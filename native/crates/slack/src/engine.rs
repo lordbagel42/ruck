@@ -62,6 +62,11 @@ pub enum Cmd {
         channel: Id,
         before: Option<Ts>,
     },
+    /// Loads the page after a message, for a timeline that does not reach the newest one.
+    HistoryAfter {
+        channel: Id,
+        after: Ts,
+    },
     /// Loads the messages around one message.
     HistoryAround {
         channel: Id,
@@ -131,6 +136,30 @@ pub enum Cmd {
         ts: Ts,
         read: bool,
     },
+    /// Pins a message to its conversation, or takes the pin away.
+    Pin {
+        channel: Id,
+        ts: Ts,
+        on: bool,
+    },
+    /// Keeps a message for later, or lets it go.
+    SaveForLater {
+        channel: Id,
+        ts: Ts,
+        on: bool,
+    },
+    /// Takes a link preview away from the user's own message.
+    RemoveAttachment {
+        channel: Id,
+        ts: Ts,
+        id: u32,
+    },
+    /// Follows or leaves a thread.
+    Follow {
+        channel: Id,
+        root: Ts,
+        on: bool,
+    },
     Typing {
         channel: Id,
         thread: Option<Ts>,
@@ -179,6 +208,12 @@ pub enum Cmd {
         /// Loads this channel again after it.
         refresh: Option<Id>,
     },
+    /// Downloads a file to the user's downloads, or to a temporary place to open it.
+    Save {
+        url: String,
+        name: String,
+        open: bool,
+    },
     /// Any Web API method, for plugins.
     Call {
         id: u64,
@@ -222,6 +257,8 @@ pub enum Event {
         messages: Vec<Arc<Message>>,
         has_more: bool,
         before: Option<Ts>,
+        /// Set for the page after a message.
+        after: Option<Ts>,
         /// Set where the page does not end at the newest message.
         around: Option<Ts>,
     },
@@ -311,6 +348,17 @@ pub enum Event {
     },
     /// An answer to a slash command that only the user sees.
     Notice(String),
+    Pinned {
+        channel: Id,
+        ts: Ts,
+        /// `None` where the pin is gone.
+        by: Option<Id>,
+    },
+    /// A file is on the disk.
+    Saved {
+        path: PathBuf,
+        open: bool,
+    },
     /// Something the user asked for did not happen.
     Failed {
         what: &'static str,
@@ -682,6 +730,58 @@ fn sections(value: &Value) -> Vec<Section> {
 /// Metadata names the person behind a message that an app posted for them.
 const WITH_METADATA: (&str, &str) = ("include_all_metadata", "true");
 
+/// Whether Slack refused because nothing had to change.
+fn already(error: &Error) -> bool {
+    matches!(error, Error::Slack(code) if code.starts_with("already_") || code.starts_with("no_") || code.starts_with("not_"))
+}
+
+/// The user's folder for downloads.
+fn downloads() -> Option<PathBuf> {
+    std::env::var_os("XDG_DOWNLOAD_DIR")
+        .map(PathBuf::from)
+        .or_else(|| Some(std::env::home_dir()?.join("Downloads")))
+}
+
+/// Writes a download beside the files that are already there.
+async fn save(
+    client: &Client,
+    url: &str,
+    folder: &std::path::Path,
+    name: &str,
+) -> Result<PathBuf, Error> {
+    let disk = |error: std::io::Error| Error::File(format!("Cannot write the file: {error}"));
+    tokio::fs::create_dir_all(folder).await.map_err(disk)?;
+    // The name comes from another person, so it must not leave the folder.
+    let name = name.replace(['/', '\\', '\0'], "_");
+    let name = match name.trim_matches('.') {
+        "" => "file",
+        name => name,
+    };
+    let (stem, dot, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) => (stem, ".", extension),
+        None => (name, "", ""),
+    };
+    let mut count = 0;
+    let (path, mut file) = loop {
+        let name = match count {
+            0 => name.to_owned(),
+            _ => format!("{stem} ({count}){dot}{extension}"),
+        };
+        let path = folder.join(name);
+        match tokio::fs::File::create_new(&path).await {
+            Ok(file) => break (path, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => count += 1,
+            Err(error) => return Err(disk(error)),
+        }
+    };
+    let result = client.download_into(url, &mut file).await;
+    if let Err(error) = result {
+        tokio::fs::remove_file(&path).await.ok();
+        return Err(error);
+    }
+    Ok(path)
+}
+
 async fn execute(client: Client, cmd: Cmd, out: Out) {
     let failed = |what: &'static str, error: Error| Event::Failed { what, error };
     match cmd {
@@ -705,6 +805,30 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                         messages,
                         has_more: page["has_more"] == true,
                         before,
+                        after: None,
+                        around: None,
+                    }
+                }
+                Err(error) => Event::HistoryFailed { channel, error },
+            });
+        }
+        Cmd::HistoryAfter { channel, after } => {
+            let (limit, oldest) = (PAGE.to_string(), after.to_string());
+            let params = [
+                ("channel", channel.as_str()),
+                ("limit", &limit),
+                ("oldest", &oldest),
+            ];
+            out.send(match client.call("conversations.history", &params).await {
+                Ok(page) => {
+                    let mut messages = Message::list_from_json(&page["messages"]);
+                    messages.sort_by_key(|message| message.ts);
+                    Event::History {
+                        channel,
+                        messages,
+                        has_more: page["has_more"] == true,
+                        before: None,
+                        after: Some(after),
                         around: None,
                     }
                 }
@@ -742,6 +866,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                         messages,
                         has_more: older["has_more"] == true,
                         before: None,
+                        after: None,
                         around: (newer["has_more"] == true).then_some(ts),
                     }
                 }
@@ -1011,6 +1136,71 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 ("read", if read { "true" } else { "false" }),
             ];
             client.call("subscriptions.thread.mark", &params).await.ok();
+        }
+        Cmd::Follow { channel, root, on } => {
+            let (root, now) = (root.to_string(), Ts::now().to_string());
+            let mut params = vec![("channel", channel.as_str()), ("thread_ts", &root)];
+            let method = if on {
+                params.push(("last_read", &now));
+                "subscriptions.thread.add"
+            } else {
+                "subscriptions.thread.remove"
+            };
+            if let Err(error) = client.call(method, &params).await {
+                out.send(failed("change whether you follow the thread", error));
+            }
+        }
+        Cmd::Pin { channel, ts, on } => {
+            let method = if on { "pins.add" } else { "pins.remove" };
+            let ts = ts.to_string();
+            let params = [("channel", channel.as_str()), ("timestamp", &ts)];
+            match client.call(method, &params).await {
+                Err(error) if !already(&error) => {
+                    out.send(failed("change the pin", error));
+                }
+                _ => {}
+            }
+        }
+        Cmd::SaveForLater { channel, ts, on } => {
+            let method = if on { "saved.add" } else { "saved.delete" };
+            let ts = ts.to_string();
+            let params = [
+                ("item_type", "message"),
+                ("item_id", channel.as_str()),
+                ("ts", &ts),
+            ];
+            match client.call(method, &params).await {
+                Err(error) if !already(&error) => {
+                    out.send(failed("change what is saved for later", error));
+                }
+                _ => {}
+            }
+        }
+        Cmd::RemoveAttachment { channel, ts, id } => {
+            let (ts, id) = (ts.to_string(), id.to_string());
+            let params = [
+                ("channel", channel.as_str()),
+                ("ts", &ts),
+                ("attachment", &id),
+            ];
+            if let Err(error) = client.call("chat.deleteAttachment", &params).await {
+                out.send(failed("remove the preview", error));
+            }
+        }
+        Cmd::Save { url, name, open } => {
+            let folder = if open {
+                Some(std::env::temp_dir().join("taut"))
+            } else {
+                downloads()
+            };
+            let saved = match folder {
+                Some(folder) => save(&client, &url, &folder, &name).await,
+                None => Err(Error::Network("no folder for downloads".into())),
+            };
+            out.send(match saved {
+                Ok(path) => Event::Saved { path, open },
+                Err(error) => failed("download the file", error),
+            });
         }
         Cmd::Join(channel) => {
             match client
@@ -1495,6 +1685,14 @@ pub fn live_event(value: &Value) -> Option<Event> {
             user: id("user")?,
             added: kind == "reaction_added",
         },
+        "pin_added" | "pin_removed" => {
+            let item = &value["item"];
+            Event::Pinned {
+                channel: id("channel_id").or_else(|| item["channel"].as_str().map(Id::new))?,
+                ts: ts(&item["message"]["ts"]).or_else(|| ts(&item["ts"]))?,
+                by: (kind == "pin_added").then(|| id("user").unwrap_or_default()),
+            }
+        }
         "user_typing" => Event::Typing {
             channel: id("channel")?,
             thread: ts(&value["thread_ts"]),

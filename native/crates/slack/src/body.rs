@@ -148,6 +148,8 @@ pub enum Block {
         picture: Picture,
     },
     Buttons(Vec<Button>),
+    /// Rows of cells. The first row is the header.
+    Table(Vec<Vec<Vec<Inline>>>),
     /// A block Taut cannot draw. Holds Slack's block type.
     Unsupported(String),
 }
@@ -210,6 +212,19 @@ pub fn plain_text(body: &[Block], mut name: impl FnMut(&Inline) -> String) -> St
                         out.push('\n');
                     }
                     line(&mut out, item);
+                }
+            }
+            Block::Table(rows) => {
+                for (index, row) in rows.iter().enumerate() {
+                    if index > 0 {
+                        out.push('\n');
+                    }
+                    for (column, cell) in row.iter().enumerate() {
+                        if column > 0 {
+                            out.push('\t');
+                        }
+                        line(&mut out, cell);
+                    }
                 }
             }
             Block::Image { picture, .. } => out.push_str(&picture.alt),
@@ -340,6 +355,24 @@ fn parse_block(block: &Value, out: &mut Body) {
             if !buttons.is_empty() {
                 out.push(Block::Buttons(buttons));
             }
+        }
+        "table" => {
+            let rows = block["rows"].as_array().into_iter().flatten();
+            let cell = |cell: &Value| match str_of(cell, "type") {
+                "rich_text" => {
+                    let mut body = Body::new();
+                    parse_block(cell, &mut body);
+                    flatten(body)
+                }
+                _ => vec![Inline::Text(
+                    str_of(cell, "text").to_owned(),
+                    Style::default(),
+                )],
+            };
+            out.push(Block::Table(
+                rows.map(|row| row.as_array().into_iter().flatten().map(cell).collect())
+                    .collect(),
+            ));
         }
         // The file is also in the message's `files`.
         "file" => {}

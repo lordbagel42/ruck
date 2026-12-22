@@ -290,14 +290,72 @@ pub struct File {
     pub original_w: u32,
     #[serde(deserialize_with = "lenient")]
     pub original_h: u32,
+    /// The first page of a document.
+    #[serde(deserialize_with = "lenient")]
+    pub thumb_pdf: String,
+    #[serde(deserialize_with = "lenient")]
+    pub thumb_pdf_w: u32,
+    #[serde(deserialize_with = "lenient")]
+    pub thumb_pdf_h: u32,
+    /// A frame of a video.
+    #[serde(deserialize_with = "lenient")]
+    pub thumb_video: String,
+    #[serde(deserialize_with = "lenient")]
+    pub duration_ms: u64,
+    /// A version of a recording that every player reads.
+    #[serde(deserialize_with = "lenient")]
+    pub mp4: String,
+    #[serde(deserialize_with = "lenient")]
+    pub aac: String,
+    /// The loudness of a voice clip over time, up to 100.
+    #[serde(deserialize_with = "lenient")]
+    pub audio_wave_samples: Vec<f32>,
+    /// `slack_audio` and `slack_video` are clips recorded in Slack.
+    #[serde(deserialize_with = "lenient")]
+    pub subtype: String,
+    #[serde(deserialize_with = "lenient")]
+    pub transcription: Transcription,
     /// The first lines of a text snippet.
     #[serde(deserialize_with = "lenient")]
     pub preview: String,
+    #[serde(deserialize_with = "lenient")]
+    pub lines: u32,
+    /// How many lines `preview` leaves out.
+    #[serde(deserialize_with = "lenient")]
+    pub lines_more: u32,
+}
+
+/// The words of a voice or video clip.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Transcription {
+    pub status: String,
+    pub preview: TranscriptPreview,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranscriptPreview {
+    pub content: String,
+    pub has_more: bool,
 }
 
 impl File {
     pub fn is_image(&self) -> bool {
         self.mimetype.starts_with("image/") && !self.url_private.is_empty()
+    }
+
+    pub fn is_video(&self) -> bool {
+        self.mimetype.starts_with("video/") && self.subtype != "slack_audio"
+    }
+
+    pub fn is_audio(&self) -> bool {
+        self.mimetype.starts_with("audio/") || self.subtype == "slack_audio"
+    }
+
+    /// Text that Slack shows in the message.
+    pub fn is_snippet(&self) -> bool {
+        self.mode == "snippet" || (self.mimetype.starts_with("text/") && !self.preview.is_empty())
     }
 
     pub fn is_deleted(&self) -> bool {
@@ -328,6 +386,8 @@ impl File {
 /// A link preview or a legacy bot attachment.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Attachment {
+    /// Its number in the message, for removing it.
+    pub id: u32,
     pub color: Option<String>,
     pub author: Option<String>,
     pub author_icon: Option<String>,
@@ -345,6 +405,8 @@ pub struct Attachment {
     pub quoted_user: Option<Id>,
     pub quoted_channel: Option<Id>,
     pub quoted_ts: Option<Ts>,
+    /// Files of the quoted message.
+    pub files: Vec<File>,
 }
 
 impl Attachment {
@@ -367,6 +429,7 @@ impl Attachment {
         }
         let size = |key: &str| value[key].as_u64().unwrap_or(0).min(20_000) as u32;
         Self {
+            id: size("id"),
             color: some("color"),
             author: some("author_name").or_else(|| some("service_name")),
             author_icon: some("author_icon").or_else(|| some("service_icon")),
@@ -401,6 +464,7 @@ impl Attachment {
                 .map(Id::from),
             quoted_channel: some("channel_id").map(Id::from),
             quoted_ts: value["ts"].as_str().and_then(Ts::parse),
+            files: decode_each(value["files"].clone()),
         }
     }
 }
@@ -441,6 +505,10 @@ pub struct Message {
     pub subscribed: bool,
     pub last_read: Option<Ts>,
     pub edited: Option<Ts>,
+    /// Who pinned it to the conversation.
+    pub pinned_by: Option<Id>,
+    /// The user keeps it for later.
+    pub saved: bool,
     /// Only the reader can see it.
     pub ephemeral: bool,
     pub client_msg_id: Option<String>,
@@ -497,6 +565,7 @@ impl Message {
                 .map(str::to_owned)
         };
         let ts = |key: &str| value[key].as_str().and_then(Ts::parse);
+        let has = |key: &str| value[key].as_array().is_some_and(|items| !items.is_empty());
         let text = value["text"].as_str().unwrap_or_default();
         let mut content = body::parse(&value["blocks"], text);
         let files: Vec<File> = decode_each(value["files"].clone());
@@ -542,6 +611,11 @@ impl Message {
             subscribed: value["subscribed"].as_bool().unwrap_or(false),
             last_read: ts("last_read"),
             edited: value["edited"]["ts"].as_str().and_then(Ts::parse),
+            pinned_by: value["pinned_info"]["pinned_by"]
+                .as_str()
+                .or_else(|| Some("").filter(|_| has("pinned_to")))
+                .map(Id::new),
+            saved: is_saved(&value["saved"]) || value["is_starred"] == true,
             ephemeral: value["is_ephemeral"].as_bool().unwrap_or(false),
             client_msg_id: some("client_msg_id"),
             delivery: Delivery::Sent,
@@ -557,6 +631,13 @@ impl Message {
             .filter_map(|message| Self::from_json(message).map(Arc::new))
             .collect()
     }
+}
+
+/// Whether an entry of "Later" is still to do.
+fn is_saved(saved: &Value) -> bool {
+    saved.is_object()
+        && saved["is_archived"] != true
+        && saved["date_completed"].as_i64().unwrap_or(0) == 0
 }
 
 fn italicize(content: &mut Body) {

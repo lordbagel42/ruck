@@ -247,7 +247,7 @@ fn threads_users_and_search() {
     app.engine.send(cmd);
     let (id, root) = (general.clone(), thread.root.ts);
     app.until("the thread loads", move |app| {
-        app.store.thread(&id, root).unwrap().messages.len() == 6
+        app.store.thread(&id, root).unwrap().messages.len() == 7
     });
 
     app.engine.send(Cmd::Search {

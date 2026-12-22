@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::io::AsyncWriteExt;
 
 /// Where to connect and how to prove who the user is. The mock server and real Slack only differ
 /// in `base_url`.
@@ -35,7 +36,7 @@ pub enum Error {
     /// Slack answered with this error code.
     Slack(String),
     Network(String),
-    /// A file on this computer cannot be read.
+    /// A file on this computer cannot be read or written.
     File(String),
 }
 
@@ -264,8 +265,8 @@ impl Client {
         same_origin || slack
     }
 
-    /// Downloads a picture or file, up to `limit` bytes.
-    pub async fn download(&self, url: &str, limit: usize) -> Result<Vec<u8>, Error> {
+    /// Starts a download, with credentials only where the address is Slack's.
+    async fn get(&self, url: &str) -> Result<reqwest::Response, Error> {
         let url = if url.starts_with('/') {
             format!("{}{url}", self.session.base_url)
         } else {
@@ -278,7 +279,12 @@ impl Client {
                 .bearer_auth(&self.session.token)
                 .header("Cookie", format!("d={}", self.session.cookie));
         }
-        let mut response = request.send().await?.error_for_status()?;
+        Ok(request.send().await?.error_for_status()?)
+    }
+
+    /// Downloads a picture, up to `limit` bytes.
+    pub async fn download(&self, url: &str, limit: usize) -> Result<Vec<u8>, Error> {
+        let mut response = self.get(url).await?;
         let mut out = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             if out.len() + chunk.len() > limit {
@@ -287,6 +293,16 @@ impl Client {
             out.extend_from_slice(&chunk);
         }
         Ok(out)
+    }
+
+    /// Downloads a file of any size to the disk.
+    pub async fn download_into(&self, url: &str, file: &mut tokio::fs::File) -> Result<(), Error> {
+        let disk = |error: std::io::Error| Error::File(format!("Cannot write the file: {error}"));
+        let mut response = self.get(url).await?;
+        while let Some(chunk) = response.chunk().await? {
+            file.write_all(&chunk).await.map_err(disk)?;
+        }
+        file.flush().await.map_err(disk)
     }
 
     /// Uploads files and shares them as one message. `report` hears the part that is sent, from 0

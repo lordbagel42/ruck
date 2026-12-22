@@ -406,7 +406,7 @@ pub fn world(options: &Options, base: &str) -> World {
             .to_owned();
         let read = match name.as_str() {
             "ship" | "rust" | "cats" => options.now - 5 * 60 * MINUTE,
-            "general" => options.now - 95 * MINUTE,
+            "general" => options.now - 175 * MINUTE,
             _ => options.now,
         };
         world.reads.insert((ME.into(), id), read);
@@ -540,7 +540,7 @@ fn alerts(world: &mut World, channel: &str, count: usize, now: u64, rng: &mut Rn
 
 /// One message for each thing the client must draw, at the end of `#general`.
 fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
-    let mut at = now - 90 * MINUTE;
+    let mut at = now - 170 * MINUTE;
     let mut add = |world: &mut World, mut message: Value| {
         at += 4 * MINUTE;
         message["type"] = json!("message");
@@ -642,6 +642,95 @@ fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
             {"type": "button", "text": {"type": "plain_text", "text": "Assign to me"}}]},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": "Tracker • today"}]}]}),
     );
+    let mut group = Vec::new();
+    for (name, width, height) in [
+        ("front.png", 800, 600),
+        ("side.png", 480, 640),
+        ("wiring.png", 1200, 500),
+        ("loading.gif", 64, 64),
+    ] {
+        let (seed, kind) = (
+            name.to_owned(),
+            name.rsplit_once('.').unwrap_or(("", "png")).1,
+        );
+        let content = if kind == "gif" {
+            Content::Bytes(crate::art::spinner())
+        } else {
+            Content::Scene {
+                seed,
+                width,
+                height,
+            }
+        };
+        let mut file = world.add_file(name, &format!("image/{kind}"), content, base);
+        file["original_w"] = json!(width);
+        file["original_h"] = json!(height);
+        group.push(file);
+    }
+    add(
+        world,
+        json!({"user": "UBRAM", "text": "The prototype from every side", "files": group}),
+    );
+    let source = "use std::collections::HashMap;\n\n/// Counts words.\npub fn count(text: &str) -> HashMap<&str, usize> {\n    let mut out = HashMap::new();\n    for word in text.split_whitespace() {\n        // One entry for each word.\n        *out.entry(word).or_default() += 1;\n    }\n    out\n}\n\nfn main() {\n    println!(\"{:?}\", count(\"a b a\"));\n}\n";
+    let mut snippet = world.add_file(
+        "count.rs",
+        "text/plain",
+        Content::Bytes(source.as_bytes().to_vec()),
+        base,
+    );
+    let first: Vec<&str> = source.lines().take(12).collect();
+    merge(
+        &mut snippet,
+        json!({"mode": "snippet", "filetype": "rust", "pretty_type": "Rust", "preview": first.join("\n"), "lines": 15, "lines_more": 3}),
+    );
+    add(
+        world,
+        json!({"user": "UXIAO", "text": "Is there a shorter way to write this?", "files": [snippet]}),
+    );
+    let quoted = ts(at_of(world, channel, "fits in one cache line"));
+    add(
+        world,
+        json!({"user": "UTOMO", "text": "This is the one I meant", "attachments": [{
+            "is_msg_unfurl": true, "is_share": true, "channel_id": channel, "ts": quoted, "author_id": "UADA", "author_name": "Ada", "color": "D0D0D0",
+            "from_url": format!("https://test-workspace.slack.com/archives/{channel}/p{}", quoted.replace('.', "")),
+            "text": "The hot loop now fits in one cache line. It is about *3 times* faster than the version from `main`.", "footer": "Posted in #general"}]}),
+    );
+    add(
+        world,
+        json!({"user": "UPRIYA", "text": "Release plan", "blocks": [
+            {"type": "rich_text", "elements": [
+                {"type": "rich_text_section", "elements": [{"type": "text", "text": "Release plan", "style": {"bold": true}}, {"type": "text", "text": ", "}, {"type": "text", "text": "not final", "style": {"italic": true, "strike": true}}, {"type": "text", "text": " agreed", "style": {"underline": true}}]},
+                {"type": "rich_text_list", "style": "ordered", "indent": 0, "elements": [
+                    {"type": "rich_text_section", "elements": [{"type": "text", "text": "Freeze the branch"}]},
+                    {"type": "rich_text_section", "elements": [{"type": "text", "text": "Build and test on every system that we support, also the slow one in the corner of the lab"}]}]},
+                {"type": "rich_text_list", "style": "ordered", "indent": 1, "elements": [
+                    {"type": "rich_text_section", "elements": [{"type": "text", "text": "Linux"}]},
+                    {"type": "rich_text_section", "elements": [{"type": "text", "text": "macOS"}]}]},
+                {"type": "rich_text_quote", "elements": [{"type": "text", "text": "Ship when it is ready, and not before."}]}]},
+            {"type": "table", "rows": [
+                [{"type": "raw_text", "text": "System"}, {"type": "raw_text", "text": "Owner"}, {"type": "raw_text", "text": "State"}],
+                [{"type": "raw_text", "text": "Linux"}, {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [{"type": "user", "user_id": "UBRAM"}]}]}, {"type": "raw_text", "text": "Done"}],
+                [{"type": "raw_text", "text": "macOS"}, {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [{"type": "user", "user_id": "UGRACE"}]}]}, {"type": "raw_text", "text": "Waits for signing"}]]},
+            {"type": "divider"},
+            {"type": "image", "image_url": format!("{base}/public/scene/plan.png"), "alt_text": "The plan as a picture", "image_width": 320, "image_height": 200, "title": {"type": "plain_text", "text": "The road ahead"}}]}),
+    );
+    add(
+        world,
+        json!({"user": "UQUINN", "subtype": "me_message", "text": "waves from the train"}),
+    );
+    let topic = root.clone();
+    add(
+        world,
+        json!({"user": "UADA", "subtype": "thread_broadcast", "thread_ts": topic, "text": "The write-up is online now."}),
+    );
+    add(
+        world,
+        json!({"user": "USLACKBOT", "subtype": "tombstone", "text": "This message was deleted.", "hidden": true}),
+    );
+    add(
+        world,
+        json!({"user": "USLACKBOT", "is_ephemeral": true, "text": "I will remind you “to order the boards” at 9:00 AM tomorrow."}),
+    );
     add(
         world,
         json!({"user": "UFARID", "text": ":blob-yay::party-ring::rocket:"}),
@@ -663,4 +752,23 @@ fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
         json!({"user": "UMINA", "text": "<!here> the docs sprint starts in 10 minutes in <#C0013EVENTS>. <@U0ME> you are on the list :sparkles:",
         "reactions": [{"name": "wave::skin-tone-4", "count": 2, "users": ["UPRIYA", "UQUINN"]}]}),
     );
+}
+
+fn merge(into: &mut Value, from: Value) {
+    if let (Value::Object(into), Value::Object(from)) = (into, from) {
+        into.extend(from);
+    }
+}
+
+/// When the first message with these words was said.
+fn at_of(world: &World, channel: &str, words: &str) -> u64 {
+    world.channels[channel]
+        .messages
+        .iter()
+        .find(|(_, message)| {
+            message["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(words))
+        })
+        .map_or(0, |(at, _)| *at)
 }

@@ -17,6 +17,7 @@ fn history(messages: &[Value], has_more: bool) -> Event {
         messages: page(messages),
         has_more,
         before: None,
+        after: None,
         around: None,
     }
 }
@@ -222,6 +223,7 @@ fn older_pages_go_in_front() {
             messages: page(&[message("3.0", "U2", "c"), message("4.0", "U2", "d")]),
             has_more: false,
             before: Ts::parse("5.0"),
+            after: None,
             around: None,
         },
         Instant::now(),

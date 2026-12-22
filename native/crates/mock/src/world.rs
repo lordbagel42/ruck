@@ -59,6 +59,8 @@ pub struct World {
     /// `(user, channel)` to the last message read.
     pub reads: HashMap<(String, String), u64>,
     pub subscriptions: BTreeMap<(String, String, u64), Subscription>,
+    /// `(user, channel, message)` that somebody keeps for later.
+    pub saved: BTreeSet<(String, String, u64)>,
     pub files: HashMap<String, Content>,
     pub file_info: HashMap<String, Value>,
     pub uploads: HashMap<String, String>,
@@ -125,7 +127,10 @@ impl World {
     }
 
     /// Stores a message and updates its thread, without an event. The seed uses this directly.
-    pub fn insert(&mut self, channel: &str, message: Value) -> Result<(), &'static str> {
+    pub fn insert(&mut self, channel: &str, mut message: Value) -> Result<(), &'static str> {
+        for (index, attachment) in list_mut(&mut message, "attachments").enumerate() {
+            attachment["id"] = json!(index + 1);
+        }
         let at = message["ts"]
             .as_str()
             .and_then(micros)
@@ -204,6 +209,58 @@ impl World {
                         .as_object_mut()
                         .map(|message| message.remove("blocks"));
                 }
+            }
+            Ok(())
+        })?;
+        self.emit(
+            Audience::Channel(channel.into()),
+            json!({"type": "message", "subtype": "message_changed", "hidden": true, "channel": channel, "message": message}),
+        );
+        Ok(())
+    }
+
+    pub fn pin(
+        &mut self,
+        channel: &str,
+        at: u64,
+        user: &str,
+        on: bool,
+    ) -> Result<(), &'static str> {
+        let message = self.change(channel, at, |message| {
+            if message["pinned_to"].is_array() == on {
+                return Err(if on { "already_pinned" } else { "no_pin" });
+            }
+            if on {
+                message["pinned_to"] = json!([channel]);
+                message["pinned_info"] =
+                    json!({"channel": channel, "pinned_by": user, "pinned_ts": now() / 1_000_000});
+            } else if let Some(message) = message.as_object_mut() {
+                message.remove("pinned_to");
+                message.remove("pinned_info");
+            }
+            Ok(())
+        })?;
+        let kind = if on { "pin_added" } else { "pin_removed" };
+        self.emit(
+            Audience::Channel(channel.into()),
+            json!({"type": kind, "user": user, "channel_id": channel, "item": {"type": "message", "channel": channel, "message": message}}),
+        );
+        Ok(())
+    }
+
+    pub fn delete_attachment(
+        &mut self,
+        channel: &str,
+        at: u64,
+        user: &str,
+        id: u64,
+    ) -> Result<(), &'static str> {
+        let message = self.change(channel, at, |message| {
+            if message["user"] != user {
+                return Err("cant_update_message");
+            }
+            if let Some(attachments) = message["attachments"].as_array_mut() {
+                attachments.retain(|attachment| attachment["id"] != id);
             }
             Ok(())
         })?;
@@ -354,6 +411,14 @@ impl World {
     /// A message as one user sees it: thread roots carry the user's own read state.
     pub fn personal(&self, user: &str, channel: &str, message: &Value) -> Value {
         let mut message = message.clone();
+        if let Some(at) = message["ts"].as_str().and_then(micros)
+            && self
+                .saved
+                .contains(&(user.to_owned(), channel.to_owned(), at))
+        {
+            message["saved"] =
+                json!({"state": "in_progress", "is_archived": false, "date_completed": 0});
+        }
         if message["reply_count"].as_u64().unwrap_or(0) > 0
             && let Some(root) = message["ts"].as_str().and_then(micros)
         {
@@ -544,4 +609,12 @@ impl World {
         self.file_info.insert(id, info.clone());
         info
     }
+}
+
+fn list_mut<'a>(value: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut Value> {
+    value
+        .get_mut(key)
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
 }

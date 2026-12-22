@@ -40,6 +40,7 @@ pub struct Timeline {
     pub load: Load,
     pub has_more: bool,
     pub loading_older: bool,
+    pub loading_newer: bool,
     /// The messages do not reach the newest one, because the user jumped back.
     pub detached: bool,
     /// Events may have been missed since the messages were loaded.
@@ -565,6 +566,22 @@ impl Store {
         })
     }
 
+    /// Call when the user opens a conversation at one message. Returns the request it needs.
+    pub fn open_at(&mut self, channel: &Id, ts: Ts) -> Option<Cmd> {
+        let used = self.touch();
+        let timeline = self.timelines.entry(channel.clone()).or_default();
+        timeline.used = used;
+        let known = timeline.load == Load::Ready && timeline.get(ts).is_some();
+        if !known && timeline.load != Load::Ready {
+            timeline.load = Load::Loading;
+        }
+        self.trim(channel);
+        (!known).then(|| Cmd::HistoryAround {
+            channel: channel.clone(),
+            ts,
+        })
+    }
+
     /// Call when the user nears the oldest loaded message.
     pub fn load_older(&mut self, channel: &Id) -> Option<Cmd> {
         let timeline = self.timelines.get_mut(channel)?;
@@ -576,6 +593,20 @@ impl Store {
         Some(Cmd::History {
             channel: channel.clone(),
             before: Some(before),
+        })
+    }
+
+    /// Call when the user nears the end of a timeline that does not reach the newest message.
+    pub fn load_newer(&mut self, channel: &Id) -> Option<Cmd> {
+        let timeline = self.timelines.get_mut(channel)?;
+        if timeline.loading_newer || !timeline.detached || timeline.load != Load::Ready {
+            return None;
+        }
+        let after = timeline.messages.last()?.ts;
+        timeline.loading_newer = true;
+        Some(Cmd::HistoryAfter {
+            channel: channel.clone(),
+            after,
         })
     }
 
@@ -850,6 +881,55 @@ impl Store {
         })
     }
 
+    /// Pins a message for everyone in the conversation, or takes the pin away.
+    pub fn pin(&mut self, channel: &Id, ts: Ts, on: bool) -> Cmd {
+        let me = self.me.clone();
+        self.edit(channel, ts, |message| {
+            message.pinned_by = on.then(|| me.clone());
+        });
+        Cmd::Pin {
+            channel: channel.clone(),
+            ts,
+            on,
+        }
+    }
+
+    /// Keeps a message for later, or lets it go.
+    pub fn save_for_later(&mut self, channel: &Id, ts: Ts, on: bool) -> Cmd {
+        self.edit(channel, ts, |message| message.saved = on);
+        Cmd::SaveForLater {
+            channel: channel.clone(),
+            ts,
+            on,
+        }
+    }
+
+    /// Takes the preview of a link away from the user's own message.
+    pub fn remove_attachment(&mut self, channel: &Id, ts: Ts, id: u32) -> Cmd {
+        self.edit(channel, ts, |message| {
+            message.attachments.retain(|attachment| attachment.id != id);
+        });
+        Cmd::RemoveAttachment {
+            channel: channel.clone(),
+            ts,
+            id,
+        }
+    }
+
+    /// Follows or leaves a thread.
+    pub fn follow(&mut self, channel: &Id, root: Ts, on: bool) -> Cmd {
+        self.edit(channel, root, |message| message.subscribed = on);
+        if !on {
+            self.threads
+                .retain(|thread| thread.channel != *channel || thread.root.ts != root);
+        }
+        Cmd::Follow {
+            channel: channel.clone(),
+            root,
+            on,
+        }
+    }
+
     // ---- what Slack reports ----
 
     pub fn apply(&mut self, event: Event, now: Instant) {
@@ -908,11 +988,13 @@ impl Store {
                 messages,
                 has_more,
                 before,
+                after,
                 around,
-            } => self.history(channel, messages, has_more, before, around),
+            } => self.history(channel, messages, has_more, before, after, around),
             Event::HistoryFailed { channel, error } => {
                 if let Some(timeline) = self.timelines.get_mut(&channel) {
                     timeline.loading_older = false;
+                    timeline.loading_newer = false;
                     timeline.version += 1;
                     // The messages that are here may have a gap after them now.
                     timeline.stale = true;
@@ -967,6 +1049,9 @@ impl Store {
                 user,
                 added,
             } => self.react(&channel, ts, &name, &user, added),
+            Event::Pinned { channel, ts, by } => {
+                self.edit(&channel, ts, |message| message.pinned_by.clone_from(&by));
+            }
             Event::Typing {
                 channel,
                 thread,
@@ -1077,6 +1162,7 @@ impl Store {
             | Event::Notice(_)
             | Event::Search { .. }
             | Event::DmOpened(_)
+            | Event::Saved { .. }
             | Event::Failed { .. }
             | Event::Called { .. }
             | Event::Fetched { .. }
@@ -1170,6 +1256,7 @@ impl Store {
         messages: Vec<Arc<Message>>,
         has_more: bool,
         before: Option<Ts>,
+        after: Option<Ts>,
         around: Option<Ts>,
     ) {
         let messages = self.number(messages);
@@ -1182,6 +1269,15 @@ impl Store {
                 .partition_point(|message| message.ts < before);
             timeline.messages.splice(..at, messages);
             timeline.version += 1;
+        } else if let Some(after) = after {
+            timeline.loading_newer = false;
+            // The user may have returned to the newest messages while this page loaded.
+            if timeline.detached {
+                timeline.messages.retain(|message| message.ts <= after);
+                timeline.messages.extend(messages);
+                timeline.detached = has_more;
+                timeline.version += 1;
+            }
         } else if around.is_some() {
             timeline.messages = messages;
             timeline.has_more = has_more;
@@ -1289,6 +1385,7 @@ impl Store {
             let mut next = (*changed).clone();
             // Slack leaves these out of some change events.
             next.subscribed |= message.subscribed;
+            next.saved |= message.saved;
             next.last_read = next.last_read.max(message.last_read);
             if next.reply_users.is_empty() {
                 next.reply_users = std::mem::take(&mut message.reply_users);

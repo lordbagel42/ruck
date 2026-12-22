@@ -666,6 +666,32 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             state.change(|world| world.delete(channel, at, Some(me)))?;
             Ok(json!({}))
         }
+        "pins.add" | "pins.remove" => {
+            let (channel, at) = (need("channel")?, at("timestamp")?);
+            state.change(|world| world.pin(channel, at, me, method == "pins.add"))?;
+            Ok(json!({}))
+        }
+        "saved.add" | "saved.delete" => {
+            let (channel, at) = (need("item_id")?.to_owned(), at("ts")?);
+            state.change(|world| {
+                let key = (me.to_owned(), channel, at);
+                let changed = if method == "saved.add" {
+                    world.saved.insert(key)
+                } else {
+                    world.saved.remove(&key)
+                };
+                if changed { Ok(()) } else { Err("already_done") }
+            })?;
+            Ok(json!({}))
+        }
+        "chat.deleteAttachment" => {
+            let (channel, at) = (need("channel")?, at("ts")?);
+            let id: u64 = need("attachment")?
+                .parse()
+                .map_err(|_| "invalid_arguments")?;
+            state.change(|world| world.delete_attachment(channel, at, me, id))?;
+            Ok(json!({}))
+        }
         "chat.getPermalink" => {
             let (channel, at) = (need("channel")?, at("message_ts")?);
             Ok(json!({"permalink": format!("{}/archives/{channel}/p{at}", state.base)}))
@@ -695,6 +721,25 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 world.outbox.push(Broadcast {
                     audience: Audience::User(me.into()),
                     event: json!({"type": "thread_marked", "subscription": {"type": "thread", "channel": channel, "thread_ts": ts(root), "last_read": ts(at), "active": true}}),
+                });
+            });
+            Ok(json!({}))
+        }
+        "subscriptions.thread.add" | "subscriptions.thread.remove" => {
+            let (channel, root) = (need("channel")?.to_owned(), at("thread_ts")?);
+            let on = method == "subscriptions.thread.add";
+            state.change(|world| {
+                let key = (me.to_owned(), channel.clone(), root);
+                if on {
+                    world.subscriptions.entry(key).or_default().last_read =
+                        micros(text("last_read")).unwrap_or(0);
+                } else {
+                    world.subscriptions.remove(&key);
+                }
+                let kind = if on { "thread_subscribed" } else { "thread_unsubscribed" };
+                world.outbox.push(Broadcast {
+                    audience: Audience::User(me.into()),
+                    event: json!({"type": kind, "subscription": {"type": "thread", "channel": channel, "thread_ts": ts(root), "active": on}}),
                 });
             });
             Ok(json!({}))

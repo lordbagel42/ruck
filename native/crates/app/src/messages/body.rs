@@ -510,7 +510,22 @@ struct Run<'a> {
     boxes: Vec<(Range<usize>, SpanBox)>,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    fn new(s: &'a State, paint: Paint<'a>) -> Self {
+        Self {
+            s,
+            paint,
+            text: String::new(),
+            spans: Vec::new(),
+            links: Vec::new(),
+            strikes: Vec::new(),
+            images: Vec::new(),
+            locked: Vec::new(),
+            helps: Vec::new(),
+            boxes: Vec::new(),
+        }
+    }
+
     fn push(&mut self, text: &str) -> Range<usize> {
         let start = self.text.len();
         self.text.push_str(text);
@@ -706,20 +721,42 @@ impl Run<'_> {
     }
 }
 
+/// Draws the text of a preview, with the workspace's own emoji as pictures.
+pub fn line(s: &State, words: &str, style: TextStyle, color: Color) -> El {
+    let paint = Paint {
+        style,
+        color,
+        jumbo: false,
+        ..Paint::default()
+    };
+    let mut run = Run::new(s, paint);
+    let mut rest = words;
+    while let Some(start) = rest.find(':') {
+        let (before, after) = rest.split_at(start + 1);
+        let name = after.split_once(':').map(|(name, _)| name);
+        match name.filter(|name| s.store().emoji.contains_key(*name)) {
+            Some(name) => {
+                run.push(&before[..start]);
+                run.emoji(name);
+                rest = &after[name.len() + 1..];
+            }
+            None => {
+                run.push(before);
+                rest = after;
+            }
+        }
+    }
+    run.push(rest);
+    let mut out = rich(run.text, run.spans).font(style).color(color);
+    for (range, image) in run.images {
+        out = out.inline_image(range, image);
+    }
+    out
+}
+
 /// Draws one paragraph.
 pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
-    let mut run = Run {
-        s,
-        paint,
-        text: String::new(),
-        spans: Vec::new(),
-        links: Vec::new(),
-        strikes: Vec::new(),
-        images: Vec::new(),
-        locked: Vec::new(),
-        helps: Vec::new(),
-        boxes: Vec::new(),
-    };
+    let mut run = Run::new(s, paint);
     for item in items {
         run.item(item);
     }

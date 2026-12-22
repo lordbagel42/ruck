@@ -410,7 +410,9 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         .hover_fill(theme::surface())
         .children(labels)
         .child(line)
-        .on_hover_change(move |s: &mut State, on, _| super::hover(s, &place, ts, on))
+        .on_hover_change(move |s: &mut State, on, tx: &mut Tx| {
+            super::hover(s, &place, ts, on, tx.clock());
+        })
         .on_secondary_press(move |s: &mut State, at, tx| {
             menus::open(s, target.clone(), [at.x, at.y], tx);
         })

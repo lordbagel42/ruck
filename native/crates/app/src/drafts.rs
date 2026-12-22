@@ -210,6 +210,8 @@ fn card(
     } else {
         name
     };
+    let holds = ["more", "later"].map(|name| menus::is_open(s, &format!("{key}-{name}")));
+    let rest = if holds.contains(&true) { 1.0 } else { 0.0 };
     let bar = (!tools.is_empty()).then(|| {
         row()
             .pin(None, Some(11.0), Some(11.0), None)
@@ -219,7 +221,7 @@ fn card(
             .fill(theme::bg())
             .border(1.0, theme::border())
             .center_y()
-            .group_opacity(0.0, 1.0)
+            .group_opacity(rest, 1.0)
             .children(tools)
     });
     row()
@@ -263,10 +265,8 @@ fn card(
         .children(bar)
 }
 
-fn words(line: String) -> El {
-    text(line)
-        .font(theme::BODY)
-        .color(theme::muted())
+fn words(s: &State, line: &str) -> El {
+    body::line(s, line, theme::BODY, theme::muted())
         .w_full()
         .wrap()
         .max_lines(2)
@@ -280,7 +280,7 @@ fn sent_card(s: &State, card: &Card) -> El {
         format!("sent-{channel}-{ts}"),
         &channel,
         root.is_some(),
-        words(cards::words(s, message)),
+        words(s, &cards::words(s, message)),
         ui::when(ts),
         Vec::new(),
     )
@@ -354,7 +354,7 @@ fn draft_card(s: &State, draft: &Draft) -> El {
         key.clone(),
         &draft.channel,
         draft.thread.is_some(),
-        words(body::plain(s, &draft.body).replace('\n', " ")),
+        words(s, &body::plain(s, &draft.body).replace('\n', " ")),
         when,
         tools,
     )

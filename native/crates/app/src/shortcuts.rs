@@ -138,7 +138,7 @@ const GROUPS: &[(&str, &[Line])] = &[
         ],
     ),
     (
-        "When the pointer is on a message",
+        "When focused on a message",
         &[
             line("Edit (your own message)", "E"),
             line("Delete (your own message)", "Delete"),

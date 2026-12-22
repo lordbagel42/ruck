@@ -342,3 +342,12 @@ fn a_sent_message_comes_back_to_the_box() {
     window.write("!");
     sends(&mut window, "oops *now!*");
 }
+
+#[test]
+fn text_without_a_place_goes_to_the_box() {
+    let mut window = window();
+    window.write("a");
+    window.run(|_, tx| tx.focus("header", false));
+    window.press(Key::Text("r".into()));
+    assert_eq!(typed(&window), "ar");
+}

@@ -175,9 +175,7 @@ impl Line<'_> {
                             self.blur.name,
                         ))
                         .child(blurred(
-                            text(self.text)
-                                .font(theme::BODY)
-                                .color(ink)
+                            body::line(s, &self.text, theme::BODY, ink)
                                 .wrap()
                                 .max_lines(2),
                             self.blur.text,

@@ -174,7 +174,7 @@ fn plugin_shortcut(event: &KeyEvent) -> Option<Shortcut> {
 
 /// Keys that nothing focused took.
 pub fn unhandled(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    // One letter acts on the message under the pointer, as in Slack.
+    // One letter acts on the message that the arrows went to. Any other text goes to the box.
     if s.overlay.is_none() && !event.mods.cmd && !event.mods.ctrl && !event.mods.alt {
         let key = match &event.key {
             Key::Text(text) => text.as_str(),
@@ -182,9 +182,18 @@ pub fn unhandled(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             _ => "",
         };
         if !key.is_empty()
-            && let Some((channel, ts)) = messages::hovered(s)
+            && let Some((channel, ts)) = messages::stepped(s)
             && menus::message_key(s, &channel, ts, key, tx)
         {
+            return true;
+        }
+        let writes =
+            matches!(s.page, Page::Channel(_)) || matches!(s.pane, Some(Pane::Thread { .. }));
+        if let Key::Text(text) = &event.key
+            && writes
+            && !text.trim().is_empty()
+        {
+            crate::composer::insert(s, text, tx);
             return true;
         }
     }

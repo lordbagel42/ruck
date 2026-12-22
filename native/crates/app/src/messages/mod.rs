@@ -50,6 +50,8 @@ pub struct Ui {
     /// The reader's place in each channel they left before its end.
     places: FxHashMap<Id, (String, f32)>,
     hovered: Option<(Spot, Ts)>,
+    /// When an arrow key last went to a message. Then `hovered` is not where the pointer is.
+    stepped: Option<f64>,
     hint: Option<reactions::Hint>,
     /// The pointer left the message for a menu that it opened.
     hover_held: bool,
@@ -214,6 +216,7 @@ fn step(s: &mut State, spot: &Spot, down: bool, tx: &mut Tx) -> bool {
         return false;
     };
     s.messages.hovered = Some((spot.clone(), ts));
+    s.messages.stepped = Some(tx.clock());
     s.messages.hover_held = false;
     tx.scroll_into_view_in(list::viewport_key(spot), spot.key(ts));
     true
@@ -232,9 +235,15 @@ fn on_list_key(s: &mut State, spot: &Spot, event: &rune::KeyEvent, tx: &mut Tx) 
     };
     if !step(s, spot, down, tx) && down {
         s.messages.hovered = None;
+        s.messages.stepped = None;
         crate::composer::focus_new(&spot.channel, spot.thread, tx);
     }
     true
+}
+
+/// The message that the arrow keys went to.
+pub fn stepped(s: &State) -> Option<(Id, Ts)> {
+    s.messages.stepped.and_then(|_| hovered(s))
 }
 
 /// The element of the message under the pointer, to put a menu beside.
@@ -258,8 +267,13 @@ fn covers(timeline: &Timeline, ts: Ts) -> bool {
     (first.ts <= ts || !timeline.has_more) && (ts <= last.ts || !timeline.detached)
 }
 
-fn hover(s: &mut State, spot: &Spot, ts: Ts, on: bool) {
+fn hover(s: &mut State, spot: &Spot, ts: Ts, on: bool, now: f64) {
     let ui = &mut s.messages;
+    // The list scrolls under a pointer that rests while the arrows walk through it.
+    if ui.stepped.is_some_and(|stepped| now - stepped < 0.4) {
+        return;
+    }
+    ui.stepped = None;
     if on {
         ui.hovered = Some((spot.clone(), ts));
         ui.hover_held = false;

@@ -84,18 +84,12 @@ fn leave(s: &mut State, tx: &mut Tx) {
 
 /// Opens or closes the card when its time comes. Returns whether it did.
 pub fn tick(s: &mut State, now: f64) -> bool {
-    let menu = matches!(s.overlay, Some(Overlay::Menu));
     let covered = s.overlay.is_some();
     let Some(card) = &mut s.profile.card else {
         return false;
     };
-    // A menu can belong to a button on the card.
-    let away = covered && !(menu && card.open);
-    if menu && card.open {
-        return false;
-    }
     let gone = !card.inside && card.closes.is_some_and(|at| at <= now);
-    if gone || away || card.page != s.page {
+    if gone || covered || card.page != s.page {
         let was = card.open;
         s.profile.card = None;
         return was;

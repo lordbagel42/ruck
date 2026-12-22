@@ -213,15 +213,18 @@ fn draw(s: &State, id: &Id) -> El {
                 )
                 .child(
                     row().w_full().gap(8.0).center_y().child(blurred(
-                        text(preview.unwrap_or_default())
-                            .font(theme::LABEL)
-                            .color(if unread {
+                        body::line(
+                            s,
+                            preview.as_deref().unwrap_or_default(),
+                            theme::LABEL,
+                            if unread {
                                 s.prefs.chrome().strong
                             } else {
                                 s.prefs.chrome().text
-                            })
-                            .shrink()
-                            .truncate(),
+                            },
+                        )
+                        .shrink()
+                        .truncate(),
                         blur.text,
                     )),
                 ),

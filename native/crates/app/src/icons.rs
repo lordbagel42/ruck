@@ -16,6 +16,9 @@ pub enum Icon {
     Image,
     Minus,
     Play,
+    Pause,
+    Volume,
+    VolumeOff,
     Table,
     Close,
     Hash,
@@ -166,6 +169,11 @@ impl Icon {
             Self::Image => "M3 4h14v12H3zM3 13l4-4 3.5 3.5L13 10l4 4M13 7.3v.1",
             Self::Minus => "M4 10h12",
             Self::Play => "M6.5 4l9 6-9 6z",
+            Self::Pause => "M7 4.500v11M13 4.500v11",
+            Self::Volume => {
+                "M3.500 8v4h2.500l4 3.500v-11l-4 3.500zM13 7.500a3.500 3.500 0 0 1 0 5M15 5a7 7 0 0 1 0 10"
+            }
+            Self::VolumeOff => "M3.500 8v4h2.500l4 3.500v-11l-4 3.500zM13.500 8l4 4M17.500 8l-4 4",
             Self::Table => "M3.5 4h13v12h-13zM3.5 8h13M3.5 12h13M8.5 4v12",
             Self::Close => "M5 5l10 10M15 5L5 15",
             Self::Hash => {
@@ -459,6 +467,7 @@ impl Icon {
         if matches!(
             self,
             Self::Starred
+                | Self::Play
                 | Self::HomeFilled
                 | Self::DmsFilled
                 | Self::BellFilled

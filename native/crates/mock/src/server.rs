@@ -1058,6 +1058,9 @@ fn mimetype(name: &str) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "pdf" => "application/pdf",
+        "mp4" => "video/mp4",
+        "m4a" => "audio/mp4",
+        "vtt" => "text/vtt",
         "txt" | "md" | "rs" | "ts" | "log" => "text/plain",
         _ => "application/octet-stream",
     }
@@ -1450,7 +1453,25 @@ async fn file(
         }) => art::scene(&seed, width, height),
         None => return StatusCode::NOT_FOUND.into_response(),
     };
-    ([(header::CONTENT_TYPE, mimetype(&name))], bytes).into_response()
+    let kind = [(header::CONTENT_TYPE, mimetype(&name))];
+    let total = bytes.len();
+    let Some((from, to)) = part(&headers, total) else {
+        return (kind, bytes).into_response();
+    };
+    if from >= total {
+        return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+    }
+    let range = [(header::CONTENT_RANGE, format!("bytes {from}-{to}/{total}"))];
+    let bytes = bytes[from..=to].to_vec();
+    (StatusCode::PARTIAL_CONTENT, kind, range, bytes).into_response()
+}
+
+/// The first and last byte that a request asks for, where it asks for a part.
+fn part(headers: &HeaderMap, total: usize) -> Option<(usize, usize)> {
+    let range = headers.get(header::RANGE)?.to_str().ok()?;
+    let (from, to) = range.strip_prefix("bytes=")?.split_once('-')?;
+    let last = total.saturating_sub(1);
+    Some((from.parse().ok()?, to.parse().unwrap_or(last).min(last)))
 }
 
 async fn public(Path((kind, name)): Path<(String, String)>) -> Response {

@@ -786,6 +786,19 @@ fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
     );
 }
 
+/// The words of the recording in `#design`.
+const WORDS: &str = "WEBVTT
+
+00:00:00.000 --> 00:00:03.000
+Hey, I tried the new sensor board
+
+00:00:03.000 --> 00:00:06.000
+and the readings are much more stable now.
+
+00:00:06.000 --> 00:00:09.000
+The only thing left is the case. Can somebody print it on Thursday?
+";
+
 /// The parts of messages that are rarer than those in `#general`, at the end of `#design`.
 fn parts(world: &mut World, channel: &str, now: u64, base: &str) {
     let mut at = now - 60 * MINUTE;
@@ -802,13 +815,19 @@ fn parts(world: &mut World, channel: &str, now: u64, base: &str) {
         Content::Bytes(include_bytes!("../assets/voice.m4a").to_vec()),
         base,
     );
+    let words = world.add_file(
+        "audio_message.vtt",
+        "text/vtt",
+        Content::Bytes(WORDS.as_bytes().to_vec()),
+        base,
+    );
     let wave: Vec<u32> = (0..100_u32)
         .map(|at| 12 + (at * at * 7 + at * 13) % 71 + (at % 9) * 2)
         .collect();
     let url = voice["url_private"].clone();
     merge(
         &mut voice,
-        json!({"subtype": "slack_audio", "duration_ms": 9000, "aac": url, "audio_wave_samples": wave, "media_display_type": "audio",
+        json!({"subtype": "slack_audio", "duration_ms": 9000, "aac": url, "vtt": words["url_private"], "audio_wave_samples": wave, "media_display_type": "audio",
             "transcription": {"status": "complete", "locale": "en-US", "preview": {"content": "Hey, I tried the new sensor board and the readings are much more stable now. The only thing left is the case", "has_more": true}}}),
     );
     add(

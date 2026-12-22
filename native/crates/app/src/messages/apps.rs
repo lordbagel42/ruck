@@ -340,7 +340,7 @@ pub fn video(s: &State, video: &Video, paint: Paint) -> El {
     let url = video.url.clone();
     out.child(
         place
-            .child(files::pill("Video").pin(Some(16.0), None, None, Some(16.0)))
+            .child(files::pill(Icon::Play, "Video").pin(Some(16.0), None, None, Some(16.0)))
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&url, tx)),
     )
 }

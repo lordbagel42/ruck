@@ -58,6 +58,8 @@ pub enum Overlay {
     Dates(Ts),
     /// A picture over the whole window.
     Viewer,
+    /// The words of a recording.
+    Words,
     /// A window that a plugin opened.
     Plugin {
         plugin: Rc<str>,
@@ -184,6 +186,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Calendar => times::calendar_view(s),
         Overlay::Dates(ts) => messages::dates::view(s, *ts),
         Overlay::Viewer => messages::viewer::view(s),
+        Overlay::Words => messages::media::words(s),
         Overlay::Plugin { plugin, modal } => plugin_view(s, plugin, modal),
     }
 }

@@ -3,9 +3,10 @@
 use rune::{
     Cursor, Drag, El, Key, KeyEvent, Phase, SurfaceFit, Tx, WheelEvent, col, el, row, text,
 };
+use taut_slack::model::File;
 use taut_slack::{Id, Ts, body};
 
-use super::{files, look, when};
+use super::{Spot, files, look, media, when};
 use crate::icons::Icon;
 use crate::overlay::Overlay;
 use crate::state::State;
@@ -34,6 +35,8 @@ struct Shot {
     name: String,
     by: String,
     detail: String,
+    /// Set for a video, which plays here.
+    video: Option<(Spot, Ts, File)>,
 }
 
 /// Opens an image of a message together with the other images there.
@@ -47,21 +50,35 @@ pub fn open(s: &mut State, channel: &Id, ts: Ts, file: &Id, tx: &mut Tx) {
     let dm = s.store().channel(channel).is_some_and(|c| c.is_dm());
     let mark = if dm { "" } else { "#" };
     let quoted = message.attachments.iter().flat_map(|quote| &quote.files);
+    let spot = Spot {
+        channel: channel.clone(),
+        thread: None,
+    };
     let shots: Vec<Shot> = message
         .files
         .iter()
         .chain(quoted)
-        .filter(|file| file.is_image())
+        .filter(|file| file.is_image() || file.is_video())
         .map(|file| Shot {
             id: file.id.clone(),
             url: file.url_private.clone(),
-            small: file.picture_url().to_owned(),
+            small: if file.is_video() {
+                file.thumb_video.clone()
+            } else {
+                file.picture_url().to_owned()
+            },
+            video: file.is_video().then(|| (spot.clone(), ts, file.clone())),
             name: file.name.clone(),
             by: look.name.to_string(),
             detail: format!("{time} in {mark}{place}"),
         })
         .collect();
     let at = shots.iter().position(|shot| shot.id == *file).unwrap_or(0);
+    if let Some((spot, ts, file)) = shots.get(at).and_then(|shot| shot.video.clone())
+        && s.messages.media.player(&file.id).is_none()
+    {
+        media::toggle(s, &spot, ts, &file);
+    }
     start(s, shots, at, tx);
 }
 
@@ -79,6 +96,7 @@ pub fn open_picture(s: &mut State, picture: &body::Picture, tx: &mut Tx) {
             picture.alt.clone()
         },
         detail: String::new(),
+        video: None,
         name,
     };
     start(s, vec![shot], 0, tx);
@@ -99,6 +117,10 @@ fn start(s: &mut State, shots: Vec<Shot>, at: usize, tx: &mut Tx) {
 }
 
 impl Ui {
+    fn video(&self) -> Option<(Spot, Ts, File)> {
+        self.shots.get(self.at)?.video.clone()
+    }
+
     fn turn(&mut self, step: isize) {
         let count = self.shots.len() as isize;
         if count > 0 {
@@ -123,6 +145,23 @@ impl Ui {
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, _: &mut Tx) -> bool {
+    if let Some((spot, ts, file)) = s.messages.viewer.video() {
+        match &event.key {
+            Key::Text(text) if text == " " => {
+                media::toggle(s, &spot, ts, &file);
+                return true;
+            }
+            Key::Left => {
+                media::skip(s, -5.0);
+                return true;
+            }
+            Key::Right => {
+                media::skip(s, 5.0);
+                return true;
+            }
+            _ => {}
+        }
+    }
     let ui = &mut s.messages.viewer;
     match &event.key {
         Key::Left => ui.turn(-1),
@@ -147,49 +186,13 @@ fn save(s: &mut State) {
     }
 }
 
-pub fn view(s: &State) -> El {
-    let ui = &s.messages.viewer;
-    let Some(shot) = ui.shots.get(ui.at) else {
-        return el();
-    };
-    let button = |key: &'static str, label: &str, icon: Icon| {
-        ui::icon_button(key, label, icon).size(36.0, 36.0)
-    };
-    let url = shot.url.clone();
-    let header = row()
-        .w_full()
-        .h(64.0)
-        .px(20.0)
-        .gap(8.0)
-        .items_center()
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .child(
-                    text(shot.by.clone())
-                        .font(theme::NAME)
-                        .color(theme::text())
-                        .w_full()
-                        .truncate(),
-                )
-                .child(
-                    text(shot.detail.clone())
-                        .font(theme::LABEL)
-                        .color(theme::muted())
-                        .w_full()
-                        .truncate(),
-                ),
-        )
-        .child(button("viewer-save", "Download", Icon::Download).on_press(|s: &mut State| save(s)))
-        .child(
-            button("viewer-browser", "Open in browser", Icon::External)
-                .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&url, tx)),
-        )
-        .child(
-            button("viewer-close", "Close", Icon::Close).on_press(|s: &mut State| s.overlay = None),
-        );
+fn button(key: &'static str, label: &str, icon: Icon) -> El {
+    ui::icon_button(key, label, icon).size(36.0, 36.0)
+}
 
+/// A picture that the reader can zoom and move, with the zoom below it.
+fn picture(s: &State, shot: &Shot) -> (El, El) {
+    let ui = &s.messages.viewer;
     let full = s.pictures.get_full(&shot.url);
     let ready = full
         .as_ref()
@@ -240,8 +243,11 @@ pub fn view(s: &State) -> El {
             }
         });
 
-    let mut footer = row().w_full().h(64.0).gap(4.0).center();
-    footer = footer
+    let footer = row()
+        .w_full()
+        .h(64.0)
+        .gap(4.0)
+        .center()
         .child(
             button("zoom-out", "Zoom out", Icon::Minus)
                 .on_press(|s: &mut State| s.messages.viewer.zoom_by(1.0 / 1.5, [0.0; 2])),
@@ -257,6 +263,96 @@ pub fn view(s: &State) -> El {
             button("zoom-in", "Zoom in", Icon::Plus)
                 .on_press(|s: &mut State| s.messages.viewer.zoom_by(1.5, [0.0; 2])),
         );
+    (stage, footer)
+}
+
+/// A video with its controls below it.
+fn video(s: &State, shot: &Shot, (spot, ts, file): (&Spot, Ts, &File)) -> (El, El) {
+    let size = [file.original_w, file.original_h].map(|side| side.max(1) as f32);
+    let mut screen = el().h_full().max_w_full().aspect_ratio(size[0] / size[1]);
+    screen = match s.messages.media.player(&file.id) {
+        Some(player) => screen.video(player, SurfaceFit::Fit),
+        None => match s.pictures.get(&shot.small) {
+            Some(frame) => screen.pixels_fit(frame.pixels(), SurfaceFit::Fit),
+            None => screen,
+        },
+    };
+    let (at, played) = (spot.clone(), file.clone());
+    let press = move |s: &mut State| media::toggle(s, &at, ts, &played);
+    let stage = el()
+        .key("stage")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .center()
+        .px(64.0)
+        .cursor(Cursor::Pointer)
+        .child(screen)
+        .on_press(press.clone());
+    let footer = row()
+        .w_full()
+        .max_w(900.0)
+        .self_center()
+        .h(64.0)
+        .px(20.0)
+        .gap(12.0)
+        .items_center()
+        .child(
+            media::clock(s, file)
+                .key("viewer-play")
+                .role("button")
+                .label("Play or pause")
+                .cursor(Cursor::Pointer)
+                .on_press(press),
+        )
+        .child(media::controls(s, file, "viewer").grow(1.0).shrink());
+    (stage, footer)
+}
+
+pub fn view(s: &State) -> El {
+    let ui = &s.messages.viewer;
+    let Some(shot) = ui.shots.get(ui.at) else {
+        return el();
+    };
+    let url = shot.url.clone();
+    let header = row()
+        .w_full()
+        .h(64.0)
+        .px(20.0)
+        .gap(8.0)
+        .items_center()
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .child(
+                    text(shot.by.clone())
+                        .font(theme::NAME)
+                        .color(theme::text())
+                        .w_full()
+                        .truncate(),
+                )
+                .child(
+                    text(shot.detail.clone())
+                        .font(theme::LABEL)
+                        .color(theme::muted())
+                        .w_full()
+                        .truncate(),
+                ),
+        )
+        .child(button("viewer-save", "Download", Icon::Download).on_press(|s: &mut State| save(s)))
+        .child(
+            button("viewer-browser", "Open in browser", Icon::External)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&url, tx)),
+        )
+        .child(
+            button("viewer-close", "Close", Icon::Close).on_press(|s: &mut State| s.overlay = None),
+        );
+
+    let (stage, mut footer) = match &shot.video {
+        Some((spot, ts, file)) => video(s, shot, (spot, *ts, file)),
+        None => picture(s, shot),
+    };
     if ui.shots.len() > 1 {
         footer = footer.child(el().w(24.0));
         for (at, other) in ui.shots.iter().enumerate() {

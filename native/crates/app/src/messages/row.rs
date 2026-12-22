@@ -80,6 +80,7 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
     ui.is_hovered(spot, message.ts).hash(&mut hash);
     ui.is_marked(spot, message.ts).hash(&mut hash);
     ui.folds().hash(&mut hash);
+    ui.media.version(spot, message.ts).hash(&mut hash);
     s.pictures.changes().hash(&mut hash);
     if let Some(latest) = message.latest_reply {
         when::ago(latest.secs()).hash(&mut hash);
@@ -555,9 +556,9 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]
         let blocks = body::draw(s, content, paint);
         out.extend(blocks);
     }
-    out.extend(files::view(s, &spot.channel, message));
+    out.extend(files::view(s, spot, message));
     let held = look.decoration.hold_previews.as_deref();
-    out.extend(attachments::view(s, &spot.channel, message, held));
+    out.extend(attachments::view(s, spot, message, held));
     if s.plugins.draws(Hook::MessageFooter) {
         out.extend(s.plugins.message_footer::<State>(&spot.channel, message));
     }

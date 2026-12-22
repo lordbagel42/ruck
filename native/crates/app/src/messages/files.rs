@@ -5,7 +5,7 @@ use taut_slack::engine::Cmd;
 use taut_slack::model::{Attachment, File, Message};
 use taut_slack::{Id, Ts, body};
 
-use super::viewer;
+use super::{Spot, media, viewer};
 use crate::icons::Icon;
 use crate::state::State;
 use crate::{theme, ui};
@@ -86,13 +86,13 @@ pub fn picture(s: &State, picture: &body::Picture) -> El {
 }
 
 /// The files of a message.
-pub fn view(s: &State, channel: &Id, message: &Message) -> Vec<El> {
-    list(s, channel, message.ts, &message.files)
+pub fn view(s: &State, spot: &Spot, message: &Message) -> Vec<El> {
+    list(s, spot, message.ts, &message.files)
 }
 
 /// The files of a quoted message.
-pub fn of_attachment(s: &State, channel: &Id, ts: Ts, attachment: &Attachment) -> Vec<El> {
-    list(s, channel, ts, &attachment.files)
+pub fn of_attachment(s: &State, spot: &Spot, ts: Ts, attachment: &Attachment) -> Vec<El> {
+    list(s, spot, ts, &attachment.files)
 }
 
 /// A file on its own, outside a message.
@@ -110,7 +110,8 @@ pub fn single(s: &State, file: &File) -> El {
     }
 }
 
-fn list(s: &State, channel: &Id, ts: Ts, files: &[File]) -> Vec<El> {
+fn list(s: &State, spot: &Spot, ts: Ts, files: &[File]) -> Vec<El> {
+    let channel = &spot.channel;
     let Some(first) = files.first() else {
         return Vec::new();
     };
@@ -160,6 +161,22 @@ fn list(s: &State, channel: &Id, ts: Ts, files: &[File]) -> Vec<El> {
     for file in files.iter().filter(|file| !file.is_image()) {
         if file.is_snippet() {
             out.push(snippet(s, file));
+            continue;
+        }
+        if file.is_audio() && !file.is_deleted() {
+            out.push(media::audio(s, spot, ts, file, CARD));
+            continue;
+        }
+        if file.is_video() && !file.is_deleted() {
+            let size = [file.original_w, file.original_h];
+            let picture = if size[0] == 0 { [480, 270] } else { size };
+            let picture = image(s, &file.thumb_video, picture, MAX, 8.0);
+            out.push(
+                row()
+                    .w_full()
+                    .child(media::video(s, spot, ts, file, picture)),
+            );
+            out.extend(media::transcript(file, &spot.key(ts)));
             continue;
         }
         count += 1;
@@ -288,7 +305,7 @@ pub fn fold_button(id: &Id, folded: bool) -> El {
 }
 
 /// The mark on a video, with its length.
-pub fn pill(label: &str) -> El {
+pub fn pill(icon: Icon, label: &str) -> El {
     row()
         .h(30.5)
         .px(8.0)
@@ -296,7 +313,7 @@ pub fn pill(label: &str) -> El {
         .items_center()
         .radius(4.0)
         .fill(theme::alpha(theme::hex(0x1d_1c_1d), 0.8))
-        .child(Icon::Play.el(18.0, theme::white(1.0)))
+        .child(icon.el(18.0, theme::white(1.0)))
         .child(
             text(label.to_owned())
                 .font(theme::BODY_BOLD)
@@ -341,13 +358,14 @@ fn thumbnail(channel: &Id, ts: Ts, file: &File, picture: El) -> El {
         .on_press(move |s: &mut State, tx: &mut Tx| {
             viewer::open(s, &channel, ts, &id, tx);
         })
-        .child(actions(file).group_opacity(0.0, 1.0))
+        .child(actions(file, None).group_opacity(0.0, 1.0))
 }
 
 /// Buttons in the corner of a file.
-fn actions(file: &File) -> El {
+pub fn actions(file: &File, large: Option<(Spot, Ts)>) -> El {
     let (url, name) = (file.url_private.clone(), file.name.clone());
-    row()
+    let mut out = row()
+        .key("actions")
         .pin(None, Some(8.0), Some(8.0), None)
         .padding(2.0)
         .radius(8.0)
@@ -360,7 +378,16 @@ fn actions(file: &File) -> El {
                 Icon::Download,
             )
             .on_press(move |s: &mut State| save(s, &url, &name, false)),
-        )
+        );
+    if let Some((spot, ts)) = large {
+        let id = file.id.clone();
+        out = out.child(
+            ui::icon_button(format!("large-{id}"), "View full screen", Icon::Expand).on_press(
+                move |s: &mut State, tx: &mut Tx| viewer::open(s, &spot.channel, ts, &id, tx),
+            ),
+        );
+    }
+    out
 }
 
 /// Downloads a file for the user, or to open it at once.
@@ -471,7 +498,7 @@ fn card(s: &State, file: &File, width: f32) -> El {
         s.toast(format!("Opening {name}…"), tx);
         save(s, &url, &name, true);
     })
-    .child(actions(file).group_opacity(0.0, 1.0))
+    .child(actions(file, None).group_opacity(0.0, 1.0))
 }
 
 fn gone(file: &File, width: f32) -> El {
@@ -568,7 +595,7 @@ fn snippet(s: &State, file: &File) -> El {
                 }),
         );
     }
-    out.child(actions(file).group_opacity(0.0, 1.0))
+    out.child(actions(file, None).group_opacity(0.0, 1.0))
 }
 
 #[cfg(test)]

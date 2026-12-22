@@ -1,19 +1,18 @@
 //! Link previews, quoted messages and what bots attach.
 
 use rune::{Cursor, El, Tx, col, el, row, text};
-use taut_slack::Id;
 use taut_slack::model::{Attachment, Message};
 
 use super::body::{self, Paint};
-use super::{files, when};
+use super::{Spot, files, when};
 use crate::icons::Icon;
 use crate::state::State;
 use crate::{theme, ui};
 
 const MAX_WIDTH: f32 = 600.0;
 
-pub fn view(s: &State, channel: &Id, message: &Message, held: Option<&str>) -> Vec<El> {
-    let key = (channel.clone(), message.ts);
+pub fn view(s: &State, spot: &Spot, message: &Message, held: Option<&str>) -> Vec<El> {
+    let key = (spot.channel.clone(), message.ts);
     if let Some(label) = held
         && !message.attachments.is_empty()
         && !s.messages.released.contains(&key)
@@ -31,7 +30,7 @@ pub fn view(s: &State, channel: &Id, message: &Message, held: Option<&str>) -> V
         .attachments
         .iter()
         .filter(|attachment| shows(s, attachment))
-        .map(|attachment| one(s, channel, message, attachment))
+        .map(|attachment| one(s, spot, message, attachment))
         .collect()
 }
 
@@ -43,7 +42,7 @@ fn shows(s: &State, attachment: &Attachment) -> bool {
     !linked || prefs.show_previews || media && prefs.show_linked_media
 }
 
-fn one(s: &State, channel: &Id, message: &Message, attachment: &Attachment) -> El {
+fn one(s: &State, spot: &Spot, message: &Message, attachment: &Attachment) -> El {
     let bar = attachment
         .color
         .as_deref()
@@ -79,7 +78,7 @@ fn one(s: &State, channel: &Id, message: &Message, attachment: &Attachment) -> E
     if let Some(image) = attachment.image.as_ref().filter(|_| shown) {
         content = content.child(files::picture(s, image).mt(5.0));
     }
-    content = content.children(files::of_attachment(s, channel, message.ts, attachment));
+    content = content.children(files::of_attachment(s, spot, message.ts, attachment));
     content = content.children(if quoted {
         quoted_footer(s, attachment)
     } else {
@@ -96,7 +95,7 @@ fn one(s: &State, channel: &Id, message: &Message, attachment: &Attachment) -> E
     // Slack lets authors take the preview of a link away again.
     let mine = message.user.as_ref() == Some(&s.store().me);
     if mine && attachment.from_url.is_some() {
-        let (channel, ts, id) = (channel.clone(), message.ts, attachment.id);
+        let (channel, ts, id) = (spot.channel.clone(), message.ts, attachment.id);
         out = out.child(
             el().key(format!("remove-preview-{id}"))
                 .role("button")

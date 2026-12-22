@@ -203,11 +203,9 @@ pub fn format(secs: i64, format: &str, hours_24: bool) -> String {
                 "day_divider" => out.push_str(&divider(secs, today())),
                 "time" => out.push_str(&clock(secs, hours_24)),
                 "time_secs" => out.push_str(
-                    &full(secs, hours_24)
-                        .rsplit(" at ")
-                        .next()
-                        .unwrap_or("")
-                        .to_owned(),
+                    full(secs, hours_24)
+                        .rsplit_once(" at ")
+                        .map_or("", |(_, time)| time),
                 ),
                 "ago" => out.push_str(&ago(secs)),
                 other => {

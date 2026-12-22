@@ -17,7 +17,7 @@ cargo test --workspace
 cargo fmt --all && cargo clippy --workspace --all-targets
 ```
 
-`--scene` names a state from `view::SCENES`. A scene starts from a loaded workspace, so its snapshot is always the same. Add a scene for each new view. Look at every snapshot you make. `--script FILE.json`, `--video FILE` and `--tree` also come from Rune. Release builds need `--features tooling` for these flags.
+`--scene` names a state from `view::SCENES`. A scene starts from a loaded workspace, so its snapshot is always the same. Add a scene for each new view. Look at every snapshot you make. `--script FILE.json`, `--video FILE` and `--tree` also come from Rune. Add `--settle` to wait for pictures and the network, else a snapshot can lack them. Release builds need `--features tooling` for these flags.
 
 Make things happen in a running `taut-mock` with `POST /mock/<action>` and JSON. `channel` takes a name or an ID. `ts` is Slack's string.
 
@@ -34,6 +34,10 @@ Make things happen in a running `taut-mock` with `POST /mock/<action>` and JSON.
 | `latency` | `ms`, for every call |
 | `disconnect` | none, drops every socket |
 | `state` | none, returns the calls made, channels and users |
+
+The end of `#general` has one message of every common type. The end of `#design` has the rare ones: clips, cards, calls, polls (`--scene design`).
+
+Video and sound need GStreamer on Linux, also in snapshots: `sudo apt-get install gstreamer1.0-{plugins-base,plugins-good,plugins-bad,libav,alsa}`.
 
 When Slack does something the mock does not, teach the mock first.
 

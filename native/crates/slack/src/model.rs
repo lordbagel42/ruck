@@ -362,6 +362,9 @@ pub struct File {
     pub subtype: String,
     #[serde(deserialize_with = "lenient")]
     pub transcription: Transcription,
+    /// The address of the words with their times.
+    #[serde(deserialize_with = "lenient")]
+    pub vtt: String,
     /// The first lines of a text snippet.
     #[serde(deserialize_with = "lenient")]
     pub preview: String,

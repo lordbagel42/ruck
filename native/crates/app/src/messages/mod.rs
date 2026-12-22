@@ -7,6 +7,7 @@ pub mod dates;
 pub mod files;
 mod list;
 mod look;
+pub mod media;
 mod reactions;
 pub mod row;
 pub mod scenes;
@@ -59,6 +60,7 @@ pub struct Ui {
     released: FxHashSet<(Id, Ts)>,
     pictures_seen: u64,
     pub viewer: viewer::Ui,
+    pub media: media::Ui,
 }
 
 /// Where to scroll once the messages are there.
@@ -221,6 +223,12 @@ pub fn opened(s: &mut State, tx: &mut Tx) {
         }),
         _ => None,
     };
+    media::leave(s, |spot| {
+        [&page, &pane]
+            .into_iter()
+            .flatten()
+            .any(|open| open == spot)
+    });
     for (spot, thread) in [(page, false), (pane, true)] {
         let ui = &mut s.messages;
         let slot = if thread {
@@ -441,6 +449,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(hint) = &mut s.messages.hint {
         changed |= hint.tick(now, tx);
     }
+    changed |= media::poll(s, tx);
     let pictures = s.pictures.changes();
     if pictures != s.messages.pictures_seen {
         s.messages.pictures_seen = pictures;

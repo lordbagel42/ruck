@@ -25,18 +25,6 @@ pub struct Notifier {
     shown: FxHashSet<Id>,
     /// When the pause ends, in Unix seconds. Slack keeps it for all of the user's devices.
     paused: i64,
-    /// The hours of the user's schedule without notifications, from and to.
-    quiet: Option<(i64, i64)>,
-}
-
-impl Notifier {
-    fn is_quiet(&self) -> bool {
-        let now = times::now();
-        self.paused > now
-            || self
-                .quiet
-                .is_some_and(|(from, to)| (from..to).contains(&now))
-    }
 }
 
 /// When the pause ends, in words.
@@ -63,10 +51,6 @@ fn keep(s: &mut State, info: &serde_json::Value) {
         } else {
             0
         };
-    }
-    let hours = info["next_dnd_start_ts"].as_i64();
-    if let Some(hours) = hours.zip(info["next_dnd_end_ts"].as_i64()) {
-        s.notifier.quiet = (info["dnd_enabled"] == true).then_some(hours);
     }
 }
 
@@ -115,6 +99,8 @@ pub fn register() {
     if let Err(error) = rune_notify::register(&Identity::new("app.taut.native", "Taut")) {
         eprintln!("taut: no notifications: {error}");
     }
+    // Until this finishes, Linux drops every notification.
+    rune_notify::prepare();
 }
 
 /// Listens for clicks on notifications.
@@ -234,12 +220,7 @@ fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
     if !store.pref_on("global_desktop_push_enabled", true) || level == "nothing" {
         return false;
     }
-    if !s.prefs.notifications
-        || s.notifier.is_quiet()
-        || message.is_system()
-        || message.ephemeral
-        || message.is_deleted()
-    {
+    if !s.prefs.notifications || message.is_system() || message.ephemeral || message.is_deleted() {
         return false;
     }
     if message.user.as_ref() == Some(&store.me) || store.is_muted(channel) {
@@ -265,7 +246,8 @@ fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
         .pref_text("vip_users")
         .split(',')
         .any(|id| id == author);
-    let paused = is_quiet(&store, Ts::now().secs());
+    let now = times::now();
+    let paused = s.notifier.paused > now || is_quiet(&store, now);
     if paused && !(vip && store.pref_on("priority_dnd_override", false)) {
         return false;
     }

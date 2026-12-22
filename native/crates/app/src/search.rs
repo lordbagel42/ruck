@@ -6,7 +6,7 @@ use rune::{Align, Cx, El, Side, Tx, col, el, row, text};
 use rustc_hash::FxHashSet;
 use taut_slack::body::{Block, Body, Inline};
 use taut_slack::engine::{Cmd, Event};
-use taut_slack::model::{ChannelKind, Message, Reaction, SearchHit};
+use taut_slack::model::{ChannelKind, Message, SearchHit};
 use taut_slack::store::Load;
 use taut_slack::{Id, Ts};
 
@@ -14,7 +14,7 @@ use crate::blocks::Host;
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body::{self, Paint};
-use crate::messages::{row as row_parts, when};
+use crate::messages::{reactions, row as row_parts, when};
 use crate::state::{Page, State};
 use crate::switcher::{self, Target};
 use crate::{details, directory, emoji_picker, files, huddles_page, settings, theme, times, ui};
@@ -1253,7 +1253,11 @@ pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
         content = content.children(row_parts::attached(s, channel, message));
     }
     if found {
-        content = content.children(pills(s, channel, message, whole));
+        if !message.reactions.is_empty() {
+            let place = format!("result-{channel}-");
+            content = content.child(reactions::view(s, &place, channel, message));
+        }
+        content = content.children(pills(channel, message, whole));
     }
     let open = channel.clone();
     row()
@@ -1291,8 +1295,8 @@ fn show_whole(channel: &Id, ts: Ts) -> impl Fn(&mut State) + Clone + 'static {
     }
 }
 
-/// How many replies, reactions and files a result has.
-fn pills(s: &State, channel: &Id, message: &Message, whole: bool) -> Option<El> {
+/// How many replies and files a result has.
+fn pills(channel: &Id, message: &Message, whole: bool) -> Option<El> {
     let ts = message.ts;
     let pill = |key: &str, label: String| {
         row()
@@ -1327,31 +1331,6 @@ fn pills(s: &State, channel: &Id, message: &Message, whole: bool) -> Option<El> 
                     s.open_thread(&channel, root, tx);
                 }),
         );
-    }
-    if !message.reactions.is_empty() {
-        let me = s.store().me.clone();
-        let count = |list: &[&Reaction]| list.iter().map(|one| one.count).sum::<u32>();
-        let (mine, others): (Vec<_>, Vec<_>) = message
-            .reactions
-            .iter()
-            .partition(|one| one.users.contains(&me));
-        let all = count(&mine) + count(&others);
-        let rest = all - mine.len() as u32;
-        let button = pill("reactions", ui::count(all as usize, "reaction"));
-        let button = if mine.is_empty() {
-            button
-                .child(Icon::Smile.el(14.0, theme::faint()))
-                .child(number(all.to_string()))
-        } else {
-            let emoji = mine.iter().take(3);
-            button
-                .children(emoji.map(|one| body::emoji(s, &one.name, 14.0)))
-                .children((rest > 0).then(|| number(format!("+{rest} more"))))
-        };
-        let channel = channel.clone();
-        out.push(button.on_press(move |s: &mut State, tx: &mut Tx| {
-            s.open_message(&channel, ts, tx);
-        }));
     }
     let hanging = message.files.len() + message.attachments.len();
     if hanging > 0 && !whole {

@@ -14,7 +14,7 @@ pub mod list;
 mod look;
 pub mod media;
 pub mod moderation;
-mod reactions;
+pub mod reactions;
 pub mod row;
 pub mod scenes;
 pub mod source;

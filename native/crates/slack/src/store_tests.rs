@@ -43,6 +43,14 @@ fn live(store: &mut Store, event: &Value) {
     store.apply(live_event(event).expect("a known event"), Instant::now());
 }
 
+fn say(text: &str) -> Outgoing {
+    Outgoing {
+        channel: "C1".into(),
+        text: text.into(),
+        ..Outgoing::default()
+    }
+}
+
 fn texts(store: &Store) -> Vec<&str> {
     let timeline = store.timeline("C1").unwrap();
     timeline.messages.iter().map(|m| m.text.as_str()).collect()
@@ -89,6 +97,104 @@ fn a_sent_message_is_never_shown_twice() {
         assert_eq!(
             store.timeline("C1").unwrap().messages[1].delivery,
             Delivery::Sent
+        );
+    }
+}
+
+/// A page is what Slack had when it answered, so it may lack what the window already shows.
+#[test]
+fn a_late_page_keeps_what_came_after_the_request() {
+    for has_more in [true, false] {
+        let mut store = store();
+        store.open(&"C1".into());
+        let old = [message("1.0", "U2", "one"), message("2.0", "U2", "two")];
+        store.apply(history(&old, has_more), Instant::now());
+        store.apply(Event::Connected { first: false }, Instant::now());
+        assert!(
+            store.open(&"C1".into()).is_some(),
+            "asks for what it missed"
+        );
+        let Cmd::Send(out) = store.send(say("mine")) else {
+            panic!("not a send")
+        };
+        let mut mine = message("3.0", "UME", "mine");
+        mine["client_msg_id"] = json!(out.client_msg_id);
+        live(&mut store, &mine);
+        live(&mut store, &message("4.0", "U2", "gone soon"));
+        live(&mut store, &message("5.0", "U2", "theirs"));
+        let gone = json!({
+            "type": "message", "subtype": "message_deleted", "channel": "C1", "deleted_ts": "4.0",
+        });
+        live(&mut store, &gone);
+        // Slack answered before all that. Somebody deleted "two" while there was no connection.
+        store.apply(history(&old[..1], has_more), Instant::now());
+        assert_eq!(texts(&store), ["one", "mine", "theirs"]);
+        // The next page is right again about everything.
+        store.apply(Event::Connected { first: false }, Instant::now());
+        store.open(&"C1".into());
+        store.apply(
+            history(&[message("5.0", "U2", "theirs")], false),
+            Instant::now(),
+        );
+        assert_eq!(texts(&store), ["theirs"]);
+    }
+}
+
+#[test]
+fn a_message_sent_from_old_messages_shows_at_the_end() {
+    // The page with the newest messages may come before Slack takes the message, or after.
+    for page_first in [true, false] {
+        let mut store = store();
+        store.open(&"C1".into());
+        store.apply(
+            history(&[message("9.0", "U2", "new")], true),
+            Instant::now(),
+        );
+        store.open_at(&"C1".into(), Ts::parse("1.0").unwrap());
+        store.apply(
+            Event::History {
+                channel: "C1".into(),
+                messages: page(&[message("1.0", "U2", "old")]),
+                has_more: false,
+                before: None,
+                after: None,
+                around: Ts::parse("1.0"),
+            },
+            Instant::now(),
+        );
+        let Cmd::Send(out) = store.send(say("mine")) else {
+            panic!("not a send")
+        };
+        assert_eq!(texts(&store), ["old"], "there is a gap between the two");
+        assert!(store.timeline("C1").unwrap().leaving().is_some());
+        assert!(
+            store.open(&"C1".into()).is_some(),
+            "asks for the newest page"
+        );
+        let mut mine = message("10.0", "UME", "mine");
+        mine["client_msg_id"] = json!(out.client_msg_id);
+        let sent = Event::Sent {
+            channel: "C1".into(),
+            thread: None,
+            client_msg_id: out.client_msg_id,
+            result: Ok(page(&[mine]).remove(0)),
+        };
+        let newest = history(&[message("9.0", "U2", "new")], true);
+        let events = if page_first {
+            [newest, sent]
+        } else {
+            [sent, newest]
+        };
+        for event in events {
+            store.apply(event, Instant::now());
+        }
+        assert_eq!(texts(&store), ["new", "mine"]);
+        let timeline = store.timeline("C1").unwrap();
+        assert!(
+            timeline
+                .messages
+                .iter()
+                .all(|m| m.delivery == Delivery::Sent)
         );
     }
 }

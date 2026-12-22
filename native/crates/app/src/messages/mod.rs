@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use rune::Tx;
 use rustc_hash::{FxHashMap, FxHashSet};
-use taut_slack::engine::{Cmd, Event};
+use taut_slack::engine::Event;
 use taut_slack::model::{Delivery, Message};
 use taut_slack::store::{Load, Timeline};
 use taut_slack::{Id, Store, Ts};
@@ -474,10 +474,8 @@ fn to_end(s: &mut State, spot: &Spot, tx: &mut Tx) {
     if let Some(reading) = s.messages.reading_mut(spot) {
         reading.goal = Some(Goal::End);
     }
-    s.send(Cmd::History {
-        channel: spot.channel.clone(),
-        before: None,
-    });
+    let cmd = s.store_mut().open(&spot.channel);
+    s.send(cmd);
 }
 
 // ---- changes ----
@@ -588,10 +586,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 fn follow_own(s: &mut State, spot: &Spot, tx: &mut Tx) -> bool {
     let newest = {
         let store = s.store();
-        timeline(&store, spot)
-            .and_then(|timeline| timeline.messages.last())
-            .filter(|message| message.delivery == Delivery::Sending)
-            .map(|message| message.ts)
+        timeline(&store, spot).and_then(|timeline| timeline.leaving())
     };
     let Some(newest) = newest else { return false };
     let Some(reading) = s.messages.reading_mut(spot) else {

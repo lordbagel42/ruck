@@ -55,6 +55,11 @@ pub struct Timeline {
     pub stale: bool,
     /// Grows on every change.
     pub version: u64,
+    /// The newest page is on its way.
+    asking: bool,
+    /// What that page may not have, because it came after the request: new messages, and the
+    /// user's own ones while the list does not reach the newest message.
+    late: Vec<Arc<Message>>,
     used: u64,
 }
 
@@ -85,7 +90,22 @@ impl Timeline {
         self.version += 1;
     }
 
+    /// The time of the user's newest message, while it is on its way to Slack.
+    pub fn leaving(&self) -> Option<Ts> {
+        let newest = self.late.last().filter(|_| self.detached);
+        let newest = newest.or(self.messages.last())?;
+        (newest.delivery == Delivery::Sending).then_some(newest.ts)
+    }
+
+    /// The newest page is asked for now.
+    fn ask(&mut self) {
+        self.asking = true;
+        self.late
+            .retain(|message| message.delivery != Delivery::Sent);
+    }
+
     fn remove(&mut self, ts: Ts) -> bool {
+        self.late.retain(|message| message.ts != ts);
         let Ok(at) = self.position(ts) else {
             return false;
         };
@@ -106,10 +126,12 @@ impl Timeline {
 
     fn remove_pending(&mut self, client_msg_id: &str) {
         let before = self.messages.len();
-        self.messages.retain(|message| {
+        let stays = |message: &Arc<Message>| {
             message.delivery == Delivery::Sent
                 || message.client_msg_id.as_deref() != Some(client_msg_id)
-        });
+        };
+        self.messages.retain(stays);
+        self.late.retain(stays);
         if self.messages.len() != before {
             self.version += 1;
         }
@@ -119,12 +141,27 @@ impl Timeline {
     fn merge_newest(&mut self, page: Vec<Arc<Message>>, has_more: bool) {
         let first = page.first().map_or(Ts(u64::MAX), |message| message.ts);
         let gap = has_more && self.messages.last().is_none_or(|last| last.ts < first);
-        let pending: Vec<_> = self
+        // The page is what Slack had when it answered. What came later stays, as it is now.
+        let mut keep: Vec<_> = self
             .messages
             .iter()
-            .filter(|message| message.delivery != Delivery::Sent)
+            .filter(|message| {
+                message.delivery != Delivery::Sent
+                    || self.late.iter().any(|late| late.ts == message.ts)
+            })
             .cloned()
             .collect();
+        if self.detached {
+            keep.append(&mut self.late);
+        }
+        keep.retain(|message| {
+            let sent = |known: &Arc<Message>| {
+                known.ts == message.ts
+                    || message.client_msg_id.is_some()
+                        && known.client_msg_id == message.client_msg_id
+            };
+            !page.iter().any(sent)
+        });
         if gap || !has_more || self.detached {
             self.messages.clear();
             self.has_more = has_more;
@@ -134,9 +171,22 @@ impl Timeline {
         self.messages.extend(page);
         self.detached = false;
         self.version += 1;
-        for message in pending {
+        for message in keep {
             self.put(message);
         }
+    }
+
+    /// Lets go of the messages for messages around another one.
+    fn replace(&mut self, page: Vec<Arc<Message>>, has_more: bool) {
+        let old = std::mem::replace(&mut self.messages, page);
+        let own = old.into_iter();
+        self.late
+            .extend(own.filter(|message| message.delivery != Delivery::Sent));
+        self.has_more = has_more;
+        self.detached = true;
+        self.loading_older = false;
+        self.loading_newer = false;
+        self.version += 1;
     }
 }
 
@@ -838,6 +888,9 @@ impl Store {
             Load::Ready => timeline.stale || timeline.detached,
         };
         timeline.stale = false;
+        if load {
+            timeline.ask();
+        }
         self.trim(channel);
         load.then(|| Cmd::History {
             channel: channel.clone(),
@@ -853,6 +906,10 @@ impl Store {
         let known = timeline.load == Load::Ready && timeline.get(ts).is_some();
         if !known && timeline.load != Load::Ready {
             timeline.load = Load::Loading;
+        }
+        if !known {
+            // The page may reach the newest message.
+            timeline.ask();
         }
         self.trim(channel);
         (!known).then(|| Cmd::HistoryAround {
@@ -905,6 +962,10 @@ impl Store {
             timeline.load = Load::Loading;
         }
         timeline.stale = false;
+        if load {
+            // Stays on, because a long thread comes in several answers.
+            timeline.ask();
+        }
         load.then(|| Cmd::Thread {
             channel: channel.clone(),
             root,
@@ -1513,7 +1574,8 @@ impl Store {
                 Err(_) => {
                     let revision = self.next_revision();
                     let fail = |timeline: &mut Timeline| {
-                        for message in &mut timeline.messages {
+                        let all = timeline.messages.iter_mut().chain(&mut timeline.late);
+                        for message in all {
                             if message.delivery == Delivery::Sending
                                 && message.client_msg_id.as_deref() == Some(&client_msg_id)
                             {
@@ -1721,14 +1783,11 @@ impl Store {
                 timeline.version += 1;
             }
         } else if around.is_some() {
-            timeline.messages = messages;
-            timeline.has_more = has_more;
-            timeline.detached = true;
-            timeline.loading_older = false;
-            timeline.loading_newer = false;
-            timeline.version += 1;
+            timeline.replace(messages, has_more);
         } else {
             timeline.merge_newest(messages, has_more);
+            timeline.asking = false;
+            timeline.late.clear();
         }
         timeline.load = Load::Ready;
     }
@@ -1738,10 +1797,15 @@ impl Store {
         let message = self.numbered(message);
         if (!message.is_reply() || message.is_broadcast())
             && let Some(timeline) = self.timelines.get_mut(channel)
-            && !timeline.detached
             && (always || timeline.load != Load::Empty)
         {
-            timeline.put(message.clone());
+            let sent = message.delivery == Delivery::Sent;
+            if timeline.asking || (timeline.detached && !sent) {
+                timeline.late.push(message.clone());
+            }
+            if !timeline.detached {
+                timeline.put(message.clone());
+            }
         }
         let Some(root) = message.thread_ts.filter(|root| *root != message.ts) else {
             return;
@@ -1759,6 +1823,9 @@ impl Store {
             }
         }
         if let Some(timeline) = self.replies.get_mut(&(channel.clone(), root)) {
+            if timeline.asking {
+                timeline.late.push(message.clone());
+            }
             timeline.put(message);
         }
     }

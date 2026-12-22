@@ -194,6 +194,33 @@ fn a_jump_to_an_old_message_leads_back_to_the_newest() {
 }
 
 #[test]
+fn sending_from_old_messages_goes_to_the_end() {
+    let mut reader = Reader::new("general");
+    let old = {
+        let mock = reader.window.rt.state.mock.as_ref().unwrap();
+        mock.oldest(&reader.spot.channel, 200)
+    };
+    let old: Ts = Ts::parse(&old).unwrap();
+    let channel = reader.spot.channel.clone();
+    reader.window.run(|s, tx| s.open_message(&channel, old, tx));
+    reader.window.until("the old message loads", |s| {
+        s.store().message(&channel, old).is_some()
+    });
+    reader.window.click("composer");
+    reader.window.write("Back again");
+    reader.window.press(rune::Key::Enter);
+    let spot = reader.spot.clone();
+    reader.window.until("the message shows", |s| {
+        let store = s.store();
+        let timeline = super::timeline(&store, &spot).unwrap();
+        let last = timeline.messages.last().unwrap();
+        !timeline.detached && last.text == "Back again" && last.delivery == super::Delivery::Sent
+    });
+    reader.rest();
+    assert!(reader.top_of(reader.newest()).is_some(), "at the end");
+}
+
+#[test]
 fn messages_are_read_when_the_newest_one_shows() {
     let mut reader = Reader::new("code");
     let has_read = |reader: &Reader| {

@@ -3,7 +3,6 @@
 use std::ops::Range;
 
 use rune::{Cursor, Cx, El, GrowthSpec, ScrollSpec, Tx, VisibleRows, col, el, row, text};
-use taut_slack::engine::Cmd;
 use taut_slack::model::ChannelKind;
 use taut_slack::store::Load;
 use taut_slack::{Id, Ts};
@@ -517,10 +516,8 @@ pub fn jump_to_time(s: &mut State, channel: &Id, ts: Ts, tx: &mut Tx) {
     };
     let known = timeline(&s.store(), &spot).is_some_and(|t| super::covers(t, ts));
     if !known {
-        s.send(Cmd::HistoryAround {
-            channel: channel.clone(),
-            ts,
-        });
+        let cmd = s.store_mut().open_at(channel, ts);
+        s.send(cmd);
     }
     super::seek(s, &spot, super::Goal::Message { ts, mark: false }, tx);
 }

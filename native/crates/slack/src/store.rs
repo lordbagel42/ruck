@@ -26,8 +26,8 @@ use crate::model::{
 };
 use crate::trace;
 
-/// How many conversations stay in memory after the user leaves them.
-const MAX_TIMELINES: usize = 40;
+/// How many conversations stay in memory after the user leaves them. The others load again.
+const MAX_TIMELINES: usize = 100;
 /// How many messages a conversation keeps after the user leaves it.
 const MAX_IDLE_MESSAGES: usize = 200;
 /// An open conversation keeps this many while it only follows the newest one.

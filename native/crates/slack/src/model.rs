@@ -682,6 +682,9 @@ pub struct Message {
     pub app_id: Option<String>,
     /// The name of the app that posted, where Slack says.
     pub app_name: Option<String>,
+    /// A workflow of Slack's own builder posted it.
+    #[serde(default)]
+    pub is_workflow: bool,
     /// A name and picture that replace the author's.
     pub username: Option<String>,
     pub icon_url: Option<String>,
@@ -791,6 +794,7 @@ impl Message {
                 .then(|| value["metadata"].to_string()),
             huddle: Huddle::from_json(&value["room"]).map(Arc::new),
             app_name: value["bot_profile"]["name"].as_str().map(str::to_owned),
+            is_workflow: value["bot_profile"]["is_workflow_bot"] == true,
             username: some("username"),
             icon_url: ["image_72", "image_64", "image_48", "image_36"]
                 .iter()

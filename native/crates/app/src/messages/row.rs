@@ -665,7 +665,7 @@ fn head(s: &State, spot: &Spot, look: &Look) -> El {
         line = line.children(profile::vip_mark(s, user, theme::muted(), theme::bg()));
     }
     if look.is_app {
-        line = line.child(ui::app_mark());
+        line = line.child(ui::app_mark(look.is_workflow));
     }
     if let Some((emoji, words)) = &look.status {
         let help = if words.is_empty() {

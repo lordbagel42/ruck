@@ -1191,7 +1191,7 @@ pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
         .gap(5.0)
         .center_y()
         .child(text(author.clone()).font(theme::NAME).color(theme::text()))
-        .children(is_app.then(ui::app_mark))
+        .children(is_app.then(|| ui::app_mark(message.is_workflow)))
         .children(
             status
                 .filter(|emoji| !emoji.is_empty() && !is_app)

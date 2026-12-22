@@ -36,6 +36,7 @@ pub struct Look {
     /// Whose profile the name opens.
     pub user: Option<Id>,
     pub is_app: bool,
+    pub is_workflow: bool,
     /// The reader hides this person.
     pub veiled: bool,
     /// The author's company where it is another one.
@@ -173,6 +174,7 @@ fn build(s: &State, channel: &Id, message: &Message) -> Look {
         face,
         user,
         is_app: is_app && !veiled,
+        is_workflow: message.is_workflow,
         veiled,
         company,
         tags,

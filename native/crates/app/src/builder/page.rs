@@ -513,7 +513,7 @@ pub fn message(s: &State, flow: &Flow, blocks: &Value) -> El {
                         .gap(6.0)
                         .center_y()
                         .child(words(&flow.title, theme::NAME, theme::body()))
-                        .child(ui::label_tag("WORKFLOW")),
+                        .child(ui::app_mark(true)),
                 )
                 .children(messages::body::draw(s, &content, Paint::default())),
         )

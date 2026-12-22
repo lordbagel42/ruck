@@ -660,14 +660,15 @@ pub fn modal_about(
         .child(window)
 }
 
-/// The mark behind the name of an app.
-pub fn app_mark() -> El {
+/// The mark behind the name of an app or of a workflow.
+pub fn app_mark(workflow: bool) -> El {
+    let label = if workflow { "WORKFLOW" } else { "APP" };
     el().h(14.0)
         .px(3.0)
         .center()
         .radius(2.0)
         .fill(theme::surface())
-        .child(text("APP").font(theme::BADGE).color(theme::muted()))
+        .child(text(label).font(theme::BADGE).color(theme::muted()))
 }
 
 /// Quiet words before the buttons of a [`modal`], such as "Step 1 of 2".

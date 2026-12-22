@@ -350,6 +350,52 @@ fn the_directory_keeps_what_the_start_said() {
 }
 
 #[test]
+fn a_restored_user_without_a_picture_is_loaded_again() {
+    let mock = mock();
+    let mut app = App::new(&mock, ME);
+    app.engine.send(Cmd::Find(vec!["ULEO".into()]));
+    app.until("the user loads", |app| app.store.user("ULEO").is_some());
+    let mut snapshot = serde_json::to_value(app.store.snapshot()).unwrap();
+    let user = snapshot["users"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|user| user["id"] == "ULEO")
+        .unwrap();
+    user["avatar"] = serde_json::Value::Null;
+    user["avatar_large"] = serde_json::Value::Null;
+
+    let mut store = Store::default();
+    store.restore(taut_slack::store::Snapshot::rescue(snapshot));
+    assert!(store.take_wanted().is_none(), "unseen people do not load");
+    assert!(store.user("ULEO").unwrap().avatar.is_none());
+    let cmd = store.take_wanted().expect("restored picture is requested");
+    drop(app);
+    let mut app = App {
+        engine: Engine::start(session(&mock, ME), || {}).unwrap(),
+        store,
+    };
+    app.engine.send(cmd);
+    app.until("the restored user loads", |app| {
+        app.store
+            .user("ULEO")
+            .and_then(|user| user.avatar.as_ref())
+            .is_some()
+    });
+    assert!(
+        app.store.take_wanted().is_none(),
+        "the user loads only once"
+    );
+    let picture = app.store.user("ULEO").unwrap().avatar.clone().unwrap();
+    let client = app.engine.client().clone();
+    let bytes = wait(
+        &app,
+        async move { client.download(&picture, 1 << 20).await },
+    );
+    assert!(bytes.unwrap().starts_with(b"\x89PNG"));
+}
+
+#[test]
 fn a_lost_socket_comes_back_without_a_gap() {
     let mock = mock();
     let general = Id::from("C0001GENERAL");

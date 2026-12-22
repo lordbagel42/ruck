@@ -342,6 +342,8 @@ pub struct Store {
     /// What the user wrote and did not send, newest first, with the messages that go out later.
     pub drafts: Vec<Draft>,
     users: FxHashMap<Id, Arc<User>>,
+    /// People from disk, shown at once and refreshed when a view reads them.
+    stale_users: FxHashSet<Id>,
     /// The lowercase names of each user, for suggestions while the user types.
     directory: Vec<(Id, Box<str>)>,
     directory_at: FxHashMap<Id, u32>,
@@ -461,7 +463,7 @@ impl Store {
 
     pub fn user(&self, id: &str) -> Option<&Arc<User>> {
         let user = self.users.get(id);
-        if user.is_none() {
+        if user.is_none() || self.stale_users.contains(id) {
             self.want(id);
         }
         user
@@ -2169,6 +2171,7 @@ impl Store {
     }
 
     fn put_user(&mut self, mut user: User) {
+        self.stale_users.remove(&user.id);
         let known = self.users.get(&user.id);
         if let Some(known) = known {
             if user.color.is_empty() {
@@ -2587,6 +2590,7 @@ impl Store {
             .into_iter()
             .map(|user| (user.id.clone(), user))
             .collect();
+        self.stale_users = self.users.keys().cloned().collect();
         for user in self.users.values().cloned().collect::<Vec<_>>() {
             self.list_user(&user);
         }

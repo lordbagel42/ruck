@@ -29,17 +29,14 @@ fn small(paint: Paint<'_>) -> Paint<'_> {
 pub fn aside(s: &State, words: &[Inline], control: &Control, paint: Paint) -> El {
     let drawn = blocks::control(s, paint.host, control, false);
     // A page of an app is as wide as the app's lines on it.
-    let widest = match paint.host {
-        Some(Host::View(_)) => f32::INFINITY,
-        _ => 600.0,
-    };
+    let view = matches!(paint.host, Some(Host::View(_)));
+    let widest = if view { f32::INFINITY } else { 600.0 };
     if matches!(control.kind(), "checkboxes" | "radio_buttons") {
         return col()
             .w_full()
             .max_w(widest)
             .items_start()
-            .mt(4.0)
-            .mb(20.0)
+            .mb(if view { 20.0 } else { 16.0 })
             .gap(4.0)
             .child(run(s, words, body::inner(paint)))
             .child(drawn);
@@ -49,10 +46,9 @@ pub fn aside(s: &State, words: &[Inline], control: &Control, paint: Paint) -> El
         .max_w(widest)
         .gap(16.0)
         .items_start()
-        .mt(4.0)
-        .mb(12.0)
+        .mb(if view { 12.0 } else { 4.0 })
         .child(run(s, words, body::inner(paint)).grow(1.0).shrink())
-        .child(drawn)
+        .child(drawn.mb(if view { 0.0 } else { 4.0 }))
 }
 
 /// The card of a person that somebody introduced. A press opens the profile.

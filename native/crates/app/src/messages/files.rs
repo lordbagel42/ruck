@@ -426,7 +426,7 @@ pub fn size(bytes: u64) -> String {
 fn kind(file: &File) -> (rune::Color, Icon) {
     let color = |name| theme::color(name).unwrap_or(theme::selected());
     match file.filetype.as_str() {
-        "pdf" => (color("#e01e5a"), Icon::Document),
+        "pdf" => (color("#e01e5a"), Icon::Pdf),
         "doc" | "docx" | "gdoc" | "odt" | "rtf" | "pages" => (color("#1d9bd1"), Icon::Document),
         "xls" | "xlsx" | "csv" | "gsheet" | "ods" | "numbers" => (color("#2bac76"), Icon::Table),
         "ppt" | "pptx" | "gpres" | "odp" | "key" => (color("#e8912d"), Icon::Image),
@@ -472,7 +472,8 @@ fn card(s: &State, file: &File, width: f32) -> El {
     let opened = file.clone();
     let head = row()
         .w_full()
-        .padding(12.0)
+        .h(60.0)
+        .px(12.0)
         .gap(12.0)
         .items_center()
         .child(tile(file))

@@ -345,8 +345,10 @@ pub fn width(s: &State) -> f32 {
     let wide = !matches!(s.tab, Tab::Home | Tab::Files | Tab::Tools);
     let width = if wide {
         s.prefs.list_width
-    } else {
+    } else if s.prefs.sidebar_width > 0.0 {
         s.prefs.sidebar_width
+    } else {
+        ((s.sidebar.window.get() - 74.0) * 0.24).floor()
     };
     width.clamp(MIN_WIDTH, most)
 }

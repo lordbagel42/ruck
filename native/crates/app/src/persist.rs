@@ -30,6 +30,7 @@ pub struct Prefs {
     /// Show a desktop notification for direct messages and mentions.
     pub notifications: bool,
     pub sidebar_hidden: bool,
+    /// Zero where the user did not choose one: the sidebar then follows the window.
     pub sidebar_width: f32,
     /// The width of the lists on the tabs beside Home, which hold more.
     pub list_width: f32,
@@ -88,7 +89,7 @@ impl Default for Prefs {
         Self {
             notifications: true,
             sidebar_hidden: false,
-            sidebar_width: 289.0,
+            sidebar_width: 0.0,
             list_width: 457.0,
             pane_width: None,
             split_width: None,

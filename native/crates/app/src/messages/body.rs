@@ -163,8 +163,15 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
     let jumbo = paint.jumbo && large && is_only_emoji(&content);
     let mut out = Vec::with_capacity(content.len() + 1);
     let mut marked = !paint.edited;
+    // An app's window has its own distances.
+    let view = matches!(paint.host, Some(Host::View(_)));
     for (at, block) in content.iter().enumerate() {
         let mark = paint.edited && at == last;
+        let (above, below) = match (view, at) {
+            (true, _) => (4.0, 8.0),
+            (false, 0) => (0.0, 4.0),
+            (false, _) => (8.0, 4.0),
+        };
         match block {
             Block::Text(items) => {
                 marked |= mark;
@@ -174,7 +181,7 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                     ..paint
                 };
                 let text = run(s, items, paint);
-                out.push(if app { text.mt(4.0).mb(8.0) } else { text });
+                out.push(if app { text.mt(above).mb(below) } else { text });
             }
             Block::Header(title, level) => out.push(
                 text(title.clone())
@@ -186,8 +193,8 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                     .color(paint.color)
                     .w_full()
                     .wrap()
-                    .mt(4.0)
-                    .mb(8.0)
+                    .mt(if view || at == 0 { 4.0 } else { 15.0 })
+                    .mb(below)
                     .selectable(true),
             ),
             Block::Quote(items) => {
@@ -223,16 +230,17 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                     found: paint.found,
                     host: None,
                 };
-                let mut line = row().w_full().gap(4.0).items_center().mt(8.0).mb(2.0);
+                let high = if icons.is_empty() { 22.5 } else { 25.5 };
+                let mut line = row().w_full().gap(4.0).min_h(high).my(4.0);
                 for icon in icons {
                     line =
                         line.child(files::square(s, &icon.url, 20.0, 2.0).help(icon.alt.clone()));
                 }
-                let gap = if icons.is_empty() { 0.0 } else { 4.0 };
-                out.push(line.child(run(s, text, small).grow(1.0).shrink().pl(gap)));
+                let text = run(s, text, small).grow(1.0).shrink();
+                out.push(line.child(text.pt(4.0).pb(2.5)));
             }
             Block::Fields(fields) => {
-                let mut grid = col().w_full().max_w(600.0).gap(8.0).mt(4.0).mb(8.0);
+                let mut grid = col().w_full().max_w(600.0).gap(8.0).mt(above).mb(below);
                 for pair in fields.chunks(2) {
                     let mut line = row().w_full().items_start();
                     for field in pair {
@@ -247,8 +255,8 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                     .w_full()
                     .gap(16.0)
                     .items_start()
-                    .mt(4.0)
-                    .mb(8.0)
+                    .mt(above)
+                    .mb(below)
                     .child(run(s, text, inner(paint)).grow(1.0).shrink())
                     .child(files::square(s, &picture.url, 88.0, 8.0).label(picture.alt.clone())),
             ),
@@ -257,7 +265,7 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                     .w_full()
                     .flex_wrap()
                     .gap(8.0)
-                    .mt(4.0)
+                    .mt(if view { 4.0 } else { 8.0 })
                     .mb(8.0)
                     .items_start()
                     .children(
@@ -278,7 +286,7 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                 control,
             )),
             Block::Table(rows) => out.push(table(s, rows, paint)),
-            Block::Aside { text, control } => out.push(apps::aside(s, text, control, paint)),
+            Block::Aside { text, control } => out.push(apps::aside(s, text, control, paint).mt(above)),
             Block::Alert { level, text } => out.push(apps::alert(s, level, text, paint)),
             Block::Cards(cards) => out.push(apps::cards(s, cards, paint)),
             Block::Video(video) => out.push(apps::video(s, video, paint)),

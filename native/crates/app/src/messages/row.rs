@@ -584,7 +584,11 @@ fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::C
                 .child(
                     rich(label, spans)
                         .font(theme::LABEL)
-                        .color(theme::time())
+                        .color(if icon == Icon::LaterFilled {
+                            color
+                        } else {
+                            theme::time()
+                        })
                         .shrink()
                         .truncate(),
                 ),
@@ -593,10 +597,10 @@ fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::C
     if message.saved {
         tint = Some(theme::link_wash());
         add(
-            Icon::Bookmark,
+            Icon::LaterFilled,
             theme::link(),
             "Saved for later".to_owned(),
-            0,
+            "Saved for later".len(),
         );
     }
     if let Some(user) = &message.pinned_by {

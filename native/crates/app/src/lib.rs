@@ -89,6 +89,8 @@ use rune::{App, AppSpec};
 
 /// The app, ready to run in a window or headless.
 pub fn app(launch: Launch) -> App<State> {
+    #[cfg(target_os = "macos")]
+    allow_more_files();
     let spec = AppSpec {
         min_size: Some((640.0, 420.0)),
         fonts: theme::FONTS,
@@ -111,4 +113,20 @@ pub fn app(launch: Launch) -> App<State> {
     .settle_ready(Duration::from_secs(20), |s| {
         s.scene.is_none() && !s.huddle.stages && s.pictures.is_idle()
     })
+}
+
+/// macOS lets a process have 256 files and sockets open until it asks for more. A few workspaces
+/// with a huddle come close to that, and the tests go far over it.
+#[cfg(target_os = "macos")]
+fn allow_more_files() {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+    /// The most that macOS gives to a process.
+    const MOST: u64 = 10_240;
+    let mut limit = getrlimit(Resource::Nofile);
+    let most = limit.maximum.map_or(MOST, |most| most.min(MOST));
+    if limit.current.is_some_and(|now| now < most) {
+        limit.current = Some(most);
+        // With the old limit the app still works.
+        let _ = setrlimit(Resource::Nofile, limit);
+    }
 }

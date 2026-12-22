@@ -428,6 +428,11 @@ mod tests {
         window.until("the fields of the workspace come", |s| {
             super::fields(s).any(|field| field.kind == "text")
         });
+        // The part about the name comes with another answer.
+        window.until("the name can be recorded", |s| {
+            let said = s.profile.said.get(&s.store().me);
+            said.is_some_and(|said| said.takes_sound() && said.takes_words())
+        });
         let field = |s: &crate::state::State| {
             let mut fields = super::fields(s);
             fields.find(|field| field.kind == "text").cloned()

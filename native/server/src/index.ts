@@ -14,8 +14,8 @@ const MOST_JSON = 2 << 20
 const MOST_PICTURE = 10 << 20
 const MOST_TRACES = 32 << 20
 const MOST_ENTRIES = 2000
-/** The most agents that reports start in a day, so that a fault does not start hundreds. */
-const MOST_AGENTS = 20
+/** The most reports in a day that an agent hears about, so that a fault does not send thousands. */
+const MOST_CALLS = 200
 
 /** A request that the server does not take. */
 class Refused extends Error {
@@ -230,7 +230,7 @@ async function call(
   if (!env.AGENTS) return
   const [called] = await sql`update reports set called = now()
     where id = ${id} and called is null and reporter in (select reporter from reporters)
-      and (select count(*) from reports where called > now() - interval '1 day') < ${MOST_AGENTS}
+      and (select count(*) from reports where called > now() - interval '1 day') < ${MOST_CALLS}
     returning id`
   if (!called) return
   let failed = ''

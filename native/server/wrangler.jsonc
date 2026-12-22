@@ -7,7 +7,7 @@
   "workers_dev": false,
   "preview_urls": false,
   "observability": { "enabled": true },
-  // Whether a bug report starts an agent. The server keeps each report in both cases.
+  // Whether an agent hears about each bug report. The server keeps each report in both cases.
   "vars": { "AGENTS": true },
   // Secrets: DATABASE_URL, ADMIN_KEY, AMP_WEBHOOK.
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "taut-native" }],

@@ -55,6 +55,7 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
         return waiting();
     };
     match (&timeline.load, timeline.messages.is_empty()) {
+        _ if !s.link.offline && super::seeks(s, spot, timeline) => return waiting(),
         (Load::Ready, _) | (_, false) => {}
         _ if s.link.offline => return no_connection(),
         (Load::Failed(error), _) => return failed(spot, &error.to_string()),

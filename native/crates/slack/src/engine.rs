@@ -422,6 +422,8 @@ pub enum Event {
         channel: Id,
         root: Ts,
         messages: Vec<Arc<Message>>,
+        /// Newer replies are on their way.
+        more: bool,
     },
     ThreadFailed {
         channel: Id,
@@ -1455,14 +1457,15 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                         cursor = next_cursor(&page);
                         // Slack can say that there is more and not give a cursor.
                         after = messages.last().map(|last| last.ts.to_string());
-                        let grew = messages.len() > known;
+                        let more = page["has_more"] == true && messages.len() > known;
                         // The reader sees the first page at once; the rest replaces it.
                         out.send(Event::Thread {
                             channel: channel.clone(),
                             root,
                             messages: messages.clone(),
+                            more,
                         });
-                        if page["has_more"] != true || !grew {
+                        if !more {
                             let said = messages.first().map_or(0, |root| root.reply_count);
                             let missing = i64::from(said) - (messages.len() as i64 - 1);
                             trace::measure("thread_replies", messages.len() as f64 - 1.0);

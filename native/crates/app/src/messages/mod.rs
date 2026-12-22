@@ -52,6 +52,9 @@ const MARK_SECS: f64 = 2.5;
 const NEW_FROM_TOP: f32 = 80.0;
 /// About how many messages fit in a list.
 const SHOWN: usize = 8;
+/// How many replies a jump needs below its goal while more load. They fill any window, so the list
+/// is not at its end, where it would follow what comes.
+const BELOW: usize = 50;
 
 #[derive(Default)]
 pub struct Ui {
@@ -313,10 +316,23 @@ pub fn fold_all(s: &mut State, spot: &Spot, folded: bool) {
 
 /// Whether the messages around a time are loaded.
 fn covers(timeline: &Timeline, ts: Ts) -> bool {
+    if timeline.loading_newer && !timeline.detached {
+        let below = timeline.messages.iter().rev().take_while(|m| m.ts > ts);
+        return below.count() >= BELOW;
+    }
     let (Some(first), Some(last)) = (timeline.messages.first(), timeline.messages.last()) else {
         return false;
     };
     (first.ts <= ts || !timeline.has_more) && (ts <= last.ts || !timeline.detached)
+}
+
+/// Whether a jump waits for the part of a thread that has its goal.
+fn seeks(s: &State, spot: &Spot, timeline: &Timeline) -> bool {
+    let goal = s.messages.reading(spot).and_then(|reading| reading.goal);
+    let Some(Goal::Message { ts, .. }) = goal.filter(|_| spot.thread.is_some()) else {
+        return false;
+    };
+    timeline.load == Load::Loading || timeline.loading_newer && !covers(timeline, ts)
 }
 
 fn hover(s: &mut State, spot: &Spot, ts: Ts, on: bool, now: f64) {

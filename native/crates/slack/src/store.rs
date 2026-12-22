@@ -2010,10 +2010,18 @@ impl Store {
                 channel,
                 root,
                 messages,
+                more,
             } => {
-                let messages = self.number(messages);
+                let mut messages = self.number(messages);
                 let timeline = self.replies.entry((channel, root)).or_default();
+                if more && let Some(last) = messages.last().map(|last| last.ts) {
+                    // A thread that loads again keeps the replies that did not come yet.
+                    let known = timeline.messages.iter();
+                    let rest = known.filter(|message| message.ts > last && message.is_sent());
+                    messages.extend(rest.cloned());
+                }
                 timeline.merge_newest(messages, false);
+                timeline.loading_newer = more;
                 timeline.load = Load::Ready;
             }
             Event::ThreadFailed {
@@ -2022,6 +2030,7 @@ impl Store {
                 error,
             } => {
                 if let Some(timeline) = self.replies.get_mut(&(channel, root)) {
+                    timeline.loading_newer = false;
                     timeline.load = Load::Failed(error);
                     timeline.version += 1;
                 }

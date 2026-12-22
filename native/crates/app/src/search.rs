@@ -1273,10 +1273,7 @@ pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
         .items_start()
         .hover_border(theme::edge())
         .on_press(move |s: &mut State, tx: &mut Tx| match thread {
-            Some(root) => {
-                s.open_channel(&open, tx);
-                s.open_thread(&open, root, tx);
-            }
+            Some(root) => s.open_reply(&open, root, ts, tx),
             None => s.open_message(&open, ts, tx),
         })
         .child(match &message.icon_url {

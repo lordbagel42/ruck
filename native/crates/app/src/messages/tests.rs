@@ -285,6 +285,51 @@ fn a_jump_to_an_old_message_leads_back_to_the_newest() {
 }
 
 #[test]
+fn a_search_result_opens_its_long_thread_at_the_reply() {
+    // Slack gives 200 replies at a time. One is at the end of such a page and one is on the last.
+    for place in [195, 430] {
+        let mut reader = Reader::new("general");
+        let channel = reader.spot.channel.clone();
+        let mock = reader.window.rt.state.mock.as_ref().unwrap();
+        let root = mock.say(&channel, json!({"user": "UADA", "text": "A long thread"}));
+        let replies: Vec<Ts> = (0..450)
+            .map(|at| {
+                let text = format!("pebble{at:03}");
+                let reply = json!({"user": "UADA", "text": text, "thread_ts": root});
+                Ts::parse(&mock.say(&channel, reply)).unwrap()
+            })
+            .collect();
+        reader.spot.thread = Ts::parse(&root);
+
+        // The second one is in a thread that is open and loaded.
+        for at in [place, 30] {
+            let ctrl = rune::Mods {
+                cmd: true,
+                ctrl: true,
+                ..rune::Mods::NONE
+            };
+            reader.window.press_with(rune::Key::Command('g'), ctrl);
+            reader.window.write(&format!("pebble{at:03}"));
+            reader.window.press(rune::Key::Enter);
+            let result = format!("result-{channel}-{}", replies[at]);
+            reader.window.until("the result shows", |s| {
+                s.search.found() == Some(1) && s.page == crate::state::Page::Search
+            });
+            reader.rest();
+            reader.window.click(&result);
+            let spot = reader.spot.clone();
+            reader.window.until("the whole thread loads", |s| {
+                let store = s.store();
+                super::timeline(&store, &spot).is_some_and(|t| t.messages.len() == 451)
+            });
+            reader.rest();
+            let y = reader.top_of(replies[at]).expect("the reply shows");
+            assert!((200.0..500.0).contains(&y), "in the middle, not at {y}");
+        }
+    }
+}
+
+#[test]
 fn sending_from_old_messages_goes_to_the_end() {
     let mut reader = Reader::new("general");
     let old = {

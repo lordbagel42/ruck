@@ -99,7 +99,7 @@ pub fn take(s: &mut State, folder: &Path, asked: bool, tx: &mut Tx) {
     let Some(Value::Object(config)) = config else {
         if asked {
             s.toast(
-                "Taut cannot read the settings of the older Taut.".into(),
+                "Taut Native cannot read the settings of the older Taut.".into(),
                 tx,
             );
         }
@@ -114,11 +114,11 @@ pub fn take(s: &mut State, folder: &Path, asked: bool, tx: &mut Tx) {
                 text,
                 ok: "Show Plugins".into(),
                 danger: false,
-                run: Rc::new(|s, _| super::open(s, "Taut")),
+                run: Rc::new(|s, _| super::open(s, "Taut Native")),
             };
             overlay::push(s, Overlay::Ask(confirm, "Close".into()));
         }
-        None if asked => s.toast("Taut already has all of it.".into(), tx),
+        None if asked => s.toast("Taut Native already has all of it.".into(), tx),
         None => {}
     }
 }
@@ -408,7 +408,7 @@ fn describe(taken: &Taken) -> Option<String> {
         ));
     }
     if !taken.missing.is_empty() {
-        lines.push(format!("Not in this Taut: {}.", list(&taken.missing)));
+        lines.push(format!("Not in Taut Native: {}.", list(&taken.missing)));
     }
     Some(lines.join("\n\n"))
 }

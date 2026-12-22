@@ -18,7 +18,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let word = |words: String, color| text(words).font(theme::LABEL).color(color);
     if problems.is_empty() {
         return word(
-            "Slack refused nothing since Taut started.".into(),
+            "Slack refused nothing since Taut Native started.".into(),
             theme::muted(),
         );
     }
@@ -75,12 +75,15 @@ pub fn written(s: &State) -> String {
         false => "one workspace or not known",
     };
     let version = env!("CARGO_PKG_VERSION");
-    let mut out = format!("Taut {version} on {}, {kind}\n", std::env::consts::OS);
+    let mut out = format!(
+        "Taut Native {version} on {}, {kind}\n",
+        std::env::consts::OS
+    );
     if let Some(session) = &s.link.session {
         out.push_str(match (&session.key, &session.cookies) {
             (Some(Kept::System(_)), _) => "Session: bound to a key in the key store\n",
             (Some(Kept::Enclave(_)), _) => "Session: bound to a key of the Secure Enclave\n",
-            (Some(Kept::Here(_)), _) => "Session: bound to a key in Taut's folder\n",
+            (Some(Kept::Here(_)), _) => "Session: bound to a key in Taut Native's folder\n",
             (None, Some(_)) => "Session: from a link, not bound\n",
             (None, None) => "Session: from a cookie\n",
         });

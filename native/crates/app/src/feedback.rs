@@ -305,7 +305,7 @@ fn send(s: &mut State, _: &mut Tx) {
 
 /// The button in the top bar.
 pub fn button(s: &State) -> El {
-    crate::chrome::small_button(s, "report-bug", "Report a bug in Taut", Icon::Bug)
+    crate::chrome::small_button(s, "report-bug", "Report a bug in Taut Native", Icon::Bug)
         .help_keys([crate::keys::name("Shift+B")])
         .on_press(open)
 }

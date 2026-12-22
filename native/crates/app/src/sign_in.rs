@@ -430,7 +430,8 @@ fn waiting(s: &State) -> El {
     let form = &s.sign_in;
     let has_text = !form.link.text.trim().is_empty();
     let other = s.desktop.links_go_to.as_ref().map(|name| {
-        let news = format!("Slack’s links open in {name} on this computer, and not in Taut.");
+        let news =
+            format!("Slack’s links open in {name} on this computer, and not in Taut Native.");
         col()
             .key("links-elsewhere")
             .w_full()
@@ -443,7 +444,7 @@ fn waiting(s: &State) -> El {
             .child(
                 button(
                     "borrow-links",
-                    "Open them in Taut until I am signed in",
+                    "Open them in Taut Native until I am signed in",
                     Look::Plain,
                 )
                 .w_full()
@@ -564,7 +565,7 @@ fn cookie_form(s: &State) -> El {
                     )
             }))
             .child(
-                text("Taut keeps these on this computer and sends them only to Slack.")
+                text("Taut Native keeps these on this computer and sends them only to Slack.")
                     .font(theme::LABEL)
                     .color(theme::muted())
                     .wrap(),
@@ -630,7 +631,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let (title, detail, form) = if let Some(link) = &ui.asks {
         (
             "Sign in with this link?",
-            "Another program opened a link that signs Taut in to Slack. Continue only if you \
+            "Another program opened a link that signs Taut Native in to Slack. Continue only if you \
              signed in to Slack in your browser just now.",
             question(s, link),
         )
@@ -638,7 +639,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         (
             "Continue in your browser",
             if desktop::gets_links(s) {
-                "Sign in to Slack there. Slack then sends you back to Taut."
+                "Sign in to Slack there. Slack then sends you back to Taut Native."
             } else {
                 "Sign in to Slack there. Then copy the link that opens Slack’s app, and paste it here."
             },
@@ -651,11 +652,10 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             "Sign in to your workspace"
         };
         if ui.by_cookie {
-            let detail =
-                "Taut uses the session of Safari or Firefox, where you are signed in to Slack.";
+            let detail = "Taut Native uses the session of Safari or Firefox, where you are signed in to Slack.";
             (title, detail, cookie_form(s))
         } else {
-            let detail = "Slack asks for your password in your browser. Taut never sees it.";
+            let detail = "Slack asks for your password in your browser. Taut Native never sees it.";
             (title, detail, browser_form(s))
         }
     };

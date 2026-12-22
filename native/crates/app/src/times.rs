@@ -184,7 +184,7 @@ pub fn reminders(s: &State) -> Vec<Row> {
         let when = when
             .replacen("Today", "today", 1)
             .replacen("Tomorrow", "tomorrow", 1);
-        s.toast(format!("Taut reminds you {when}"), tx);
+        s.toast(format!("Taut Native reminds you {when}"), tx);
     };
     let later = [("In 30 mins", 30), ("In 1 hour", 60), ("In 3 hours", 180)];
     let later = later.map(|(label, minutes)| (label.to_owned(), now() + minutes * 60));

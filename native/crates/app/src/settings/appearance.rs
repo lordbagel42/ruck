@@ -233,7 +233,7 @@ const TOP: &[Part] = &[
     Part::Gap(8.0),
     Part::Head("Color Mode"),
     Part::Text(
-        "Choose if Taut’s appearance should be light or dark, or follow your computer’s settings.",
+        "Choose if Taut Native’s appearance should be light or dark, or follow your computer’s settings.",
     ),
     Part::Gap(6.0),
     Part::Own(modes),

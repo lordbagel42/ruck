@@ -407,7 +407,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             return true;
         };
         s.messages.media.playing = None;
-        s.toast(format!("Taut cannot play this file here. {why}"), tx);
+        s.toast(format!("Taut Native cannot play this file here. {why}"), tx);
         downloads::save(s, &file.url_private, &file.name, true, tx);
         changed = true;
     }

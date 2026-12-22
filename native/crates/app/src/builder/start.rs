@@ -1357,7 +1357,7 @@ pub fn view(s: &State) -> El {
         (_, "user_joined_channel") => vec![channels(s, None, "Select channels")],
         (_, "list_record_created" | "list_record_updated") => vec![list(s)],
         _ => vec![quiet(
-            "Taut cannot change the settings of this event yet. You can change them in Slack.",
+            "Taut Native cannot change the settings of this event yet. You can change them in Slack.",
             theme::body(),
         )],
     };

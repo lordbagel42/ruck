@@ -58,8 +58,8 @@ pub fn button(s: &State) -> Option<El> {
     }
     let is_new = newest(s) > seen(s);
     let label = match is_new {
-        true => "What’s new in Taut, new changes",
-        false => "What’s new in Taut",
+        true => "What’s new in Taut Native, new changes",
+        false => "What’s new in Taut Native",
     };
     let dot = is_new.then(|| {
         el().pin(None, Some(3.0), Some(3.0), None)
@@ -68,7 +68,7 @@ pub fn button(s: &State) -> Option<El> {
             .fill(theme::DOT)
     });
     Some(
-        chrome::small_button(s, "whats-new", "What’s new in Taut", Icon::Megaphone)
+        chrome::small_button(s, "whats-new", "What’s new in Taut Native", Icon::Megaphone)
             .label(label)
             .expanded(matches!(s.overlay, Some(Overlay::News)))
             .children(dot)
@@ -125,14 +125,14 @@ pub fn view(s: &State) -> El {
         .px(20.0)
         .pt(10.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], theme::border())
-        .child(
-            ui::link("news-settings", "Taut settings").on_press(|s: &mut State, _: &mut Tx| {
-                settings::open(s, "Taut");
-            }),
-        );
+        .child(ui::link("news-settings", "Taut Native settings").on_press(
+            |s: &mut State, _: &mut Tx| {
+                settings::open(s, "Taut Native");
+            },
+        ));
     ui::popover(
         "news",
-        "What’s new in Taut",
+        "What’s new in Taut Native",
         "whats-new",
         Side::Bottom,
         Align::End,

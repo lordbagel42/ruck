@@ -468,7 +468,7 @@ async fn a_binding_that_taut_does_not_know_ends_the_sign_in() {
     let server = Server::start(move |_| (head, ONE.into())).await;
     let shown = exchange(&server).await.unwrap_err().to_string();
     assert!(
-        shown.contains("in a way that Taut does not know"),
+        shown.contains("in a way that Taut Native does not know"),
         "{shown}"
     );
     assert_eq!(server.asked(), 1, "the session must stay unused");

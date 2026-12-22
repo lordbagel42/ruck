@@ -230,8 +230,8 @@ impl Report {
             return Err("The screenshot is too large".into());
         }
         let failed = |error: reqwest::Error| match error.status() {
-            Some(status) => format!("Taut's server refused the report: {status}"),
-            None => "No connection to Taut's server".to_owned(),
+            Some(status) => format!("Taut Native's server refused the report: {status}"),
+            None => "No connection to Taut Native's server".to_owned(),
         };
         let http = http().timeout(PATIENCE).build().map_err(failed)?;
         let reports = format!("{server}/v1/reports");

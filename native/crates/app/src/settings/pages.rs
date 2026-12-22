@@ -86,7 +86,7 @@ pub const PAGES: &[Page] = &[
         view: |s, cx| parts(s, cx, ADVANCED),
     },
     Page {
-        title: "Taut",
+        title: "Taut Native",
         icon: Icon::Puzzle,
         view: plugins::view,
     },
@@ -1279,7 +1279,7 @@ const LANGUAGE: &[Part] = &[
     ),
     Part::Gap(8.0),
     Part::Text(
-        "Choose the language you’d like to use with Slack. ~Taut writes dates in it. Its other text is English.~",
+        "Choose the language you’d like to use with Slack. ~Taut Native writes dates in it. Its other text is English.~",
     ),
     Part::Gap(20.0),
     Part::Head("Time zone"),
@@ -1849,7 +1849,7 @@ const ADVANCED: &[Part] = &[
     Part::Gap(8.0),
     Part::Own(download_options),
     Part::Line,
-    Part::Head("Help make Taut better"),
+    Part::Head("Help make Taut Native better"),
     Part::Gap(12.0),
     Part::Check(Check {
         setting: Setting::App(
@@ -1859,15 +1859,15 @@ const ADVANCED: &[Part] = &[
                 taut_slack::trace::share(on);
             },
         ),
-        label: "Send a log to the people who make Taut",
-        note: "It has the names of Slack’s methods, error codes, times, sizes, the kind of page that is open, and where Taut failed. It has no messages, names, IDs, tokens or cookies.",
+        label: "Send a log to the people who make Taut Native",
+        note: "It has the names of Slack’s methods, error codes, times, sizes, the kind of page that is open, and where Taut Native failed. It has no messages, names, IDs, tokens or cookies.",
         default: true,
         indent: false,
     }),
     Part::Line,
     Part::Head("What Slack refused"),
     Part::Text(
-        "~A report for the people who make Taut. It has the names of Slack’s methods, the error codes, how often and when. It has no messages, names, tokens or cookies.~",
+        "~A report for the people who make Taut Native. It has the names of Slack’s methods, the error codes, how often and when. It has no messages, names, tokens or cookies.~",
     ),
     Part::Gap(10.0),
     Part::Own(report::view),
@@ -1886,7 +1886,7 @@ fn desktop_options(s: &State, _: &mut Cx<State>) -> El {
         option("stays", label, "", on, false).on_press(move |s: &mut State| s.prefs.stays = !on)
     });
     let links = ui.takes_links.map(|on| {
-        let label = "Open Slack links in Taut";
+        let label = "Open Slack links in Taut Native";
         let note =
             "Links from your browser and other programs open here, and not in Slack’s own app.";
         option("takes-links", label, note, on, false)

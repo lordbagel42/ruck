@@ -227,7 +227,7 @@ pub fn arrive(s: &mut State, url: &str, tx: &mut Tx) {
     }
     let news = match Route::parse(url) {
         Some(_) => "You are not signed in to the workspace of this link.",
-        None => "Taut cannot open this link.",
+        None => "Taut Native cannot open this link.",
     };
     s.toast(news.into(), tx);
 }

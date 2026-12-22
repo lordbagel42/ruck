@@ -199,7 +199,7 @@ fn a_plugin_from_the_web_runs_only_after_a_look_at_it() {
     let file = std::sync::Arc::new(std::sync::Mutex::new(EXAMPLE.to_owned()));
     let url = serve(file.clone());
 
-    window.run(|s, _| open(s, "Taut"));
+    window.run(|s, _| open(s, "Taut Native"));
     window.click("plugin-add-page");
     window.click("plugin-address");
     window.write("ftp://a.example/A.tsx");
@@ -441,7 +441,7 @@ fn the_plugins_of_the_older_taut_come_over() {
         "Turned off: Nicknames.",
         "With your settings: Admin Backend, Last Seen, Who Reacted.",
         "enter it again in: Private Channel.",
-        "Not in this Taut: Experiments.",
+        "Not in Taut Native: Experiments.",
     ] {
         assert!(shown.contains(text), "{text}\n{shown}");
     }
@@ -490,7 +490,7 @@ fn the_plugins_of_the_older_taut_come_over() {
     assert!(state.overlay.is_none() && !state.plugins.get("WhoReacted").unwrap().enabled);
 
     // The button does it again, and what the user saved here stays.
-    window.run(|s, _| open(s, "Taut"));
+    window.run(|s, _| open(s, "Taut Native"));
     window.click("plugin-older");
     let state = &window.rt.state;
     assert!(state.plugins.get("WhoReacted").unwrap().is_running());

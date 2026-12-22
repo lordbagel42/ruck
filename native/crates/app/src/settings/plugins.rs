@@ -92,7 +92,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> Vec<El> {
 
 /// Opens the settings of one plugin.
 pub fn open(s: &mut State, id: &str) {
-    super::open(s, "Taut");
+    super::open(s, "Taut Native");
     s.settings.plugins.show(Rc::from(id));
 }
 
@@ -108,7 +108,7 @@ fn list(s: &State) -> Vec<El> {
     let mut out = vec![
         heading("Plugins", theme::PREFS_TITLE).pb(6.0),
         words(
-            "Plugins change what Taut shows and does. You can write your own: Taut reads them from [your plugin folder](Folder).",
+            "Plugins change what Taut Native shows and does. You can write your own: Taut Native reads them from [your plugin folder](Folder).",
             theme::body(),
             false,
         )
@@ -185,7 +185,7 @@ fn list(s: &State) -> Vec<El> {
         out.push(text(none).font(theme::BODY).color(theme::muted()).pt(16.0));
     }
     out.push(line());
-    out.push(small(&format!("Taut {}", env!("CARGO_PKG_VERSION"))));
+    out.push(small(&format!("Taut Native {}", env!("CARGO_PKG_VERSION"))));
     out
 }
 
@@ -349,7 +349,7 @@ fn own(s: &State, plugin: &Plugin, path: &Path) -> El {
                     danger: true,
                     run: Rc::new(move |s, tx| match s.plugins.remove(&id) {
                         Ok(()) => s.settings.plugins.open = None,
-                        Err(error) => s.toast(format!("Taut cannot remove it: {error}"), tx),
+                        Err(error) => s.toast(format!("Taut Native cannot remove it: {error}"), tx),
                     }),
                 },
             );

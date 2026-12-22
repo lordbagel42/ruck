@@ -1,4 +1,4 @@
-# Working on native Taut
+# Working on Taut Native
 
 A Slack client in Rust: the UI is [Rune](https://github.com/anomalyco/rune), plugins are TypeScript in [PsychoScript](https://github.com/anomalyco/psychoscript). The rest of the repository is the older client mod, which this does not use. Its `docs/` do not apply here.
 
@@ -114,6 +114,7 @@ Look up Rune methods in `/tmp/src/rune/docs/api-index.md` before you guess, for 
 - Never hold `store_mut()` while you call a plugin, and never hold any store borrow across a call that takes `&mut State`. Clone the `Arc` you need, drop the borrow, then call.
 - Read users with `store.user(id)`. A miss is recorded and loaded, and `names_version` grows when it lands.
 - Tokens and cookies go only to Slack's hosts. `Client` enforces this. Never log them.
+- The app is "Taut Native" in everything that a person sees. The older one is "the older Taut". The program, the crates, the folder with the user's data, the entry in the key store and the archive of an update keep the name `taut` or `Taut`, because another name loses what they hold.
 - Use colours and text styles from `theme.rs`, and parts from `ui.rs` and `icons.rs`. Colours are functions, such as `theme::bg()`, because light mode changes them. `native/scripts/theme-names FILE...` updates code that still has the old constants. Colours of the rail and the sidebar are in `s.prefs.chrome()`. Look at `--scene light` too.
 - Rune does not shrink items by default. Put `.min_h(0.0)` on each parent above a scroller and `.shrink()` on text that must truncate.
 - Tests go beside the code. Test what callers rely on, against the mock where the network matters.

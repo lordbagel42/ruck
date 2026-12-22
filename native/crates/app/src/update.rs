@@ -179,6 +179,24 @@ impl Place {
         Ok(true)
     }
 
+    /// The first builds had this name, and a build keeps the place of the one before it. Returns
+    /// where the program is after the change.
+    #[cfg(target_os = "macos")]
+    fn rename(&self) -> Option<PathBuf> {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        if self.app.file_name()? != "Taut.app" {
+            return None;
+        }
+        let new = self.app.with_file_name("Taut Native.app");
+        renameat_with(CWD, &self.app, CWD, &new, RenameFlags::NOREPLACE).ok()?;
+        Some(new.join("Contents/MacOS/taut"))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn rename(&self) -> Option<PathBuf> {
+        None
+    }
+
     #[cfg(target_os = "macos")]
     fn swap(&self, from: &Path) -> io::Result<()> {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -200,16 +218,22 @@ pub fn apply(launch: &Launch) {
     let Some(now) = build().filter(|_| launch.is_own()) else {
         return;
     };
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(mut exe) = std::env::current_exe() else {
         return;
     };
-    match Place::of(&exe).map(|place| place.apply(now)) {
-        Some(Ok(true)) => {}
-        Some(Err(error)) => {
+    let Some(place) = Place::of(&exe) else {
+        return;
+    };
+    match place.apply(now) {
+        Ok(true) => {}
+        Ok(false) => match place.rename() {
+            Some(renamed) => exe = renamed,
+            None => return,
+        },
+        Err(error) => {
             Fault("install", String::new()).tell();
             return eprintln!("taut: cannot install the update: {error}");
         }
-        _ => return,
     }
     // Rune starts Taut again with the same words. They must not hide the window or open a link
     // for a second time.

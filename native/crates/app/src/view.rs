@@ -630,7 +630,7 @@ pub const SCENES: &[Scene] = &[
         s.scene = Some(|s, _| settings::open(s, "Advanced"));
     }),
     ("preferences-taut", |s| {
-        s.scene = Some(|s, _| settings::open(s, "Taut"));
+        s.scene = Some(|s, _| settings::open(s, "Taut Native"));
     }),
     ("preferences-plugin", |s| {
         s.scene = Some(|s, _| settings::open_plugin(s, "Nicknames"));
@@ -1078,7 +1078,7 @@ pub fn page(s: &State, cx: &mut Cx<State>) -> El {
                 ui::notice(
                     Icon::Offline,
                     "The workspace did not load",
-                    &format!("{error}. Taut tries again by itself."),
+                    &format!("{error}. Taut Native tries again by itself."),
                 )
                 .child(
                     ui::button("retry", "Try now", Look::Plain)

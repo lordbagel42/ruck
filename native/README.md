@@ -1,4 +1,4 @@
-# Native Taut
+# Taut Native
 
 A fast native Slack client with plugins that load at runtime.
 

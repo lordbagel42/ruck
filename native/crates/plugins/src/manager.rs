@@ -477,7 +477,7 @@ impl Plugins {
             self.settings.enabled.insert(plugin.id.to_string(), false);
             plugin.enabled = false;
             *plugin.error.borrow_mut() =
-                Some("It took too long to start, so Taut turned it off.".to_owned());
+                Some("It took too long to start, so Taut Native turned it off.".to_owned());
         }
         self.shared.refresh();
     }

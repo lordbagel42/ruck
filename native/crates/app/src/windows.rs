@@ -320,7 +320,7 @@ impl State {
         };
         self.windows.count += 1;
         let key = format!("{KEY}{}", self.windows.count);
-        let spec = SharedWindowSpec::new(&*key, "Taut", (width, 720.0), view::view)
+        let spec = SharedWindowSpec::new(&*key, "Taut Native", (width, 720.0), view::view)
             .min_size(SMALLEST)
             .poll(State::poll)
             .on_key(State::on_key)

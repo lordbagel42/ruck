@@ -143,7 +143,7 @@ pub fn pause_rows(s: &State) -> Vec<Row> {
 
 /// Tells the system who posts. Call it before the window opens.
 pub fn register() {
-    if let Err(error) = rune_notify::register(&Identity::new("app.taut.native", "Taut")) {
+    if let Err(error) = rune_notify::register(&Identity::new("app.taut.native", "Taut Native")) {
         eprintln!("taut: no notifications: {error}");
     }
     // Until this finishes, Linux drops every notification.

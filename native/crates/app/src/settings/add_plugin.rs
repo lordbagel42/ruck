@@ -149,7 +149,7 @@ pub(super) fn read(s: &mut State, path: &Path) {
     }
     match std::fs::read_to_string(path) {
         Ok(source) => look(s, None, &name, &source, None),
-        Err(error) => fail(s, format!("Taut cannot read {name}: {error}")),
+        Err(error) => fail(s, format!("Taut Native cannot read {name}: {error}")),
     }
 }
 
@@ -178,7 +178,7 @@ fn load(s: &mut State, source: Source, tx: &mut Tx) {
     let Some((client, threads)) =
         engine.and_then(|engine| Some((engine.client().clone(), engine.spawner()?)))
     else {
-        return s.toast("Taut is not connected.".into(), tx);
+        return s.toast("Taut Native is not connected.".into(), tx);
     };
     let (give, take) = mpsc::channel();
     let waker = s.waker.clone();
@@ -222,7 +222,7 @@ pub fn tick(s: &mut State, tx: &mut Tx) -> bool {
     let answer = match answer.try_recv() {
         Ok(answer) => answer,
         Err(mpsc::TryRecvError::Empty) => return false,
-        Err(_) => Err("Taut lost the connection.".to_owned()),
+        Err(_) => Err("Taut Native lost the connection.".to_owned()),
     };
     let from = from.clone();
     let old = from.id.as_ref().and_then(|id| s.plugins.get(id));
@@ -248,7 +248,10 @@ fn look(s: &mut State, id: Option<String>, name: &str, source: &str, origin: Opt
     let mut plugin = s.plugins.preview(&id, source);
     if let Some(error) = plugin.error() {
         let error = error.lines().next().unwrap_or_default().to_owned();
-        return fail(s, format!("Taut cannot run this file as a plugin. {error}"));
+        return fail(
+            s,
+            format!("Taut Native cannot run this file as a plugin. {error}"),
+        );
     }
     if matches!(&*id, "" | "raw" | "index" | "init") {
         let better = id_of(&plugin.meta.name);
@@ -290,7 +293,7 @@ fn add(s: &mut State, tx: &mut Tx) {
         }
         Err(error) => {
             go(s, Some(Ui::default()));
-            fail(s, format!("Taut cannot save the plugin: {error}"));
+            fail(s, format!("Taut Native cannot save the plugin: {error}"));
         }
     }
 }
@@ -314,7 +317,7 @@ export default definePlugin({
 
 /// The page for a snapshot, with or without a plugin.
 pub fn scene(s: &mut State, shows_plugin: bool) {
-    super::open(s, "Taut");
+    super::open(s, "Taut Native");
     go(s, Some(Ui::default()));
     if shows_plugin {
         let url = "https://raw.githubusercontent.com/ada/plugins/main/Deadlines.tsx";
@@ -364,7 +367,7 @@ fn ask(ui: &Ui) -> Vec<El> {
     vec![
         heading("Add a plugin", theme::PREFS_TITLE).pb(6.0),
         words(
-            "A plugin is one file, written in TypeScript or JavaScript. Taut shows what it can do before it runs.",
+            "A plugin is one file, written in TypeScript or JavaScript. Taut Native shows what it can do before it runs.",
             theme::body(),
             false,
         )
@@ -421,14 +424,15 @@ fn review(s: &State, review: &Review) -> Vec<El> {
         let name = &old.meta.name;
         out.push(
             line(format!(
-                "It takes the place of {name}, which comes with Taut."
+                "It takes the place of {name}, which comes with Taut Native."
             ))
             .pb(8.0),
         );
     }
     out.push(abilities(meta, old.filter(|_| users).map(|old| &old.meta)));
     out.push(
-        line("Add it only if you trust its author. Taut did not check it.".to_owned()).pt(12.0),
+        line("Add it only if you trust its author. Taut Native did not check it.".to_owned())
+            .pt(12.0),
     );
     let code = plugin.source().unwrap_or_default();
     let shows = review.shows_code;
@@ -530,7 +534,7 @@ pub fn abilities(meta: &Meta, old: Option<&Meta>) -> El {
     };
     let mut list = vec![entry(
         Icon::Eye,
-        "Reads the messages, people and conversations that Taut shows".to_owned(),
+        "Reads the messages, people and conversations that Taut Native shows".to_owned(),
         false,
     )];
     if meta.hosts.is_empty() {

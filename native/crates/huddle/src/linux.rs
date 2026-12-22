@@ -267,7 +267,7 @@ impl Wire {
     ) -> Result<(), Error> {
         let stream = StreamBox::new(
             &self.core,
-            "Taut huddle",
+            "Taut Native huddle",
             properties! {
                 *pipewire::keys::MEDIA_TYPE => "Video",
                 *pipewire::keys::MEDIA_CATEGORY => "Capture",

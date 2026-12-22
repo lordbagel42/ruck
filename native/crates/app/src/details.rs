@@ -953,7 +953,7 @@ fn settings(s: &State, channel: &Channel) -> El {
                 confirm_act(
                     s,
                     title,
-                    "Only the members can find and read a private channel. You cannot undo this in Taut.",
+                    "Only the members can find and read a private channel. You cannot undo this in Taut Native.",
                     "Change to private",
                     ("make the channel private", "conversations.convertToPrivate"),
                     &hide,

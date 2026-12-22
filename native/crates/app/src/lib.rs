@@ -121,7 +121,7 @@ pub fn app(launch: Launch) -> App<State> {
         setup: Some(State::setup),
         poll: Some(State::poll),
         on_key: Some(State::on_key),
-        ..AppSpec::without_init("Taut", (1280.0, 800.0), view::view)
+        ..AppSpec::without_init("Taut Native", (1280.0, 800.0), view::view)
     };
     let first_copy = launch.first_copy();
     let (hidden, frame) = (launch.hidden, launch.frame());

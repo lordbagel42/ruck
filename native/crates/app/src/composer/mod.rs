@@ -892,8 +892,9 @@ fn paste_message(s: &mut State, spot: &Spot, url: &str, tx: &mut Tx) -> bool {
     let Inline::Message { channel, ts, .. } = &link else {
         return false;
     };
-    let (spot, url, place) = (spot.clone(), url.to_owned(), (channel.clone(), *ts));
-    cards::fetch(s, &[place.clone()], move |s, mut found, tx| {
+    let (spot, url, places) = (spot.clone(), url.to_owned(), [(channel.clone(), *ts)]);
+    cards::fetch(s, &places.clone(), move |s, mut found, tx| {
+        let [place] = places;
         let message = found.remove(&place);
         s.store_mut().keep_linked(std::iter::once((place, message)));
         let Some((id, label)) = draft::pill(s, &link) else {

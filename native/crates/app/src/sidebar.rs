@@ -562,7 +562,7 @@ pub fn search(
 fn top(s: &State) -> El {
     let name = s.store().team.name.clone();
     let name = if name.is_empty() {
-        "Taut".to_owned()
+        "Taut Native".to_owned()
     } else {
         name
     };

@@ -7,10 +7,11 @@
 #   sudo apt install ./taut_VERSION_ARCH.deb
 #   tar -xzf taut_VERSION_ARCH.tar.gz -C ~/.local      # bin and share, when ~/.local/bin is in PATH
 #
-# On macOS: a .dmg and a .tar.gz with Taut.app, for the processor of this Mac. Needs nasm. No Apple
-# developer signs it, so macOS blocks a downloaded copy until this:
+# On macOS: a .dmg with "Taut Native.app", and a .tar.gz with the same app as Taut.app, for the
+# processor of this Mac. Needs nasm. No Apple developer signs it, so macOS blocks a downloaded copy
+# until this:
 #
-#   xattr -dr com.apple.quarantine /Applications/Taut.app
+#   xattr -dr com.apple.quarantine "/Applications/Taut Native.app"
 #
 # Taut's own certificate signs it, if a keychain of this Mac has it. macOS then sees that an update
 # is the same app, and does not ask again for the camera, the microphone and the screen. Without
@@ -53,8 +54,8 @@ if [ "$(uname)" = Darwin ]; then
 		<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 		<plist version="1.0">
 		<dict>
-			<key>CFBundleName</key><string>Taut</string>
-			<key>CFBundleDisplayName</key><string>Taut</string>
+			<key>CFBundleName</key><string>Taut Native</string>
+			<key>CFBundleDisplayName</key><string>Taut Native</string>
 			<key>CFBundleIdentifier</key><string>$id</string>
 			<key>CFBundleExecutable</key><string>taut</string>
 			<key>CFBundlePackageType</key><string>APPL</string>
@@ -65,9 +66,9 @@ if [ "$(uname)" = Darwin ]; then
 			<key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
 			<key>LSApplicationCategoryType</key><string>public.app-category.business</string>
 			<key>NSHighResolutionCapable</key><true/>
-			<key>NSMicrophoneUsageDescription</key><string>Taut uses the microphone in huddles and clips.</string>
-			<key>NSCameraUsageDescription</key><string>Taut uses the camera in huddles and clips.</string>
-			<key>NSScreenCaptureUsageDescription</key><string>Taut shares your screen in huddles and clips.</string>
+			<key>NSMicrophoneUsageDescription</key><string>Taut Native uses the microphone in huddles and clips.</string>
+			<key>NSCameraUsageDescription</key><string>Taut Native uses the camera in huddles and clips.</string>
+			<key>NSScreenCaptureUsageDescription</key><string>Taut Native shares your screen in huddles and clips.</string>
 		</dict>
 		</plist>
 	END
@@ -79,7 +80,7 @@ if [ "$(uname)" = Darwin ]; then
 		<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 		<plist version="1.0">
 		<dict>
-			<key>CFBundleName</key><string>Taut</string>
+			<key>CFBundleName</key><string>Taut Native</string>
 			<key>CFBundleIdentifier</key><string>$id.links</string>
 			<key>CFBundleExecutable</key><string>links</string>
 			<key>CFBundlePackageType</key><string>APPL</string>
@@ -106,9 +107,11 @@ if [ "$(uname)" = Darwin ]; then
 	fi
 	codesign --force --timestamp=none --sign "$sign" "$app/Resources/links"
 	codesign --force --timestamp=none --sign "$sign" "$root/Taut.app"
+	# Builds that wait for an update look for this name. The app then takes its own (update.rs).
 	COPYFILE_DISABLE=1 tar -czf "$out/taut_${version}_$(uname -m).tar.gz" -C "$root" Taut.app
+	mv "$root/Taut.app" "$root/Taut Native.app"
 	ln -s /Applications "$root/Applications"
-	hdiutil create -quiet -volname Taut -srcfolder "$root" "$out/taut_${version}_$(uname -m).dmg"
+	hdiutil create -quiet -volname "Taut Native" -srcfolder "$root" "$out/taut_${version}_$(uname -m).dmg"
 	rm "$root/Applications"
 	ls -lh "$out"
 	exit
@@ -127,7 +130,7 @@ install -Dm644 -t "$root/usr/share/doc/taut/selfie_segmentation" crates/huddle/a
 install -Dm644 /dev/stdin "$root/usr/share/applications/$id.desktop" <<-END
 	[Desktop Entry]
 	Type=Application
-	Name=Taut
+	Name=Taut Native
 	GenericName=Slack client
 	Comment=Chat in your Slack workspaces
 	Exec=taut
@@ -143,7 +146,7 @@ install -Dm644 /dev/stdin "$root/DEBIAN/control" <<-END
 	Package: taut
 	Version: $version
 	Architecture: $arch
-	Maintainer: Taut <https://github.com/jeremy46231/taut>
+	Maintainer: Taut Native <https://github.com/jeremy46231/taut>
 	Section: net
 	Priority: optional
 	Installed-Size: $(du -sk "$root/usr" | cut -f1)
@@ -152,7 +155,7 @@ install -Dm644 /dev/stdin "$root/DEBIAN/control" <<-END
 	Recommends: libvulkan1, mesa-vulkan-drivers, libpulse0, xdg-desktop-portal, fonts-noto-color-emoji, hunspell-en-us | hunspell-dictionary,
 	 gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, gstreamer1.0-alsa
 	Homepage: https://github.com/jeremy46231/taut
-	Description: Native Slack client with plugins
+	Description: Taut Native, a Slack client with plugins
 	 A fast desktop client for Slack that runs plugins written in TypeScript.
 END
 dpkg-deb --root-owner-group --build "$root" "$out/$name.deb" >/dev/null

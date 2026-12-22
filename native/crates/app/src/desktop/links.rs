@@ -153,7 +153,7 @@ mod mac {
     }
 
     pub fn take(_: &AppHandle<State>) -> Result<String, String> {
-        let missing = || "This copy of Taut is not complete".to_owned();
+        let missing = || "This copy of Taut Native is not complete".to_owned();
         let (from, to) = (
             brought().ok_or_else(missing)?,
             placed().ok_or_else(missing)?,

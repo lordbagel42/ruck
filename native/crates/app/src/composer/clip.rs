@@ -69,7 +69,7 @@ fn finish(s: &mut State, tx: &mut Tx) {
         return;
     };
     if recorder.problem().is_some() {
-        s.toast("Taut cannot use your microphone".to_owned(), tx);
+        s.toast("Taut Native cannot use your microphone".to_owned(), tx);
         return tx.focus(super::key(&spot), false);
     }
     let clip = recorder.finish();

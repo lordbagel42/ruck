@@ -125,11 +125,11 @@ fn words(code: &str) -> Option<&'static str> {
              cookie"
         }
         magic::OTHER_BINDING => {
-            "Slack wants to bind this session to your device in a way that Taut does not know. Taut \
+            "Slack wants to bind this session to your device in a way that Taut Native does not know. Taut Native \
              did not use the session"
         }
         proof::NO_KEY => {
-            "Taut cannot read the key of this session in the key store of your system, so it sent \
+            "Taut Native cannot read the key of this session in the key store of your system, so it sent \
              nothing to Slack. Unlock the key store and open the workspace, or sign in again"
         }
         "invalid_token" => {
@@ -863,7 +863,7 @@ impl Client {
                 .any(|(_, value)| secret(value))
             || kinds.into_iter().any(secret)
         {
-            *text = "[hidden by Taut]".to_owned();
+            *text = "[hidden by Taut Native]".to_owned();
         }
     }
 

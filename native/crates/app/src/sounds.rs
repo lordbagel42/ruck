@@ -218,7 +218,7 @@ pub fn play_file(path: PathBuf, loudness: f32) {
         let (rate, channels) = (audio.info.sample_rate, audio.info.channels);
         let frames = audio.samples.len() as f32 / f32::from(channels);
         let spec = AudioOutputSpec::new(SampleFormat::F32, rate, channels)
-            .app_name("Taut")
+            .app_name("Taut Native")
             .stream_name("Notification");
         // Without a sound card there is nothing to hear.
         let Ok(output) = AudioOutput::open(spec) else {

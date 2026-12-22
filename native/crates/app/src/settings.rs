@@ -239,7 +239,7 @@ fn tab(page: &'static pages::Page, open: &pages::Page) -> El {
 }
 
 fn open_page(s: &mut State, title: &'static str) {
-    if title == "Taut" {
+    if title == "Taut Native" {
         s.plugins.read_all();
     }
     if title == "Messages & media" {

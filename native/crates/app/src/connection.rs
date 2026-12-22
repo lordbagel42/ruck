@@ -676,7 +676,7 @@ impl State {
     fn title(&self) -> String {
         let store = self.store();
         if self.engine.is_none() || store.team.name.is_empty() {
-            return "Taut".to_owned();
+            return "Taut Native".to_owned();
         }
         let page = self.page_name();
         let count = match (store.total_mentions(), store.any_unread()) {

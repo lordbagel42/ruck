@@ -141,7 +141,7 @@ fn a_plugin_never_sees_a_credential() {
     assert!(!echo.unwrap().to_string().contains(&token));
     let history = call("conversations.history", vec![general()]).unwrap();
     let history = history.to_string();
-    assert!(history.contains("[hidden by Taut]") && !history.contains(&token));
+    assert!(history.contains("[hidden by Taut Native]") && !history.contains(&token));
 
     let rights = vec![
         ("permissions", r#"["CAN_AT_CHANNEL"]"#.to_owned()),

@@ -175,7 +175,7 @@ fn make(s: &mut State) {
         return;
     };
     let look = look(s);
-    let spec = TraySpec::new(APP, "Taut", icon(look))
+    let spec = TraySpec::new(APP, "Taut Native", icon(look))
         .tooltip(tooltip(look))
         .menu(menu(look));
     let hidden = s.launch.hidden;
@@ -229,20 +229,20 @@ fn menu(look: Look) -> Vec<TrayItem> {
         pauses.insert(1, TrayItem::Separator);
     }
     vec![
-        TrayItem::action("open", "Open Taut"),
+        TrayItem::action("open", "Open Taut Native"),
         TrayItem::Separator,
         TrayItem::submenu("Pause notifications", pauses),
         TrayItem::action("preferences", "Preferences"),
         TrayItem::Separator,
-        TrayItem::action("quit", "Quit Taut"),
+        TrayItem::action("quit", "Quit Taut Native"),
     ]
 }
 
 fn tooltip(look: Look) -> &'static str {
     match (look.mentions, look.unread) {
-        (true, _) => "Taut: messages for you",
-        (_, true) => "Taut: unread messages",
-        _ => "Taut",
+        (true, _) => "Taut Native: messages for you",
+        (_, true) => "Taut Native: unread messages",
+        _ => "Taut Native",
     }
 }
 
@@ -295,7 +295,7 @@ fn put_dot(pixels: &mut [u8], side: u32, color: [u8; 3]) {
 fn login() -> LoginItemOptions {
     LoginItemOptions::new()
         .app_id(APP)
-        .display_name("Taut")
+        .display_name("Taut Native")
         .arg("--hidden")
 }
 
@@ -331,7 +331,7 @@ pub fn start_at_login(s: &mut State, on: bool) {
                 s.desktop.at_login = Some(false);
                 overlay::toast(
                     s,
-                    "Permit Taut in the system’s settings for sign-in items.".into(),
+                    "Permit Taut Native in the system’s settings for sign-in items.".into(),
                     tx,
                 );
             }

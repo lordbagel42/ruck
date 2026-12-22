@@ -15,7 +15,7 @@ use crate::audio::{self, FRAME, RATE, Rate};
 use crate::clip::{Clip, loudness};
 use crate::mp4::{self, STEP};
 
-const NO_SOUND: &str = "Taut cannot read this file as audio";
+const NO_SOUND: &str = "Taut Native cannot read this file as audio";
 
 /// The one format that the library finds in a file, but does not decode.
 struct Opus {

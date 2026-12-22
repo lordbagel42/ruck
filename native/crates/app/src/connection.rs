@@ -589,6 +589,7 @@ impl State {
         self.save_now();
         self.files.finish();
         taut_slack::trace::finish();
+        crate::update::quit();
     }
 
     /// Saves what else waits for a timer.

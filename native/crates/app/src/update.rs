@@ -4,11 +4,16 @@
 //! Only a build that `scripts/package` made knows its number and updates itself. A new build waits
 //! in a folder beside the app, so that it takes the place of the old one with a rename. Until then,
 //! nothing touches the old one.
+//!
+//! The old build then stays beside the new one until the new one has shown its window and run for a
+//! while. A build that fails at the start [`TRIES`] times in a row gives its place back, and Taut
+//! takes only a later one.
 
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::panic;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
@@ -42,6 +47,20 @@ const HOUR: Duration = Duration::from_secs(3600);
 const DAY: Duration = Duration::from_secs(24 * 3600);
 /// How long the server may say nothing.
 const SILENCE: Duration = Duration::from_secs(30);
+
+/// How often a new build may fail before the old one comes back.
+const TRIES: u64 = 2;
+/// A build that lives so long did start.
+const PROOF: Duration = Duration::from_secs(60);
+
+/// The files in the folder of a build: its number, or in [`Place::old`] that of the build on
+/// trial, how often that one started, and what it said when it failed.
+const NUMBER: &str = "build";
+const STARTS: &str = "starts";
+const PANIC: &str = "panic";
+
+/// Where the old build waits while this one is on trial.
+static TRIAL: OnceLock<PathBuf> = OnceLock::new();
 
 type Outcome<T> = Result<T, Fault>;
 
@@ -151,9 +170,14 @@ impl Place {
         self.app.with_file_name(".taut-update.part")
     }
 
-    /// What is left of the last update.
+    /// The build before this one, for as long as this one is on trial.
     fn old(&self) -> PathBuf {
         self.app.with_file_name(".taut-update.old")
+    }
+
+    /// The number of a build that did not start. What it said follows until the server knows it.
+    fn bad(&self) -> PathBuf {
+        self.app.with_file_name(".taut-update.bad")
     }
 
     /// The program in an unpacked archive.
@@ -165,21 +189,61 @@ impl Place {
         })
     }
 
-    /// Puts a build that waits in the place of this one. Returns whether it did.
+    /// Whether this build is new here and the old one can still come back.
+    fn is_on_trial(&self, now: u64) -> bool {
+        let old = self.old();
+        number(&old.join(NUMBER)) == Some(now) && Self::program(&old).is_file()
+    }
+
+    /// Changes the build in this place where that is due. Returns whether it did.
     fn apply(&self, now: u64) -> io::Result<bool> {
+        // A later build may be the repair of one that fails, so it goes first.
+        Ok(self.install(now)? || self.put_back(now)?)
+    }
+
+    /// Puts a build that waits in the place of this one.
+    fn install(&self, now: u64) -> io::Result<bool> {
         let ready = self.ready();
-        let Ok(build) = fs::read_to_string(ready.join("build")) else {
-            return Ok(false);
-        };
-        if build.parse::<u64>().is_ok_and(|build| build <= now) {
-            fs::remove_dir_all(&ready)?;
+        if !ready.exists() {
             return Ok(false);
         }
+        let Some(build) = number(&ready.join(NUMBER)).filter(|build| *build > now) else {
+            fs::remove_dir_all(&ready)?;
+            return Ok(false);
+        };
         // Only one of two starts at the same time gets the folder.
-        let from = self.old();
+        let (from, old) = (self.part(), self.old());
         fs::remove_dir_all(&from).ok();
         fs::rename(&ready, &from)?;
+        let unproven = self.is_on_trial(now);
         self.swap(&from)?;
+        if unproven {
+            // This build is no way back. The one before it is.
+            fs::remove_file(old.join(STARTS)).ok();
+            fs::write(old.join(NUMBER), build.to_string()).ok();
+            fs::remove_dir_all(&from).ok();
+        } else {
+            fs::remove_dir_all(&old).ok();
+            fs::rename(&from, &old).ok();
+        }
+        Ok(true)
+    }
+
+    /// Counts the starts of a build on trial. After too many, the old build gets its place back.
+    fn put_back(&self, now: u64) -> io::Result<bool> {
+        if !self.is_on_trial(now) {
+            return Ok(false);
+        }
+        let old = self.old();
+        let starts = number(&old.join(STARTS)).unwrap_or(0);
+        if starts < TRIES {
+            fs::write(old.join(STARTS), (starts + 1).to_string())?;
+            return Ok(false);
+        }
+        let said = fs::read_to_string(old.join(PANIC)).unwrap_or_default();
+        self.swap(&old)?;
+        fs::write(self.bad(), format!("{now}\n{said}")).ok();
+        fs::remove_dir_all(&old).ok();
         Ok(true)
     }
 
@@ -201,6 +265,7 @@ impl Place {
         None
     }
 
+    /// Exchanges the app with the one in a folder.
     #[cfg(target_os = "macos")]
     fn swap(&self, from: &Path) -> io::Result<()> {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -212,8 +277,87 @@ impl Place {
     #[cfg(not(target_os = "macos"))]
     fn swap(&self, from: &Path) -> io::Result<()> {
         // The menu entry and the icons beside it stay. The user may have changed them.
-        fs::rename(Self::program(from), &self.app)
+        let (new, kept) = (Self::program(from), from.join("kept"));
+        // The place is never empty, so the old program first gets a second name.
+        fs::hard_link(&self.app, &kept).or_else(|_| fs::copy(&self.app, &kept).map(drop))?;
+        fs::rename(&new, &self.app)?;
+        // Without the old program there is no trial, but the new one is in its place.
+        fs::rename(&kept, &new).ok();
+        Ok(())
     }
+}
+
+/// The number at the start of a small file.
+fn number(file: &Path) -> Option<u64> {
+    let text = fs::read_to_string(file).ok()?;
+    text.lines().next()?.trim().parse().ok()
+}
+
+/// Keeps what this build says when it fails, for the old one to tell.
+fn watch(old: PathBuf) {
+    let file = old.join(PANIC);
+    let before = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        fs::write(&file, info.to_string()).ok();
+        before(info);
+    }));
+    TRIAL.set(old).ok();
+}
+
+/// The user ends Taut, so this start did not fail.
+pub fn quit() {
+    if let Some(old) = TRIAL.get() {
+        fs::remove_file(old.join(STARTS)).ok();
+    }
+}
+
+/// Runs beside a build on trial. When it has shown its window and still runs a while later, the old
+/// one is no longer needed.
+async fn prove(old: &Path) {
+    tokio::time::sleep(PROOF).await;
+    quit();
+    // Taut can start behind its icon and get a window much later.
+    let shown = || {
+        let mut marks = rune::marks::marks().into_iter();
+        marks.any(|(name, _)| name == "frame.first.presented")
+    };
+    while !shown() {
+        tokio::time::sleep(PROOF).await;
+    }
+    tokio::time::sleep(PROOF).await;
+    fs::remove_dir_all(old).ok();
+}
+
+/// What macOS noted when a build stopped: why, and where its thread was.
+#[cfg(target_os = "macos")]
+fn crash_note(build: u64) -> Option<serde_json::Value> {
+    use serde_json::{Value, json};
+    let folder = Path::new(&std::env::var_os("HOME")?).join("Library/Logs/DiagnosticReports");
+    let notes = fs::read_dir(folder).ok()?.flatten().filter_map(|file| {
+        let name = file.file_name().into_string().ok()?;
+        (name.starts_with("taut-") && name.ends_with(".ips")).then(|| file.path())
+    });
+    // The first line says which build it was. The rest is one JSON value.
+    let note = notes.filter_map(|file| {
+        let text = fs::read_to_string(file).ok()?;
+        let (head, body) = text.split_once('\n')?;
+        let head: Value = serde_json::from_str(head).ok()?;
+        let ours = head["build_version"] == build.to_string();
+        ours.then(|| serde_json::from_str::<Value>(body).ok())?
+    });
+    let note = note.max_by_key(|note| note["captureTime"].to_string())?;
+    let mut threads = note["threads"].as_array()?.iter();
+    let thread = threads.find(|thread| thread["triggered"] == true)?;
+    let frames = thread["frames"].as_array()?.iter().take(40);
+    let frames: Vec<&Value> = frames
+        .map(|frame| frame.get("symbol").unwrap_or(&frame["imageOffset"]))
+        .collect();
+    Some(json!({"exception": note["exception"], "end": note["termination"], "frames": frames}))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn crash_note(_: u64) -> Option<serde_json::Value> {
+    None
 }
 
 /// Runs at the start, when no other Taut runs. If a new build waits, this process becomes it. Under
@@ -228,7 +372,11 @@ pub fn apply(launch: &Launch) {
     let Some(place) = Place::of(&exe) else {
         return;
     };
-    match place.apply(now) {
+    let changed = place.apply(now);
+    if place.is_on_trial(now) {
+        watch(place.old());
+    }
+    match changed {
         Ok(true) => {}
         Ok(false) => match place.rename() {
             Some(renamed) => exe = renamed,
@@ -311,7 +459,7 @@ impl Updater {
         if !said.ends_with(&format!("(build {})", offer.build)) {
             return Err(Fault("start", format!("it says {said:?}")));
         }
-        fs::write(part.join("build"), offer.build.to_string()).map_err(disk)?;
+        fs::write(part.join(NUMBER), offer.build.to_string()).map_err(disk)?;
         // After a loss of power, the folder must not have its last name without its files.
         File::open(Place::program(part))
             .and_then(|file| file.sync_all())
@@ -359,15 +507,48 @@ impl Updater {
         serde_json::from_slice(&answer.bytes().await.ok()?).ok()
     }
 
+    /// Tells the log about a build that did not start. Returns its number, and whether that is news.
+    fn tell_bad(&self, own: u64) -> Option<(u64, bool)> {
+        let file = self.place.bad();
+        let bad = number(&file)?;
+        if bad <= own {
+            fs::remove_file(&file).ok();
+            return None;
+        }
+        let text = fs::read_to_string(&file).unwrap_or_default();
+        let news = text.split_once('\n');
+        if let Some((_, said)) = news {
+            Fault("rolled_back", format!("build {bad} did not start: {said}")).tell();
+            if let Some(note) = crash_note(bad) {
+                otel::event("crash", |span| {
+                    span.set("build", bad).set("note", note);
+                });
+            }
+            fs::write(&file, bad.to_string()).ok();
+        }
+        Some((bad, news.is_some()))
+    }
+
     /// Looks each hour for as long as Taut runs.
-    async fn run(&self, mut now: u64, ready: impl Fn(), news: impl Fn(Vec<Change>)) {
-        for left in [self.place.part(), self.place.old()] {
-            fs::remove_dir_all(left).ok();
+    async fn run(&self, own: u64, app: &OnceLock<AppHandle<State>>) {
+        let mut now = own;
+        fs::remove_dir_all(self.place.part()).ok();
+        if !self.place.is_on_trial(now) {
+            fs::remove_dir_all(self.place.old()).ok();
         }
         let mut pause = HOUR;
         tokio::time::sleep(FIRST).await;
-        if let Some(changes) = self.changes().await {
-            news(changes);
+        if let Some((bad, news)) = self.tell_bad(own) {
+            now = bad;
+            if news && let Some(app) = app.get() {
+                let words = "The new version did not start, so the one before it is back.";
+                app.update(move |s, tx| s.toast(words.to_owned(), tx));
+            }
+        }
+        if let Some(changes) = self.changes().await
+            && let Some(app) = app.get()
+        {
+            app.update(move |s, _| whats_new::take(s, changes, built_at(own)));
         }
         loop {
             match self.find(now).await {
@@ -380,7 +561,9 @@ impl Updater {
                     Ok(()) => {
                         now = offer.build;
                         pause = HOUR;
-                        ready();
+                        if let Some(app) = app.get() {
+                            app.update(|s, _| s.update_ready = true);
+                        }
                     }
                     Err(error) => {
                         error.tell();
@@ -445,17 +628,12 @@ pub fn start(app: Arc<OnceLock<AppHandle<State>>>) {
             key,
             http,
         };
-        let ready = || {
-            if let Some(app) = app.get() {
-                app.update(|s, _| s.update_ready = true);
+        runtime.block_on(async {
+            if let Some(old) = TRIAL.get() {
+                tokio::spawn(prove(old));
             }
-        };
-        let news = |changes| {
-            if let Some(app) = app.get() {
-                app.update(move |s, _| whats_new::take(s, changes, built_at(now)));
-            }
-        };
-        runtime.block_on(updater.run(now, ready, news));
+            updater.run(now, &app).await;
+        });
     };
     let thread = std::thread::Builder::new().name("update".to_owned());
     thread.spawn(run).ok();
@@ -623,6 +801,57 @@ mod tests {
         assert!(bench.updater.place.apply(OLD).unwrap());
         assert_eq!(fs::read_to_string(&bench.program).unwrap(), program(NEW));
         assert!(!bench.updater.place.apply(NEW).unwrap());
+    }
+
+    #[test]
+    fn a_build_that_does_not_start_gives_its_place_back() {
+        let bench = whole("failing");
+        let place = &bench.updater.place;
+        bench.load().unwrap();
+        assert!(place.apply(OLD).unwrap());
+        for _ in 0..TRIES {
+            assert!(!place.apply(NEW).unwrap(), "it gets another try");
+            assert!(place.is_on_trial(NEW));
+        }
+        fs::write(place.old().join(PANIC), "it fell over").unwrap();
+        assert!(place.apply(NEW).unwrap());
+        assert_eq!(fs::read_to_string(&bench.program).unwrap(), program(OLD));
+        assert!(!place.apply(OLD).unwrap());
+
+        // The same build does not come again, also not after the log heard of it.
+        let said = fs::read_to_string(place.bad()).unwrap();
+        assert_eq!(said, format!("{NEW}\nit fell over"));
+        assert_eq!(bench.updater.tell_bad(OLD), Some((NEW, true)));
+        assert_eq!(bench.updater.tell_bad(OLD), Some((NEW, false)));
+        assert_eq!(fs::read_to_string(place.bad()).unwrap(), NEW.to_string());
+        assert_eq!(bench.updater.tell_bad(NEW + 1), None);
+        assert_eq!(fs::read_dir(&bench.folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_later_build_replaces_one_on_trial_and_the_proven_one_stays() {
+        let bench = whole("repair");
+        let place = &bench.updater.place;
+        bench.load().unwrap();
+        assert!(place.apply(OLD).unwrap());
+        for _ in 0..TRIES {
+            assert!(!place.apply(NEW).unwrap());
+        }
+        let ready = Place::program(&place.ready());
+        fs::create_dir_all(ready.parent().unwrap()).unwrap();
+        fs::write(&ready, program(NEW + 1)).unwrap();
+        fs::write(place.ready().join(NUMBER), (NEW + 1).to_string()).unwrap();
+        assert!(place.apply(NEW).unwrap());
+        assert_eq!(
+            fs::read_to_string(&bench.program).unwrap(),
+            program(NEW + 1)
+        );
+
+        for _ in 0..TRIES {
+            assert!(!place.apply(NEW + 1).unwrap(), "it has all of its tries");
+        }
+        assert!(place.apply(NEW + 1).unwrap());
+        assert_eq!(fs::read_to_string(&bench.program).unwrap(), program(OLD));
     }
 
     #[test]

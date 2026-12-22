@@ -148,7 +148,7 @@ fn needle(text: &str) -> String {
 
 fn entries(s: &State) -> Rc<[Entry]> {
     let store = s.store();
-    let version = Some((store.names_version, store.order_version));
+    let version = Some((store.names_version, store.channels_version()));
     let mut index = s.switcher.index.borrow_mut();
     if index.version != version {
         index.version = version;

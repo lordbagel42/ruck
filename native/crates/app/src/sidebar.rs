@@ -912,7 +912,12 @@ fn channel(s: &State, id: &Id, section: &str) -> El {
         .filter(|one| !one.people.is_empty())
         .cloned();
     let facts = (
-        (s.look(), s.store().order_version, draft, s.prefs.simple),
+        (
+            s.look(),
+            s.store().channels_version(),
+            draft,
+            s.prefs.simple,
+        ),
         (selected, unread, active),
         s.prefs.sidebar_theme.clone(),
         channel.mentions,

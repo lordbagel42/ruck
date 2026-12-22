@@ -251,7 +251,7 @@ fn channels(s: &State) -> (Rc<[Id]>, u64) {
     let store = s.store();
     let query = ui.edit.text.trim().trim_start_matches('#').to_lowercase();
     let key = Some((
-        store.order_version,
+        store.channels_version(),
         query.clone(),
         ui.show,
         ui.kind,

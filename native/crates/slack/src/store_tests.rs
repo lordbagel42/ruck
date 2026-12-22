@@ -328,6 +328,24 @@ fn sidebar_places_each_channel_once() {
 }
 
 #[test]
+fn only_what_moves_a_channel_sorts_the_sidebar() {
+    let mut store = store();
+    let mut change = |edit: fn(&mut Channel)| {
+        let mut channel = store.channel("C1").unwrap().clone();
+        edit(&mut channel);
+        let before = (store.order_version, store.channels_version());
+        store.apply(Event::Channel(Box::new(channel)), Instant::now());
+        (
+            store.order_version > before.0,
+            store.channels_version() > before.1,
+        )
+    };
+    assert_eq!(change(|c| c.topic = "New".into()), (false, true));
+    assert_eq!(change(|c| c.name = "zebra".into()), (true, true));
+    assert_eq!(change(|c| c.is_archived = true), (true, true));
+}
+
+#[test]
 fn natural_order() {
     let mut names = [
         "team-10", "élan", "Team-2", "apple", "team-1b", "ècole", "team-1",

@@ -191,7 +191,7 @@ const MAX_TRAIL: usize = 100;
 pub struct Names {
     version: (u64, u64),
     users: FxHashMap<Id, Rc<str>>,
-    /// Channels also change their names, which `order_version` counts.
+    /// Channels also change their names, which `channels_version` counts.
     order: u64,
     channels: FxHashMap<Id, Rc<str>>,
 }
@@ -794,7 +794,7 @@ impl State {
 
     /// The name to show for a conversation, without `#`.
     pub fn channel_name(&self, id: &str) -> Rc<str> {
-        let (version, order) = (self.look(), self.store().order_version);
+        let (version, order) = (self.look(), self.store().channels_version());
         {
             let mut names = self.names.borrow_mut();
             if names.version != version || names.order != order {

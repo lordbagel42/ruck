@@ -2235,6 +2235,13 @@ async fn listen(
                         }
                     }
                     _ => {
+                        // Slack tells about these only with the line in the channel.
+                        let line = value["subtype"].as_str().unwrap_or_default();
+                        if matches!(line, "channel_topic" | "channel_purpose" | "channel_name")
+                            && let Some(id) = value["channel"].as_str()
+                        {
+                            tokio::spawn(channel_info(client.clone(), Id::new(id), out.clone()));
+                        }
                         if let Some(event) = live_event(&value) {
                             out.send(event);
                         }

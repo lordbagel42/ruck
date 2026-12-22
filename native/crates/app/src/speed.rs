@@ -60,12 +60,12 @@ fn speed_of_a_large_workspace() {
             let id = format!("CLARGE{at:05}");
             let known = s.store().channel(&id).cloned();
             let mut channel = Channel::clone(&known.unwrap());
-            channel.has_unreads = !channel.has_unreads;
+            channel.topic = format!("topic {at}");
             let event = Event::Channel(Box::new(channel));
             s.store_mut().apply(event, std::time::Instant::now());
         });
     })
-    .print("a channel changes");
+    .print("a channel gets a topic");
     Times::of(400, |at| {
         window.run(|s, _| {
             let message = Message {

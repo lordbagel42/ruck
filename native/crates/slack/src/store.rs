@@ -223,8 +223,10 @@ pub struct Store {
     pub names_version: u64,
     /// Grows when the channel list, its order or its unread marks change.
     pub sidebar_version: u64,
-    /// Grows when [`Store::sidebar`] may answer differently, and when a channel's name changes.
+    /// Grows when [`Store::sidebar`] may answer differently.
     pub order_version: u64,
+    /// Grows when something else about a channel changes, such as its topic.
+    detail_version: u64,
     revision: u64,
     clock: u64,
 }
@@ -1627,7 +1629,13 @@ impl Store {
         self.sidebar_version += 1;
     }
 
+    /// Grows when anything about a channel changes, except its messages and unread marks.
+    pub fn channels_version(&self) -> u64 {
+        self.order_version + self.detail_version
+    }
+
     fn put_channel(&mut self, mut channel: Channel) {
+        let mut moves = true;
         if let Some(known) = self.channels.get(&channel.id) {
             // Lists and join events do not carry the read state.
             channel.last_read = channel.last_read.max(known.last_read);
@@ -1635,13 +1643,24 @@ impl Store {
             channel.has_unreads |= known.has_unreads;
             channel.mentions = channel.mentions.max(known.mentions);
             channel.members = channel.members.or(known.members);
+            // Sorting thousands of channels takes long, and a new topic moves none of them.
+            let place = |channel: &Channel| {
+                let marks = (channel.latest, channel.has_unreads, channel.mentions);
+                let kind = (channel.kind, channel.is_external, channel.is_hidden);
+                let mine = (channel.is_member, channel.is_open, channel.is_archived);
+                (marks, kind, mine)
+            };
+            moves = place(known) != place(&channel)
+                || known.name != channel.name
+                || known.user != channel.user;
         } else {
             // Messages that name it show its ID or nothing until now.
             self.names_version += 1;
         }
         self.channels.insert(channel.id.clone(), channel);
-        self.order_version += 1;
-        self.sidebar_version += 1;
+        self.detail_version += 1;
+        self.order_version += u64::from(moves);
+        self.sidebar_version += u64::from(moves);
     }
 
     fn count(&mut self, counts: Vec<crate::model::Count>) {

@@ -75,6 +75,7 @@ impl App {
             body: None,
             broadcast: false,
             client_msg_id: String::new(),
+            without_preview: Vec::new(),
         });
         self.engine.send(cmd);
     }

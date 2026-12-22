@@ -75,7 +75,7 @@ fn stickers(s: &State) -> El {
             .fill(theme::raised())
             .hover_fill(theme::hover())
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                super::set_sticker(s, emoji, tx);
+                super::set_sticker(s, emoji);
                 overlay::close(s, tx);
             })
             .child(

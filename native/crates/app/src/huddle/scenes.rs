@@ -144,9 +144,9 @@ pub fn window(s: &mut State, tx: &mut Tx) {
 }
 
 pub fn marks(s: &mut State, tx: &mut Tx) {
-    pose(s, tx, |s, tx| {
-        set_sticker(s, RAISED_HAND, tx);
-        react(s, "tada", tx);
+    pose(s, tx, |s, _| {
+        set_sticker(s, RAISED_HAND);
+        react(s, "tada");
         if let Some(live) = &mut s.huddle.live {
             live.pins.push("UWREN".into());
         }
@@ -155,8 +155,8 @@ pub fn marks(s: &mut State, tx: &mut Tx) {
 
 /// What happened in the huddle, in the tab of a plugin.
 pub fn activity(s: &mut State, tx: &mut Tx) {
-    pose(s, tx, |s, tx| {
-        react(s, "tada", tx);
+    pose(s, tx, |s, _| {
+        react(s, "tada");
         if let Some(live) = &mut s.huddle.live {
             live.tab = Some("HuddleActivity".into());
         }
@@ -186,9 +186,10 @@ pub fn gifs(s: &mut State, tx: &mut Tx) {
     pose(s, tx, |s, tx| {
         let url = s.store().team.icon.clone().unwrap_or_default();
         let base = url.split("/public/").next().unwrap_or_default().to_owned();
+        let now = super::clock(s);
         if let Some(live) = &mut s.huddle.live {
             let url = format!("{base}/public/gif/ada-440x320.gif");
-            super::show_gif(live, &"UADA".into(), &url, tx.clock());
+            super::show_gif(live, &"UADA".into(), &url, now);
         }
         s.huddle.mood = moods::Mood::Gifs;
         let target = emoji_picker::Target::Huddle;
@@ -219,7 +220,7 @@ pub fn scenery(s: &mut State, tx: &mut Tx) {
 
 /// Confetti for everyone.
 pub fn confetti(s: &mut State, tx: &mut Tx) {
-    pose(s, tx, |s, tx| moods::show(s, "tada", tx));
+    pose(s, tx, |s, _| moods::show(s, "tada"));
 }
 
 pub fn network(s: &mut State, tx: &mut Tx) {

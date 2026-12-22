@@ -202,7 +202,7 @@ pub fn set_audio_only(s: &mut State, on: bool, tx: &mut Tx) {
     let resumes = std::mem::replace(&mut live.had_camera, on && films);
     let sticker = live.sticker.as_deref() == Some(SPEAKER);
     if on != sticker {
-        super::set_sticker(s, SPEAKER, tx);
+        super::set_sticker(s, SPEAKER);
     }
     if on && films || !on && resumes {
         video::toggle_camera(s, tx);

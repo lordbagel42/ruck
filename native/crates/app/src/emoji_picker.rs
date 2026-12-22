@@ -271,7 +271,7 @@ fn pick(s: &mut State, at: usize, tx: &mut Tx) {
         Target::Status => profile::set_status_emoji(s, name),
         Target::Section => s.sections.emoji = name,
         Target::Field => crate::lists::set_field_emoji(s, name),
-        Target::Huddle => crate::huddle::react(s, &name, tx),
+        Target::Huddle => crate::huddle::react(s, &name),
     }
 }
 

@@ -1079,9 +1079,9 @@ fn toolbar(s: &State, live: &Live, large: bool, width: f32) -> El {
                 live.sticker.as_deref().unwrap_or(RAISED_HAND),
                 21.0,
             ))
-            .on_press(|s: &mut State, tx: &mut Tx| {
+            .on_press(|s: &mut State, _: &mut Tx| {
                 let on = s.huddle.live.as_ref().and_then(|live| live.sticker.clone());
-                super::set_sticker(s, on.as_deref().unwrap_or(RAISED_HAND), tx);
+                super::set_sticker(s, on.as_deref().unwrap_or(RAISED_HAND));
             });
         let more = ui::plain_button("huddle-stickers", "Choose sticker")
             .on_press(|s: &mut State, tx: &mut Tx| super::panels::open(s, Panel::Stickers, tx));

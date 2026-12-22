@@ -73,6 +73,8 @@ pub const RAISED_HAND: &str = "raised_hand";
 #[derive(Default)]
 pub struct Ui {
     pub live: Option<Live>,
+    /// The time of the last [`tick`], in the main window and in the world.
+    ticked: Option<(f64, Instant)>,
     /// Invitations that the user put away, by huddle.
     ignored: FxHashSet<String>,
     /// Who asked the user to come, by conversation.
@@ -694,8 +696,27 @@ fn load_thread(s: &mut State) -> bool {
     true
 }
 
+/// The time that [`tick`] counts in, for what the user does in either window. Each window has a
+/// clock of its own, so `Tx::clock` is another time in the huddle's window. The main window must
+/// look again at what is due, and this wakes it.
+fn clock(s: &State) -> f64 {
+    if let Some(waker) = &s.waker {
+        waker();
+    }
+    let Some((now, at)) = s.huddle.ticked else {
+        return 0.0;
+    };
+    let made_up = rune::is_headless() || cfg!(test);
+    now + if made_up {
+        0.0
+    } else {
+        at.elapsed().as_secs_f64()
+    }
+}
+
 /// Takes what the call says, and does what is due. Returns whether anything changed.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    s.huddle.ticked = Some((now, Instant::now()));
     let open = s.store().team.id.clone();
     let Some(live) = &mut s.huddle.live else {
         return false;
@@ -1021,8 +1042,8 @@ pub fn toggle_mute(s: &mut State) {
 }
 
 /// Puts a sticker on the user's own tile. The same one again takes it off.
-pub fn set_sticker(s: &mut State, emoji: &str, tx: &Tx) {
-    let now = tx.clock();
+pub fn set_sticker(s: &mut State, emoji: &str) {
+    let now = clock(s);
     if let Some(live) = &mut s.huddle.live {
         let me = live.me.clone();
         live.sticker = (live.sticker.as_deref() != Some(emoji)).then(|| emoji.to_owned());
@@ -1036,14 +1057,13 @@ pub fn set_sticker(s: &mut State, emoji: &str, tx: &Tx) {
     }
 }
 
-pub fn react(s: &mut State, emoji: &str, tx: &mut Tx) {
-    let now = tx.clock();
+pub fn react(s: &mut State, emoji: &str) {
+    let now = clock(s);
     if let Some(live) = &mut s.huddle.live {
         let me = live.me.clone();
         let peer = Peer::react(&live.attendee, emoji, ReactionKind::Standard);
         live.tell(huddles::MOMENTS, &peer);
         react_from(live, &me, emoji, now);
-        tx.wake_at(now + REACTION);
         emit(s, json!({"type": "reaction", "user": &*me, "emoji": emoji}));
     }
 }

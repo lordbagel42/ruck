@@ -742,7 +742,7 @@ fn tags(tags: &Tags, group: usize, excluded: bool, wrong: bool) -> El {
                 theme::input_edge()
             },
         )
-        .focus_within_ring(1.0, 0.0, theme::link())
+        .focus_within_ring(1.0, -1.0, theme::link())
         .child(ui::glow(key.clone()))
         .on_key_preview(move |s: &mut State, event: &KeyEvent, _: &mut Tx| {
             let Some(tags) = tags_of(s, group, excluded) else {

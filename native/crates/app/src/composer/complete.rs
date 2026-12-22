@@ -479,13 +479,15 @@ pub fn on_key(s: &mut State, field: &Field, event: &KeyEvent, tx: &mut Tx) -> bo
             return true;
         }
         // The full name of one person and a space make a mention, as in Slack.
-        Key::Text(typed) if typed == " " && menu.kind == Kind::People && count == 1 => {
-            let (choice, query) = (menu.choices[0].clone(), menu.query.clone());
-            let whole = match choice {
-                Choice::Item(item) => draft::pill(s, &item)
-                    .is_some_and(|(_, label)| label[1..].eq_ignore_ascii_case(&query)),
-                _ => false,
-            };
+        Key::Text(typed) if typed == " " && menu.kind == Kind::People => {
+            let query = menu.query.to_lowercase();
+            let choices = menu.choices.clone();
+            let mut labels = choices.iter().filter_map(|choice| match choice {
+                Choice::Item(item) => Some(draft::pill(s, item)?.1[1..].to_lowercase()),
+                _ => None,
+            });
+            let whole = labels.next().is_some_and(|label| label == query)
+                && !labels.any(|label| label.starts_with(&query));
             if whole {
                 accept(s, 0, tx);
             }

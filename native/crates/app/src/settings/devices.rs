@@ -444,7 +444,7 @@ pub fn troubleshooting(s: &State, _: &mut Cx<State>) -> El {
     let runs = test.is_some_and(Test::runs);
     let button = ui::button("prefs-run-test", "Run Test", Look::Plain);
     let button = if runs {
-        ui::off(button)
+        ui::off_button("prefs-run-test", "Run Test")
     } else {
         button.on_press(start)
     };
@@ -487,7 +487,7 @@ pub fn troubleshooting(s: &State, _: &mut Cx<State>) -> El {
     let button = if test.ended() {
         button.on_press(copy)
     } else {
-        ui::off(button)
+        ui::off_button("prefs-copy-test", "Copy Results")
     };
     let copy = row().w_full().mt(24.0).pr(4.0).justify_end().child(button);
     table.child(titles).children(rows).child(copy)

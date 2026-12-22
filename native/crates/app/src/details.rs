@@ -161,7 +161,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let (star_id, bell_id, call_id) = (id.clone(), id.clone(), id.clone());
     let starred = s.store().is_starred(&id);
     let star = if starred {
-        Icon::Starred.el(16.0, theme::yellow())
+        Icon::Starred.el(16.0, theme::star())
     } else {
         Icon::Star.el(16.0, theme::text())
     };

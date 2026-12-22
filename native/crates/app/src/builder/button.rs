@@ -666,7 +666,7 @@ fn relative(s: &State) -> El {
         .center_y()
         .radius(8.0)
         .border(1.0, theme::input_edge())
-        .focus_within_ring(1.0, 0.0, theme::link())
+        .focus_within_ring(1.0, -1.0, theme::link())
         .child(ui::glow("button-days"))
         .child(
             rune::text_input(&ui.days, theme::BODY)
@@ -853,7 +853,7 @@ pub fn view(s: &State) -> El {
                 if ready {
                     ok.default_button().on_press(done)
                 } else {
-                    ui::off(ok)
+                    ui::off_button("builder-ok", "Done")
                 },
             ],
         },

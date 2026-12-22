@@ -115,7 +115,7 @@ fn star(s: &State, id: &Id) -> El {
     let on = s.store().is_starred(id);
     let id = id.clone();
     let (label, icon, color) = if on {
-        ("Remove from Starred", Icon::Starred, theme::yellow())
+        ("Remove from Starred", Icon::Starred, theme::star())
     } else {
         ("Move to Starred", Icon::Star, theme::muted())
     };

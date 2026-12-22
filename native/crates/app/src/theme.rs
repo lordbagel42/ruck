@@ -84,7 +84,7 @@ macro_rules! palette {
     };
 }
 
-const INK: Color = hex(0x1d_1c_1d);
+pub const INK: Color = hex(0x1d_1c_1d);
 
 // Slack's own names are in the comments. `native/scripts/slack-reference --dt_color` lists them.
 palette! {
@@ -144,7 +144,11 @@ palette! {
     press: alpha(hex(0xf8_f8_f8), 0.18), alpha(hex(0x45_44_47), 0.13);
     /// `surf-pry` and `surf-sec`: fills of quiet parts, such as reactions.
     surface: alpha(hex(0xf8_f8_f8), 0.06), alpha(INK, 0.06);
-    surface_strong: alpha(hex(0xf8_f8_f8), 0.25), alpha(INK, 0.25);
+    surface_strong: alpha(hex(0xf8_f8_f8), 0.25), alpha(INK, 0.15);
+    /// The categories of the emoji picker.
+    category: hex(0x81_83_85), hex(0x86_86_86);
+    /// A button that cannot be pressed.
+    off: hex(0x21_24_28), hex(0xea_ea_ea);
     /// `content-hgl-2`: the dot of a person who is there.
     active: hex(0x3d_aa_7c), hex(0x00_7a_5a);
     /// `plt-jade-70`, `plt-honeycomb-90` and `plt-flamingo-80`: how well something works.
@@ -152,6 +156,8 @@ palette! {
     weak: hex(0xed_d1_99), hex(0x73_49_00);
     bad: hex(0xe6_a7_ba), hex(0x9e_0b_2e);
     yellow: hex(0xec_b2_2e), hex(0xec_b2_2e);
+    /// The star of a starred conversation.
+    star: hex(0xec_b2_2e), hex(0xaa_80_00);
     /// The edge of the message box.
     box_edge: hex(0x56_58_56), alpha(hex(0x5e_5d_60), 0.45);
     // The browser draws the checkbox of a reply, in its own colours.
@@ -160,7 +166,7 @@ palette! {
     check_fill: hex(0x99_c8_ff), hex(0x00_75_ff);
     check_mark: hex(0x1a_1d_21), hex(0xff_ff_ff);
     /// The line under the open tab of a page.
-    tab_line: hex(0xe3_ce_eb), hex(0x4a_15_4b);
+    tab_line: hex(0xe3_ce_eb), hex(0x83_38_8a);
     /// Selected text in a field.
     selection: alpha(hex(0x2b_a5_ce), 0.35), alpha(hex(0x12_64_a3), 0.25);
     /// Inline code.

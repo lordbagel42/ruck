@@ -587,7 +587,7 @@ pub fn restore_view(s: &State) -> El {
         vec![
             ui::button("list-restore-cancel", "Cancel", Look::Plain).on_press(overlay::close),
             if preview.busy {
-                ui::off(ok)
+                ui::off_button("list-restore-ok", "Restore")
             } else {
                 ok.default_button().on_press(restore)
             },
@@ -677,7 +677,7 @@ fn bar(s: &State, open: &Open) -> Option<El> {
         let button = (ui.chosen.is_some() && open.list.editable).then(|| {
             let button = ui::button("version-restore", "Restore This Version", Look::Primary);
             if past.live.is_none() || ui.preview.asking {
-                ui::off(button)
+                ui::off_button("version-restore", "Restore This Version")
             } else {
                 button.on_press(|s: &mut State, _: &mut Tx| ask_to_restore(s))
             }

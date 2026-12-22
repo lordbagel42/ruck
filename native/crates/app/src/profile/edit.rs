@@ -374,7 +374,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let done = if named && !ui.take.is_busy() {
         done.on_press(save)
     } else {
-        ui::off(done)
+        ui::off_button("profile-save", "Save Changes")
     };
     ui::modal(
         "profile-edit-window",

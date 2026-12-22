@@ -537,6 +537,17 @@ fn parts(gifs: bool) -> El {
             .h(2.0)
             .fill(if on { theme::tab_line() } else { theme::CLEAR });
         let color = if on { theme::text() } else { theme::body() };
+        // The face of the open tab has its real colour.
+        let mark = if on && icon == Icon::Smile {
+            let face = el()
+                .size(20.0, 20.0)
+                .center()
+                .radius(10.0)
+                .fill(theme::yellow());
+            face.child(icon.el(20.0, theme::INK))
+        } else {
+            icon.el(20.0, color)
+        };
         row()
             .key(key)
             .role("tab")
@@ -549,7 +560,7 @@ fn parts(gifs: bool) -> El {
             .h_full()
             .gap(6.0)
             .center()
-            .child(icon.el(20.0, color))
+            .child(mark)
             .child(text(label).font(theme::BODY_BOLD).color(color))
             .child(bar)
             .on_press(move |s: &mut State, tx: &mut Tx| show_gifs(s, shows, tx))
@@ -577,7 +588,7 @@ fn tabs(ui: &Ui) -> El {
             .size(32.0, 28.0)
             .center()
             .radius(4.0)
-            .child(icon.el(20.0, if on { theme::text() } else { theme::muted() }));
+            .child(icon.el(20.0, if on { theme::text() } else { theme::category() }));
         let plate = if on {
             plate.fill(theme::surface_strong())
         } else {

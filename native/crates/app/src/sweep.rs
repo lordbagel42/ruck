@@ -242,12 +242,12 @@ pub fn view(s: &State) -> El {
         body.push(LIST.view(&ids, 260.0));
     }
     body.extend(ui.error.as_deref().map(ui::alert));
-    let ok = if ui.busy {
+    let word = if ui.busy {
         "Leaving…"
     } else {
         "Leave channels"
     };
-    let ok = ui::button("sweep-ok", ok, Look::Primary);
+    let ok = ui::button("sweep-ok", word, Look::Primary);
     ui::modal(
         "sweep-window",
         "Leave your less active channels",
@@ -256,7 +256,7 @@ pub fn view(s: &State) -> El {
         vec![
             ui::button("sweep-cancel", "Cancel", Look::Plain).on_press(overlay::close),
             if ui.busy || picked == 0 {
-                ui::off(ok)
+                ui::off_button("sweep-ok", word)
             } else {
                 ok.default_button().on_press(leave)
             },

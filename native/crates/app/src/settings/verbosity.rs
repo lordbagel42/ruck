@@ -216,7 +216,7 @@ pub fn sync_view(s: &State) -> El {
     });
     let save = ui::button("sync-save", "Save", Look::Primary);
     let save = if s.settings.targets.is_empty() {
-        ui::off(save)
+        ui::off_button("sync-save", "Save")
     } else {
         save.default_button().on_press(sync)
     };

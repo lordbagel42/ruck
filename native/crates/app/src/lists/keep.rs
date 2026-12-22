@@ -162,7 +162,7 @@ pub fn view(s: &State) -> El {
     let ok = if chosen.is_some() {
         ok.default_button().on_press(add)
     } else {
-        ui::off(ok)
+        ui::off_button("list-keep-add", "Add")
     };
     let mut body = vec![
         ui::search_field(

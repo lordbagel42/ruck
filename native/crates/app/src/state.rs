@@ -982,8 +982,7 @@ impl State {
     /// Opens the window that changes the user's status.
     pub fn edit_status(&mut self, tx: &mut Tx) {
         self.overlay = None;
-        let me = self.store().me.clone();
-        self.open_profile(&me, tx);
+        crate::profile::open_status(self, tx);
     }
 
     pub fn open_threads(&mut self, tx: &mut Tx) {

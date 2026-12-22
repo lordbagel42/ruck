@@ -518,7 +518,7 @@ pub fn star(s: &State, file: &File) -> El {
     match section_of(s, &file.id) {
         Some(section) if section.starred => button
             .fill(theme::yellow_wash())
-            .child(Icon::Starred.el(18.0, theme::yellow())),
+            .child(Icon::Starred.el(18.0, theme::star())),
         Some(section) => button.child(section.mark(s, theme::muted())),
         None => button.child(Icon::Star.el(18.0, theme::muted())),
     }

@@ -535,7 +535,7 @@ impl Store {
         // One key looks at every name, so this keeps only the best few and sorts nothing else.
         let mut best = BinaryHeap::<(u8, u8, &str, &Id)>::with_capacity(limit + 1);
         for (id, names) in &self.directory {
-            let Some(rank) = rank(names, &query) else {
+            let Some(rank) = rank_inside(names, &query) else {
                 continue;
             };
             let one = (rank, u8::MAX, &**names, id);
@@ -550,7 +550,7 @@ impl Store {
         found.retain(|(.., id)| near.get(*id).is_none_or(|near| *near == 0));
         found.extend(near.iter().filter_map(|(id, near)| {
             let (id, names) = &self.directory[*self.directory_at.get(id)? as usize];
-            let rank = rank(names, &query).filter(|_| *near > 0)?;
+            let rank = rank_inside(names, &query).filter(|_| *near > 0)?;
             Some((rank, u8::MAX - near, &**names, id))
         }));
         found.sort_unstable();

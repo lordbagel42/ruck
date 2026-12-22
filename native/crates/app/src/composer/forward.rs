@@ -239,7 +239,7 @@ fn ok_button(label: &str, ui: &Ui) -> El {
     if ui.to.chosen.is_some() {
         ok.on_press(send)
     } else {
-        ui::off(ok)
+        ui::off_button("forward-ok", label)
     }
 }
 

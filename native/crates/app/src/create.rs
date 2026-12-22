@@ -122,14 +122,14 @@ pub fn view(s: &State) -> El {
     if ui.named {
         buttons.push(ui::button("create-back", "Back", Look::Plain).on_press(back));
     }
-    let ok = match (ui.named, ui.busy) {
+    let word = match (ui.named, ui.busy) {
         (false, _) => "Next",
         (true, false) => "Create",
         (true, true) => "Creating…",
     };
-    let ok = ui::button("create-save", ok, Look::Primary);
+    let ok = ui::button("create-save", word, Look::Primary);
     buttons.push(if ui.busy || clean(&ui.name.text).is_empty() {
-        ui::off(ok)
+        ui::off_button("create-save", word)
     } else {
         ok.default_button().on_press(next)
     });
@@ -154,7 +154,7 @@ fn name_field(ui: &Ui) -> Vec<El> {
         .center_y()
         .radius(12.0)
         .border(1.0, theme::input_edge())
-        .focus_within_ring(1.0, 0.0, theme::link())
+        .focus_within_ring(1.0, -1.0, theme::link())
         .child(ui::glow("channel-name").radius(12.0))
         .child(Icon::Hash.el(18.0, theme::text()))
         .child(
@@ -185,7 +185,6 @@ fn name_field(ui: &Ui) -> Vec<El> {
             .color(theme::muted())
             .w_full()
             .mt(-8.0)
-            .mb(16.0)
             .wrap(),
     ]
 }

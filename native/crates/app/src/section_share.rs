@@ -237,10 +237,10 @@ pub fn view(s: &State) -> El {
         );
     }
     body.extend(ui.error.as_deref().map(ui::alert));
-    let ok = if ui.busy { "Sharing…" } else { "Share" };
-    let ok = ui::button("share-section-ok", ok, Look::Primary);
+    let word = if ui.busy { "Sharing…" } else { "Share" };
+    let ok = ui::button("share-section-ok", word, Look::Primary);
     let ok = if ui.busy || count == 0 || count > 100 || ui.to.chosen.is_none() {
-        ui::off(ok)
+        ui::off_button("share-section-ok", word)
     } else {
         ok.on_press(save)
     };

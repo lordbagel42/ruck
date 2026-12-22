@@ -164,7 +164,7 @@ impl Spec {
             .py(4.0)
             .radius(8.0)
             .border(1.0, theme::input_edge())
-            .focus_within_ring(1.0, 0.0, theme::link())
+            .focus_within_ring(1.0, -1.0, theme::link())
             .child(ui::glow(self.key))
     }
 

@@ -392,12 +392,12 @@ pub fn view(s: &State) -> El {
         2 => ("Choose field types for your columns", kinds(s, ui)),
         _ => ("Name your new list", names(ui)),
     };
-    let ok = if step == 3 { "Create List" } else { "Next" };
-    let ok = ui::button("list-import-next", ok, Look::Primary);
+    let word = if step == 3 { "Create List" } else { "Next" };
+    let ok = ui::button("list-import-next", word, Look::Primary);
     let ok = if is_read && !ui.busy {
         ok.default_button().on_press(next)
     } else {
-        ui::off(ok)
+        ui::off_button("list-import-next", word)
     };
     let buttons = vec![
         row()

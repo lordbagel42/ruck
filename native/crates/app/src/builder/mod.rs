@@ -743,7 +743,7 @@ fn main_button(s: &State, label: &str, ready: bool, run: fn(&mut State, &mut Tx)
     if ready && !s.builder.busy {
         button.default_button().on_press(run)
     } else {
-        ui::off(button)
+        ui::off_button("builder-ok", label)
     }
 }
 

@@ -1097,7 +1097,7 @@ pub fn window(s: &State, window: &Window) -> El {
             body.extend(WITH.list(s, 472.0));
             let ok = ui::button("start-ok", "Start a Huddle", Look::Primary);
             let ok = if ui.with.to.is_empty() {
-                ui::off(ok)
+                ui::off_button("start-ok", "Start a Huddle")
             } else {
                 ok.default_button().on_press(start)
             };
@@ -1200,7 +1200,7 @@ pub fn window(s: &State, window: &Window) -> El {
             let id = id.clone();
             let ok = ui::button("topic-save", "Save", Look::Primary);
             let ok = if long || ui.topic.text.trim().is_empty() {
-                ui::off(ok)
+                ui::off_button("topic-save", "Save")
             } else {
                 ok.default_button()
                     .on_press(move |s: &mut State, tx: &mut Tx| save_topic(s, &id, tx))

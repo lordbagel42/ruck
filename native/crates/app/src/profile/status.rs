@@ -143,7 +143,7 @@ pub fn status_view(s: &State, _: &mut Cx<State>) -> El {
         .center_y()
         .radius(12.0)
         .border(1.0, theme::input_edge())
-        .focus_within_ring(1.0, 0.0, theme::link())
+        .focus_within_ring(1.0, -1.0, theme::link())
         .child(ui::glow("status-text").radius(12.0))
         .child(
             el().key("status-emoji")
@@ -221,7 +221,7 @@ pub fn status_view(s: &State, _: &mut Cx<State>) -> El {
     done = if ready {
         done.on_press(save)
     } else {
-        ui::off(done)
+        ui::off_button("status-save", "Save")
     };
     ui::modal(
         "status",

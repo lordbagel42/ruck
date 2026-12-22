@@ -124,7 +124,7 @@ pub fn field(edit: &TextEdit, key: &'static str, label: &str, placeholder: &str)
 pub fn glow(key: impl Into<String>) -> El {
     el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .radius(8.0)
-        .focus_ring_for(key, 4.0, 1.0, theme::alpha(theme::link(), 0.3))
+        .focus_ring_for(key, 4.0, 0.0, theme::alpha(theme::link(), 0.3))
         .focus_ring_always()
 }
 
@@ -396,7 +396,18 @@ impl Look {
     }
 }
 
-/// A main button that cannot be pressed yet.
+/// A [`button`] that cannot be pressed yet.
+pub fn off_button(key: impl IntoMemoKey, label: &str) -> El {
+    face(key, label, Look::Plain)
+        .h(36.0)
+        .min_w(80.0)
+        .disabled(true)
+        .border(0.0, theme::CLEAR)
+        .fill(theme::off())
+        .child(text(label).font(theme::BODY_BOLD).color(theme::muted()))
+}
+
+/// Any other button that cannot be pressed yet.
 pub fn off(button: El) -> El {
     let button = button.disabled(true);
     if theme::is_light() {
@@ -510,7 +521,7 @@ pub fn labeled_field(
                         .radius(8.0)
                         .fill(theme::bg())
                         .border(1.0, theme::input_edge())
-                        .focus_ring(1.0, 0.0, theme::link())
+                        .focus_ring(1.0, -1.0, theme::link())
                         .focus_ring_always()
                         .on_edit_opt(of),
                 )
@@ -746,7 +757,7 @@ pub fn search_field(
         .center_y()
         .radius(8.0)
         .border(1.0, theme::input_edge())
-        .focus_within_ring(1.0, 0.0, theme::link())
+        .focus_within_ring(1.0, -1.0, theme::link())
         .child(glow(key))
         .child(Icon::Search.el(18.0, theme::muted()))
         .child(

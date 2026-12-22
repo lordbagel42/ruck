@@ -231,7 +231,7 @@ pub fn view(s: &State) -> El {
     let ok = if ui.chosen.is_some() {
         ok.default_button().on_press(insert)
     } else {
-        ui::off(ok)
+        ui::off_button("canvas-pick-insert", "Insert")
     };
     let new = ui::button("canvas-pick-new", new, Look::Plain);
     let (channel, lists) = (ui.channel.clone(), ui.lists);

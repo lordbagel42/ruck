@@ -357,12 +357,12 @@ pub fn view(s: &State) -> El {
     let buttons = if ui.by_link {
         Vec::new()
     } else {
-        let ok = if ui.busy { "Sending…" } else { "Send" };
-        let ok = ui::button("invite-send", ok, Look::Primary);
+        let word = if ui.busy { "Sending…" } else { "Send" };
+        let ok = ui::button("invite-send", word, Look::Primary);
         let missing = ui.guest && ui.channels.to.is_empty();
         let off = ui.busy || missing || ui.emails.text.trim().is_empty();
         vec![if off {
-            ui::off(ok)
+            ui::off_button("invite-send", word)
         } else {
             ok.default_button().on_press(save)
         }]
@@ -427,7 +427,7 @@ fn link_page(ui: &Ui, team: &str) -> Vec<El> {
     } else {
         let make = ui::button("invite-link-make", "Create link", Look::Primary);
         row().child(if ui.busy {
-            ui::off(make)
+            ui::off_button("invite-link-make", "Create link")
         } else {
             make.on_press(|s: &mut State, _: &mut Tx| make_link(s))
         })

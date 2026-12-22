@@ -543,7 +543,7 @@ pub fn counted(
                 theme::input_edge()
             },
         )
-        .focus_within_ring(1.0, 0.0, theme::link())
+        .focus_within_ring(1.0, -1.0, theme::link())
         .child(ui::glow(&key))
         .child(
             text_input(edit, theme::BODY)
@@ -761,7 +761,7 @@ pub fn view(s: &State) -> El {
         if ready {
             ok.default_button().on_press(done)
         } else {
-            ui::off(ok)
+            ui::off_button("builder-ok", "Done")
         },
     ];
     let name = format!("Question {}", ui.at.unwrap_or(count) + 1);

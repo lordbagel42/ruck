@@ -758,7 +758,7 @@ pub fn edit_view(s: &State) -> El {
         Look::Primary,
     );
     let ok = if s.sections.name.text.trim().is_empty() {
-        ui::off(ok)
+        ui::off_button("section-save", if steps { "Next" } else { "Save" })
     } else {
         ok.default_button().on_press(save)
     };

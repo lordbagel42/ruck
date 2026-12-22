@@ -716,7 +716,7 @@ fn finder(find: &Find, active: String) -> El {
             .center_y()
             .radius(8.0)
             .border(1.0, theme::input_edge())
-            .focus_within_ring(1.0, 0.0, theme::link())
+            .focus_within_ring(1.0, -1.0, theme::link())
             .child(ui::glow("menu-find"))
             .child(Icon::Search.el(16.0, theme::text()))
             .child(

@@ -99,7 +99,7 @@ jobs:
   publish:
     name: Publish to tn.raygen.dev
     needs: [check, package]
-    if: false # until a Mac ran the first build from Linux
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: native-release
     steps:

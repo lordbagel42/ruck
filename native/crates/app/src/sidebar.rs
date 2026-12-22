@@ -44,8 +44,11 @@ pub struct Ui {
     visible: Range<usize>,
     /// The section under a dragged conversation.
     pub over: Option<String>,
-    /// The user drags a conversation.
-    pub dragging: bool,
+    /// The conversation that the user drags.
+    pub dragging: Option<Id>,
+    /// A dragged conversation is over the first or last lines in view. Then the list goes on, up
+    /// or down, at that time.
+    edge: Option<(bool, f64)>,
     /// What the user picked while the sidebar changes. `None` is the normal sidebar.
     pub picked: Option<FxHashSet<Id>>,
     pub people: People,
@@ -846,7 +849,10 @@ fn conversations(s: &State) -> El {
                     count,
                     ROW,
                     move |_: &State, at| keys.rows[at].key(&key_sections).into(),
-                    move |s: &State, at| draw(s, &rows.rows[at], &row_sections),
+                    move |s: &State, at| {
+                        let spot = Spot::new(s, &rows, at, &row_sections);
+                        draw(s, &rows.rows[at], &row_sections, spot)
+                    },
                 )
                 .virtual_row_heights(move |_: &State, at| match heights.rows[at] {
                     Row::Section(_) if wide => WIDE_SECTION,
@@ -865,7 +871,10 @@ fn conversations(s: &State) -> El {
                     changed
                 }),
         );
+    let dragging = s.sidebar.dragging.is_some();
     let pill = |top: Option<f32>, bottom: Option<f32>, child: El| {
+        // The lines under it take what is dragged.
+        let child = if dragging { child.inert() } else { child };
         row()
             .pin(Some(0.0), top, Some(0.0), bottom)
             .justify_center()
@@ -977,7 +986,7 @@ fn skeleton(s: &State) -> El {
         .children(widths.map(|width| el().w_frac(width).h(12.0).radius(6.0).fill(fill)))
 }
 
-fn draw(s: &State, line: &Row, sections: &[SidebarSection]) -> El {
+fn draw(s: &State, line: &Row, sections: &[SidebarSection], spot: Option<Spot>) -> El {
     match line {
         Row::Saved => {
             let selected = s.page == Page::Saved;
@@ -1046,10 +1055,13 @@ fn draw(s: &State, line: &Row, sections: &[SidebarSection]) -> El {
             .px(8.0)
             .py(6.0)
             .child(el().w_full().h(1.0).fill(s.prefs.chrome().edge())),
-        Row::Add(one) => add(s, one),
+        Row::Add(one) => match spot {
+            Some(spot) => spot.dress(s, add(s, one)),
+            None => add(s, one),
+        },
         Row::Section(at) => {
             let first = *at == 0 && s.sidebar.cache.borrow().list.first_section == 0;
-            section(s, &sections[*at]).h(if s.prefs.simple {
+            section(s, &sections[*at], spot).h(if s.prefs.simple {
                 WIDE_SECTION
             } else if first {
                 FIRST
@@ -1057,8 +1069,8 @@ fn draw(s: &State, line: &Row, sections: &[SidebarSection]) -> El {
                 SECTION
             })
         }
-        Row::Channel(id, at) => channel(s, id, &sections[*at].id),
-        Row::Thread(id, line) => side_threads::draw(s, id, line),
+        Row::Channel(id, at) => channel(s, id, &sections[*at].id, spot),
+        Row::Thread(id, line) => side_threads::draw(s, id, line, spot),
     }
 }
 
@@ -1202,7 +1214,7 @@ pub fn section_head(s: &State, name: &str, mark: El, closed: bool) -> El {
         )
 }
 
-fn section(s: &State, section: &SidebarSection) -> El {
+fn section(s: &State, section: &SidebarSection, spot: Option<Spot>) -> El {
     let chrome = s.prefs.chrome();
     let closed = s.prefs.collapsed.contains(&section.id);
     let id = section.id.clone();
@@ -1259,9 +1271,6 @@ fn section(s: &State, section: &SidebarSection) -> El {
             ),
             _ => None,
         });
-    let (over, target) = (section.id.clone(), section.id.clone());
-    let takes = !section.direct;
-    let dropping = s.sidebar.over.as_deref() == Some(&*section.id);
     let head = section_head(s, &section.name, mark, closed)
         .on_press(move |s: &mut State| {
             if !s.prefs.collapsed.remove(&id) {
@@ -1271,21 +1280,6 @@ fn section(s: &State, section: &SidebarSection) -> El {
         .on_secondary_press(move |s: &mut State, at: PointerPress, tx: &mut Tx| {
             crate::sections::open_menu(s, &menu, [at.x, at.y], tx);
         })
-        .accepts_payload(move |_: &State, payload: &rune::DragPayload| {
-            takes && payload.is::<Moved>()
-        })
-        .on_payload_hover(
-            move |s: &mut State, hover: &rune::PayloadHover, _: &mut Tx| {
-                s.sidebar.over =
-                    (hover.phase() != rune::PayloadHoverPhase::Leave).then(|| over.clone());
-            },
-        )
-        .on_payload_drop_as(
-            move |s: &mut State, moved: &Moved, _: rune::PointerEvent, _: &mut Tx| {
-                s.sidebar.over = None;
-                crate::sections::place(s, &moved.0, Some(&target));
-            },
-        )
         .children((hidden > 0).then(|| {
             text(hidden.to_string())
                 .font(theme::SMALL)
@@ -1297,15 +1291,149 @@ fn section(s: &State, section: &SidebarSection) -> El {
         .key(format!("section-{}", section.id))
         .w_full()
         .justify_end()
-        .child(if dropping {
-            head.fill(chrome.edge())
-        } else {
-            head
+        .child(match spot {
+            Some(spot) => spot.dress(s, head),
+            None => head,
         })
 }
 
 /// A conversation that the user drags to another section.
 pub struct Moved(pub Id);
+
+/// What a line of the list is for a conversation that the user drags: a part of a section, which
+/// takes it as a whole. Lines have none while nothing is dragged.
+#[derive(Clone, Hash)]
+pub struct Spot {
+    section: String,
+    /// The index of the line.
+    at: usize,
+    first: bool,
+    last: bool,
+    /// The section takes what is dropped.
+    takes: bool,
+    /// The pointer is over the section.
+    pub over: bool,
+}
+
+impl Spot {
+    fn new(s: &State, list: &List, at: usize, sections: &[SidebarSection]) -> Option<Self> {
+        s.sidebar.dragging.as_ref()?;
+        let section = list.rows[..=at].iter().rev().find_map(|row| match row {
+            Row::Section(at) | Row::Channel(_, at) => Some(&sections[*at]),
+            _ => None,
+        })?;
+        Some(Self {
+            section: section.id.clone(),
+            at,
+            first: matches!(list.rows[at], Row::Section(_)),
+            last: matches!(list.rows.get(at + 1), None | Some(Row::Section(_))),
+            takes: !section.direct,
+            over: s.sidebar.over.as_ref() == Some(&section.id),
+        })
+    }
+
+    /// Lets a line take a conversation, and marks it while its section would get that.
+    pub fn dress(self, s: &State, line: El) -> El {
+        let Self { at, takes, .. } = self;
+        let line = if self.over {
+            let [top, bottom] = [self.first, self.last].map(|end| if end { 9.0 } else { 0.0 });
+            line.fill(s.prefs.chrome().hover())
+                .corners([top, top, bottom, bottom])
+        } else {
+            line
+        };
+        let (over, target) = (self.section.clone(), self.section);
+        let line = line.cursor(Cursor::Default);
+        // A section that does not take it still moves the list at its ends.
+        line.accepts_payload(|_: &State, payload: &rune::DragPayload| payload.is::<Moved>())
+            .on_payload_hover(
+                move |s: &mut State, hover: &rune::PayloadHover, tx: &mut Tx| {
+                    let ui = &mut s.sidebar;
+                    if hover.phase() == rune::PayloadHoverPhase::Leave {
+                        (ui.over, ui.edge) = (None, None);
+                        return;
+                    }
+                    ui.over = takes.then(|| over.clone());
+                    let up = at < ui.visible.start + 2;
+                    let edge = up || at + 2 >= ui.visible.end;
+                    if !edge {
+                        ui.edge = None;
+                    } else if ui.edge.is_none_or(|(was, _)| was != up) {
+                        ui.edge = Some((up, tx.clock() + EDGE_REST));
+                        tx.wake_at(tx.clock() + EDGE_REST);
+                    }
+                },
+            )
+            .on_payload_drop_as(
+                move |s: &mut State, moved: &Moved, _: rune::PointerEvent, _: &mut Tx| {
+                    let there = |one: &SidebarSection| {
+                        one.id == target
+                            && one
+                                .channels
+                                .iter()
+                                .chain(&one.muted)
+                                .any(|id| *id == moved.0)
+                    };
+                    if takes && !s.store().sidebar().iter().any(there) {
+                        crate::sections::place(s, &moved.0, Some(&target));
+                    }
+                },
+            )
+    }
+}
+
+/// How long a dragged conversation rests at an end of the list before the list moves, and then
+/// between two lines.
+const EDGE_REST: f64 = 0.3;
+const EDGE_STEP: f64 = 0.05;
+
+/// Moves the list under a dragged conversation at its end.
+pub fn tick(s: &mut State, now: f64, tx: &mut Tx) {
+    let Some((up, due)) = s.sidebar.edge else {
+        return;
+    };
+    if now >= due {
+        let seen = &s.sidebar.visible;
+        let next = if up {
+            seen.start.checked_sub(1)
+        } else {
+            Some(seen.end)
+        };
+        let (list, sections) = list(s);
+        let Some(row) = next.and_then(|at| list.rows.get(at)) else {
+            s.sidebar.edge = None;
+            return;
+        };
+        tx.scroll_into_view(row.key(&sections));
+        s.sidebar.edge = Some((up, now + EDGE_STEP));
+    }
+    tx.wake_at(due.max(now + EDGE_STEP));
+}
+
+/// What follows the pointer while the user drags a conversation: its line, as in Slack.
+fn ghost(s: &State, id: &Id) -> El {
+    let Some(channel) = s.store().channel(id).cloned() else {
+        return el();
+    };
+    let chrome = s.prefs.chrome();
+    let (font, _) = ink(s, false, s.store().is_unread(&channel));
+    let name = text(s.channel_name(id).to_string());
+    row()
+        .w_full()
+        .h(ROW)
+        .pl(22.0)
+        .pr(6.0)
+        .gap(6.0)
+        .center_y()
+        .radius(6.0)
+        .fill(chrome.sidebar)
+        .border(1.0, chrome.edge())
+        .child(channel_mark(s, &channel, chrome.strong))
+        .child(blurred(
+            name.font(font).color(chrome.strong).shrink().truncate(),
+            blur_of(s, id).name,
+        ))
+}
 
 /// The mark before a conversation's name.
 pub fn channel_mark(s: &State, channel: &Channel, color: rune::Color) -> El {
@@ -1357,7 +1485,7 @@ fn reveal_by(s: &State) -> String {
         .unwrap_or_default()
 }
 
-fn channel(s: &State, id: &Id, section: &str) -> El {
+fn channel(s: &State, id: &Id, section: &str, spot: Option<Spot>) -> El {
     let Some(channel) = s.store().channel(id).cloned() else {
         return el().h(ROW);
     };
@@ -1380,6 +1508,7 @@ fn channel(s: &State, id: &Id, section: &str) -> El {
         .huddle(id)
         .filter(|one| !one.people.is_empty())
         .cloned();
+    let dragged = s.sidebar.dragging.as_ref() == Some(id);
     let facts = (
         (
             s.look(),
@@ -1392,10 +1521,15 @@ fn channel(s: &State, id: &Id, section: &str) -> El {
         channel.mentions,
         huddle.as_ref().map(|huddle| huddle.people.clone()),
         s.pictures.changes() * u64::from(huddle.is_some()),
+        (spot.clone(), dragged),
     );
     memo(format!("channel-{id}"), facts, || {
         let name = s.channel_name(id).to_string();
-        let (font, color) = ink(s, selected, unread);
+        let (font, mut color) = ink(s, selected, unread);
+        // The mark of the section takes the place of the one of the open conversation.
+        if selected && spot.as_ref().is_some_and(|spot| spot.over) {
+            color = s.prefs.chrome().strong;
+        }
         let status = channel.user.as_ref().and_then(|user| {
             let emoji = s.store().user(user)?.status_emoji.clone();
             (!emoji.is_empty()).then(|| body::emoji(s, &emoji, 14.0))
@@ -1431,7 +1565,9 @@ fn channel(s: &State, id: &Id, section: &str) -> El {
             None if selected => line.pl(22.0).role("link").current(rune::Current::Page),
             None => line.pl(22.0).role("link"),
         };
-        line.label(spoken)
+        let ghosted = id.clone();
+        let line = line
+            .label(spoken)
             .on_press(
                 move |s: &mut State, tx: &mut Tx| match &mut s.sidebar.picked {
                     Some(picked) => {
@@ -1443,12 +1579,17 @@ fn channel(s: &State, id: &Id, section: &str) -> El {
                 },
             )
             .drag_payload(Moved(id.clone()))
-            .on_payload_drag_start(|s: &mut State, _, _: &mut Tx| s.sidebar.dragging = true)
+            .on_payload_drag_start(|s: &mut State, payload: &rune::DragPayload, _: &mut Tx| {
+                let moved = payload.downcast_ref::<Moved>();
+                s.sidebar.dragging = moved.map(|moved| moved.0.clone());
+            })
             .on_payload_drag_end(|s: &mut State, _, _: &mut Tx| {
-                s.sidebar.dragging = false;
+                let ui = &mut s.sidebar;
+                (ui.dragging, ui.over, ui.edge) = (None, None, None);
                 s.split_over = false;
             })
-            .drag_preview_label(name.clone())
+            .drag_preview(move |s: &State| ghost(s, &ghosted))
+            .drag_preview_opacity(0.85)
             .on_secondary_press(move |s: &mut State, at: PointerPress, tx: &mut Tx| {
                 menus::open(s, menus::Target::Channel(menu.clone()), [at.x, at.y], tx);
             })
@@ -1468,6 +1609,18 @@ fn channel(s: &State, id: &Id, section: &str) -> El {
             )
             .children(draft.then(|| Icon::Edit.el(14.0, color)))
             .children(huddle.map(|huddle| crate::huddle::sidebar_mark(s, &huddle, selected)))
-            .children((channel.mentions > 0).then(|| ui::badge(s, channel.mentions)))
+            .children((channel.mentions > 0).then(|| ui::badge(s, channel.mentions)));
+        let Some(spot) = spot else {
+            return line;
+        };
+        let over = spot.over;
+        let line = spot.dress(s, line);
+        if dragged {
+            line.fill(s.prefs.chrome().hover()).opacity(0.5)
+        } else if selected && over {
+            line.fill(rune::Color::TRANSPARENT)
+        } else {
+            line
+        }
     })
 }

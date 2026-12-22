@@ -12,7 +12,7 @@ use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body;
 use crate::plugin_ui::{blur_of, blurred};
-use crate::sidebar::ROW;
+use crate::sidebar::{ROW, Spot};
 use crate::state::{Page, Pane, State};
 use crate::{cards, composer, theme, ui};
 
@@ -243,10 +243,19 @@ fn shell(s: &State, key: String, last: bool, selected: bool) -> El {
         .child(branch(last, theme::alpha(chrome.text, 0.3)).mr(4.0))
 }
 
-pub fn draw(s: &State, channel: &Id, line: &Line) -> El {
+pub fn draw(s: &State, channel: &Id, line: &Line, spot: Option<Spot>) -> El {
     match line {
-        Line::Thread { root, last } => thread(s, channel, *root, *last),
-        Line::More { all } => more(s, channel, *all),
+        Line::Thread { root, last } => thread(s, channel, *root, *last, spot),
+        Line::More { all } => dress(s, more(s, channel, *all), spot),
+    }
+}
+
+/// See [`Spot::dress`]. The mark of the section is as wide as at the conversations.
+fn dress(s: &State, line: El, spot: Option<Spot>) -> El {
+    match spot {
+        Some(spot) if spot.over => spot.dress(s, line.ml(8.0).pl(20.0)),
+        Some(spot) => spot.dress(s, line),
+        None => line,
     }
 }
 
@@ -271,7 +280,7 @@ fn more(s: &State, channel: &Id, all: bool) -> El {
         )
 }
 
-fn thread(s: &State, channel: &Id, root: Ts, last: bool) -> El {
+fn thread(s: &State, channel: &Id, root: Ts, last: bool, spot: Option<Spot>) -> El {
     let (first, known) = {
         let store = s.store();
         let known = store.unread_threads.get(channel, root).cloned();
@@ -284,6 +293,7 @@ fn thread(s: &State, channel: &Id, root: Ts, last: bool) -> El {
         (selected, last, known.is_some(), mentions),
         first.as_ref().map(|first| first.revision),
         s.prefs.sidebar_theme.clone(),
+        spot.clone(),
     );
     let key = key(channel, &Line::Thread { root, last });
     memo(key.clone(), facts, || {
@@ -346,7 +356,7 @@ fn thread(s: &State, channel: &Id, root: Ts, last: bool) -> El {
             })
             .child(name);
         if known.is_none() {
-            return line;
+            return dress(s, line, spot);
         }
         let read = ui::plain_button(format!("{key}-read"), "Mark as read")
             .size(20.0, 20.0)
@@ -366,7 +376,7 @@ fn thread(s: &State, channel: &Id, root: Ts, last: bool) -> El {
                 read.pin(None, Some(0.0), Some(0.0), None)
                     .group_opacity(0.0, 0.8),
             );
-        line.child(end)
+        dress(s, line.child(end), spot)
     })
 }
 

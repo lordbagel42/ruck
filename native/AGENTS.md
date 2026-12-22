@@ -55,7 +55,7 @@ When Slack does something the mock does not, teach the mock first.
 
 On somebody's real workspace, which only its owner can offer you, always set `TAUT_CHANGES_ONLY_IN` to the ID of the one channel that you may write in, or to `none`. Taut then refuses every other request that is not a plain read (`crates/slack/src/guard.rs`). Never put what you see there into Git, a test or a message.
 
-`scripts/package` builds the optimized app and packs it for Linux into `target/package`: a `.deb`, and a `.tar.gz` for other systems. On macOS it needs `nasm` from Homebrew and makes a `.dmg`; on a Mac satellite, set `STAMP` to the time of the commit. It publishes nothing. Windows builds from Linux with `g++-mingw-w64-x86-64-posix`: `cargo build --target x86_64-pc-windows-gnu -p taut`.
+`scripts/package` builds the optimized app and packs it for Linux into `target/package`: a `.deb`, and a `.tar.gz` for other systems. On macOS it needs `nasm` from Homebrew and makes a `.dmg`; on a Mac satellite, set `STAMP` to the time of the commit. `scripts/cross scripts/package` makes the same `.dmg` on Linux, and `scripts/cross cargo check -p taut` finds what does not compile for a Mac. It publishes nothing. Windows builds from Linux with `g++-mingw-w64-x86-64-posix`: `cargo build --target x86_64-pc-windows-gnu -p taut`.
 
 ## See what happened in a real app
 

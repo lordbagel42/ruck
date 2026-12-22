@@ -1,7 +1,7 @@
 name: Taut Native
 
 # Checks Taut Native, and gives every push to main to all of its users as an update.
-# Pull requests are built too, but not signed or published.
+# Pull requests are only checked.
 
 on:
   push:
@@ -48,48 +48,44 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets
       - run: cargo test --locked --workspace --no-fail-fast
 
+  # on Linux, because this account gets no macOS runners
   package:
-    name: Package (macOS)
-    runs-on: xcode-27
-    # its secrets are for main only
-    environment: ${{ github.ref == 'refs/heads/main' && 'native-release' || '' }}
+    name: Package for macOS
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: native-release # its secrets are for main only
     steps:
       - uses: actions/checkout@v7
-      - run: brew install nasm
-      - run: rustup toolchain install
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld llvm cmake nasm xorriso zstd libssl-dev zlib1g-dev libbz2-dev liblzma-dev
+      - run: rustup toolchain install && rustup target add aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
-
-      # with another certificate, macOS asks every user for the camera, microphone and screen again
-      - name: Import Taut's certificate
-        if: github.ref == 'refs/heads/main'
+      # not the SDK, which is Apple's: other runs can read the cache
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/taut-cross/tools-*
+          key: cross-${{ hashFiles('native/scripts/cross') }}
+      - name: Load Apple's SDK
         env:
-          P12: ${{ secrets.TAUT_MAC_P12_B64 }}
-          P12_PASSWORD: ${{ secrets.TAUT_MAC_P12_PASSWORD }}
+          TAUT_R2_KEY: ${{ secrets.TAUT_R2_KEY }}
+        run: scripts/cross true
+      # alone, so that no dependency's build script runs beside the certificate
+      - name: Build
         run: |
-          [ -n "$P12" ] || { echo "::error::TAUT_MAC_P12_B64 is not set in the environment native-release"; exit 1; }
-          keychain="$RUNNER_TEMP/taut.keychain-db"
-          password="$(openssl rand -hex 24)"
-          base64 --decode <<<"$P12" >"$RUNNER_TEMP/taut.p12"
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          security import "$RUNNER_TEMP/taut.p12" -P "$P12_PASSWORD" -f pkcs12 -k "$keychain" -T /usr/bin/codesign
-          rm "$RUNNER_TEMP/taut.p12"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-
-      - run: scripts/package
-
-      - name: Verify the signature
+          stamp="$(date -u +%Y%m%d%H%M)"
+          echo "STAMP=$stamp" >>"$GITHUB_ENV"
+          TAUT_BUILD=$stamp MACOSX_DEPLOYMENT_TARGET=13.0 scripts/cross cargo build --locked --release -p taut
+      # with another certificate, macOS asks every user for the camera, microphone and screen again
+      - name: Sign and pack
+        env:
+          TAUT_MAC_P12_B64: ${{ secrets.TAUT_MAC_P12_B64 }}
+          TAUT_MAC_P12_PASSWORD: ${{ secrets.TAUT_MAC_P12_PASSWORD }}
         run: |
-          app="target/package/Taut/Taut Native.app"
-          codesign --verify --deep --strict "$app"
-          if [ "$GITHUB_REF" = refs/heads/main ]; then
-            codesign -dvv "$app" 2>&1 | grep -x 'Authority=Taut'
-          fi
-
+          scripts/cross scripts/package 2>&1 | tee "$RUNNER_TEMP/package.log"
+          if grep "Taut's certificate is not" "$RUNNER_TEMP/package.log"; then exit 1; fi
       - uses: actions/upload-artifact@v7
         with:
           name: macos-aarch64
@@ -103,7 +99,7 @@ jobs:
   publish:
     name: Publish to tn.raygen.dev
     needs: [check, package]
-    if: github.ref == 'refs/heads/main'
+    if: false # until a Mac ran the first build from Linux
     runs-on: ubuntu-24.04
     environment: native-release
     steps:

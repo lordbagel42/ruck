@@ -1046,7 +1046,7 @@ fn split_card(s: &State, width: Option<f32>, cx: &mut Cx<State>) -> El {
 /// Where a channel from the sidebar can be dropped to open it in the split card. It is a strip at
 /// the edge until the pointer comes there, or it covers the open split card.
 fn drop_place(s: &State, cx: &Cx<State>) -> Option<El> {
-    if !cx.is_app_dragging() || !s.sidebar.dragging {
+    if !cx.is_app_dragging() || s.sidebar.dragging.is_none() {
         return None;
     }
     let open = !s.split.is_empty();

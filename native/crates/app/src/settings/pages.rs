@@ -1,6 +1,6 @@
 //! What each page of the Preferences dialog has, in Slack's order and with Slack's words.
 
-use rune::{Cx, El, Tx, col, el, row, text};
+use rune::{Cursor, Cx, El, Key, PayloadHoverPhase, Tx, col, el, row, text};
 
 use super::{
     Check, Choice, Part, Setting, accounts, appearance, check, devices, explained, field, holds,
@@ -9,7 +9,7 @@ use super::{
 use crate::icons::Icon;
 use crate::messages::when;
 use crate::sounds::{self, Sound};
-use crate::state::State;
+use crate::state::{State, Tab};
 use crate::ui::{self, Look};
 use crate::{desktop, downloads, simple, theme};
 
@@ -95,6 +95,10 @@ pub const PAGES: &[Page] = &[
 // ---- Notifications ----
 
 const NOTIFICATIONS: &[Part] = &[
+    Part::Help(
+        "About notifications",
+        "https://slack.com/help/articles/201355156",
+    ),
     Part::Title("Messaging defaults"),
     Part::Text(
         "~Tell us what you’d generally like to be notified about. You can also set specific rules for specific conversations.~",
@@ -613,14 +617,10 @@ fn vip_list(s: &State, _: &mut Cx<State>) -> El {
     let people = vips(s);
     let edit = super::field_text(s, "vip", "");
     let query = edit.text.trim().to_owned();
-    let search = ui::field(
-        &edit,
-        "vip",
-        "Add a VIP",
-        "Search to add people, apps and workflows",
-    )
-    .border(1.0, theme::input_edge())
-    .on_edit(|s: &mut State| s.settings.fields.entry("vip".to_owned()).or_default());
+    let hint = "Search to add people, apps and workflows";
+    let search = ui::search_field(&edit, "vip", hint, |s| {
+        s.settings.fields.entry("vip".to_owned()).or_default()
+    });
     let mut found = Vec::new();
     if !query.is_empty() {
         let ids = s.store().find_users(&query, 5, &Default::default());
@@ -686,7 +686,7 @@ fn vip_list(s: &State, _: &mut Cx<State>) -> El {
 const NAVIGATION: &[Part] = &[
     Part::Head("Configure these tabs in the navigation bar:"),
     Part::Note(
-        "Select the tabs you want to show. At smaller window sizes, not all selected tabs may appear.",
+        "Select the tabs you want to show, and drag to reorder them. At smaller window sizes, not all selected tabs may appear.",
     ),
     Part::Gap(6.0),
     Part::Own(rail_tabs),
@@ -706,69 +706,270 @@ const NAVIGATION: &[Part] = &[
     ),
 ];
 
-/// The tabs of the rail: Slack's name, the label, the icon and whether the user can hide it.
-const RAIL: &[(&str, &str, Icon, bool)] = &[
-    ("home", "Home", Icon::Home, false),
-    ("dms", "DMs", Icon::Dms, true),
-    ("activity", "Activity", Icon::Bell, false),
-    ("unified-files", "Files", Icon::Files, true),
-    ("later", "To-dos", Icon::CheckCircle, true),
-    ("platform", "Agents & tools", Icon::Agents, true),
-];
-
-/// Whether the rail shows a tab. Slack keeps all of them in one setting.
-pub fn shows_tab(s: &State, name: &str) -> bool {
-    let store = s.store();
-    let saved = store.pref_text("tab_rail_customization");
-    let saved: serde_json::Value = serde_json::from_str(saved).unwrap_or_default();
-    saved[name].as_bool().unwrap_or(true)
+/// A tab that can be on the rail.
+pub struct RailTab {
+    /// Slack's name for it.
+    pub name: &'static str,
+    pub key: &'static str,
+    pub label: &'static str,
+    pub tab: Tab,
+    /// The second one shows while the tab is open.
+    pub icons: [Icon; 2],
+    /// Whether the user can take it off the rail.
+    can_hide: bool,
 }
 
+const fn rail_tab(
+    [name, key, label]: [&'static str; 3],
+    tab: Tab,
+    icons: [Icon; 2],
+    can_hide: bool,
+) -> RailTab {
+    RailTab {
+        name,
+        key,
+        label,
+        tab,
+        icons,
+        can_hide,
+    }
+}
+
+const RAIL: &[RailTab] = &[
+    rail_tab(
+        ["home", "tab-home", "Home"],
+        Tab::Home,
+        [Icon::Home, Icon::HomeFilled],
+        false,
+    ),
+    rail_tab(
+        ["dms", "tab-dms", "DMs"],
+        Tab::Dms,
+        [Icon::Dms, Icon::DmsFilled],
+        true,
+    ),
+    rail_tab(
+        ["activity", "tab-activity", "Activity"],
+        Tab::Activity,
+        [Icon::Bell, Icon::BellFilled],
+        false,
+    ),
+    rail_tab(
+        ["unified-files", "tab-files", "Files"],
+        Tab::Files,
+        [Icon::Files, Icon::FilesFilled],
+        true,
+    ),
+    rail_tab(
+        ["later", "tab-later", "To-dos"],
+        Tab::Later,
+        [Icon::CheckCircle, Icon::CheckCircleFilled],
+        true,
+    ),
+    rail_tab(
+        ["platform", "tab-tools", "Agents & tools"],
+        Tab::Tools,
+        [Icon::Agents, Icon::AgentsFilled],
+        true,
+    ),
+];
+
+const RAIL_SHOWN: &str = "tab_rail_customization";
+const RAIL_ORDER: &str = "tab_rail_customization_order";
+
+/// Whether the rail shows a tab. Slack keeps all of them in one setting.
+pub fn shows_tab(s: &State, tab: &RailTab) -> bool {
+    let store = s.store();
+    let saved: serde_json::Value =
+        serde_json::from_str(store.pref_text(RAIL_SHOWN)).unwrap_or_default();
+    !tab.can_hide || saved[tab.name].as_bool().unwrap_or(true)
+}
+
+/// The tabs of the rail in the user's order, also those that are off. One that the user's order
+/// does not name keeps its usual place, as in Slack.
+pub fn rail(s: &State) -> Vec<&'static RailTab> {
+    let saved: Vec<String> =
+        serde_json::from_str(s.store().pref_text(RAIL_ORDER)).unwrap_or_default();
+    let mut out: Vec<&RailTab> = Vec::new();
+    for name in &saved {
+        let known = RAIL.iter().find(|tab| tab.name == name);
+        out.extend(known.filter(|tab| !out.iter().any(|it| it.name == tab.name)));
+    }
+    for (at, tab) in RAIL.iter().enumerate() {
+        if !out.iter().any(|it| it.name == tab.name) {
+            out.insert(at.min(out.len()), tab);
+        }
+    }
+    out
+}
+
+/// Puts a tab in the place of another one.
+fn move_tab(s: &State, name: &str, to: usize) {
+    // Slack has tabs that Taut does not know. They keep their places.
+    let saved = s.store().pref_text(RAIL_ORDER).to_owned();
+    let saved: Vec<String> = serde_json::from_str(&saved).unwrap_or_default();
+    let mut names: Vec<String> = rail(s).iter().map(|tab| tab.name.to_owned()).collect();
+    let Some(from) = names.iter().position(|known| known == name) else {
+        return;
+    };
+    let moved = names.remove(from);
+    names.insert(to.min(names.len()), moved);
+    for (at, other) in saved.into_iter().enumerate() {
+        if !names.contains(&other) {
+            names.insert(at.min(names.len()), other);
+        }
+    }
+    set(s, RAIL_ORDER, &serde_json::json!(names).to_string());
+}
+
+struct DraggedTab(&'static str);
+
 fn rail_tabs(s: &State, _: &mut Cx<State>) -> El {
-    col()
-        .w_full()
-        .pl(24.0)
-        .gap(12.0)
-        .children(RAIL.iter().map(|(name, label, icon, can_hide)| {
-            let on = shows_tab(s, name);
-            let ink = if *can_hide {
-                theme::text()
-            } else {
-                theme::faint()
-            };
-            let line = row()
-                .key(*name)
-                .role("checkbox")
-                .label(*label)
-                .checked(on)
-                .disabled(!can_hide)
-                .w_full()
-                .h(28.0)
-                .gap(12.0)
-                .center_y()
-                .child(super::mark(on, false, *can_hide))
-                .child(
-                    row()
-                        .gap(5.0)
-                        .center_y()
-                        .child(icon.el(16.0, ink))
-                        .child(text(*label).font(theme::BODY).color(ink)),
-                );
-            if !can_hide {
-                return line;
-            }
-            line.focusable(true)
-                .press_on_return()
-                .cursor(rune::Cursor::Pointer)
-                .on_press(move |s: &mut State, _: &mut Tx| {
-                    let saved = s.store().pref_text("tab_rail_customization").to_owned();
+    let tabs = rail(s);
+    let count = tabs.len();
+    // The line shows where the dragged tab goes.
+    let place = |line: El, at: usize| {
+        let mark = (s.settings.rail_over == Some(at)).then(|| {
+            el().h(2.0)
+                .fill(theme::link())
+                .pin(Some(0.0), Some(-6.0), Some(0.0), None)
+        });
+        line.accepts_payload(|_: &State, payload| payload.downcast_ref::<DraggedTab>().is_some())
+            .on_payload_hover(move |s: &mut State, hover, _: &mut Tx| {
+                let is_here = hover.phase() != PayloadHoverPhase::Leave;
+                s.settings.rail_over = is_here.then_some(at);
+            })
+            .on_payload_drop_as(move |s: &mut State, dragged: &DraggedTab, _, _: &mut Tx| {
+                s.settings.rail_over = None;
+                let from = rail(s).iter().position(|tab| tab.name == dragged.0);
+                // Without the tab itself, the ones after it are one place further up.
+                let to = if from.is_some_and(|from| from < at) {
+                    at - 1
+                } else {
+                    at
+                };
+                move_tab(s, dragged.0, to);
+            })
+            .children(mark)
+    };
+    let lines = tabs.into_iter().enumerate().map(|(at, tab)| {
+        let on = shows_tab(s, tab);
+        let help = format!(
+            "{} and {} move it.",
+            crate::keys::name("↑"),
+            crate::keys::name("↓")
+        );
+        let line = icon_check(tab.name, tab.icons[0], tab.label, on, tab.can_hide)
+            .h(28.0)
+            .help(help)
+            .focusable(true)
+            .hover_group()
+            .hover_group_focus()
+            .child(
+                Icon::Grip
+                    .el(16.0, theme::muted())
+                    .pin(Some(-20.0), Some(6.0), None, None)
+                    .group_opacity(0.0, 1.0),
+            )
+            .on_key(move |s: &mut State, event, _: &mut Tx| {
+                let held = if cfg!(target_os = "macos") {
+                    event.mods.cmd
+                } else {
+                    event.mods.ctrl
+                };
+                let to = match event.key {
+                    Key::Up => at.checked_sub(1),
+                    Key::Down => Some(at + 1),
+                    _ => return false,
+                };
+                if let Some(to) = to.filter(|_| held) {
+                    move_tab(s, tab.name, to);
+                }
+                held
+            })
+            .drag_payload(DraggedTab(tab.name))
+            .drag_preview_label(tab.label)
+            .on_payload_drag_end(|s: &mut State, _, _: &mut Tx| s.settings.rail_over = None);
+        let line = if tab.can_hide {
+            line.press_on_return().cursor(Cursor::Pointer).on_press(
+                move |s: &mut State, _: &mut Tx| {
+                    let saved = s.store().pref_text(RAIL_SHOWN).to_owned();
                     let mut tabs: serde_json::Map<String, serde_json::Value> =
                         serde_json::from_str(&saved).unwrap_or_default();
-                    tabs.insert((*name).to_owned(), (!on).into());
+                    tabs.insert(tab.name.to_owned(), (!on).into());
                     let tabs = serde_json::Value::Object(tabs).to_string();
-                    set(s, "tab_rail_customization", &tabs);
-                })
-        }))
+                    set(s, RAIL_SHOWN, &tabs);
+                },
+            )
+        } else {
+            line
+        };
+        place(line, at)
+    });
+    let lines: Vec<El> = lines.collect();
+    let end = place(el().w_full().h(10.0), count);
+    col().w_full().pl(24.0).gap(9.5).children(lines).child(end)
+}
+
+/// A checkbox with an icon before its label.
+fn icon_check(key: &'static str, icon: Icon, label: &'static str, on: bool, enabled: bool) -> El {
+    let ink = if enabled {
+        theme::text()
+    } else {
+        theme::faint()
+    };
+    row()
+        .key(key)
+        .role("checkbox")
+        .label(label)
+        .checked(on)
+        .disabled(!enabled)
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(super::mark(on, false, enabled))
+        .child(
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(icon.el(16.0, ink))
+                .child(text(label).font(theme::PREFS).color(ink)),
+        )
+}
+
+/// What always shows above the sections of the sidebar.
+fn sidebar_rows(s: &State, _: &mut Cx<State>) -> El {
+    const ROWS: [(&str, bool, &str, Icon); 5] = [
+        ("enable_unread_view", false, "Unreads", Icon::Unread),
+        (
+            "enable_huddles_home_view",
+            false,
+            "Huddles",
+            Icon::Headphones,
+        ),
+        ("enable_threads_view", true, "Threads", Icon::Thread),
+        ("enable_sent_view", false, "Drafts & sent", Icon::Drafts),
+        (
+            "enable_unified_directory_view",
+            false,
+            "Directories",
+            Icon::Directory,
+        ),
+    ];
+    col().w_full().children(
+        ROWS.map(|(name, default, label, icon)| icon_row(s, name, default, label, icon).h(35.0)),
+    )
+}
+
+/// One of Slack's settings as a checkbox with an icon.
+fn icon_row(s: &State, name: &'static str, default: bool, label: &'static str, icon: Icon) -> El {
+    let on = s.store().pref_on(name, default);
+    icon_check(name, icon, label, on, true)
+        .h(28.0)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State| set(s, name, if on { "false" } else { "true" }))
 }
 
 // ---- Home ----
@@ -784,19 +985,14 @@ const HOME: &[Part] = &[
     Part::Line,
     Part::Head("Show activity"),
     Part::Gap(4.0),
-    check(
-        "home_unread_dot",
-        true,
-        "Show a dot on the Home icon when there is unread activity",
-    ),
+    Part::Own(|s, _| {
+        let label = "Show a dot on the Home icon when there is unread activity";
+        icon_row(s, "home_unread_dot", true, label, Icon::Home)
+    }),
     Part::Line,
+    Part::Help("Learn more", "https://slack.com/help/articles/212596808"),
     Part::Head("Always show in the sidebar:"),
-    Part::Gap(4.0),
-    check("enable_unread_view", false, "Unreads"),
-    check("enable_huddles_home_view", false, "Huddles"),
-    check("enable_threads_view", true, "Threads"),
-    check("enable_sent_view", false, "Drafts & sent"),
-    check("enable_unified_directory_view", false, "Directories"),
+    Part::Own(sidebar_rows),
     Part::Line,
     Part::Head("Show…"),
     Part::Gap(4.0),
@@ -1438,7 +1634,7 @@ const PRIVACY: &[Part] = &[
         "who_can_see_account_by_searching_email",
         "EVERYONE",
         &[
-            Choice("EVERYONE", "Anyone with your email address", ""),
+            Choice("EVERYONE", "Anyone with your email address *({email})*", ""),
             Choice("NO_ONE", "No one", ""),
         ],
     ),
@@ -1456,7 +1652,7 @@ const PRIVACY: &[Part] = &[
             .child(col().grow(1.0).shrink().children([
                 words("Preferences only apply to this workspace", theme::body(), true),
                 words(
-                    "To make sure no one can search for you, you’ll need to change this preference across all your workspaces.",
+                    "To make sure no one can search for you, you’ll need to change this preference across all your workspaces. [Find my workspaces](https://slack.com/signin/find)",
                     theme::body(),
                     false,
                 ),
@@ -1464,13 +1660,9 @@ const PRIVACY: &[Part] = &[
     }),
     Part::Line,
     Part::Head("Contact sharing"),
-    Part::Own(|s, _| {
-        let team = s.store().team.name.clone();
-        let text = format!(
-            "Choose who’s allowed to share your contact info — so they can introduce you to people outside {team}. [Learn more](https://slack.com/help/articles/11400564146963)",
-        );
-        words(&text, theme::body(), false)
-    }),
+    Part::Text(
+        "Choose who’s allowed to share your contact info — so they can introduce you to people outside {team}. [Learn more](https://slack.com/help/articles/11400564146963)",
+    ),
     Part::Gap(14.0),
     Part::Radio(
         "who_can_share_contact_card",
@@ -1479,9 +1671,9 @@ const PRIVACY: &[Part] = &[
             Choice(
                 "EVERYONE",
                 "All your contacts",
-                "Includes people from this workspace and any external people you’re using Slack Connect to work with.",
+                "Includes people from {team} and any external people you’re using Slack Connect to work with.",
             ),
-            Choice("TEAM_MEMBERS", "Only people at this workspace", ""),
+            Choice("TEAM_MEMBERS", "Only people at {team}", ""),
             Choice("NO_ONE", "No one", ""),
         ],
     ),
@@ -1517,7 +1709,16 @@ fn hidden_people(s: &State, _: &mut Cx<State>) -> El {
         let none = text("You haven’t hidden anyone yet.")
             .font(theme::BODY)
             .color(theme::text());
-        return row().w_full().justify_center().child(none);
+        return row()
+            .w_full()
+            .h(47.0)
+            .px(17.0)
+            .gap(11.0)
+            .center_y()
+            .radius(8.0)
+            .border(1.0, theme::input_edge())
+            .child(Icon::Info.el(20.0, theme::muted()))
+            .child(none);
     }
     col().w_full().gap(8.0).children(hidden.iter().map(|id| {
         let name = text(s.user_name(id).to_string())
@@ -1546,7 +1747,7 @@ const ADVANCED: &[Part] = &[
     inverse(
         "disable_smart_symbols",
         "Enable smart quotes and symbols",
-        "Type quotation marks `\" \"` to create curly ones `“ ”`, `--` to create an em-dash `—`, `...` to create an ellipsis `…`, `->` and `<-` to create arrows `→` `←`",
+        "Type quotation marks `\" \"` to create curly ones `“ ”`\nType `--` to create an em-dash `—`\nType `...` to create an ellipsis `…`\nType `-` and `>` , or `<` and `-` to create arrows `→` `←`",
     ),
     explained(
         "enter_is_special_in_tbt",

@@ -16,6 +16,8 @@ mod plugins;
 pub mod report;
 mod verbosity;
 
+use std::borrow::Cow;
+
 use rune::{
     Align, Color, Cursor, Cx, El, IntoMemoKey, Link, Side, Span, TextEdit, Tx, col, el, rich, row,
     text, text_input,
@@ -38,7 +40,7 @@ pub use appearance::backdrop;
 pub use custom_theme::{import_view, pick_view as color_view};
 pub use devices::{follow as use_devices, scene as test_devices, shows as shows_devices};
 pub use effects::sync;
-pub use pages::{DAYS, set_zone, shows_tab, zone_select};
+pub use pages::{DAYS, rail, set_zone, shows_tab, zone_select};
 pub use plugins::open as open_plugin;
 pub use verbosity::sync_view;
 
@@ -68,6 +70,8 @@ pub struct Ui {
     font: String,
     /// Whether animated pictures stand still.
     still: bool,
+    /// Where a dragged tab of the rail goes.
+    rail_over: Option<usize>,
 }
 
 /// Opens the dialog at the page with this title. An empty title is the first page.
@@ -262,6 +266,9 @@ pub enum Part {
     /// The title of a large group.
     Title(&'static str),
     Head(&'static str),
+    /// A link at the right end of the line that comes next, and its address.
+    Help(&'static str, &'static str),
+    /// Here and in choices, `{team}` is the name of the workspace, and `{email}` the user's address.
     Text(&'static str),
     /// Small and quiet text.
     Note(&'static str),
@@ -381,7 +388,8 @@ fn draw(s: &State, cx: &mut Cx<State>, part: &'static Part) -> El {
     match part {
         Part::Title(title) => heading(title, theme::PREFS_TITLE).pb(6.0),
         Part::Head(title) => words(title, theme::body(), true).role("heading").pb(4.0),
-        Part::Text(content) => words(content, theme::body(), false).pb(8.0),
+        Part::Help(label, address) => help(label, address),
+        Part::Text(content) => words(&filled(s, content), theme::body(), false).pb(8.0),
         Part::Note(content) => small(content),
         Part::Gap(size) => el().w_full().h(*size),
         Part::Line => line(),
@@ -402,7 +410,7 @@ fn draw(s: &State, cx: &mut Cx<State>, part: &'static Part) -> El {
                 .children(choices.iter().map(|choice| {
                     let on = choice.0 == now;
                     let key = format!("{names}-{}", choice.0);
-                    option(&key, choice.1, choice.2, on, true)
+                    option(&key, &filled(s, choice.1), &filled(s, choice.2), on, true)
                         .on_press(move |s: &mut State, _: &mut Tx| choose(s, names, choice.0))
                 }))
         }
@@ -416,6 +424,40 @@ fn draw(s: &State, cx: &mut Cx<State>, part: &'static Part) -> El {
         }
         Part::Own(view) => view(s, cx),
     }
+}
+
+/// A text of a page with the user's own names.
+fn filled<'a>(s: &State, content: &'a str) -> Cow<'a, str> {
+    if !content.contains('{') {
+        return content.into();
+    }
+    let store = s.store();
+    let me = store.user(&store.me);
+    let email = me.map(|me| me.email.clone()).unwrap_or_default();
+    let content = if email.is_empty() {
+        content.replace(" *({email})*", "")
+    } else {
+        content.replace("{email}", &email)
+    };
+    content.replace("{team}", &store.team.name).into()
+}
+
+/// A link that lies over the right end of the next line.
+fn help(label: &'static str, address: &'static str) -> El {
+    let link = row()
+        .key(label)
+        .role("link")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .gap(4.0)
+        .center_y()
+        .child(text(label).font(theme::PREFS).color(theme::link()))
+        .child(Icon::Help.el(20.0, theme::link()))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(address, tx))
+        .pin(None, Some(0.0), Some(0.0), None);
+    el().w_full().h(0.0).child(link)
 }
 
 fn heading(title: &str, font: rune::TextStyle) -> El {

@@ -214,7 +214,6 @@ pub fn rail(s: &State) -> El {
         let threads = store.pref_on("activity_include_threads_in_badge_count", false);
         (compact, store.pref_on("home_unread_dot", true), threads)
     };
-    let hides = |name| !settings::shows_tab(s, name);
     let tab = |key: &'static str,
                label: &'static str,
                tab: Tab,
@@ -303,43 +302,22 @@ pub fn rail(s: &State) -> El {
         (0, true) => ", new messages in others".to_owned(),
         (count, _) => format!(", {} in others", ui::count(count as usize, "mention")),
     };
+    let mut shown = settings::rail(s);
+    shown.retain(|one| settings::shows_tab(s, one));
     let tabs = col()
         .role("tablist")
         .label("Tabs")
         .focus_group()
         .no_focus_follows()
         .items_center()
-        .child(tab(
-            "tab-home",
-            "Home",
-            Tab::Home,
-            [Icon::Home, Icon::HomeFilled],
-            0,
-            counts.channels && home_dot,
-        ))
-        .children((!hides("dms")).then(|| {
-            let icons = [Icon::Dms, Icon::DmsFilled];
-            tab("tab-dms", "DMs", Tab::Dms, icons, counts.direct, false)
-        }))
-        .child(tab(
-            "tab-activity",
-            "Activity",
-            Tab::Activity,
-            [Icon::Bell, Icon::BellFilled],
-            s.activity.count(threads),
-            s.activity.is_unread(),
-        ))
-        .children((!hides("unified-files")).then(|| {
-            let icons = [Icon::Files, Icon::FilesFilled];
-            tab("tab-files", "Files", Tab::Files, icons, 0, false)
-        }))
-        .children((!hides("later")).then(|| {
-            let icons = [Icon::CheckCircle, Icon::CheckCircleFilled];
-            tab("tab-later", "To-dos", Tab::Later, icons, 0, false)
-        }))
-        .children((!hides("platform")).then(|| {
-            let icons = [Icon::Agents, Icon::AgentsFilled];
-            tab("tab-tools", "Agents & tools", Tab::Tools, icons, 0, false)
+        .children(shown.iter().map(|one| {
+            let (count, dot) = match one.tab {
+                Tab::Home => (0, counts.channels && home_dot),
+                Tab::Dms => (counts.direct, false),
+                Tab::Activity => (s.activity.count(threads), s.activity.is_unread()),
+                Tab::Files | Tab::Later | Tab::Tools => (0, false),
+            };
+            tab(one.key, one.label, one.tab, one.icons, count, dot)
         }))
         .children(has_more(s).then(|| {
             let here = menus::is_open(s, "tab-more");
@@ -850,39 +828,27 @@ fn status_box(s: &State) -> El {
         )
 }
 
-/// The tabs that a user can take off the rail: Slack's name, and the tab.
-const OPTIONAL: [(&str, Tab); 4] = [
-    ("dms", Tab::Dms),
-    ("unified-files", Tab::Files),
-    ("later", Tab::Later),
-    ("platform", Tab::Tools),
-];
-
 /// Whether the rail needs a menu for the tabs that the user took off it.
 pub fn has_more(s: &State) -> bool {
-    let mut names = OPTIONAL.iter();
-    names.any(|(name, _)| !settings::shows_tab(s, name))
+    settings::rail(s)
+        .iter()
+        .any(|one| !settings::shows_tab(s, one))
 }
 
 /// Opens the tabs that the user took off the rail.
 pub fn open_more_menu(s: &mut State, tx: &mut Tx) {
     let mut rows = vec![Row::View(|_| menu_title("More"))];
-    for (name, tab) in OPTIONAL {
-        if settings::shows_tab(s, name) {
-            continue;
-        }
-        let (icon, title, detail) = match tab {
-            Tab::Files => (Icon::Files, "Files", "Canvases, documents and pictures"),
-            Tab::Later => (Icon::CheckCircle, "To-dos", "What you saved for later"),
-            Tab::Tools => (
-                Icon::Agents,
-                "Agents & tools",
-                "Create and find workflows and apps",
-            ),
-            _ => (Icon::Dms, "DMs", "Your direct messages"),
+    for one in settings::rail(s) {
+        let detail = match one.tab {
+            _ if settings::shows_tab(s, one) => continue,
+            Tab::Files => "Canvases, documents and pictures",
+            Tab::Later => "What you saved for later",
+            Tab::Tools => "Create and find workflows and apps",
+            Tab::Home | Tab::Dms | Tab::Activity => "Your direct messages",
         };
-        let open = move |s: &mut State, tx: &mut Tx| s.open_tab(tab, tx);
-        rows.push(Item::new(title, icon, open).detail(detail).plate().into());
+        let open = |s: &mut State, tx: &mut Tx| s.open_tab(one.tab, tx);
+        let row = Item::new(one.label, one.icons[0], open);
+        rows.push(row.detail(detail).plate().into());
     }
     rows.push(Row::Line);
     let customize = |s: &mut State, _: &mut Tx| settings::open(s, "Navigation");

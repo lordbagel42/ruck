@@ -385,7 +385,8 @@ fn tabs(s: &State) -> El {
         face(key, label, icon, count, dot)
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_tab(tab, tx))
     };
-    let shows = |name| settings::shows_tab(s, name);
+    let mut shown = settings::rail(s);
+    shown.retain(|one| settings::shows_tab(s, one));
     let active = s.activity.is_unread();
     col()
         .key("simple-tabs")
@@ -436,31 +437,15 @@ fn tabs(s: &State) -> El {
                                 .truncate(),
                         ),
                 )
-                .child(tab(
-                    "tab-home",
-                    "Home",
-                    Tab::Home,
-                    Icon::Home,
-                    0,
-                    counts.channels,
-                ))
-                .children(
-                    shows("dms")
-                        .then(|| tab("tab-dms", "DMs", Tab::Dms, Icon::Dms, counts.direct, false)),
-                )
-                .child(tab(
-                    "tab-activity",
-                    "Activity",
-                    Tab::Activity,
-                    Icon::Bell,
-                    s.activity.count(threads),
-                    active,
-                ))
-                .children(
-                    shows("unified-files")
-                        .then(|| tab("tab-files", "Files", Tab::Files, Icon::Files, 0, false)),
-                )
-                .child(tab("tab-later", "Later", Tab::Later, Icon::Later, 0, false))
+                .children(shown.iter().map(|one| {
+                    let (count, dot) = match one.tab {
+                        Tab::Home => (0, counts.channels),
+                        Tab::Dms => (counts.direct, false),
+                        Tab::Activity => (s.activity.count(threads), active),
+                        Tab::Files | Tab::Later | Tab::Tools => (0, false),
+                    };
+                    tab(one.key, one.label, one.tab, one.icons[0], count, dot)
+                }))
                 .child(
                     face("tab-more", "More", Icon::Dots, 0, false).on_press(chrome::open_more_menu),
                 ),

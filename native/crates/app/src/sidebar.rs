@@ -896,7 +896,7 @@ fn draw(s: &State, line: &Row, sections: &[SidebarSection]) -> El {
         Row::Unreads => {
             let unread = s.sidebar.cache.borrow().waiting.channels;
             let selected = s.page == Page::Unreads;
-            entry(s, "unreads", "Unreads", Icon::List, selected, unread)
+            entry(s, "unreads", "Unreads", Icon::Unread, selected, unread)
                 .on_press(|s: &mut State, tx: &mut Tx| crate::unreads::open(s, tx))
         }
         Row::Threads => {

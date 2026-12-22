@@ -30,7 +30,28 @@ fn a_setting_changes_the_window_behind_it_and_stays() {
 
     window.run(|s, _| open(s, "Navigation"));
     window.click("dms");
+    // Off and on again, so that it has the keyboard.
+    window.click("platform");
+    window.click("platform");
+    // The keys do what dragging does.
+    let command = rune::Mods {
+        cmd: true,
+        ctrl: true,
+        ..rune::Mods::NONE
+    };
+    window.press_with(rune::Key::Up, command);
+    window.press_with(rune::Key::Up, command);
     window.run(|s, _| s.overlay = None);
+    let shown = |window: &Window| -> Vec<String> {
+        let keys = window.rt.elements().into_iter().filter_map(|it| it.key);
+        keys.filter(|key| key.starts_with("tab-")).collect()
+    };
+    let expected = ["home", "activity", "tools", "files", "later", "more"];
+    assert_eq!(shown(&window), expected.map(|name| format!("tab-{name}")));
+    window.until("Slack has the order", |s| {
+        s.store().pref_text("tab_rail_customization_order")
+            == r#"["home","dms","activity","platform","unified-files","later"]"#
+    });
     window.until("the author loads", |s| s.store().user("UTOMO").is_some());
     window.until("the names land", |s| s.store().user("UTOMO").is_some());
     let shown = texts(&mut window);

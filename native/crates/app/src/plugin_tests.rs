@@ -954,7 +954,12 @@ fn a_restricted_channel_asks_admins_first() {
     });
     for part in test.rt.elements().iter().filter(|it| it.text.is_some()) {
         let [x, _, wide, _] = part.rect;
-        assert!(x >= 0.0 && x + wide <= 300.0, "{:?} {:?}", part.text, part.rect);
+        assert!(
+            x >= 0.0 && x + wide <= 300.0,
+            "{:?} {:?}",
+            part.text,
+            part.rect
+        );
     }
 }
 

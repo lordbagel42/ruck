@@ -423,7 +423,6 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         "client.init" => {
             let world = state.lock();
             let mut prefs = json!({
-                "emoji_use": "{\"+1\":42,\"tada\":31,\"eyes\":24,\"heart\":19,\"blob-yay\":12,\"joy\":9,\"rocket\":7,\"thinking_face\":5,\"wave\":3}",
                 "preferred_skin_tone": "",
                 "jumbomoji": true,
                 "user_customized_quick_reactions_display_feature": 1,
@@ -1017,6 +1016,49 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 });
                 gone.map(|_| json!({})).ok_or("draft_not_found")
             })
+        }
+        "users.prefs.get" => {
+            // Slack sends large settings only to a client that names them.
+            let picked = [
+                ("E1f44d", 42),
+                ("E1f389", 31),
+                ("E1f440", 24),
+                ("E2764-fe0f", 19),
+                ("Eblob-yay", 12),
+                ("E1f602", 9),
+                ("E1f680", 7),
+                ("E1f914", 5),
+                ("E1f44b-1f3fd", 3),
+            ];
+            let picked = picked.map(|(id, count)| {
+                (
+                    id.to_owned(),
+                    json!({"id": id, "count": count, "visits": []}),
+                )
+            });
+            let mut frecency = serde_json::Map::from_iter(picked);
+            frecency.insert(
+                "eyes".into(),
+                json!([{"id": "E1f440", "count": 3, "visits": []}]),
+            );
+            let large = [
+                ("frecency", Value::Object(frecency).to_string()),
+                ("emoji_use", json!({"+1": 2, "rocket": 90}).to_string()),
+            ];
+            let names: Vec<&str> = params
+                .get("prefs")
+                .map(|names| names.split(',').collect())
+                .unwrap_or_default();
+            let world = state.lock();
+            let mut found = serde_json::Map::new();
+            for name in names {
+                if let Some((_, text)) = large.iter().find(|(large, _)| *large == name) {
+                    found.insert(name.to_owned(), json!(text));
+                } else if let Some(value) = world.prefs.get(name) {
+                    found.insert(name.to_owned(), value.clone());
+                }
+            }
+            Ok(json!({"prefs": found}))
         }
         "users.prefs.set" => {
             let (name, value) = (need("name")?.to_owned(), typed(need("value")?));

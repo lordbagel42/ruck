@@ -952,13 +952,7 @@ fn quick(s: &State) -> Vec<String> {
         "user_customized_quick_reactions_use_frequently_used_emoji",
         false,
     ) {
-        let mut used: Vec<_> = store.emoji_use.iter().collect();
-        used.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-        return used
-            .into_iter()
-            .take(3)
-            .map(|(name, _)| name.clone())
-            .collect();
+        return crate::emoji_picker::frequent(&store, 3);
     }
     let keys = [
         "user_customized_quick_reactions_emoji_1",

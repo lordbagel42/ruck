@@ -32,7 +32,7 @@ const TIGHT_CODES: rune::TextStyle = rune::TextStyle {
 };
 /// How long the user rests before the network is asked, in seconds.
 const REST: f64 = 0.15;
-const FREQUENT: usize = COLUMNS * 3;
+const FREQUENT: usize = 36;
 const CUSTOM: &str = "Custom";
 const FREQUENTLY: &str = "Frequently Used";
 

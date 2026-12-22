@@ -102,6 +102,19 @@ fn glyph_at(text: &str) -> Option<(usize, String)> {
     })
 }
 
+/// The shortcode for the ID that Slack counts an emoji by: `Eyay` for a custom one, and
+/// `E1f44b-1f3fb` for a standard one with the code points of its glyph.
+pub fn from_id(id: &str) -> Option<String> {
+    let id = id.strip_prefix('E')?;
+    let points = id.split('-').map(|point| u32::from_str_radix(point, 16));
+    let glyph: Option<String> = points.map(|point| char::from_u32(point.ok()?)).collect();
+    let name = glyph.and_then(|glyph| {
+        let (end, name) = glyph_at(&glyph)?;
+        (end == glyph.len()).then(|| split_tone(&name).0.to_owned())
+    });
+    Some(name.unwrap_or_else(|| id.to_owned()))
+}
+
 /// Splits text at its emoji. `Err` holds the shortcode of an emoji, `Ok` the text between two.
 pub fn split_glyphs(text: &str) -> Vec<Result<&str, String>> {
     let mut out = Vec::new();

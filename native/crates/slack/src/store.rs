@@ -2163,6 +2163,7 @@ impl Store {
                 self.app_actions = actions;
             }
             Event::SkinTone(tone) => self.skin_tone = tone,
+            Event::EmojiUse(used) => self.emoji_use = used,
             Event::Drafts(drafts) => {
                 self.drafts = drafts;
                 self.drafts.sort_by(|a, b| b.updated.cmp(&a.updated));
@@ -2234,7 +2235,6 @@ impl Store {
         }
         self.muted = boot.muted.into_iter().collect();
         self.channel_prefs = boot.channel_prefs;
-        self.emoji_use = boot.emoji_use;
         self.skin_tone = boot.skin_tone;
         for (name, value) in boot.settings {
             self.put_pref(name, value);

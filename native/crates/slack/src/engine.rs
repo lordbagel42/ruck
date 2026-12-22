@@ -503,6 +503,8 @@ pub enum Event {
         view: Option<Box<View>>,
     },
     SkinTone(u8),
+    /// How often the user picked each emoji.
+    EmojiUse(FxHashMap<String, u32>),
     Drafts(Vec<Draft>),
     /// Slack keeps this draft now, or keeps this change of it.
     Draft(Box<Draft>),
@@ -850,6 +852,7 @@ async fn boot(client: Client, out: Out, hurry: Arc<tokio::sync::Notify>) {
         }
     }
     load_commands(&client, &out).await;
+    load_emoji_use(client.clone(), out.clone()).await;
     if let Ok(found) = client.call("experiments.getByUser", &[]).await {
         let on = found["assignments"][MUTE_EXPERIMENT]["group"] == "on";
         out.send(Event::Pref(MUTE_EXPERIMENT.into(), on.into()));
@@ -860,13 +863,47 @@ async fn boot(client: Client, out: Out, hurry: Arc<tokio::sync::Notify>) {
 /// Slack's own client asks for all of it, too.
 async fn boot_again(client: Client, out: Out) {
     match load_boot(&client).await {
-        Ok(boot) => out.send(Event::BootAgain(Box::new(boot))),
+        Ok(boot) => {
+            out.send(Event::BootAgain(Box::new(boot)));
+            load_emoji_use(client, out).await;
+        }
         Err(_) => refresh_counts(client, out),
     }
 }
 
 /// Turns the setting for muted conversations around.
 const MUTE_EXPERIMENT: &str = "improve_mute_pref";
+
+/// How often the user picked each emoji, in every client. It is large, so it does not come with the
+/// other settings.
+async fn load_emoji_use(client: Client, out: Out) {
+    let params = [("prefs", "emoji_use,frecency")];
+    if let Ok(found) = client.call("users.prefs.get", &params).await {
+        out.send(Event::EmojiUse(emoji_use(&found["prefs"])));
+    }
+}
+
+/// Slack counts everything that the user picks by its ID, and `emoji_use` is older.
+fn emoji_use(prefs: &Value) -> FxHashMap<String, u32> {
+    let mut out = FxHashMap::default();
+    let picked = json_text(&prefs["frecency"]);
+    for (id, item) in picked.as_object().into_iter().flatten() {
+        // Other entries hold what the user typed before the pick.
+        if let Some(name) = emoji::from_id(id).filter(|_| item["id"] == id.as_str()) {
+            let count = item["count"].as_u64().unwrap_or(0) as u32;
+            let most = out.entry(name).or_default();
+            *most = count.max(*most);
+        }
+    }
+    if out.is_empty() {
+        let used = json_text(&prefs["emoji_use"]);
+        for (name, count) in used.as_object().into_iter().flatten() {
+            let name = emoji::split_tone(name).0.to_owned();
+            *out.entry(name).or_default() += count.as_u64().unwrap_or(0) as u32;
+        }
+    }
+    out
+}
 
 /// The slash commands and the shortcuts of apps.
 async fn load_commands(client: &Client, out: &Out) {
@@ -919,8 +956,7 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
     let prefs = &boot["prefs"];
     let mut muted = muted_list(&prefs["muted_channels"]);
     let mut settings = prefs.as_object().cloned().unwrap_or_default();
-    // These are large, and the app has them in a better shape.
-    settings.remove("emoji_use");
+    // This is large, and the app has it in a better shape.
     settings.remove("all_notifications_prefs");
     let notify = notify_prefs(&prefs["all_notifications_prefs"]).unwrap_or_default();
     muted.extend(notify.muted);
@@ -934,13 +970,6 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
             );
         }
     }
-    let emoji_use = json_text(&prefs["emoji_use"]);
-    let emoji_use = emoji_use
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(name, count)| Some((name.clone(), count.as_u64()? as u32)))
-        .collect();
     let mut team = Team::from_json(&boot["team"]);
     if team.id.starts_with('E') {
         // The workspace that the user signed in to, or the first one of the organization.
@@ -957,7 +986,6 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
         sections: self::sections(&listed["sections"]),
         muted,
         channel_prefs: notify.channels,
-        emoji_use,
         skin_tone: skin_tone(&prefs["preferred_skin_tone"]),
         settings,
         // Counts make the sidebar better, but the client works without them.
@@ -2818,6 +2846,12 @@ async fn listen(
                     kind if kind.starts_with("channel_section") => {
                         otel::spawn(refresh_sections(client.clone(), out.clone()));
                     }
+                    // Another client counted something that the user picked.
+                    "search_frecency" => {
+                        if value["value"] == "updated" {
+                            otel::spawn(load_emoji_use(client.clone(), out.clone()));
+                        }
+                    }
                     // The event names only the person.
                     "user_change" | "user_profile_changed" | "user_status_changed"
                         if !value["user"]["profile"].is_object() =>
@@ -3063,7 +3097,7 @@ pub fn live_event(value: &Value) -> Option<Event> {
             "muted_channels" => Event::Muted(muted_list(&value["value"])),
             "all_notifications_prefs" => Event::NotifyPrefs(notify_prefs(&value["value"])?),
             "preferred_skin_tone" => Event::SkinTone(skin_tone(&value["value"])),
-            "emoji_use" => return None,
+            "emoji_use" | "frecency" => return None,
             name => Event::Pref(name.to_owned(), value["value"].clone()),
         },
         "file_change" | "file_public" => Event::FileChanged(id("file_id")?),

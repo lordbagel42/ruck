@@ -818,6 +818,7 @@
      "is_required": true
     }
    ],
+   "form_enabled": true,
    "app_id": "",
    "date_created": 1700000000,
    "date_updated": 1700000000,
@@ -1014,6 +1015,165 @@
    "input_parameters": [],
    "output_parameters": [],
    "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn012N",
+   "callback_id": "lookup_entities",
+   "title": "Create object collection",
+   "description": "Put people, channels or words in one collection",
+   "type": "utility",
+   "category_id": "utilities",
+   "category_label": "Utilities",
+   "input_parameters": [
+    {
+     "name": "slack_type",
+     "title": "What type of collection do you want to create?",
+     "type": "string",
+     "is_required": true
+    },
+    {
+     "name": "user_ids",
+     "title": "Users",
+     "type": "array",
+     "is_required": false,
+     "items": {
+      "type": "slack#/types/user_id"
+     }
+    },
+    {
+     "name": "channel_ids",
+     "title": "Channels",
+     "type": "array",
+     "is_required": false,
+     "items": {
+      "type": "slack#/types/channel_id"
+     }
+    },
+    {
+     "name": "string_values",
+     "title": "Text",
+     "type": "array",
+     "is_required": false,
+     "items": {
+      "type": "string"
+     }
+    },
+    {
+     "name": "collection_order",
+     "title": "Order",
+     "type": "array",
+     "is_required": false,
+     "items": {
+      "type": "string"
+     }
+    }
+   ],
+   "output_parameters": [
+    {
+     "name": "collection",
+     "title": "Collection",
+     "type": "array",
+     "is_required": true,
+     "items": {
+      "type": "slack#/types/user_id"
+     }
+    }
+   ],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn0203",
+   "callback_id": "loop_step",
+   "title": "Repeat",
+   "description": "Repeat steps for each item in a collection",
+   "type": "utility",
+   "category_id": "utilities",
+   "category_label": "Utilities",
+   "input_parameters": [],
+   "output_parameters": [],
+   "app_id": "",
+   "date_created": 1700000000,
+   "date_updated": 1700000000,
+   "is_hidden": false,
+   "product_level_availability": {
+    "is_available": true
+   }
+  },
+  {
+   "id": "Fn0DEPLOY1",
+   "callback_id": "start_deploy",
+   "title": "Start a deployment",
+   "description": "Deploy a service to an environment",
+   "type": "app",
+   "category_id": "apps",
+   "category_label": "Deploy Bot",
+   "input_parameters": [
+    {
+     "name": "service",
+     "title": "Service",
+     "type": "string",
+     "is_required": true
+    },
+    {
+     "name": "environment",
+     "title": "Environment",
+     "type": "string",
+     "is_required": true,
+     "enum": [
+      "staging",
+      "production"
+     ],
+     "choices": [
+      {
+       "value": "staging",
+       "title": "Staging"
+      },
+      {
+       "value": "production",
+       "title": "Production"
+      }
+     ]
+    },
+    {
+     "name": "user_id",
+     "title": "Who asks",
+     "type": "slack#/types/user_id",
+     "is_required": false
+    }
+   ],
+   "output_parameters": [
+    {
+     "name": "deploy_url",
+     "title": "Link to the deployment",
+     "type": "string",
+     "is_required": true
+    },
+    {
+     "name": "status",
+     "title": "Status",
+     "type": "string",
+     "is_required": true
+    }
+   ],
+   "app_id": "ADEPLOY",
+   "app": {
+    "id": "ADEPLOY",
+    "name": "Deploy Bot",
+    "icons": {}
+   },
+   "form_enabled": true,
    "date_created": 1700000000,
    "date_updated": 1700000000,
    "is_hidden": false,

@@ -3,19 +3,21 @@
 //! The calls and the shape of a step come from Slack's own client. The list of steps, the place
 //! where a new step goes and how a branch runs are guesses, because no real answer was seen.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use serde_json::{Map, Value, json};
 
+use crate::runs::Runs;
 use crate::seed::ME;
 use crate::world::{World, now};
 
 type Params = HashMap<String, String>;
 type Answer = Result<Value, &'static str>;
 
-const FORM: &str = "Fn010N";
-const SWITCH: &str = "Fn0201";
+pub const FORM: &str = "Fn010N";
+pub const SWITCH: &str = "Fn0201";
+pub const LOOP: &str = "Fn0203";
 
 /// What the user made with the builder.
 #[derive(Default)]
@@ -26,26 +28,12 @@ pub struct Builder {
     pub triggers: BTreeMap<String, Value>,
     /// Who can use a trigger and copy a workflow, by ID.
     allowed: BTreeMap<String, Value>,
-    runs: Vec<Value>,
-    /// Runs that wait for a form or a button.
-    waiting: BTreeMap<String, Run>,
+    /// The version that people run, as the workflow was when the user published it.
+    out: BTreeMap<String, Value>,
+    pub runs: Runs,
+    /// How many steps ran.
+    pub next_run: u32,
     next: u32,
-}
-
-/// A workflow that runs.
-struct Run {
-    workflow: String,
-    me: String,
-    /// What each variable holds.
-    values: BTreeMap<String, Value>,
-    /// The steps to come.
-    steps: VecDeque<Value>,
-    /// Its place in the activity log.
-    log: usize,
-    /// The step that it waits for.
-    at: Value,
-    /// The token of what the user did last. The client opens a window only for its own token.
-    token: String,
 }
 
 fn known() -> &'static Value {
@@ -55,7 +43,7 @@ fn known() -> &'static Value {
     })
 }
 
-fn function(id: &str) -> Result<Value, &'static str> {
+pub fn function(id: &str) -> Result<Value, &'static str> {
     if id == SWITCH {
         return Ok(
             json!({"id": SWITCH, "callback_id": "switch_step", "title": "Branch workflow", "type": "utility", "input_parameters": [], "output_parameters": []}),
@@ -99,8 +87,8 @@ fn take(steps: &mut Vec<Value>, id: &str) -> Option<Value> {
     taken
 }
 
-/// Puts a step after another one. Without one it comes first, and after a branch it is the first
-/// step of that branch.
+/// Puts a step after another one. Without one it comes first, and after a branch or a loop it is
+/// the first step in it.
 fn place(steps: &mut Vec<Value>, step: Value, after: &str) -> Result<(), Value> {
     if after.is_empty() {
         steps.insert(0, step);
@@ -123,7 +111,7 @@ fn place(steps: &mut Vec<Value>, step: Value, after: &str) -> Result<(), Value> 
                     .expect("a switch has branches")
                     .push(step);
             }
-            Some("case") if !is_case => {
+            Some("case" | "loop") if !is_case => {
                 children(&mut steps[at])
                     .expect("a branch has steps")
                     .insert(0, step);
@@ -159,6 +147,10 @@ fn variables(steps: &[Value], out: &mut Map<String, Value>) {
             answer["source_id"] = json!(id);
             out.insert(format!("{{{{steps.{id}.fields.{name}}}}}"), answer);
         }
+        if step["type"] == "loop" {
+            let item = json!({"name": "item", "title": "Current item", "type": step["loop_config"]["item_type"], "source": "steps", "source_id": id});
+            out.insert(format!("{{{{steps.{id}.item}}}}"), item);
+        }
         let outputs = step["function"]["output_parameters"].as_array();
         for one in outputs.into_iter().flatten() {
             let name = one["name"].as_str().unwrap_or_default();
@@ -166,6 +158,10 @@ fn variables(steps: &[Value], out: &mut Map<String, Value>) {
                 continue;
             }
             let mut output = one.clone();
+            if name == "collection" {
+                let kind = &step["inputs"]["slack_type"]["value"];
+                output["items"] = json!({"type": kind});
+            }
             output["source"] = json!("steps");
             output["source_id"] = json!(id);
             out.insert(format!("{{{{steps.{id}.{name}}}}}"), output);
@@ -188,179 +184,6 @@ fn parsed(params: &Params, key: &str) -> Value {
     serde_json::from_str(given).unwrap_or(Value::Null)
 }
 
-/// A question of a form as a block of its window.
-fn question(one: &Value) -> Value {
-    let plain = |words: &str| json!({"type": "plain_text", "text": words, "emoji": true});
-    // The dropdown keeps the words of a choice as rich text, and a list keeps only words.
-    let lists = [
-        &one["choices"],
-        &one["items"]["choices"],
-        &one["items"]["enum"],
-    ];
-    let list = lists.into_iter().find_map(Value::as_array);
-    let options: Vec<Value> = list
-        .into_iter()
-        .flatten()
-        .map(|choice| {
-            let label = choice["title"]
-                .as_str()
-                .map_or_else(|| words(choice), str::to_owned);
-            json!({"text": plain(&label), "value": label})
-        })
-        .collect();
-    let kind = one["type"].as_str().unwrap_or_default();
-    let inner = one["items"]["type"].as_str().unwrap_or_default();
-    let look = one["display_type"].as_str().unwrap_or_default();
-    let mut element = match (kind.rsplit('/').next(), look) {
-        (_, "checkboxes") => json!({"type": "checkboxes", "options": options}),
-        (_, "radio_buttons") => json!({"type": "radio_buttons", "options": options}),
-        (Some("array"), _) if inner.ends_with("user_id") => json!({"type": "multi_users_select"}),
-        (Some("array"), _) if inner.ends_with("channel_id") => {
-            json!({"type": "multi_channels_select"})
-        }
-        (Some("array"), _) => json!({"type": "multi_static_select", "options": options}),
-        (Some("user_id"), _) => json!({"type": "users_select"}),
-        (Some("channel_id"), _) => json!({"type": "channels_select"}),
-        (Some("rich_text"), _) => json!({"type": "rich_text_input"}),
-        (Some("date"), _) => json!({"type": "datepicker"}),
-        (Some("timestamp"), _) => json!({"type": "datetimepicker"}),
-        (Some("number"), _) => json!({"type": "number_input", "is_decimal_allowed": true}),
-        _ if !options.is_empty() => json!({"type": "static_select", "options": options}),
-        _ => json!({"type": "plain_text_input", "multiline": one["long"] == true}),
-    };
-    element["action_id"] = json!("value");
-    let mut block = json!({"type": "input", "block_id": one["name"], "optional": one["is_required"] != true,
-        "label": plain(one["title"].as_str().unwrap_or_default()), "element": element});
-    if let Some(hint) = one["description"].as_str().filter(|hint| !hint.is_empty()) {
-        block["hint"] = plain(hint);
-    }
-    block
-}
-
-/// The answer that a control holds, as words or IDs.
-fn given(value: &Value) -> Value {
-    if let Some(one) = value["selected_option"].as_object() {
-        return one["text"]["text"].clone();
-    }
-    if let Some(all) = value["selected_options"].as_array() {
-        return all.iter().map(|one| one["text"]["text"].clone()).collect();
-    }
-    if value["rich_text_value"].is_object() {
-        return value["rich_text_value"].clone();
-    }
-    let keys = [
-        "value",
-        "selected_user",
-        "selected_channel",
-        "selected_date",
-        "selected_date_time",
-        "selected_users",
-        "selected_channels",
-    ];
-    let found = keys.iter().map(|key| &value[key]);
-    found
-        .into_iter()
-        .find(|one| !one.is_null())
-        .cloned()
-        .unwrap_or_default()
-}
-
-fn words(value: &Value) -> String {
-    match value {
-        Value::Null => String::new(),
-        Value::String(text) => text.clone(),
-        Value::Array(all) => all.iter().map(words).collect::<Vec<_>>().join(", "),
-        Value::Object(_) => match value["elements"].as_array() {
-            Some(parts) => parts.iter().map(words).collect(),
-            None => value["text"].as_str().unwrap_or_default().to_owned(),
-        },
-        other => other.to_string(),
-    }
-}
-
-impl Run {
-    /// A setting of a step, with what its variables hold.
-    fn value(&self, value: &Value) -> Value {
-        match value {
-            Value::String(text) => {
-                if let Some(known) = self.values.get(text) {
-                    return known.clone();
-                }
-                let mut text = text.clone();
-                for (name, held) in &self.values {
-                    if text.contains(name.as_str()) {
-                        text = text.replace(name.as_str(), &words(held));
-                    }
-                }
-                text.into()
-            }
-            Value::Array(all) => all.iter().map(|one| self.value(one)).collect(),
-            Value::Object(token) if value["type"] == "workflowtoken" => {
-                let id = token["id"].as_str().unwrap_or_default();
-                let held = self.values.get(id).cloned().unwrap_or_default();
-                let kind = token.get("data_type").and_then(Value::as_str);
-                match kind.unwrap_or_default().rsplit('/').next() {
-                    Some("user_id" | "user_context") => {
-                        json!({"type": "user", "user_id": words(&held)})
-                    }
-                    Some("channel_id") => json!({"type": "channel", "channel_id": words(&held)}),
-                    _ => {
-                        let text = words(&held);
-                        let text = if text.is_empty() { "—".into() } else { text };
-                        json!({"type": "text", "text": text})
-                    }
-                }
-            }
-            Value::Object(all) => {
-                let all = all.iter().map(|(key, one)| (key.clone(), self.value(one)));
-                Value::Object(all.collect())
-            }
-            other => other.clone(),
-        }
-    }
-
-    /// Whether the rule of a branch holds. A branch without a rule always runs.
-    fn holds(&self, case: &Value) -> bool {
-        let rule = &case["expression"]["root"]["statement"];
-        if rule.is_null() {
-            return true;
-        }
-        let (left, right) = (self.value(&rule["target"]), self.value(&rule["value"]));
-        let operator = rule["operator"].as_str().unwrap_or_default();
-        // An answer with more than one choice. No answer is an empty list.
-        if operator.contains("_OF") || operator == "CONTAINS_ONLY" {
-            let all = |value: &Value| value.as_array().cloned().unwrap_or_default();
-            let (left, right) = (all(&left), all(&right));
-            let any = right.iter().any(|one| left.contains(one));
-            return match operator {
-                "CONTAINS_ANY_OF" => any,
-                "DOES_NOT_CONTAIN_ANY_OF" => !any,
-                "CONTAINS_ALL_OF" => right.iter().all(|one| left.contains(one)),
-                _ => !left.is_empty() && left.iter().all(|one| right.contains(one)),
-            };
-        }
-        let (left, right) = (words(&left).to_lowercase(), words(&right).to_lowercase());
-        let numbers = (left.parse::<f64>().ok(), right.parse::<f64>().ok());
-        let order = match numbers {
-            (Some(left), Some(right)) => left.partial_cmp(&right),
-            _ => Some(left.cmp(&right)),
-        };
-        match operator.trim_start_matches("RICH_TEXT_") {
-            "EQUALS" => order.is_some_and(|order| order.is_eq()),
-            "NOT_EQUALS" => order.is_some_and(|order| order.is_ne()),
-            "CONTAINS" => left.contains(&right),
-            "DOES_NOT_CONTAIN" => !left.contains(&right),
-            "IS_EMPTY_OR_NULL" => left.is_empty(),
-            "IS_NOT_EMPTY_OR_NULL" => !left.is_empty(),
-            "GREATER_THAN" => order.is_some_and(|order| order.is_gt()),
-            "LESS_THAN" => order.is_some_and(|order| order.is_lt()),
-            "GREATER_THAN_OR_EQUAL" => order.is_some_and(|order| order.is_ge()),
-            "LESS_THAN_OR_EQUAL" => order.is_some_and(|order| order.is_le()),
-            _ => false,
-        }
-    }
-}
-
 impl World {
     fn made(&mut self, params: &Params) -> Result<&mut Value, &'static str> {
         let id = params.get("workflow_id").map_or("", String::as_str);
@@ -374,6 +197,10 @@ impl World {
         let mut trigger = builder.triggers.get(id)?.clone();
         let app = trigger["workflow_app_id"].as_str().unwrap_or_default();
         let workflow = builder.made.values().find(|one| one["app_id"] == app)?;
+        let out = builder.out.get(workflow["id"].as_str()?);
+        let workflow = out
+            .filter(|_| workflow["is_published"] == true)
+            .unwrap_or(workflow);
         trigger["name"] = workflow["title"].clone();
         trigger["description"] = workflow["description"].clone();
         let mut inner = json!({"type": "workflow", "callback_id": "workflow", "input_parameters": [], "output_parameters": []});
@@ -462,6 +289,11 @@ impl World {
                         workflow[key] = json!(text(key));
                     }
                 }
+                if params.contains_key("icon_url") {
+                    for size in ["image_36", "image_72", "image_192"] {
+                        workflow["app"]["icons"][size] = json!(text("icon_url"));
+                    }
+                }
                 workflow["app"]["name"] = workflow["title"].clone();
                 let inputs = parsed(params, "input_parameters");
                 if inputs.is_object() {
@@ -486,12 +318,49 @@ impl World {
                         return Err("parameter_validation_failed");
                     }
                 }
+                let version = workflow["last_published_version_id"].as_str();
+                let version = version.and_then(|id| id.parse::<u32>().ok()).unwrap_or(0) + 1;
                 workflow["is_published"] = json!(true);
-                workflow["last_published_version_id"] = json!("1");
+                workflow["last_published_version_id"] = json!(version.to_string());
                 workflow["last_published_date"] = json!(seconds);
                 workflow["unpublished_change_count"] = json!(0);
+                let workflow = workflow.clone();
+                let out = &mut self.workflows.builder.out;
+                out.insert(text("workflow_id").to_owned(), workflow.clone());
+                Ok(answer(&workflow))
+            }
+            "functions.workflows.restoreFromVersion" => {
+                let kept = self.workflows.builder.out.get(text("workflow_id"));
+                let kept =
+                    kept.filter(|kept| kept["last_published_version_id"] == text("version_id"));
+                let mut kept = kept.cloned().ok_or("version_not_found")?;
+                let workflow = self.made(params)?;
+                for key in [
+                    "title",
+                    "description",
+                    "app",
+                    "collaborators",
+                    "is_published",
+                ] {
+                    kept[key] = workflow[key].take();
+                }
+                *workflow = kept;
                 Ok(answer(workflow))
             }
+            "functions.workflows.export" => {
+                let workflow = self.made(params)?.clone();
+                let triggers = self.workflows.builder.triggers.values();
+                let mine = |one: &&Value| one["workflow_app_id"] == workflow["app_id"];
+                let mut triggers: Vec<Value> = triggers.filter(mine).cloned().collect();
+                for trigger in &mut triggers {
+                    // The channels of an event do not go along.
+                    if trigger["event"]["channel_ids"].is_array() {
+                        trigger["event"]["channel_ids"] = json!([]);
+                    }
+                }
+                Ok(json!({"workflow": workflow, "triggers": triggers}))
+            }
+            "functions.workflows.import" => self.import(me, params),
             "functions.workflows.unpublish" => {
                 let workflow = self.made(params)?;
                 workflow["is_published"] = json!(false);
@@ -527,6 +396,7 @@ impl World {
                 let app = self.made(params)?["app_id"].clone();
                 let builder = &mut self.workflows.builder;
                 builder.made.remove(text("workflow_id"));
+                builder.out.remove(text("workflow_id"));
                 builder
                     .triggers
                     .retain(|_, trigger| trigger["workflow_app_id"] != app);
@@ -583,11 +453,29 @@ impl World {
                 let kind = match text("function_type") {
                     "builtins" => "builtin",
                     "utilities" => "utility",
+                    "installed_apps" => "app",
                     _ => "",
                 };
                 let all = known()["functions"].as_array().into_iter().flatten();
-                let all: Vec<&Value> = all.filter(|one| one["type"] == kind).collect();
+                let mut all: Vec<Value> = all.filter(|one| one["type"] == kind).cloned().collect();
+                for one in all.iter_mut().filter(|one| one["app"].is_object()) {
+                    let id = one["app_id"].as_str().unwrap_or_default();
+                    one["app"]["icons"]["image_72"] =
+                        json!(format!("{}/public/avatar/{id}.png", self.base()));
+                }
                 Ok(json!({"functions": all, "response_metadata": {"next_cursor": ""}}))
+            }
+            // The server keeps the picture, and does not cut it.
+            "avatars.upload" => {
+                let picture = params.get("image").ok_or("no_image")?;
+                Ok(json!({"id": picture, "url": picture}))
+            }
+            "avatars.crop" => {
+                let sides: Vec<_> = text("cropbox").split(',').collect();
+                if sides.len() != 3 || sides.iter().any(|side| side.parse::<u32>().is_err()) {
+                    return Err("bad_image");
+                }
+                Ok(json!({"url": params.get("avatar").ok_or("invalid_arguments")?}))
             }
             "functions.workflows.steps.add" => {
                 let step = self.step(&parsed(params, "step"))?;
@@ -640,16 +528,98 @@ impl World {
                 Ok(json!({}))
             }
             "workflows.activity.list" => {
-                let id = text("workflow_id");
+                let filters = parsed(params, "filters");
                 let runs = &self.workflows.builder.runs;
-                let status = parsed(params, "filters")["workflow_instance_status"].clone();
-                let runs = runs.iter().filter(|run| run["workflow_id"] == id);
-                let runs = runs.filter(|run| !status.is_string() || run["status"] == status);
-                let runs: Vec<&Value> = runs.rev().collect();
-                Ok(json!({"workflow_events": runs, "response_metadata": {"next_cursor": ""}}))
+                let events = runs.list(text("workflow_id"), &filters);
+                Ok(json!({"workflow_events": events, "response_metadata": {"next_cursor": ""}}))
             }
+            "workflows.activity.get" => {
+                let runs = &self.workflows.builder.runs;
+                let event = runs.event(text("workflow_id"), text("workflow_execution_id"));
+                Ok(json!({"workflow_event": event.ok_or("workflow_execution_not_found")?}))
+            }
+            "workflows.activity.export" => Ok(json!({})),
             _ => Err("unknown_method"),
         }
+    }
+
+    /// Makes a workflow from a file that `functions.workflows.export` gave.
+    fn import(&mut self, me: &str, params: &Params) -> Answer {
+        let (sent, triggers) = (parsed(params, "workflow"), parsed(params, "triggers"));
+        let steps = sent["steps"].as_array().ok_or("invalid_file")?;
+        let title = sent["title"].as_str().ok_or("invalid_file")?;
+        fn is_known(step: &Value) -> bool {
+            let mut inner = step["steps"].as_array().into_iter().flatten();
+            function(step["function_id"].as_str().unwrap_or_default())
+                .is_ok_and(|known| known["type"] != "app")
+                && inner.all(is_known)
+        }
+        if !steps.iter().all(is_known) {
+            return Err("unsupported_step_type");
+        }
+        let about = sent["description"].as_str().unwrap_or_default();
+        let made = HashMap::from([
+            ("title".to_owned(), title.to_owned()),
+            ("description".to_owned(), about.to_owned()),
+        ]);
+        let made = self.builder_call(me, "functions.workflows.create", &made)?;
+        let id = made["workflow"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let (mut steps, mut inputs) = (
+            sent["steps"].to_string(),
+            sent["input_parameters"].to_string(),
+        );
+        for trigger in triggers.as_array().into_iter().flatten() {
+            let old = trigger["id"].as_str().ok_or("invalid_trigger_config")?;
+            let new = format!("Ft0MADE{:03}", self.workflows.builder.next + 1);
+            let kind = trigger["type"].as_str().ok_or("invalid_trigger_config")?;
+            let detail = if kind == "scheduled" {
+                "schedule"
+            } else {
+                kind
+            };
+            let trigger = HashMap::from([
+                ("type".to_owned(), kind.to_owned()),
+                (detail.to_owned(), trigger[detail].to_string()),
+                (
+                    "inputs".to_owned(),
+                    trigger["inputs"].to_string().replace(old, &new),
+                ),
+                (
+                    "workflow_app_id".to_owned(),
+                    made["workflow"]["app_id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                ),
+            ]);
+            self.save_trigger(true, &trigger)?;
+            steps = steps.replace(old, &new);
+            inputs = inputs.replace(old, &new);
+        }
+        let read = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_default();
+        let builder = &mut self.workflows.builder;
+        let workflow = builder.made.get_mut(&id).ok_or("internal_error")?;
+        workflow["steps"] = read(&steps);
+        workflow["input_parameters"] = read(&inputs);
+        let is_ready = |step: &Value| {
+            let all = step["function"]["input_parameters"].as_array();
+            let mut all = all.into_iter().flatten();
+            all.all(|one| {
+                let name = one["name"].as_str().unwrap_or_default();
+                one["is_required"] != true
+                    || one["is_hidden"] == true
+                    || !step["inputs"][name]["value"].is_null()
+            })
+        };
+        let valid = workflow["steps"]
+            .as_array()
+            .is_some_and(|steps| steps.iter().all(is_ready));
+        let mut out = answer(workflow);
+        out["is_valid"] = valid.into();
+        Ok(out)
     }
 
     fn save_trigger(&mut self, new: bool, params: &Params) -> Answer {
@@ -728,165 +698,6 @@ impl World {
         Ok(json!({"trigger": trigger}))
     }
 
-    // ---- running ----
-
-    /// Starts a workflow that the user made.
-    pub fn start_made(&mut self, me: &str, id: &str, channel: &str, token: &str) -> Answer {
-        let trigger = self.made_trigger(id).ok_or("trigger_not_found")?;
-        let workflow = &trigger["workflow_details"];
-        if workflow["is_published"] != true {
-            return Err("trigger_not_found");
-        }
-        let seconds = (now() / 1_000_000).to_string();
-        let mut values = BTreeMap::new();
-        let inputs = trigger["inputs"].as_object().into_iter().flatten();
-        for (name, value) in inputs {
-            let held = match value["value"].as_str().unwrap_or_default() {
-                "{{data.user_id}}" => me,
-                "{{data.channel_id}}" => channel,
-                "{{event_timestamp}}" => &seconds,
-                _ => continue,
-            };
-            values.insert(format!("{{{{inputs.{name}}}}}"), json!(held));
-        }
-        let steps = workflow["steps"].as_array().cloned().unwrap_or_default();
-        let builder = &mut self.workflows.builder;
-        let log = builder.runs.len();
-        builder.runs.push(json!({"workflow_id": workflow["id"], "workflow_execution_id": format!("Wx{log:07}"), "status": "PENDING", "actor_id": me,
-            "last_updated": now(), "last_activity": "", "child_execution_details": {"total_count": 0, "error_count": 0}}));
-        let run = Run {
-            workflow: workflow["id"].as_str().unwrap_or_default().to_owned(),
-            me: me.to_owned(),
-            values,
-            steps: steps.into(),
-            log,
-            at: Value::Null,
-            token: token.to_owned(),
-        };
-        self.go_on(run)
-    }
-
-    /// Runs steps until one waits for a person.
-    fn go_on(&mut self, mut run: Run) -> Answer {
-        while let Some(step) = run.steps.pop_front() {
-            let id = step["id"].as_str().unwrap_or_default().to_owned();
-            let input = |name: &str| run.value(&step["inputs"][name]["value"]);
-            match step["function_id"].as_str().unwrap_or_default() {
-                SWITCH => {
-                    let mut cases = step["steps"].as_array().into_iter().flatten();
-                    let chosen = cases.find(|case| run.holds(case)).cloned();
-                    let inner = chosen.and_then(|case| case["steps"].as_array().cloned());
-                    for one in inner.unwrap_or_default().into_iter().rev() {
-                        run.steps.push_front(one);
-                    }
-                }
-                FORM => {
-                    let fields = step["inputs"]["fields"]["value"]["elements"].as_array();
-                    let blocks: Vec<Value> = fields.into_iter().flatten().map(question).collect();
-                    let plain = |words: &str| json!({"type": "plain_text", "text": words});
-                    let key = self.wait(run, &step);
-                    let form = json!({"type": "modal", "app_id": "AWORKFLOW", "bot_id": "BWORKFLOW", "callback_id": key,
-                        "title": plain(step["inputs"]["title"]["value"].as_str().unwrap_or("Form")), "submit": plain("Submit"), "close": plain("Cancel"),
-                        "notify_on_close": true, "blocks": blocks});
-                    let run = &self.workflows.builder.waiting[&key];
-                    let (me, token) = (run.me.clone(), run.token.clone());
-                    self.open_view(&me, &token, form);
-                    return Ok(json!({}));
-                }
-                known @ ("Fn0102" | "Fn010M" | "Fn010P" | "Fn010F") => {
-                    let place = match known {
-                        "Fn010M" => {
-                            let user = input("user_id");
-                            let people = [words(&user), run.me.clone()];
-                            self.direct_message(&people.into())?
-                        }
-                        "Fn010P" => words(&input("message_context")["channel_id"]),
-                        _ => words(&input("channel_id")),
-                    };
-                    let mut blocks = input("message").as_array().cloned().unwrap_or_default();
-                    let buttons = input("interactive_blocks").as_array().cloned();
-                    let mut buttons = buttons.unwrap_or_default();
-                    let stops = buttons.iter().any(|block| {
-                        let all = block["elements"].as_array();
-                        all.is_some_and(|all| all.iter().any(|one| one["url"].is_null()))
-                    });
-                    let key = format!("run:{}", self.workflows.builder.next + 1);
-                    for block in &mut buttons {
-                        block["block_id"] = json!(key);
-                    }
-                    blocks.extend(buttons);
-                    let thread = input("message_context")["message_ts"].clone();
-                    let workflow = &self.workflows.builder.made[&run.workflow];
-                    let icon = workflow["app"]["icons"]["image_72"].clone();
-                    let title = workflow["title"].clone();
-                    let mut message = json!({"subtype": "bot_message", "username": title, "bot_id": "BWORKFLOW", "app_id": workflow["app_id"], "text": "", "blocks": blocks,
-                        "bot_profile": {"id": "BWORKFLOW", "name": title, "app_id": workflow["app_id"], "icons": {"image_72": icon}, "is_workflow_bot": true}});
-                    if thread.is_string() {
-                        message["thread_ts"] = thread;
-                    }
-                    let sent = self.post(&place, message)?;
-                    let context = json!({"channel_id": place, "message_ts": sent["ts"]});
-                    run.values
-                        .insert(format!("{{{{steps.{id}.message_context}}}}"), context);
-                    if stops {
-                        let waits = self.wait(run, &step);
-                        debug_assert_eq!(waits, key);
-                        return Ok(json!({}));
-                    }
-                }
-                "Fn0133" => {
-                    let list = words(&input("list_id"));
-                    let cells = self.list_cells(&list, &input("columns"))?;
-                    self.add_record(&run.me.clone(), &list, "zz", "", &cells)?;
-                }
-                // The others leave a mark in the log only.
-                _ => {}
-            }
-        }
-        self.log(&run, "SUCCESS");
-        Ok(json!({}))
-    }
-
-    fn log(&mut self, run: &Run, status: &str) {
-        let log = &mut self.workflows.builder.runs[run.log];
-        log["status"] = json!(status);
-        log["last_updated"] = json!(now());
-    }
-
-    fn wait(&mut self, mut run: Run, step: &Value) -> String {
-        self.log(&run, "PENDING_USER_ACTION");
-        let builder = &mut self.workflows.builder;
-        builder.next += 1;
-        let key = format!("run:{}", builder.next);
-        run.at = step.clone();
-        builder.waiting.insert(key.clone(), run);
-        key
-    }
-
-    /// The user sent the form of a run, or pressed a button that it waits for.
-    pub fn resume(&mut self, me: &str, key: &str, values: &Value, token: &str) -> Option<Answer> {
-        let mut run = self.workflows.builder.waiting.remove(key)?;
-        token.clone_into(&mut run.token);
-        let id = run.at["id"].as_str().unwrap_or_default().to_owned();
-        let answers = values.as_object().into_iter().flatten();
-        for (name, value) in answers {
-            let name = format!("{{{{steps.{id}.fields.{name}}}}}");
-            run.values.insert(name, given(&value["value"]));
-        }
-        let who = if run.at["function_id"] == FORM {
-            "submit_user"
-        } else {
-            "interactivity"
-        };
-        run.values
-            .insert(format!("{{{{steps.{id}.{who}}}}}"), json!(me));
-        run.values.insert(
-            format!("{{{{steps.{id}.action}}}}"),
-            values["action"].clone(),
-        );
-        Some(self.go_on(run))
-    }
-
     /// The fields of a list, as the step that adds an item asks for them.
     fn list_columns(&self, list: &str) -> Answer {
         let info = self.file_info.get(list).ok_or("list_not_found")?;
@@ -914,33 +725,6 @@ impl World {
         Ok(columns.collect())
     }
 
-    /// The cells of a new item from the settings of a step.
-    fn list_cells(&self, list: &str, given: &Value) -> Result<Vec<Value>, &'static str> {
-        let info = self.file_info.get(list).ok_or("list_not_found")?;
-        let columns = info["list_metadata"]["schema"].as_array();
-        let columns = columns.into_iter().flatten().filter_map(|column| {
-            let id = column["id"].as_str()?;
-            let value = words(&given[id]);
-            if value.is_empty() {
-                return None;
-            }
-            let mut cell = json!({"column_id": id});
-            let (key, value) = match column["type"].as_str()? {
-                "text" | "rich_text" => ("rich_text", json!([{"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [{"type": "text", "text": value}]}]}])),
-                "date" | "todo_due_date" => ("date", json!([value])),
-                "number" => ("number", json!([value.parse::<f64>().ok()?])),
-                "checkbox" | "todo_completed" => ("checkbox", json!(value == "true")),
-                "user" | "people" | "todo_assignee" => ("user", json!([value])),
-                "channel" => ("channel", json!([value])),
-                "select" => ("select", json!([value])),
-                _ => return None,
-            };
-            cell[key] = value;
-            Some(cell)
-        });
-        Ok(columns.collect())
-    }
-
     /// "Say good morning", which the user made before.
     pub fn seed_builder(&mut self) {
         let icon = format!("{}/public/avatar/A0GOODMORNING.png", self.base());
@@ -962,6 +746,9 @@ impl World {
             "last_published_date": 1_766_000_000, "date_created": 1_760_000_000, "date_updated": 1_766_000_000, "unpublished_change_count": 0,
             "collaborators": [ME], "creator_id": ME, "bot_user_id": "UDEPLOY", "source": "workflow_builder"});
         let builder = &mut self.workflows.builder;
+        builder
+            .out
+            .insert("Wf0GOODMORNING".into(), workflow.clone());
         builder.made.insert("Wf0GOODMORNING".into(), workflow);
         let about = &known()["trigger_types"][0]["available_data"];
         let url = crate::workflows::url("Ft0GOODMORNING");

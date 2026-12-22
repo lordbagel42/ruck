@@ -19,6 +19,7 @@ mod lists;
 mod org;
 mod pages;
 mod requests;
+mod runs;
 mod seed;
 mod server;
 mod workflows;

@@ -62,7 +62,10 @@ impl World {
             "search.modules.triggers" | "search.autocomplete.triggers" => {
                 self.workflow_call(me, method, params)
             }
-            _ if method.starts_with("workflows.") || method.starts_with("functions.") => {
+            _ if ["workflows.", "functions.", "avatars."]
+                .iter()
+                .any(|start| method.starts_with(start)) =>
+            {
                 self.workflow_call(me, method, params)
             }
             "connectInvites.list"

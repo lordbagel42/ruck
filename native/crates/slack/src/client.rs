@@ -241,7 +241,9 @@ pub struct Client {
     plain: reqwest::Client,
     session: Arc<Session>,
     pass: Arc<Mutex<Pass>>,
-    key: Arc<tokio::sync::OnceCell<Key>>,
+    /// Or why it is not here. A user who refused it once must not hear the question again for each
+    /// request.
+    key: Arc<tokio::sync::OnceCell<Result<Key, Error>>>,
     /// Slack changed the cookies or the binding of the session.
     pub(crate) changed: Arc<tokio::sync::Notify>,
     /// Where Slack answers lookups of people and channels, and until when that holds.
@@ -356,7 +358,7 @@ impl Client {
             plain: http().redirect(reqwest::redirect::Policy::none()).build()?,
             session: Arc::new(session),
             pass: Arc::new(Mutex::new(pass)),
-            key: Arc::new(tokio::sync::OnceCell::new_with(key)),
+            key: Arc::new(tokio::sync::OnceCell::new_with(key.map(Ok))),
             changed: Arc::default(),
             edge: Arc::default(),
             created: tokio::sync::broadcast::channel(256).0,
@@ -436,10 +438,13 @@ impl Client {
                     pass.key = moved;
                     self.changed.notify_one();
                 }
-                Ok::<_, Error>(key)
+                Ok(key)
             };
-            let key = self.key.get_or_try_init(load).await?;
-            let proof = key.prove(method, url, false)?;
+            let key = self.key.get_or_init(load).await;
+            let proof = key
+                .as_ref()
+                .map_err(Clone::clone)?
+                .prove(method, url, false)?;
             head.insert(proof::HEADER, HeaderValue::from_str(&proof).map_err(bad)?);
         }
         if cookies {

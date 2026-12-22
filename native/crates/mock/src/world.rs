@@ -440,6 +440,54 @@ impl World {
         Ok(())
     }
 
+    pub fn mute(&mut self, user: &str, channel: &str, on: bool) {
+        self.muted.retain(|muted| muted != channel);
+        if on {
+            self.muted.push(channel.into());
+        }
+        let muted = self.muted.join(",");
+        self.emit(
+            Audience::User(user.into()),
+            json!({"type": "pref_change", "name": "muted_channels", "value": muted}),
+        );
+    }
+
+    /// Takes channels out of sidebar sections and puts them into others.
+    pub fn move_channels(
+        &mut self,
+        user: &str,
+        remove: &Value,
+        insert: &Value,
+    ) -> Result<(), &'static str> {
+        for (change, add) in [(remove, false), (insert, true)] {
+            for change in change.as_array().into_iter().flatten() {
+                let section = self
+                    .sections
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                    .find(|section| section["channel_section_id"] == change["channel_section_id"])
+                    .ok_or("channel_section_not_found")?;
+                let page = &mut section["channel_ids_page"]["channel_ids"];
+                let moved = change["channel_ids"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let mut channels = page.as_array().cloned().unwrap_or_default();
+                channels.retain(|channel| !moved.contains(channel));
+                if add {
+                    channels.extend(moved);
+                }
+                *page = json!(channels);
+            }
+        }
+        self.emit(
+            Audience::User(user.into()),
+            json!({"type": "channel_sections_channels_upserted"}),
+        );
+        Ok(())
+    }
+
     pub fn update_user(&mut self, user: &str, change: impl FnOnce(&mut Value)) {
         if let Some(info) = self.users.get_mut(user) {
             change(info);

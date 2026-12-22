@@ -135,6 +135,8 @@ pub struct SidebarSection {
     pub id: String,
     pub name: String,
     pub emoji: String,
+    /// Slack's type, as in [`Section::kind`].
+    pub kind: String,
     pub direct: bool,
     pub channels: Vec<Id>,
 }
@@ -155,6 +157,8 @@ pub struct Store {
     members: FxHashMap<Id, Vec<Id>>,
     timelines: FxHashMap<Id, Timeline>,
     replies: FxHashMap<(Id, Ts), Timeline>,
+    /// The newest message of conversations that are not loaded.
+    previews: FxHashMap<Id, Arc<Message>>,
     sections: Vec<Section>,
     muted: FxHashSet<Id>,
     active: FxHashSet<Id>,
@@ -166,11 +170,24 @@ pub struct Store {
     pub names_version: u64,
     /// Grows when the channel list, its order or its unread marks change.
     pub sidebar_version: u64,
+    /// Grows when [`Store::sidebar`] may answer differently, and when a channel's name changes.
+    pub order_version: u64,
     revision: u64,
     clock: u64,
 }
 
 impl Store {
+    /// Forgets the workspace. The versions still grow, so no cache takes new data for old.
+    pub fn reset(&mut self) {
+        *self = Self {
+            names_version: self.names_version + 1,
+            sidebar_version: self.sidebar_version + 1,
+            order_version: self.order_version + 1,
+            revision: self.revision,
+            ..Self::default()
+        };
+    }
+
     pub fn user(&self, id: &str) -> Option<&Arc<User>> {
         let user = self.users.get(id);
         if user.is_none() && !id.is_empty() && !self.asked.contains(id) {
@@ -215,12 +232,36 @@ impl Store {
             })
     }
 
+    /// The newest message that is loaded, for a preview.
+    pub fn newest(&self, channel: &str) -> Option<&Arc<Message>> {
+        let timeline = self
+            .timelines
+            .get(channel)
+            .filter(|timeline| !timeline.detached);
+        timeline
+            .and_then(|timeline| timeline.messages.last())
+            .or_else(|| self.previews.get(channel))
+    }
+
     pub fn is_active(&self, user: &str) -> bool {
         self.active.contains(user)
     }
 
     pub fn is_muted(&self, channel: &str) -> bool {
         self.muted.contains(channel)
+    }
+
+    pub fn is_starred(&self, channel: &str) -> bool {
+        self.section_of(channel)
+            .is_some_and(|section| section.kind == "stars")
+    }
+
+    /// The user's own section or the starred one that holds a channel.
+    fn section_of(&self, channel: &str) -> Option<&Section> {
+        self.sections.iter().find(|section| {
+            matches!(section.kind.as_str(), "standard" | "stars")
+                && section.channels.iter().any(|id| **id == *channel)
+        })
     }
 
     /// Whether the sidebar shows the conversation in bold.
@@ -234,6 +275,14 @@ impl Store {
             .map(|channel| channel.mentions)
             .sum::<u32>()
             + self.thread_mentions
+    }
+
+    pub fn any_unread(&self) -> bool {
+        self.threads_unread
+            || self
+                .channels
+                .values()
+                .any(|channel| self.is_unread(channel))
     }
 
     /// The people typing in a conversation or thread now.
@@ -253,6 +302,26 @@ impl Store {
     pub fn expire_typing(&mut self, now: Instant) -> Option<Instant> {
         self.typing.retain(|typist| typist.until > now);
         self.typing.iter().map(|typist| typist.until).min()
+    }
+
+    /// Asks for every person who appears in the loaded data, for a snapshot that draws only once.
+    pub fn want_everyone(&self) {
+        let direct = self.channels.values().filter(|channel| channel.is_dm());
+        for user in direct.flat_map(|channel| channel.people.iter().chain(&channel.user)) {
+            self.user(user);
+        }
+        for members in self.members.values() {
+            for user in members {
+                self.user(user);
+            }
+        }
+        let timelines = self.timelines.values().chain(self.replies.values());
+        let messages = timelines.flat_map(|timeline| &timeline.messages);
+        for message in messages.chain(self.previews.values()) {
+            for user in message.user.iter().chain(&message.reply_users) {
+                self.user(user);
+            }
+        }
     }
 
     /// The users that views needed since the last call and that must be loaded.
@@ -320,12 +389,13 @@ impl Store {
                 .collect::<Vec<_>>()
         };
         let mut out = Vec::new();
-        let mut add = |id: &str, name: &str, emoji: &str, direct: bool, channels: Vec<Id>| {
+        let mut add = |id: &str, kind: &str, name: &str, emoji: &str, channels: Vec<Id>| {
             out.push(SidebarSection {
                 id: id.to_owned(),
                 name: name.to_owned(),
                 emoji: emoji.to_owned(),
-                direct,
+                kind: kind.to_owned(),
+                direct: kind == "direct_messages",
                 channels,
             });
         };
@@ -341,7 +411,8 @@ impl Store {
                         .filter(|channel| visible(channel))
                         .collect();
                     channels.sort_by(|a, b| natural(&a.name, &b.name));
-                    if channels.is_empty() {
+                    // An empty section of the user's own stays, to drop channels on.
+                    if channels.is_empty() && section.kind == "stars" {
                         continue;
                     }
                     let name = if section.kind == "stars" {
@@ -350,29 +421,73 @@ impl Store {
                         &section.name
                     };
                     let ids = channels.into_iter().map(|c| c.id.clone()).collect();
-                    add(&section.id, name, &section.emoji, false, ids);
+                    add(&section.id, &section.kind, name, &section.emoji, ids);
                 }
                 "channels" => {
                     channels_done = true;
-                    add(&section.id, "Channels", "", false, rest(false));
+                    add(&section.id, "channels", "Channels", "", rest(false));
                 }
                 "direct_messages" => {
                     direct_done = true;
-                    add(&section.id, "Direct messages", "", true, rest(true));
+                    add(
+                        &section.id,
+                        "direct_messages",
+                        "Direct messages",
+                        "",
+                        rest(true),
+                    );
                 }
                 _ => {}
             }
         }
         if !channels_done {
-            add("channels", "Channels", "", false, rest(false));
+            add("channels", "channels", "Channels", "", rest(false));
         }
         if !direct_done {
-            add("direct", "Direct messages", "", true, rest(true));
+            add(
+                "direct",
+                "direct_messages",
+                "Direct messages",
+                "",
+                rest(true),
+            );
         }
         out
     }
 
     // ---- what the user does ----
+
+    pub fn set_muted(&mut self, channel: &Id, on: bool) -> Cmd {
+        if on {
+            self.muted.insert(channel.clone());
+        } else {
+            self.muted.remove(channel);
+        }
+        self.sidebar_version += 1;
+        Cmd::Mute {
+            channel: channel.clone(),
+            on,
+        }
+    }
+
+    /// Moves a channel into the starred section, or out of it. `None` where Slack sent none.
+    pub fn set_starred(&mut self, channel: &Id, on: bool) -> Option<Cmd> {
+        let from = self.section_of(channel).map(|section| section.id.clone());
+        let stars = self.sections.iter().find(|s| s.kind == "stars")?.id.clone();
+        for section in &mut self.sections {
+            section.channels.retain(|id| id != channel);
+            if on && section.id == stars {
+                section.channels.push(channel.clone());
+            }
+        }
+        self.order_version += 1;
+        self.sidebar_version += 1;
+        Some(Cmd::Move {
+            channel: channel.clone(),
+            from,
+            to: on.then_some(stars),
+        })
+    }
 
     fn touch(&mut self) -> u64 {
         self.clock += 1;
@@ -548,17 +663,17 @@ impl Store {
 
     /// Marks a conversation read up to its newest message.
     pub fn mark_read(&mut self, channel: &Id) -> Option<Cmd> {
-        let timeline = self.timelines.get(channel)?;
-        let newest = timeline
-            .messages
-            .iter()
-            .rev()
-            .find(|message| message.delivery == Delivery::Sent)?
-            .ts;
         let state = self.channels.get_mut(channel)?;
-        if timeline.detached
-            || (state.last_read >= newest && !state.has_unreads && state.mentions == 0)
-        {
+        let timeline = self.timelines.get(channel);
+        if timeline.is_some_and(|timeline| timeline.detached) {
+            return None;
+        }
+        let sent = timeline.and_then(|timeline| {
+            let mut newest = timeline.messages.iter().rev();
+            newest.find(|message| message.delivery == Delivery::Sent)
+        });
+        let newest = sent.map_or(state.latest, |message| message.ts);
+        if state.last_read >= newest && !state.has_unreads && state.mentions == 0 {
             return None;
         }
         state.last_read = state.last_read.max(newest);
@@ -634,6 +749,15 @@ impl Store {
                     self.put_channel(channel);
                 }
             }
+            Event::Sections(sections) => {
+                self.sections = sections;
+                self.order_version += 1;
+                self.sidebar_version += 1;
+            }
+            Event::Muted(muted) => {
+                self.muted = muted.into_iter().collect();
+                self.sidebar_version += 1;
+            }
             Event::ChannelGone(id) => {
                 if let Some(channel) = self.channels.get_mut(&id) {
                     if channel.is_dm() {
@@ -642,6 +766,7 @@ impl Store {
                         channel.is_member = false;
                     }
                 }
+                self.order_version += 1;
                 self.sidebar_version += 1;
             }
             Event::Counts(counts) => self.count(counts),
@@ -659,6 +784,8 @@ impl Store {
                 if let Some(timeline) = self.timelines.get_mut(&channel) {
                     timeline.loading_older = false;
                     timeline.version += 1;
+                    // The messages that are here may have a gap after them now.
+                    timeline.stale = true;
                     if timeline.load == Load::Loading {
                         timeline.load = Load::Failed(error);
                     }
@@ -693,6 +820,12 @@ impl Store {
                 self.threads = threads;
                 self.threads_loaded = true;
                 self.sidebar_version += 1;
+            }
+            Event::Previews(previews) => {
+                for (channel, message) in previews {
+                    let message = self.numbered(message);
+                    self.previews.insert(channel, message);
+                }
             }
             Event::Message { channel, message } => self.receive(&channel, message),
             Event::Changed { channel, message } => self.change(&channel, message),
@@ -803,6 +936,7 @@ impl Store {
                 }
             },
             Event::SignedOut(_)
+            | Event::AllChannels(_)
             | Event::Search { .. }
             | Event::DmOpened(_)
             | Event::Failed { .. }
@@ -853,6 +987,7 @@ impl Store {
             channel.members = channel.members.or(known.members);
         }
         self.channels.insert(channel.id.clone(), channel);
+        self.order_version += 1;
         self.sidebar_version += 1;
     }
 
@@ -865,6 +1000,7 @@ impl Store {
                 channel.has_unreads = count.has_unreads;
             }
         }
+        self.order_version += 1;
         self.sidebar_version += 1;
     }
 
@@ -945,6 +1081,8 @@ impl Store {
         if shows && let Some(state) = self.channels.get_mut(channel) {
             state.latest = state.latest.max(message.ts);
             state.is_open = true;
+            // Direct messages sort by their newest message.
+            self.order_version += u64::from(state.is_dm());
             if mine {
                 state.last_read = state.last_read.max(message.ts);
                 state.has_unreads = false;
@@ -963,6 +1101,10 @@ impl Store {
                 self.threads_unread = true;
                 self.sidebar_version += 1;
             }
+        }
+        if shows {
+            let message = self.numbered(message.clone());
+            self.previews.insert(channel.clone(), message);
         }
         self.place(channel, message, false);
     }
@@ -1084,7 +1226,13 @@ impl Store {
             me: self.me.clone(),
             team: self.team.clone(),
             users: self.users.values().cloned().collect(),
-            channels: self.channels.values().cloned().collect(),
+            // Browsing can load thousands that the user is not in.
+            channels: self
+                .channels
+                .values()
+                .filter(|channel| channel.is_member || self.timelines.contains_key(&channel.id))
+                .cloned()
+                .collect(),
             sections: self.sections.clone(),
             muted: self.muted.iter().cloned().collect(),
             emoji: self.emoji.clone(),
@@ -1126,6 +1274,7 @@ impl Store {
             );
         }
         self.names_version += 1;
+        self.order_version += 1;
         self.sidebar_version += 1;
     }
 }

@@ -57,7 +57,34 @@ pub enum Cmd {
     /// Every public channel, for browsing.
     AllChannels,
     Threads,
-    Search(String),
+    /// The newest message of each direct message.
+    Previews,
+    Search {
+        query: String,
+        /// Starts at 1.
+        page: u32,
+    },
+    /// Loads the people whose names match.
+    FindUsers {
+        team: Id,
+        query: String,
+    },
+    /// Loads the channels whose names match.
+    FindChannels {
+        team: Id,
+        query: String,
+    },
+    Mute {
+        channel: Id,
+        on: bool,
+    },
+    /// Moves a channel between two sidebar sections.
+    Move {
+        channel: Id,
+        from: Option<String>,
+        to: Option<String>,
+    },
+    Sections,
     Send(Outgoing),
     Edit {
         channel: Id,
@@ -102,6 +129,16 @@ pub enum Cmd {
         comment: String,
         files: Vec<(String, PathBuf)>,
     },
+    /// Any Web API method that changes something. Slack's own events bring the result, so only a
+    /// failure is reported.
+    Act {
+        /// Completes "Could not".
+        what: &'static str,
+        method: &'static str,
+        params: Vec<(&'static str, String)>,
+        /// Loads this channel again after it.
+        refresh: Option<Id>,
+    },
     /// Any Web API method, for plugins.
     Call {
         id: u64,
@@ -130,7 +167,11 @@ pub enum Event {
     Users(Vec<User>),
     Channel(Box<Channel>),
     Channels(Vec<Channel>),
+    /// The answer to [`Cmd::AllChannels`] is complete.
+    AllChannels(Result<(), Error>),
     ChannelGone(Id),
+    Sections(Vec<Section>),
+    Muted(Vec<Id>),
     Counts(Vec<Count>),
     Members {
         channel: Id,
@@ -159,6 +200,7 @@ pub enum Event {
         error: Error,
     },
     Threads(Vec<ThreadPreview>),
+    Previews(Vec<(Id, Arc<Message>)>),
     Message {
         channel: Id,
         message: Arc<Message>,
@@ -216,7 +258,8 @@ pub enum Event {
     },
     Search {
         query: String,
-        result: Result<Vec<SearchHit>, Error>,
+        page: u32,
+        result: Result<Found, Error>,
     },
     DmOpened(Id),
     /// Something the user asked for did not happen.
@@ -232,6 +275,14 @@ pub enum Event {
         id: u64,
         result: Result<Fetched, Error>,
     },
+}
+
+/// One page of search results.
+#[derive(Clone, Debug, Default)]
+pub struct Found {
+    pub hits: Vec<SearchHit>,
+    /// How many there are on all pages.
+    pub total: u32,
 }
 
 type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -330,7 +381,8 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
     tokio::spawn(socket(client.clone(), socket_rx, out.clone()));
     tokio::spawn(sender(client.clone(), send_rx, out.clone()));
     tokio::spawn(user_loader(client.clone(), user_rx, out.clone()));
-    tokio::spawn(boot(client.clone(), out.clone()));
+    let hurry = Arc::new(tokio::sync::Notify::new());
+    tokio::spawn(boot(client.clone(), out.clone(), hurry.clone()));
     while let Some(cmd) = cmds.recv().await {
         match cmd {
             Cmd::Send(message) => {
@@ -350,6 +402,7 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
                 socket_tx.send(Signal::Presence(ids)).ok();
             }
             Cmd::Reconnect => {
+                hurry.notify_waiters();
                 socket_tx.send(Signal::Reconnect).ok();
             }
             other => {
@@ -361,7 +414,8 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
 
 // ---- startup ----
 
-async fn boot(client: Client, out: Out) {
+/// `hurry` ends the wait before the next attempt.
+async fn boot(client: Client, out: Out, hurry: Arc<tokio::sync::Notify>) {
     let mut wait = Duration::from_secs(1);
     loop {
         match load_boot(&client).await {
@@ -378,7 +432,7 @@ async fn boot(client: Client, out: Out) {
                     what: "load the workspace",
                     error,
                 });
-                sleep(wait).await;
+                timeout(wait, hurry.notified()).await.ok();
                 wait = (wait * 2).min(Duration::from_secs(30));
             }
         }
@@ -418,23 +472,8 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
     let mut users: Vec<User> = users(&boot["users"]);
     users.extend(User::from_json(&boot["self"]));
     let prefs = &boot["prefs"];
-    let mut muted: Vec<Id> = prefs["muted_channels"]
-        .as_str()
-        .unwrap_or_default()
-        .split(',')
-        .filter(|id| !id.is_empty())
-        .map(Id::new)
-        .collect();
-    // Slack keeps this preference as JSON inside a string.
-    if let Some(all) = prefs["all_notifications_prefs"].as_str()
-        && let Ok(all) = serde_json::from_str::<Value>(all)
-    {
-        for (id, channel) in all["channels"].as_object().into_iter().flatten() {
-            if channel["muted"] == true && !muted.iter().any(|muted| **muted == **id) {
-                muted.push(Id::new(id));
-            }
-        }
-    }
+    let mut muted = muted_list(&prefs["muted_channels"]);
+    muted.extend(muted_prefs(&prefs["all_notifications_prefs"]).unwrap_or_default());
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let team = &boot["team"];
     Ok(Boot {
@@ -456,6 +495,19 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
         thread_mentions: counts["threads"]["mention_count"].as_u64().unwrap_or(0) as u32,
         counts: self::counts(counts),
     })
+}
+
+fn muted_list(value: &Value) -> Vec<Id> {
+    let list = value.as_str().unwrap_or_default().split(',');
+    list.filter(|id| !id.is_empty()).map(Id::new).collect()
+}
+
+/// The muted channels in `all_notifications_prefs`, which Slack keeps as JSON inside a string.
+fn muted_prefs(value: &Value) -> Option<Vec<Id>> {
+    let all: Value = serde_json::from_str(value.as_str()?).ok()?;
+    let channels = all["channels"].as_object()?;
+    let muted = channels.iter().filter(|(_, prefs)| prefs["muted"] == true);
+    Some(muted.map(|(id, _)| Id::new(id)).collect())
 }
 
 fn channels_iter(value: &Value) -> impl Iterator<Item = Channel> {
@@ -649,7 +701,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             let mut cursor = String::new();
             loop {
                 let mut params = vec![
-                    ("limit", "200"),
+                    ("limit", "1000"),
                     ("types", "public_channel"),
                     ("exclude_archived", "true"),
                 ];
@@ -661,10 +713,10 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                         out.send(Event::Channels(channels(&page["channels"])));
                         cursor = next_cursor(&page);
                         if cursor.is_empty() {
-                            return;
+                            return out.send(Event::AllChannels(Ok(())));
                         }
                     }
-                    Err(error) => return out.send(failed("list the channels", error)),
+                    Err(error) => return out.send(Event::AllChannels(Err(error))),
                 }
             }
         }
@@ -695,15 +747,68 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 Err(error) => out.send(failed("load your threads", error)),
             }
         }
-        Cmd::Search(query) => {
+        Cmd::Previews => {
+            // The list is useful without the texts, so a failure needs no message.
+            if let Ok(found) = client.call("client.dms", &[("count", "250")]).await {
+                let all = ["ims", "mpims"]
+                    .iter()
+                    .filter_map(|kind| found[*kind].as_array());
+                let previews = all.flatten().filter_map(|dm| {
+                    let message = Message::from_json(&dm["message"])?;
+                    Some((Id::new(dm["id"].as_str()?), Arc::new(message)))
+                });
+                out.send(Event::Previews(previews.collect()));
+            }
+        }
+        Cmd::FindUsers { team, query } => {
+            // The people who are already here still match, so a failure needs no message.
+            if let Ok(found) = client.find(&team, "users", &query).await {
+                out.send(Event::Users(users(&found)));
+            }
+        }
+        Cmd::FindChannels { team, query } => {
+            if let Ok(found) = client.find(&team, "channels", &query).await {
+                out.send(Event::Channels(channels(&found)));
+            }
+        }
+        Cmd::Sections => refresh_sections(client, out).await,
+        Cmd::Mute { channel, on } => {
+            let params = [
+                ("channel_id", channel.as_str()),
+                ("name", "muted"),
+                ("value", if on { "true" } else { "false" }),
+                ("global", "false"),
+            ];
+            if let Err(error) = client.call("users.prefs.setNotifications", &params).await {
+                out.send(failed("change the notifications", error));
+            }
+        }
+        Cmd::Move { channel, from, to } => {
+            let change = |section: Option<String>| {
+                let list =
+                    section.map(|id| json!({"channel_section_id": id, "channel_ids": [channel]}));
+                Value::Array(list.into_iter().collect()).to_string()
+            };
+            let (remove, insert) = (change(from), change(to));
+            let params = [("remove", remove.as_str()), ("insert", insert.as_str())];
+            let method = "users.channelSections.channels.bulkUpdate";
+            if let Err(error) = client.call(method, &params).await {
+                out.send(failed("move the channel", error));
+                refresh_sections(client, out).await;
+            }
+        }
+        Cmd::Search { query, page } => {
+            let number = page.to_string();
             let params = [
                 ("query", query.as_str()),
                 ("count", "40"),
+                ("page", number.as_str()),
                 ("sort", "timestamp"),
             ];
             let result = client.call("search.messages", &params).await.map(|found| {
+                let total = found["messages"]["total"].as_u64().unwrap_or(0) as u32;
                 let matches = found["messages"]["matches"].as_array();
-                matches
+                let hits = matches
                     .into_iter()
                     .flatten()
                     .filter_map(|hit| {
@@ -716,9 +821,14 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                             message: Arc::new(Message::from_json(hit)?),
                         })
                     })
-                    .collect()
+                    .collect();
+                Found { hits, total }
             });
-            out.send(Event::Search { query, result });
+            out.send(Event::Search {
+                query,
+                page,
+                result,
+            });
         }
         Cmd::Edit { channel, ts, text } => {
             let ts = ts.to_string();
@@ -860,6 +970,25 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 .await
             {
                 out.send(failed("upload the file", error));
+            }
+        }
+        Cmd::Act {
+            what,
+            method,
+            params,
+            refresh,
+        } => {
+            let params: Vec<_> = params
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect();
+            match client.call(method, &params).await {
+                Ok(_) => {
+                    if let Some(channel) = refresh {
+                        Box::pin(execute(client, Cmd::ChannelInfo(channel), out)).await;
+                    }
+                }
+                Err(error) => out.send(failed(what, error)),
             }
         }
         Cmd::Call { id, method, params } => {
@@ -1060,6 +1189,10 @@ async fn listen(
                         refresh_counts(client.clone(), out.clone());
                     }
                     "goodbye" => return Ok(()),
+                    // These events say too little, so the list loads again.
+                    kind if kind.starts_with("channel_section") => {
+                        tokio::spawn(refresh_sections(client.clone(), out.clone()));
+                    }
                     _ => {
                         if let Some(event) = live_event(&value) {
                             out.send(event);
@@ -1085,6 +1218,12 @@ async fn listen(
                 stream.send(text(json!({"type": "ping", "id": ping_id}))).await.map_err(network)?;
             }
         }
+    }
+}
+
+async fn refresh_sections(client: Client, out: Out) {
+    if let Ok(value) = client.call("users.channelSections.list", &[]).await {
+        out.send(Event::Sections(sections(&value)));
     }
 }
 
@@ -1177,6 +1316,11 @@ pub fn live_event(value: &Value) -> Option<Event> {
             user: id("user")?,
             joined: kind == "member_joined_channel",
         },
+        "pref_change" => Event::Muted(match value["name"].as_str()? {
+            "muted_channels" => muted_list(&value["value"]),
+            "all_notifications_prefs" => muted_prefs(&value["value"])?,
+            _ => return None,
+        }),
         "emoji_changed" if value["subtype"] == "add" => Event::Emoji(
             std::iter::once((
                 value["name"].as_str()?.to_owned(),

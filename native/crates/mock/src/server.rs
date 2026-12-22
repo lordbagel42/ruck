@@ -81,6 +81,7 @@ pub async fn serve(listener: tokio::net::TcpListener, state: State) {
         .route("/", get(page))
         .route("/api/{method}", any(api))
         .route("/rtm", get(socket))
+        .route("/cache/{team}/{what}/search", post(find))
         .route("/upload/{id}", post(upload))
         .route("/files/{id}/{name}", get(file))
         .route("/public/{kind}/{name}", get(public))
@@ -267,6 +268,26 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 json!({"has_unreads": unread > 0, "mention_count": 0, "unread_count": unread});
             Ok(out)
         }
+        "client.dms" => {
+            let world = state.lock();
+            let mut out = json!({"ims": [], "mpims": []});
+            for (id, channel) in &world.channels {
+                let kind = match (&channel.info["is_im"], &channel.info["is_mpim"]) {
+                    (Value::Bool(true), _) => "ims",
+                    (_, Value::Bool(true)) => "mpims",
+                    _ => continue,
+                };
+                let newest = channel.messages.values().next_back();
+                if let (true, Some(message), Some(list)) = (
+                    channel.members.contains(me),
+                    newest,
+                    out[kind].as_array_mut(),
+                ) {
+                    list.push(json!({"id": id, "message": message, "latest": message["ts"]}));
+                }
+            }
+            Ok(out)
+        }
         "users.channelSections.list" => {
             let world = state.lock();
             let sections = if me == ME {
@@ -324,6 +345,19 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                     }
                 });
             });
+            Ok(json!({}))
+        }
+        "users.prefs.setNotifications" => {
+            let (channel, on) = (need("channel_id")?, need("value")? == "true");
+            if need("name")? != "muted" {
+                return Err("invalid_arguments");
+            }
+            state.change(|world| world.mute(me, channel, on));
+            Ok(json!({}))
+        }
+        "users.channelSections.channels.bulkUpdate" => {
+            let list = |key: &str| serde_json::from_str::<Value>(text(key)).unwrap_or(json!([]));
+            state.change(|world| world.move_channels(me, &list("remove"), &list("insert")))?;
             Ok(json!({}))
         }
         "conversations.list" => {
@@ -534,7 +568,10 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             state.change(|world| world.react(channel, at, me, name, method == "reactions.add"))?;
             Ok(json!({}))
         }
-        "search.messages" => Ok(search(&state.lock(), me, need("query")?)),
+        "search.messages" => {
+            let page = text("page").parse().unwrap_or(1).max(1);
+            Ok(search(&state.lock(), me, need("query")?, page))
+        }
         "subscriptions.thread.getView" => {
             let world = state.lock();
             Ok(json!({"threads": threads(&world, me), "has_more": false}))
@@ -637,8 +674,47 @@ fn threads(world: &World, me: &str) -> Vec<Value> {
     out
 }
 
-/// Finds messages that hold every word. Understands `from:@name` and `in:#name`.
-fn search(world: &World, me: &str, query: &str) -> Value {
+/// Slack's search for people and channels by name, which its own client uses.
+async fn find(
+    Shared(state): Shared<State>,
+    Path((_, what)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Json<Value> {
+    let input: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let text = |key: &str| input[key].as_str().unwrap_or_default();
+    let me = text("token").trim_start_matches("xoxc-mock-");
+    if me.is_empty() || cookie(&headers) != Some(&format!("xoxd-mock-{me}")) {
+        return Json(json!({"ok": false, "error": "invalid_auth"}));
+    }
+    let query = text("query").to_lowercase();
+    let holds = |value: &Value| {
+        let name = value.as_str().unwrap_or_default().to_lowercase();
+        name.contains(&query)
+    };
+    let world = state.lock();
+    let results: Vec<Value> = if what == "users" {
+        let people = world.users.values().filter(|user| {
+            let profile = &user["profile"];
+            holds(&user["name"]) || holds(&user["real_name"]) || holds(&profile["display_name"])
+        });
+        people.take(30).cloned().collect()
+    } else {
+        let found = world.channels.iter().filter(|(_, channel)| {
+            channel.info["is_channel"] == true
+                && (channel.info["is_private"] != true || channel.members.contains(me))
+                && holds(&channel.info["name"])
+        });
+        let found = found.take(30);
+        found
+            .filter_map(|(id, _)| world.channel_info(me, id))
+            .collect()
+    };
+    Json(json!({"ok": true, "results": results}))
+}
+
+/// Finds messages that hold every word. Understands `from:@name`, `in:#name` and `in:@name`.
+fn search(world: &World, me: &str, query: &str, page: usize) -> Value {
     let query = query.to_lowercase();
     let mut words = Vec::new();
     let (mut from, mut inside) = (None, None);
@@ -658,15 +734,23 @@ fn search(world: &World, me: &str, query: &str) -> Value {
                 .map(|(id, _)| id.as_str())
                 .or(Some(""));
         } else if let Some(name) = word.strip_prefix("in:") {
-            inside = Some(name.trim_start_matches('#'));
+            inside = Some(name);
         } else {
             words.push(word);
         }
     }
     let mut hits: Vec<(u64, Value)> = Vec::new();
     for (id, channel) in &world.channels {
-        if !channel.members.contains(me) || inside.is_some_and(|name| channel.info["name"] != name)
-        {
+        let named = |name: &str| match name.strip_prefix('@') {
+            Some(handle) => {
+                channel.info["is_im"] == true
+                    && channel.members.iter().any(|user| {
+                        user != me && world.users.get(user).is_some_and(|u| u["name"] == handle)
+                    })
+            }
+            None => channel.info["name"] == name.trim_start_matches('#'),
+        };
+        if !channel.members.contains(me) || inside.is_some_and(|name| !named(name)) {
             continue;
         }
         for (at, message) in &channel.messages {
@@ -682,7 +766,12 @@ fn search(world: &World, me: &str, query: &str) -> Value {
     }
     hits.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     let total = hits.len();
-    let matches: Vec<_> = hits.into_iter().take(40).map(|(_, hit)| hit).collect();
+    let matches: Vec<_> = hits
+        .into_iter()
+        .skip((page - 1) * 40)
+        .take(40)
+        .map(|(_, hit)| hit)
+        .collect();
     json!({"messages": {"total": total, "matches": matches}})
 }
 

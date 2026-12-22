@@ -185,12 +185,15 @@ fn threads_users_and_search() {
         app.store.thread(&id, root).unwrap().messages.len() == 6
     });
 
-    app.engine.send(Cmd::Search("sky shader from:@rosa".into()));
+    app.engine.send(Cmd::Search {
+        query: "sky shader from:@rosa".into(),
+        page: 1,
+    });
     let end = Instant::now() + LIMIT;
     loop {
         assert!(Instant::now() < end, "no search result");
         if let Some(Event::Search { result, .. }) = app.engine.wait(LIMIT) {
-            let hits = result.unwrap();
+            let hits = result.unwrap().hits;
             assert_eq!(hits.len(), 1);
             assert_eq!(hits[0].channel, general);
             break;

@@ -129,14 +129,43 @@ impl Client {
         }
     }
 
+    /// Searches the workspace's people or channels, as Slack's own client does. `what` is `users`
+    /// or `channels`.
+    pub async fn find(&self, team: &str, what: &str, query: &str) -> Result<Value, Error> {
+        let base = reqwest::Url::parse(&self.session.base_url).ok();
+        let slack = base.is_some_and(|base| base.host_str().is_some_and(is_slack));
+        let host = if slack {
+            "https://edgeapi.slack.com"
+        } else {
+            &self.session.base_url
+        };
+        let body = serde_json::json!({
+            "token": self.session.token, "query": query, "count": 30, "fuzz": 1,
+            "include_profile_only_users": true, "check_membership": true,
+        });
+        let response = self
+            .http
+            .post(format!("{host}/cache/{team}/{what}/search"))
+            .header("Cookie", format!("d={}", self.session.cookie))
+            .header("Content-Type", "text/plain;charset=UTF-8")
+            .body(body.to_string())
+            .send()
+            .await?
+            .error_for_status()?;
+        let mut value: Value = serde_json::from_slice(&response.bytes().await?)
+            .map_err(|error| Error::Network(error.to_string()))?;
+        if value["ok"] == true {
+            return Ok(value["results"].take());
+        }
+        let code = value["error"].as_str().unwrap_or("unknown_error");
+        Err(Error::Slack(code.to_owned()))
+    }
+
     /// Whether a URL belongs to Slack, so that credentials may go with the request.
     fn owns(&self, url: &reqwest::Url) -> bool {
         let base = reqwest::Url::parse(&self.session.base_url).ok();
         let same_origin = base.is_some_and(|base| base.origin() == url.origin());
-        let slack = url.scheme() == "https"
-            && url
-                .host_str()
-                .is_some_and(|host| host == "slack.com" || host.ends_with(".slack.com"));
+        let slack = url.scheme() == "https" && url.host_str().is_some_and(is_slack);
         same_origin || slack
     }
 
@@ -246,27 +275,71 @@ fn http() -> Result<reqwest::Client, Error> {
         .build()?)
 }
 
-/// Gets a session token from a workspace's address and the `d` cookie, the way Slack's own page
-/// receives it.
-pub async fn sign_in(workspace: &str, cookie: &str) -> Result<Session, Error> {
+/// The origin of a workspace that the user named: `example`, `example.slack.com` or a whole
+/// address. Only Slack and this computer may get the user's credentials.
+fn origin(workspace: &str) -> Result<String, Error> {
     let workspace = workspace.trim().trim_end_matches('/');
-    let base_url = if workspace.contains("://") {
+    let address = if workspace.contains("://") {
         workspace.to_owned()
     } else if workspace.contains('.') {
         format!("https://{workspace}")
     } else {
         format!("https://{workspace}.slack.com")
     };
-    // People copy the cookie with its name, and browsers show it decoded.
-    let cookie = cookie.trim().trim_start_matches("d=");
-    let cookie = if cookie.contains('%') {
-        cookie.to_owned()
-    } else {
-        cookie
-            .replace('+', "%2B")
-            .replace('/', "%2F")
-            .replace('=', "%3D")
+    let url = reqwest::Url::parse(&address).ok();
+    let allowed = url.filter(|url| {
+        let host = url.host_str().unwrap_or_default();
+        let local = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
+        local || (url.scheme() == "https" && is_slack(host))
+    });
+    allowed
+        .map(|url| url.origin().ascii_serialization())
+        .ok_or_else(|| Error::Slack("not_a_slack_address".into()))
+}
+
+fn is_slack(host: &str) -> bool {
+    let name = host.strip_suffix(".slack.com");
+    host == "slack.com" || name.is_some_and(|name| !name.is_empty())
+}
+
+/// The `d` cookie as Slack expects it. People copy it with its name, and browsers show it decoded.
+fn encode_cookie(cookie: &str) -> String {
+    let cookie = cookie.trim().trim_start_matches("d=").trim_end_matches(';');
+    if cookie.contains('%') {
+        return cookie.to_owned();
+    }
+    cookie
+        .replace('+', "%2B")
+        .replace('/', "%2F")
+        .replace('=', "%3D")
+}
+
+/// Checks a token and its cookie, and finds the workspace they belong to. Without a workspace,
+/// Slack says which one it is.
+pub async fn sign_in_with_token(
+    workspace: &str,
+    token: &str,
+    cookie: &str,
+) -> Result<Session, Error> {
+    let known = !workspace.trim().is_empty();
+    let base_url = origin(if known { workspace } else { "slack.com" })?;
+    let mut session = Session {
+        base_url,
+        token: token.trim().to_owned(),
+        cookie: encode_cookie(cookie),
     };
+    let found = Client::new(session.clone())?.call("auth.test", &[]).await?;
+    if !known {
+        session.base_url = origin(found["url"].as_str().unwrap_or_default())?;
+    }
+    Ok(session)
+}
+
+/// Gets a session token from a workspace's address and the `d` cookie, the way Slack's own page
+/// receives it.
+pub async fn sign_in(workspace: &str, cookie: &str) -> Result<Session, Error> {
+    let base_url = origin(workspace)?;
+    let cookie = encode_cookie(cookie);
     let page = http()?
         .get(&base_url)
         .header("Cookie", format!("d={cookie}"))
@@ -304,6 +377,31 @@ mod tests {
         assert!(!owns("https://slack.com.evil.example/a.png"));
         assert!(!owns("https://evilslack.com/a.png"));
         assert!(!owns("http://127.0.0.1:4001/a.png"));
+    }
+
+    #[test]
+    fn people_can_name_a_workspace_in_several_ways() {
+        for name in [
+            "acme",
+            " acme.slack.com/ ",
+            "https://acme.slack.com/messages/C1",
+        ] {
+            assert_eq!(origin(name).unwrap(), "https://acme.slack.com");
+        }
+        assert_eq!(
+            origin("http://127.0.0.1:4040").unwrap(),
+            "http://127.0.0.1:4040"
+        );
+        for bad in [
+            "",
+            "acme.example",
+            "http://acme.slack.com",
+            "https://acme.slack.com.evil.example",
+        ] {
+            assert!(origin(bad).is_err(), "{bad} must not get the cookie");
+        }
+        assert_eq!(encode_cookie("d=xoxd-a/b+c=="), "xoxd-a%2Fb%2Bc%3D%3D");
+        assert_eq!(encode_cookie("xoxd-a%2Fb"), "xoxd-a%2Fb");
     }
 
     #[test]

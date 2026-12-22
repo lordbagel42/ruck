@@ -128,6 +128,9 @@ impl Team {
     }
 }
 
+/// Where Slack keeps the pictures of people.
+pub(crate) const AVATARS: &str = "https://ca.slack-edge.com/";
+
 impl User {
     /// Whether the person works for another company than `home`.
     pub fn is_from_outside(&self, home: &str) -> bool {
@@ -162,8 +165,21 @@ impl User {
         let flag = |key: &str| value[key].as_bool().unwrap_or(false);
         let profile = &value["profile"];
         let or = |first: String, second: String| if first.is_empty() { second } else { first };
+        let id = value["id"].as_str().filter(|id| !id.is_empty())?;
+        let company = value["enterprise_user"]["enterprise_id"]
+            .as_str()
+            .or_else(|| value["team_id"].as_str());
+        // Slack's directory sends only the hash of a picture, and its client makes the address.
+        let own_team = profile["team"]
+            .as_str()
+            .filter(|_| flag("is_bot") || flag("is_app_user"));
+        let picture = |size: &str| {
+            let hash = some(profile, "avatar_hash")?;
+            let team = own_team.or(company)?;
+            Some(format!("{AVATARS}{team}-{id}-{hash}-{size}"))
+        };
         Some(Self {
-            id: Id::new(value["id"].as_str().filter(|id| !id.is_empty())?),
+            id: Id::new(id),
             handle: text(value, "name"),
             real_name: or(text(profile, "real_name"), text(value, "real_name")),
             display_name: text(profile, "display_name"),
@@ -174,8 +190,12 @@ impl User {
             status_text: body::unescape(&text(profile, "status_text")),
             status_emoji: text(profile, "status_emoji").trim_matches(':').to_owned(),
             status_until: profile["status_expiration"].as_i64().unwrap_or(0),
-            avatar: some(profile, "image_72").or_else(|| some(profile, "image_48")),
-            avatar_large: some(profile, "image_512").or_else(|| some(profile, "image_192")),
+            avatar: some(profile, "image_72")
+                .or_else(|| some(profile, "image_48"))
+                .or_else(|| picture("72")),
+            avatar_large: some(profile, "image_512")
+                .or_else(|| some(profile, "image_192"))
+                .or_else(|| picture("512")),
             tz_label: text(value, "tz_label"),
             tz_offset: value["tz_offset"].as_i64().unwrap_or(0) as i32,
             color: text(value, "color"),
@@ -185,12 +205,7 @@ impl User {
             is_outsider: flag("is_restricted") && value["restricted_user_type"] == "external_guest",
             deleted: flag("deleted"),
             updated: value["updated"].as_i64().unwrap_or(0),
-            home: Id::new(
-                value["enterprise_user"]["enterprise_id"]
-                    .as_str()
-                    .or_else(|| value["team_id"].as_str())
-                    .unwrap_or_default(),
-            ),
+            home: Id::new(company.unwrap_or_default()),
         })
     }
 }
@@ -219,6 +234,9 @@ pub struct Channel {
     pub created: i64,
     pub members: Option<u32>,
     pub is_member: bool,
+    /// What the answer that this comes from does not say.
+    #[serde(skip)]
+    pub unsaid: Unsaid,
     pub is_archived: bool,
     pub is_shared: bool,
     /// People of other companies are in it.
@@ -261,6 +279,13 @@ pub struct Channel {
     pub latest: Ts,
     pub has_unreads: bool,
     pub mentions: u32,
+}
+
+/// Slack's directory leaves out what a channel is to the user. The store then keeps what it knows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unsaid {
+    pub is_member: bool,
+    pub is_open: bool,
 }
 
 /// The people a channel's managers let post.
@@ -354,6 +379,10 @@ impl Channel {
             created: value["created"].as_i64().unwrap_or(0),
             members: value["num_members"].as_u64().map(|count| count as u32),
             is_member: value["is_member"].as_bool().unwrap_or(dm),
+            unsaid: Unsaid {
+                is_member: !value["is_member"].is_boolean(),
+                is_open: !value["is_open"].is_boolean(),
+            },
             is_archived: flag("is_archived"),
             is_external: flag("is_ext_shared"),
             teams: decode_each(value["connected_team_ids"].clone()),

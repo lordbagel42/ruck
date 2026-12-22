@@ -22,8 +22,9 @@ use crate::emoji;
 use crate::huddles::{Entry, Huddle};
 use crate::id::{Id, Ts};
 use crate::model::{
-    AppAction, Boot, Channel, ChannelPrefs, Command, Count, CustomEmoji, Draft, Extras, Message,
-    SearchHit, Section, Team, ThreadPreview, User, Usergroup, View, decode_each,
+    AppAction, Boot, Channel, ChannelKind, ChannelPrefs, Command, Count, CustomEmoji, Draft,
+    Extras, Message, SearchHit, Section, Team, ThreadPreview, Unsaid, User, Usergroup, View,
+    decode_each,
 };
 use crate::report;
 
@@ -874,6 +875,7 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
                 .map(|mut channel| {
                     channel.is_member = true;
                     channel.is_open = !channel.is_dm() || open.contains(channel.id.as_str());
+                    channel.unsaid = Unsaid::default();
                     channel
                 }),
         );
@@ -994,6 +996,23 @@ fn channels(value: &Value) -> Vec<Channel> {
         .flatten()
         .filter_map(Channel::from_json)
         .collect()
+}
+
+/// Reads channels from the directory. It tells apart from them which ones the user is in, and only
+/// for public channels, as Slack's client reads it.
+fn directory_channels(page: &Value) -> Vec<Channel> {
+    let mine = page["member_channels"].as_array();
+    let mut found = channels(&page["results"]);
+    for channel in &mut found {
+        if let Some(mine) = mine
+            && channel.kind == ChannelKind::Public
+            && channel.unsaid.is_member
+        {
+            channel.is_member = mine.iter().any(|id| *id == *channel.id);
+            channel.unsaid.is_member = false;
+        }
+    }
+    found
 }
 
 fn users(value: &Value) -> Vec<User> {
@@ -1208,7 +1227,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
         Cmd::Thread { channel, root } => {
             let ts = root.to_string();
             let mut messages = Vec::new();
-            let mut cursor = String::new();
+            let (mut cursor, mut after) = (String::new(), None::<String>);
             loop {
                 let mut params = vec![
                     ("channel", channel.as_str()),
@@ -1221,18 +1240,27 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 ];
                 if !cursor.is_empty() {
                     params.push(("cursor", cursor.as_str()));
+                } else if let Some(after) = &after {
+                    params.push(("oldest", after));
                 }
                 match client.call("conversations.replies", &params).await {
                     Ok(page) => {
+                        let known = messages.len();
                         messages.extend(Message::list_from_json(&page["messages"]));
+                        // The first message comes with each page, and the last one a second time.
+                        messages.sort_by_key(|message: &Arc<Message>| message.ts);
+                        messages.dedup_by_key(|message| message.ts);
                         cursor = next_cursor(&page);
+                        // Slack can say that there is more and not give a cursor.
+                        after = messages.last().map(|last| last.ts.to_string());
+                        let grew = messages.len() > known;
                         // The reader sees the first page at once; the rest replaces it.
                         out.send(Event::Thread {
                             channel: channel.clone(),
                             root,
                             messages: messages.clone(),
                         });
-                        if cursor.is_empty() || page["has_more"] != true {
+                        if page["has_more"] != true || !grew {
                             return;
                         }
                     }
@@ -1361,12 +1389,12 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
         Cmd::FindUsers { query } => {
             // The people who are already here still match, so a failure needs no message.
             if let Ok(found) = client.find("users", &query).await {
-                out.send(Event::Users(users(&found)));
+                out.send(Event::Users(users(&found["results"])));
             }
         }
         Cmd::FindChannels { query } => {
             if let Ok(found) = client.find("channels", &query).await {
-                out.send(Event::Channels(channels(&found)));
+                out.send(Event::Channels(directory_channels(&found)));
             }
         }
         Cmd::FindGroups { query } => {
@@ -2140,7 +2168,7 @@ async fn send_in_order(client: Client, mut queue: UnboundedReceiver<Outgoing>, o
 async fn found(client: &Client, what: &str, args: Value) -> Value {
     for attempt in 0..TRIES {
         match client.edge(what, args.clone()).await {
-            Ok(mut page) => return page["results"].take(),
+            Ok(page) => return page,
             Err(error) if passes(&error) => sleep(pause(attempt)).await,
             Err(_) => break,
         }
@@ -2201,7 +2229,7 @@ async fn finder(
             let (client, out, args) = (client.clone(), out.clone(), json!({"ids": ids}));
             tokio::spawn(async move {
                 let found = found(&client, "usergroups/info", args).await;
-                out.send(Event::Usergroups(usergroups(&found)));
+                out.send(Event::Usergroups(usergroups(&found["results"])));
             });
         }
         for names in emoji.chunks(USERS_PER_CALL) {
@@ -2213,7 +2241,7 @@ async fn finder(
             tokio::spawn(async move {
                 let args = json!({"updated_ids": names});
                 let found = found(&client, "emojis/info", args).await;
-                out.send(Event::Emoji(custom_emoji(&found)));
+                out.send(Event::Emoji(custom_emoji(&found["results"])));
             });
         }
         let is_channel = |id: &Id| id.starts_with(['C', 'G']);
@@ -2237,13 +2265,14 @@ async fn finder(
                 if channels {
                     // Slack leaves out the ones that the user may not see.
                     let args = json!({"check_membership": true, "updated_ids": ids});
-                    let found = found(&client, "channels/info", args).await;
-                    out.send(Event::Channels(self::channels(&found)));
+                    let page = found(&client, "channels/info", args).await;
+                    out.send(Event::Channels(directory_channels(&page)));
                     return;
                 }
                 let args = json!({"check_interaction": true, "include_profile_only_users": true, "updated_ids": ids});
-                let answer = found(&client, "users/info", args).await;
-                let found = users(&answer);
+                let page = found(&client, "users/info", args).await;
+                let answer = &page["results"];
+                let found = users(answer);
                 let mut nobody = chunk;
                 nobody.retain(|id| answer.is_array() && !found.iter().any(|user| user.id == *id));
                 if !nobody.is_empty() {

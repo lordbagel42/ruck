@@ -882,25 +882,19 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             let messages = &world.channels[channel].messages;
             let first = messages.get(&root).ok_or("thread_not_found")?;
             let name = ts(root);
-            let start: usize = text("cursor").parse().unwrap_or(0);
+            let after = at("oldest").unwrap_or(root).max(root);
             let limit = limit(200);
             let mut all = vec![world.personal(me, channel, first)];
             all.extend(
                 messages
-                    .range(root + 1..)
+                    .range(after + 1..)
                     .filter(|(_, m)| m["thread_ts"] == name.as_str())
                     .map(|(_, m)| m.clone()),
             );
-            let more = start + limit < all.len();
-            let next = if more {
-                (start + limit).to_string()
-            } else {
-                String::new()
-            };
-            let page: Vec<_> = all.into_iter().skip(start).take(limit).collect();
-            Ok(
-                json!({"messages": page, "has_more": more, "response_metadata": {"next_cursor": next}}),
-            )
+            // Slack can leave the cursor out. The client goes on from its last message.
+            let more = limit < all.len();
+            all.truncate(limit);
+            Ok(json!({"messages": all, "has_more": more}))
         }
         "conversations.mark" => {
             let (channel, at) = (need("channel")?, at("ts")?);
@@ -1733,7 +1727,23 @@ fn lookup(state: &State, what: &str, headers: &HeaderMap, body: &str) -> Json<Va
         .map(|(id, _)| id)
         .filter(|id| !found.iter().any(|item| item["id"] == id.as_str()))
         .collect();
-    Json(json!({"ok": true, "results": found, "failed_ids": failed, "pending_ids": []}))
+    let mut answer = json!({"ok": true, "results": found, "failed_ids": failed, "pending_ids": []});
+    let results = answer["results"].as_array_mut().into_iter().flatten();
+    let mut mine = Vec::new();
+    // Slack says apart from the channels which ones the user is in, and leaves the addresses of
+    // pictures out.
+    for item in results.filter_map(Value::as_object_mut) {
+        if item.remove("is_member") == Some(true.into()) {
+            mine.push(item["id"].clone());
+        }
+        if let Some(profile) = item.get_mut("profile").and_then(Value::as_object_mut) {
+            profile.retain(|name, _| !name.starts_with("image_"));
+        }
+    }
+    if input["check_membership"] == true {
+        answer["member_channels"] = mine.into();
+    }
+    Json(answer)
 }
 
 fn mimetype(name: &str) -> &'static str {

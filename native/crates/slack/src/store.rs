@@ -20,8 +20,8 @@ use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
 use crate::model::{
     AppAction, Attachment, Boot, Channel, ChannelKind, ChannelPrefs, Command, CustomEmoji,
-    Delivery, Draft, Message, Prefs, Reaction, SearchHit, Section, Team, ThreadPreview, User,
-    Usergroup,
+    Delivery, Draft, Message, Prefs, Reaction, SearchHit, Section, Team, ThreadPreview, Unsaid,
+    User, Usergroup,
 };
 
 /// How many conversations stay in memory after the user leaves them.
@@ -2131,6 +2131,12 @@ impl Store {
             channel.has_unreads |= known.has_unreads;
             channel.mentions = channel.mentions.max(known.mentions);
             channel.members = channel.members.or(known.members);
+            if channel.unsaid.is_member {
+                channel.is_member = known.is_member;
+            }
+            if channel.unsaid.is_open {
+                channel.is_open = known.is_open;
+            }
             // Sorting thousands of channels takes long, and a new topic moves none of them.
             let place = |channel: &Channel| {
                 let marks = (channel.latest, channel.has_unreads, channel.mentions);
@@ -2146,6 +2152,7 @@ impl Store {
             self.names_version += 1;
             moves = channel.is_member || channel.is_open;
         }
+        channel.unsaid = Unsaid::default();
         self.channels.insert(channel.id.clone(), channel);
         self.detail_version += 1;
         self.order_version += u64::from(moves);

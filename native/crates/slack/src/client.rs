@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
+use crate::model::AVATARS;
 use crate::proof::{self, Kept, Key};
 use crate::{Id, magic, report};
 
@@ -680,8 +681,7 @@ impl Client {
             // Channels of its other workspaces, too.
             args["filter"] = "xws".into();
         }
-        let mut value = self.edge(&format!("{what}/search"), args).await?;
-        Ok(value["results"].take())
+        self.edge(&format!("{what}/search"), args).await
     }
 
     /// Looks people or channels up in the service that Slack's own client uses, such as
@@ -807,6 +807,11 @@ impl Client {
     }
 
     /// Whether a URL belongs to Slack, so that credentials may go with the request.
+    /// Whether this talks to a test server on this computer.
+    pub(crate) fn is_local(&self) -> bool {
+        self.session.base_url.starts_with("http://")
+    }
+
     fn owns(&self, url: &reqwest::Url) -> bool {
         let base = reqwest::Url::parse(&self.session.base_url).ok();
         let same_origin = base.is_some_and(|base| base.origin() == url.origin());
@@ -817,6 +822,12 @@ impl Client {
     fn file_url(&self, url: &str) -> Result<reqwest::Url, Error> {
         if url.starts_with('/') {
             return parse_url(&format!("{}{url}", self.session.base_url));
+        }
+        if let Some(name) = url.strip_prefix(AVATARS).filter(|_| self.is_local()) {
+            // A test server has the pictures itself. The name is `{team}-{person}-{hash}-{size}`.
+            let person = name.split('-').nth(1).unwrap_or_default();
+            let base = &self.session.base_url;
+            return parse_url(&format!("{base}/public/avatar/{person}.png"));
         }
         parse_url(url)
     }

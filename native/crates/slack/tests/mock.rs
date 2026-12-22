@@ -285,6 +285,71 @@ fn threads_users_and_search() {
 }
 
 #[test]
+fn a_long_thread_loads_whole() {
+    let mock = mock();
+    let general = Id::from("C0001GENERAL");
+    let mut app = App::new(&mock, ME);
+    app.open(&general);
+    let root = app.last(&general).ts;
+    for number in 0..450 {
+        let reply = serde_json::json!({"channel": "general", "thread_ts": root.to_string(),
+            "text": format!("reply {number}")});
+        control(&app, &mock, "say", reply);
+    }
+    // The socket tells of each reply. They must come from the thread itself.
+    let id = general.clone();
+    app.until("the replies are over", move |app| {
+        app.store.message(&id, root).unwrap().reply_count == 450
+    });
+    let cmd = app.store.open_thread(&general, root).expect("a request");
+    app.engine.send(cmd);
+    let id = general.clone();
+    app.until("all pages load", move |app| {
+        app.store.thread(&id, root).unwrap().messages.len() == 451
+    });
+    let thread = app.store.thread(&general, root).unwrap();
+    let texts: Vec<_> = thread.messages[1..]
+        .iter()
+        .map(|m| m.text.clone())
+        .collect();
+    let all: Vec<_> = (0..450).map(|number| format!("reply {number}")).collect();
+    assert_eq!(texts, all);
+}
+
+/// Slack's directory says less than the start does.
+#[test]
+fn the_directory_keeps_what_the_start_said() {
+    let mock = mock();
+    let mut app = App::new(&mock, ME);
+    let joined = |app: &App| {
+        let mut all: Vec<_> = app.store.channels().filter(|c| c.is_member).collect();
+        all.sort_by_key(|channel| channel.id.clone());
+        all.iter().map(|c| c.id.clone()).collect::<Vec<_>>()
+    };
+    let before = joined(&app);
+    let mut wanted = before.clone();
+    wanted.push("ULEO".into());
+    app.engine.send(Cmd::Find(wanted));
+    app.engine.send(Cmd::FindChannels {
+        query: String::new(),
+    });
+    app.until("another channel loads", |app| {
+        app.store.channels().any(|channel| !channel.is_member)
+    });
+    app.until("the user loads", |app| app.store.user("ULEO").is_some());
+    assert_eq!(joined(&app), before);
+
+    let picture = app.store.user("ULEO").unwrap().avatar.clone().unwrap();
+    assert!(picture.starts_with("https://ca.slack-edge.com/T0MOCK0001-ULEO-"));
+    let client = app.engine.client().clone();
+    let bytes = wait(
+        &app,
+        async move { client.download(&picture, 1 << 20).await },
+    );
+    assert!(bytes.unwrap().starts_with(b"\x89PNG"));
+}
+
+#[test]
 fn a_lost_socket_comes_back_without_a_gap() {
     let mock = mock();
     let general = Id::from("C0001GENERAL");

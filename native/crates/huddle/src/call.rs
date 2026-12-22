@@ -3,14 +3,16 @@
 use std::{
     collections::{BTreeMap, HashSet},
     net::SocketAddr,
+    sync::mpsc::Sender,
     time::{Duration, Instant},
 };
 
 use futures_util::{SinkExt, StreamExt};
 use str0m::{
     Candidate, IceConnectionState, Input, Output, Rtc,
+    bwe::{Bitrate, BweKind},
     change::{SdpAnswer, SdpPendingOffer},
-    media::{Direction, Frequency, MediaKind, MediaTime, Mid},
+    media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTime, Mid},
     net::{Protocol, Receive},
 };
 use tokio::{
@@ -24,9 +26,11 @@ use tokio_tungstenite::{
 };
 
 use crate::{
-    Command, Credentials, Devices, End, Event, Message, Person,
+    Command, Credentials, Devices, End, Event, Film, Filming, Message, Person, Video, Watch,
     audio::Audio,
-    signal::{self, Duplex, Frame, Kind, Media, PingKind},
+    film::{News, Sent, Studio},
+    signal::{self, CONTENT, Duplex, Frame, Kind, Media, PingKind},
+    view::{self, Coded, Job},
 };
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -37,6 +41,12 @@ const PING: Duration = Duration::from_secs(10);
 const CONNECT: Duration = Duration::from_secs(12);
 /// How long a broken call tries to come back.
 const GIVE_UP: Duration = Duration::from_secs(120);
+/// What the network can surely take, until it was measured.
+const START: Bitrate = Bitrate::kbps(1500);
+/// The name that Amazon's client gives to its video.
+const VIDEO: &str = "AmazonChimeExpressVideo";
+/// The numbers that a video has in the offer. The type of H.264 is one that every client has.
+const H264: (u8, u8, u32) = (96, 97, 0x42_e0_1f);
 
 /// Why one connection stopped.
 enum Stop {
@@ -61,11 +71,19 @@ pub async fn run(
         Ok(audio) => audio,
         Err(error) => return end(event, End::Failed(error.to_string())),
     };
+    let (inside, news) = mpsc::unbounded_channel();
     let mut shared = Shared {
         credentials,
         audio,
         event,
         microphone: None,
+        film: None,
+        takes: 0,
+        watches: Vec::new(),
+        viewer: None,
+        inside,
+        news,
+        no_video: false,
     };
     let mut since: Option<Instant> = None;
     let mut wait = Duration::from_millis(500);
@@ -104,6 +122,33 @@ struct Shared {
     event: Box<dyn FnMut(Event) + Send>,
     /// What we last said about the microphone.
     microphone: Option<bool>,
+    film: Option<Take>,
+    takes: u64,
+    /// The videos to receive.
+    watches: Vec<Watch>,
+    /// The thread that decodes them.
+    viewer: Option<Sender<Job>>,
+    inside: mpsc::UnboundedSender<Inside>,
+    news: mpsc::UnboundedReceiver<Inside>,
+    /// The server refused our videos, so the call goes on with the sound alone.
+    no_video: bool,
+}
+
+/// Our own video.
+struct Take {
+    /// Tells the news of this camera from the late ones of the camera before it.
+    id: u64,
+    film: Film,
+    studio: Studio,
+    /// The size on the network, once pictures come.
+    size: Option<(usize, usize)>,
+}
+
+/// What the threads for the videos tell the call.
+enum Inside {
+    /// The decoder needs a whole picture of this stream.
+    Ask(u32),
+    Camera(u64, News),
 }
 
 impl Shared {
@@ -112,8 +157,68 @@ impl Shared {
         match command {
             Command::Mute(muted) => self.audio.muted = muted,
             Command::Devices(devices) => self.audio.set_devices(devices),
+            Command::Watch(watches) => self.watch(watches),
+            Command::Film(film) => self.film(film),
             Command::Send { .. } | Command::Leave => {}
         }
+    }
+
+    fn watch(&mut self, watches: Vec<Watch>) {
+        self.watches = watches;
+        if self.viewer.is_none() && !self.watches.is_empty() {
+            let inside = self.inside.clone();
+            // Without the thread the videos stay away, and the sound goes on.
+            self.viewer = view::start(move |stream| {
+                let _ = inside.send(Inside::Ask(stream));
+            })
+            .ok();
+        }
+        if let Some(viewer) = &self.viewer {
+            let _ = viewer.send(Job::Watch(self.watches.clone()));
+        }
+    }
+
+    fn film(&mut self, film: Option<Film>) {
+        self.film = None;
+        let Some(film) = film else {
+            return (self.event)(Event::Film(Filming::Ended));
+        };
+        self.takes += 1;
+        let (id, inside) = (self.takes, self.inside.clone());
+        let studio = Studio::new(film.clone(), move |news| {
+            let _ = inside.send(Inside::Camera(id, news));
+        });
+        match studio {
+            Ok(studio) => {
+                self.film = Some(Take {
+                    id,
+                    film,
+                    studio,
+                    size: None,
+                });
+            }
+            Err(error) => (self.event)(Event::Film(Filming::Failed(error.to_string()))),
+        }
+    }
+
+    /// Follows the camera, and gives back a frame for the network.
+    fn filmed(&mut self, id: u64, news: News) -> Option<Sent> {
+        let take = self.film.as_mut().filter(|take| take.id == id)?;
+        match news {
+            News::Frame(sent) => return Some(sent),
+            News::Runs(width, height) => {
+                take.size = Some((width, height));
+                (self.event)(Event::Film(Filming::Runs(width, height)));
+            }
+            News::Ended(end) => {
+                self.film = None;
+                (self.event)(Event::Film(match end {
+                    Ok(()) => Filming::Ended,
+                    Err(error) => Filming::Failed(error.to_string()),
+                }));
+            }
+        }
+        None
     }
 
     /// Follows commands while there is no connection, until one ends the call.
@@ -148,6 +253,9 @@ async fn connect(shared: &mut Shared, inbox: &mut Inbox, connected: &mut bool) -
         Err(stop) => stop,
     };
     *connected = link.connected;
+    if let Some(take) = &link.shared.film {
+        take.studio.send(false);
+    }
     if matches!(stop, Stop::End(End::Left)) {
         link.leave().await;
     }
@@ -200,10 +308,33 @@ struct Link<'a> {
     wake: Instant,
     audio: Mid,
     pending: Option<SdpPendingOffer>,
+    /// The server answered an offer.
+    answered: bool,
+    /// The line for our own video, which is the first one after the sound.
+    camera: Option<Mid>,
+    /// The server takes our video.
+    sends: bool,
+    /// The number of our video, and whether the server wants none of it now.
+    own: Option<u32>,
+    paused: bool,
+    /// The lines for the videos of the others, in the order of the offer.
+    views: Vec<View>,
+    /// Every video that the meeting has.
+    sources: Vec<signal::Stream>,
     connected: bool,
     people: BTreeMap<u32, Person>,
     pings: u32,
+    started: Instant,
     heard: Instant,
+}
+
+/// A line of the offer that receives a video.
+struct View {
+    mid: Mid,
+    /// 0 for a line that is free.
+    stream: u32,
+    /// The mark on its packets, which only the server knows.
+    ssrc: Option<u32>,
 }
 
 enum Never {}
@@ -212,13 +343,19 @@ impl<'a> Link<'a> {
     fn new(shared: &'a mut Shared, socket: Socket, udp: UdpSocket) -> Result<Self, Stop> {
         let now = Instant::now();
         let local = udp.local_addr().map_err(lost)?;
-        let mut rtc = Rtc::builder()
+        let mut config = Rtc::builder()
             .clear_codecs()
             .enable_opus(true, false)
+            .enable_bwe(Some(START))
             // The playout buffer deals with lost packets, so do not hold sound back for long.
             .set_reordering_size_audio(2)
-            .set_reordering_timeout_audio(Some(Duration::from_millis(30)))
-            .build(now);
+            .set_reordering_timeout_audio(Some(Duration::from_millis(30)));
+        let (own, again, profile) = H264;
+        let types = (own.into(), Some(again.into()));
+        config
+            .codec_config()
+            .add_h264(types.0, types.1, true, profile);
+        let mut rtc = config.build(now);
         rtc.add_local_candidate(Candidate::host(local, "udp").map_err(lost)?);
         Ok(Self {
             shared,
@@ -229,9 +366,17 @@ impl<'a> Link<'a> {
             wake: now,
             audio: Mid::from("0"),
             pending: None,
+            answered: false,
+            camera: None,
+            sends: false,
+            own: None,
+            paused: false,
+            views: Vec::new(),
+            sources: Vec::new(),
             connected: false,
             people: BTreeMap::new(),
             pings: 0,
+            started: now,
             heard: now,
         })
     }
@@ -303,6 +448,7 @@ impl<'a> Link<'a> {
                     None | Some(Command::Leave) => return Err(Stop::End(End::Left)),
                     Some(command) => self.command(command).await?,
                 },
+                Some(news) = self.shared.news.recv() => self.inside(news).await?,
             }
         }
     }
@@ -338,6 +484,10 @@ impl<'a> Link<'a> {
                 }),
                 ..Frame::new(Kind::DataMessage)
             },
+            Command::Watch(_) | Command::Film(_) => {
+                self.shared.settings(command);
+                return self.renew().await;
+            }
             Command::Devices(_) | Command::Leave => {
                 self.shared.settings(command);
                 return Ok(());
@@ -347,27 +497,163 @@ impl<'a> Link<'a> {
         self.send(frame).await
     }
 
-    /// Asks the server for the sound, with an offer for the WebRTC connection.
+    async fn inside(&mut self, news: Inside) -> Result<(), Stop> {
+        match news {
+            Inside::Ask(stream) => {
+                let view = self.views.iter().find(|view| view.stream == stream);
+                if let Some(view) = view
+                    && let Some(mut writer) = self.rtc.writer(view.mid)
+                {
+                    // Before the first packet there is nobody to ask. The decoder asks again.
+                    let _ = writer.request_keyframe(None, KeyframeRequestKind::Pli);
+                }
+                self.poll()
+            }
+            Inside::Camera(id, news) => match self.shared.filmed(id, news) {
+                Some(sent) => self.show(sent),
+                None => self.renew().await,
+            },
+        }
+    }
+
+    /// Sends a frame of our own video.
+    fn show(&mut self, sent: Sent) -> Result<(), Stop> {
+        let writer = self.camera.and_then(|mid| self.rtc.writer(mid));
+        if let Some(writer) = writer.filter(|_| self.sends && self.connected) {
+            let Some(pt) = writer.payload_params().next().map(|params| params.pt()) else {
+                return Ok(());
+            };
+            // The clock only has to run evenly. It may start anywhere.
+            let time = sent.at.saturating_duration_since(self.started).as_micros() as u64;
+            let time = MediaTime::new(time * 90 / 1000, Frequency::NINETY_KHZ);
+            // The next whole picture repairs a lost one.
+            let _ = writer.write(pt, Instant::now(), time, sent.data);
+        }
+        self.poll()
+    }
+
+    /// Tells the camera whether its frames can go out.
+    fn roll(&self) {
+        if let Some(take) = &self.shared.film {
+            take.studio
+                .send(self.sends && self.connected && !self.paused);
+        }
+    }
+
+    /// Makes a new offer when the videos to send or to receive changed. One offer waits for its
+    /// answer at a time.
+    async fn renew(&mut self) -> Result<(), Stop> {
+        if self.answered && self.pending.is_none() {
+            self.subscribe().await?;
+        }
+        Ok(())
+    }
+
+    /// Asks the server for the sound and the videos, with an offer for the WebRTC connection.
     async fn subscribe(&mut self) -> Result<(), Stop> {
+        let video = !self.shared.no_video;
+        let take = self.shared.film.as_ref().filter(|_| video);
+        let camera = take.and_then(|take| Some((take.size?, &take.film)));
+        let known = |stream: &u32| {
+            let mut sources = self.sources.iter();
+            sources.any(|source| source.stream_id == Some(*stream))
+        };
+        let watches = self.shared.watches.iter().map(|watch| watch.stream);
+        let mut wanted: Vec<u32> = watches.filter(|stream| video && known(stream)).collect();
+
+        let mut lost = Vec::new();
         let mut changes = self.rtc.sdp_api();
-        self.audio = changes.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
-        let (offer, pending) = changes.apply().ok_or_else(|| lost("no offer to make"))?;
+        if !self.answered {
+            self.audio = changes.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
+        }
+        let direction = if camera.is_some() {
+            Direction::SendRecv
+        } else {
+            Direction::Inactive
+        };
+        match self.camera {
+            Some(mid) => changes.set_direction(mid, direction),
+            None if camera.is_some() || !wanted.is_empty() => {
+                let mid = changes.add_media(MediaKind::Video, direction, None, None, None);
+                self.camera = Some(mid);
+            }
+            None => {}
+        }
+        // A line that somebody just left keeps still for one offer, so that the server and we
+        // agree on whose packets it carries.
+        let mut free = Vec::new();
+        for (at, view) in self.views.iter_mut().enumerate() {
+            if view.stream == 0 {
+                free.push(at);
+            } else if wanted.contains(&view.stream) {
+                wanted.retain(|stream| *stream != view.stream);
+            } else {
+                view.stream = 0;
+                lost.extend(view.ssrc.take());
+                changes.set_direction(view.mid, Direction::Inactive);
+            }
+        }
+        for stream in wanted {
+            if let Some(at) = free.pop() {
+                self.views[at].stream = stream;
+                changes.set_direction(self.views[at].mid, Direction::RecvOnly);
+            } else {
+                let direction = Direction::RecvOnly;
+                let mid = changes.add_media(MediaKind::Video, direction, None, None, None);
+                self.views.push(View {
+                    mid,
+                    stream,
+                    ssrc: None,
+                });
+            }
+        }
+        let Some((offer, pending)) = changes.apply() else {
+            return Ok(());
+        };
+        for ssrc in lost {
+            self.rtc.direct_api().remove_stream_rx(ssrc.into());
+        }
         self.pending = Some(pending);
+
+        // The numbers are the ones that Amazon's client sends for every call.
+        let mut send = vec![signal::Stream {
+            stream_id: Some(1),
+            group_id: Some(1),
+            framerate: Some(15),
+            max_bitrate_kbps: Some(600),
+            avg_bitrate_bps: Some(400_000),
+            track_label: Some("AmazonChimeExpressAudio".into()),
+            media: Some(Media::Audio as i32),
+            ..Default::default()
+        }];
+        if let Some(((width, height), film)) = camera {
+            send.push(signal::Stream {
+                stream_id: Some(2),
+                group_id: Some(2),
+                width: Some(width as u32),
+                height: Some(height as u32),
+                framerate: Some(film.fps),
+                max_bitrate_kbps: Some(film.kbps),
+                avg_bitrate_bps: Some(film.kbps * 1000),
+                track_label: Some(VIDEO.into()),
+                media: Some(Media::Video as i32),
+                ..Default::default()
+            });
+            let desired = Bitrate::kbps(film.kbps.into());
+            self.rtc.bwe().set_bitrate(Bitrate::ZERO, desired);
+        }
+        let duplex = if send.len() > 1 {
+            Duplex::Both
+        } else {
+            Duplex::Rx
+        };
         let mut frame = Frame::new(Kind::Subscribe);
         frame.subscribe = Some(signal::Subscribe {
-            duplex: Some(Duplex::Rx as i32),
-            // The numbers are the ones that Amazon's client sends for every call.
-            send: vec![signal::Stream {
-                stream_id: Some(1),
-                group_id: Some(1),
-                framerate: Some(15),
-                max_bitrate_kbps: Some(600),
-                avg_bitrate_bps: Some(400_000),
-                track_label: Some("AmazonChimeExpressAudio".into()),
-                media: Some(Media::Audio as i32),
-                ..Default::default()
-            }],
-            receive: vec![0],
+            duplex: Some(duplex as i32),
+            send,
+            receive: std::iter::once(0)
+                .chain(self.views.iter().map(|view| view.stream))
+                .collect(),
             offer: Some(offer.to_sdp_string()),
             audio_host: Some(self.shared.credentials.audio_host.clone()),
             audio_checkin: Some(false),
@@ -377,12 +663,80 @@ impl<'a> Link<'a> {
         self.send(frame).await
     }
 
+    /// The server took the last offer.
+    fn agreed(&mut self, ack: signal::SubscribeAck) {
+        self.answered = true;
+        for view in self.views.iter_mut().filter(|view| view.stream != 0) {
+            let mut tracks = ack.tracks.iter();
+            let track = tracks.find(|track| track.stream_id == Some(view.stream));
+            let ssrc = track.and_then(|track| track.ssrc).filter(|ssrc| *ssrc != 0);
+            if let Some(ssrc) = ssrc.filter(|_| ssrc != view.ssrc)
+                && self.rtc.media(view.mid).is_some()
+            {
+                let mut api = self.rtc.direct_api();
+                if let Some(old) = view.ssrc {
+                    api.remove_stream_rx(old.into());
+                }
+                api.expect_stream_rx(ssrc.into(), None, view.mid, None);
+                view.ssrc = Some(ssrc);
+            }
+        }
+        let mut allocations = ack.allocations.iter();
+        let own = allocations.find(|one| one.track_label.as_deref() == Some(VIDEO));
+        self.own = own.and_then(|own| own.stream_id);
+        let media = self.camera.and_then(|mid| self.rtc.media(mid));
+        self.sends = media.is_some_and(|media| media.direction().is_sending());
+        self.paused = false;
+        self.roll();
+    }
+
+    /// The meeting has these videos now.
+    fn listed(&mut self, sources: Vec<signal::Stream>) {
+        let me = self.shared.credentials.attendee.trim_end_matches(CONTENT);
+        let mut best = BTreeMap::<u32, signal::Stream>::new();
+        for source in sources {
+            let attendee = source.attendee_id.as_deref().unwrap_or_default();
+            if source.media != Some(Media::Video as i32) || attendee.trim_end_matches(CONTENT) == me
+            {
+                continue;
+            }
+            // One camera can come in more than one quality.
+            let group = source.group_id.or(source.stream_id).unwrap_or_default();
+            let better = |old: &signal::Stream| old.max_bitrate_kbps < source.max_bitrate_kbps;
+            if best.get(&group).is_none_or(better) {
+                best.insert(group, source);
+            }
+        }
+        self.sources = best.into_values().collect();
+        let videos = self.sources.iter().map(|source| {
+            let attendee = source.attendee_id.clone().unwrap_or_default();
+            Video {
+                stream: source.stream_id.unwrap_or_default(),
+                screen: attendee.ends_with(CONTENT),
+                attendee,
+                user: source.external_user_id.clone().unwrap_or_default(),
+                size: (
+                    source.width.unwrap_or_default(),
+                    source.height.unwrap_or_default(),
+                ),
+            }
+        });
+        let videos = videos.collect();
+        (self.shared.event)(Event::Videos(videos));
+    }
+
     async fn frame(&mut self, frame: Frame) -> Result<(), Stop> {
         if let Some(error) = &frame.error
             && let Some(status) = error.status
             && status >= 400
         {
             let text = error.description.clone().unwrap_or_default();
+            if self.answered && self.pending.is_some() {
+                // The sound worked before this offer, so the next try is without videos.
+                self.shared.no_video = true;
+                let failed = Filming::Failed(format!("the server refused the video ({status})"));
+                (self.shared.event)(Event::Film(failed));
+            }
             return Err(match status {
                 403 => Stop::End(End::Failed(format!("the server refused us: {text}"))),
                 410 => Stop::End(End::Over),
@@ -393,15 +747,28 @@ impl<'a> Link<'a> {
             self.subscribe().await?;
         }
         if let Some(ack) = frame.subscribe_ack
-            && let Some(answer) = ack.answer
+            && let Some(answer) = &ack.answer
             && let Some(pending) = self.pending.take()
         {
-            let answer = SdpAnswer::from_sdp_string(&clean(&answer)).map_err(lost)?;
+            let answer = SdpAnswer::from_sdp_string(&clean(answer)).map_err(lost)?;
             self.rtc
                 .sdp_api()
                 .accept_answer(pending, answer)
                 .map_err(lost)?;
+            self.agreed(ack);
             self.poll()?;
+            // What changed since the offer needs another one.
+            self.renew().await?;
+        }
+        if let Some(index) = frame.index {
+            self.listed(index.sources);
+            self.renew().await?;
+        }
+        if let Some(change) = &frame.pause
+            && self.own.is_some_and(|own| change.stream_ids.contains(&own))
+        {
+            self.paused = frame.kind == Kind::Pause as i32;
+            self.roll();
         }
         if let Some(ping) = frame.ping_pong
             && ping.kind == PingKind::Ping as i32
@@ -434,7 +801,10 @@ impl<'a> Link<'a> {
                     }
                 }
             }
-            let people = self.people.values().cloned().collect();
+            // A shared screen is an attendee of its own, but nobody.
+            let people = self.people.values();
+            let people = people.filter(|person| !person.attendee.ends_with(CONTENT));
+            let people = people.cloned().collect();
             (self.shared.event)(Event::People(people));
         }
         if let Some(metadata) = frame.audio_metadata {
@@ -542,6 +912,7 @@ impl<'a> Link<'a> {
                 Output::Event(str0m::Event::Connected) => {
                     self.connected = true;
                     (self.shared.event)(Event::Connected);
+                    self.roll();
                 }
                 Output::Event(str0m::Event::IceConnectionStateChange(
                     IceConnectionState::Disconnected,
@@ -555,6 +926,36 @@ impl<'a> Link<'a> {
                         .audio
                         .playout
                         .push(data.network_time, time, data.data);
+                }
+                Output::Event(str0m::Event::MediaData(data)) => {
+                    let view = self.views.iter().find(|view| view.mid == data.mid);
+                    if let Some(view) = view
+                        && let Some(viewer) = &self.shared.viewer
+                    {
+                        let _ = viewer.send(Job::Decode(Coded {
+                            stream: view.stream,
+                            whole: data.is_keyframe(),
+                            follows: data.contiguous,
+                            data: data.data,
+                        }));
+                    }
+                }
+                Output::Event(str0m::Event::KeyframeRequest(request)) => {
+                    if let Some(take) = &self.shared.film
+                        && Some(request.mid) == self.camera
+                    {
+                        take.studio.refresh();
+                    }
+                }
+                Output::Event(str0m::Event::EgressBitrateEstimate(kind)) => {
+                    let (BweKind::Twcc { estimate, .. } | BweKind::Remb { estimate, .. }) = kind
+                    else {
+                        continue;
+                    };
+                    if let Some(take) = &self.shared.film {
+                        // The sound and lost packets need a part of it.
+                        take.studio.limit((estimate.as_f64() * 0.0009) as u32);
+                    }
                 }
                 Output::Event(_) => {}
             }

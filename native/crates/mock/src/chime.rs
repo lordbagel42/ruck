@@ -26,7 +26,7 @@ use str0m::{
     net::{Protocol, Receive},
 };
 use taut_huddle::signal::{self, Duplex, Frame, Kind, Media, PingKind};
-use taut_huddle::{Credentials, Devices, Fake, Voice};
+use taut_huddle::{Command, Credentials, Devices, Fake, Film, Scene, Voice};
 use tokio::{
     net::UdpSocket,
     sync::mpsc,
@@ -147,7 +147,9 @@ fn people(streams: Vec<signal::AudioStream>) -> Frame {
 pub struct Guest {
     meeting: String,
     user: String,
-    _call: taut_huddle::Call,
+    credentials: Credentials,
+    call: taut_huddle::Call,
+    screen: Option<taut_huddle::Call>,
 }
 
 impl State {
@@ -181,17 +183,49 @@ impl State {
             }),
             ..Devices::default()
         };
-        let call =
-            taut_huddle::join(credentials, devices, muted, |_| {}).map_err(|_| "no_thread")?;
+        let call = taut_huddle::join(credentials.clone(), devices, muted, |_| {})
+            .map_err(|_| "no_thread")?;
         self.guests
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push(Guest {
                 meeting: text("/call/call_id"),
                 user: user.into(),
-                _call: call,
+                credentials,
+                call,
+                screen: None,
             });
         Ok(())
+    }
+
+    /// Turns the camera or the shared screen of a guest on or off.
+    pub(crate) fn film(&self, user: &str, screen: bool, on: bool) {
+        let scene = if screen {
+            Scene::Screen
+        } else {
+            // Each person has a wall of another colour.
+            let walls = [
+                [96, 125, 139],
+                [141, 110, 99],
+                [92, 107, 192],
+                [102, 140, 90],
+            ];
+            Scene::Person(walls[user.bytes().map(usize::from).sum::<usize>() % walls.len()])
+        };
+        let film = on.then(|| Film::new(taut_huddle::Input::Fake(scene), None));
+        let mut guests = self.guests.lock().unwrap_or_else(|p| p.into_inner());
+        for guest in guests.iter_mut().filter(|guest| guest.user == user) {
+            if !screen {
+                guest.call.send(Command::Film(film.clone()));
+                continue;
+            }
+            if let Some(old) = guest.screen.take() {
+                old.send(Command::Leave);
+            }
+            let film = film.clone();
+            guest.screen =
+                film.and_then(|film| taut_huddle::share(&guest.credentials, film, |_| {}).ok());
+        }
     }
 
     /// Lets a person ask the user into the channel's huddle.

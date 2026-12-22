@@ -2,15 +2,25 @@
 //!
 //! This crate knows nothing about Slack and shows nothing. Give [`join`] the credentials of one
 //! attendee: a thread then holds the connection and the sound, answers through events, and takes
-//! commands until the call ends.
+//! commands until the call ends. Videos have threads of their own: one decodes the videos of the
+//! others, and each video that we send has one to take pictures and one to encode them.
 
 pub mod audio;
 mod call;
+mod codec;
+mod fake;
+mod film;
+mod picture;
 mod playout;
 pub mod signal;
+mod view;
 
 pub use audio::{Device, Devices, Fake, Voice};
+pub use fake::Scene;
+pub use film::{Film, Input};
+pub use picture::{Picture, Pool, Show};
 use tokio::sync::mpsc;
+pub use view::Watch;
 
 /// What a meeting gives to one attendee. The token is a secret.
 #[derive(Clone)]
@@ -39,6 +49,27 @@ pub struct Message {
     pub user: String,
 }
 
+/// A camera or a shared screen of somebody else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Video {
+    pub stream: u32,
+    pub attendee: String,
+    /// The same name as the one of the [`Person`].
+    pub user: String,
+    pub screen: bool,
+    /// What its owner said about the size. It can be 0.
+    pub size: (u32, u32),
+}
+
+/// What our own camera or screen does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Filming {
+    /// Pictures of this size come.
+    Runs(usize, usize),
+    Ended,
+    Failed(String),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// Sound flows now.
@@ -52,6 +83,9 @@ pub enum Event {
     Message(Message),
     /// Whether there is a microphone to speak into.
     Microphone(bool),
+    /// Every video of the others, after each change.
+    Videos(Vec<Video>),
+    Film(Filming),
     /// The last event.
     Ended(End),
 }
@@ -78,6 +112,10 @@ pub enum Command {
         /// How long someone who joins later still gets it.
         lifetime_ms: u32,
     },
+    /// The videos to receive from now on. The others cost nothing.
+    Watch(Vec<Watch>),
+    /// Turns our own video on or off.
+    Film(Option<Film>),
     Leave,
 }
 
@@ -116,4 +154,26 @@ pub fn join(
             ));
         })?;
     Ok(Call { commands })
+}
+
+/// Shares a screen in a call that `credentials` belong to. Chime takes a share as one more
+/// attendee, so this is a call of its own, without sound. It ends when its film ends.
+pub fn share(
+    credentials: &Credentials,
+    film: Film,
+    event: impl FnMut(Event) + Send + 'static,
+) -> std::io::Result<Call> {
+    let mark = |text: &str| format!("{text}{}", signal::CONTENT);
+    let credentials = Credentials {
+        attendee: mark(&credentials.attendee),
+        token: mark(&credentials.token),
+        ..credentials.clone()
+    };
+    let devices = Devices {
+        silent: true,
+        ..Devices::default()
+    };
+    let call = join(credentials, devices, true, event)?;
+    call.send(Command::Film(Some(film)));
+    Ok(call)
 }

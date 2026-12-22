@@ -29,7 +29,7 @@ Make things happen in a running `taut-mock` with `POST /mock/<action>` and JSON.
 | `delete` | `channel`, `ts` |
 | `typing` | `channel`, `user`, `thread_ts` |
 | `presence` | `user`, `active` |
-| `huddle` | `channel`, `action`: `join` (`user`, `tone` in Hz or `silent`, `muted`), `leave` (`user` or all), `invite` (from `user`), `drop` and `remove` (`user`), `end` |
+| `huddle` | `channel`, `action`: `join` (`user`, `tone` in Hz or `silent`, `muted`), `leave` (`user` or all), `invite` (from `user`), `drop` and `remove` (`user`), `camera` and `share` (`user`, `on`), `end` |
 | `event` | any socket event, sent as it is |
 | `fail` | `method`, `error`, `times`, `retry_after`: the next calls of a method fail |
 | `latency` | `ms`, for every call |
@@ -55,7 +55,7 @@ The goal is a close copy of Slack's current desktop client in its dark theme, an
 ## Where things live
 
 - `crates/slack`: protocol, sync engine (network threads) and `Store` (UI thread). No UI.
-- `crates/huddle`: calls over Amazon Chime, with sound. No Slack and no UI.
+- `crates/huddle`: calls over Amazon Chime, with sound and video. No Slack and no UI. Its video codec needs `nasm` to build.
 - `crates/mock`: the test workspace. `chime.rs` is the media server of its huddles.
 - `crates/app/src/testing.rs`: `Window` runs the whole app without a screen on its own test workspace. Tests click, type and read back what the server has. `canvas/tests.rs` shows how.
 - `crates/plugins`: the plugin host. `api.js` is the `taut` module that plugins import.

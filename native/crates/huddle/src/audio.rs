@@ -41,6 +41,8 @@ pub struct Devices {
     pub output: Option<String>,
     /// Replaces both devices, for tests and for machines without sound.
     pub fake: Option<Fake>,
+    /// Uses no device at all.
+    pub silent: bool,
 }
 
 /// A microphone that hears a tone, and a speaker that writes down what it plays.
@@ -202,7 +204,7 @@ impl Audio {
 
     fn open(&mut self, now: Instant) {
         self.retry = now + Duration::from_secs(3);
-        if self.devices.fake.is_some() {
+        if self.devices.fake.is_some() || self.devices.silent {
             return;
         }
         if self.mic.is_none() {

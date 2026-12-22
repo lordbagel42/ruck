@@ -8,7 +8,9 @@ publish.workspace = true
 
 [dependencies]
 cpal = { version = "0.18", features = ["pulseaudio"] }
+fast_image_resize = "6"
 futures-util.workspace = true
+openh264 = { version = "0.9", default-features = false, features = ["source"] }
 opus = "0.4"
 prost.workspace = true
 rtrb = "0.4"

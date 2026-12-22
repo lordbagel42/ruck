@@ -113,7 +113,6 @@ impl Mock {
         newest.is_none_or(|newest| read >= *newest)
     }
 
-    /// A canvas as Slack's HTML.
     /// Lets a made-up person come into the huddle of a channel.
     pub fn come(&self, user: &str, channel: &str, voice: taut_huddle::Voice, muted: bool) {
         let _ = self.state.join_as(user, channel, voice, muted);
@@ -124,6 +123,12 @@ impl Mock {
         self.state.ask_in(user, channel);
     }
 
+    /// Turns the camera of a made-up person on or off, or their shared screen.
+    pub fn film(&self, user: &str, screen: bool, on: bool) {
+        self.state.film(user, screen, on);
+    }
+
+    /// A canvas as Slack's HTML.
     pub fn canvas(&self, id: &str) -> Option<String> {
         self.state.lock().canvases.get(id).map(canvas::Canvas::html)
     }

@@ -10,10 +10,12 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 [ -f native/Cargo.toml ] || exit 0
 
-# Huddles build Opus from source, and link the system's sound and TLS libraries.
-if ! dpkg -s cmake libasound2-dev libssl-dev pkg-config >/dev/null 2>&1; then
+# Huddles build Opus and OpenH264 from source, and link the system's libraries for sound, cameras,
+# shared screens and TLS.
+packages=(cmake nasm clang libasound2-dev libpipewire-0.3-dev libssl-dev pkg-config)
+if ! dpkg -s "${packages[@]}" >/dev/null 2>&1; then
   sudo apt-get update -qq
-  sudo apt-get install -y -qq cmake libasound2-dev libssl-dev pkg-config
+  sudo apt-get install -y -qq "${packages[@]}"
 fi
 cd native
 rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install

@@ -43,6 +43,10 @@ debug = "line-tables-only"
 opt-level = 2
 debug = false
 
+# It handles each pixel of a video, which takes too long without this.
+[profile.dev.package.taut-huddle]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

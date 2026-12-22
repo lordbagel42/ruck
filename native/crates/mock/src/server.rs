@@ -1811,6 +1811,12 @@ async fn control(
             let answer = state.join_as(&user, &channel, voice, input["muted"] == true);
             answer.map(|()| json!({}))
         }
+        // Turns the camera or the shared screen of a guest on, or off with `"on": false`.
+        "huddle" if input["action"] == "camera" || input["action"] == "share" => {
+            let screen = input["action"] == "share";
+            state.film(&text("user"), screen, input["on"] != false);
+            Ok(json!({}))
+        }
         // Ends a channel's huddle, or cuts the connection of one user in it.
         "huddle" => {
             let id = state.lock().huddle_in(&channel).map(str::to_owned);

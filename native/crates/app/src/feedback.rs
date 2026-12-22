@@ -1,6 +1,7 @@
 //! Reports a bug from inside the app: the user points at what is wrong and says why. The report
 //! takes the last seconds of [`trace`] with it, from the moment when the user opened this.
 
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use rune::{
@@ -133,7 +134,9 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         Ok(id) => {
             s.feedback = Ui::default();
             let short: String = id.chars().take(8).collect();
-            overlay::toast(s, format!("Bug report {short} sent"), tx);
+            let copy: overlay::Run = Rc::new(move |_, tx| tx.copy(id.clone()));
+            let button = Some(("Copy ID", copy));
+            overlay::toast_with(s, format!("Bug report {short} sent"), button, tx);
         }
         Err(error) => form.error = Some(error),
     }

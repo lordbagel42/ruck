@@ -39,6 +39,8 @@ Make things happen in a running `taut-mock` with `POST /mock/<action>` and JSON.
 | `requests` | none, returns the requests since the last call, without IDs, times and tokens. The first call starts the record |
 | `state` | none, returns the calls made, channels and users |
 
+`scripts/measure` measures the optimized app: start, memory, rest, a channel switch, a key and a fling. It fails when a value is over its limit in the table at its top. Run it before you push a change that can cost speed, with nothing else running.
+
 `taut-mock --rush N` lets other people do N things a second: messages, edits, reactions, typing, deletions and replies. The ignored test `long_use` reads on such a server and fails if a scroll position jumps. It prints the memory and the frame times.
 
 `taut-mock --large N` has 100,000 people, 30,000 channels, 15,000 emoji, photos and GIFs of real size, and N new messages a second in `#busy`. The ignored tests `speed_of_the_largest_workspace` and `memory_of_a_long_day` measure on it. Run the last one under `heaptrack` to see what holds the memory. On a Mac, `footprint PID` and `malloc_history PID -allBySize` (start the app with `MallocStackLogging=lite`) tell the same.

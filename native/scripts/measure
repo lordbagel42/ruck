@@ -1,10 +1,14 @@
 #!/bin/bash
-# Prints how fast the optimized app is: the start with a saved workspace, memory, the CPU at rest,
-# and the time of a channel switch and of a scroll frame. Linux only; needs Xvfb, xdotool and jq.
+# Measures how fast the optimized app is: the start with a saved workspace, memory, the CPU at rest,
+# a channel switch, a key and a scroll frame. It fails when a value is over its limit. Linux only;
+# needs Xvfb, xdotool and jq. Let nothing else run meanwhile.
 #
 #   scripts/measure            everything
 #   scripts/measure app        only the app in a window
 #   scripts/measure frames     only the frames, without a window
+#
+# The limits leave room above what a small cloud computer with 2 cores measured in December 2026.
+# Raise one only when you know why the value grew.
 #
 # A virtual screen draws on the CPU, so a real graphics card gives better numbers than `app` does.
 set -e
@@ -16,7 +20,55 @@ dir=$(mktemp -d)
 pids=()
 trap 'kill "${pids[@]}" 2>/dev/null || true; rm -rf "$dir"' EXIT
 
-row() { printf '%-34s %s\n' "$1" "$2"; }
+# What must stay under a limit. The frames are in ms, and 9 of 10 must keep the limit.
+limits='
+first start, nothing saved | 1500
+start to window | 150
+start to first frame | 300
+start to first full frame | 300
+starts with an empty frame first | 0
+CPU with a moving emoji | 10
+memory at rest | 260
+CPU at rest | 1
+memory after 50 switches | 290
+threads | 25
+a frame without a key | 2
+type in an empty box | 8
+type at the end of a long draft | 8
+type at its start | 8
+write a mention, 20,000 people | 14
+write an emoji | 16
+scroll up, 40 pt a frame | 4
+scroll back down | 4
+fling up, 600 pt a frame | 8
+fling down | 8
+move the pointer over messages | 4
+switch between loaded channels | 12
+take a copy of the workspace | 6
+read the copy | 100
+read and restore the copy | 120
+scroll the sidebar, 40 pt a frame | 6
+fling the sidebar, 600 pt a frame | 4
+the next channel, not loaded | 14
+a channel gets a topic | 6
+a message arrives elsewhere | 6
+a key in the switcher | 14
+'
+
+failed=
+# check NAME VALUE LINE: prints LINE, and says when VALUE is over the limit of NAME.
+check() {
+	local limit
+	limit=$(awk -F ' *[|] *' -v name="$1" '$1 == name {print $2}' <<<"$limits")
+	if [ -n "$limit" ] && awk -v value="$2" -v limit="$limit" 'BEGIN {exit !(value + 0 > limit + 0)}'; then
+		echo "$3   OVER THE LIMIT OF $limit"
+		failed=1
+	else
+		echo "$3"
+	fi
+}
+
+row() { check "$1" "$2" "$(printf '%-34s %s' "$1" "$2")"; }
 
 app() {
 	cargo build -q --profile fast --features tooling -p taut -p taut-mock
@@ -75,9 +127,14 @@ app() {
 }
 
 frames() {
-	cargo test -q --profile fast --features tooling -p taut speed -- --ignored --nocapture --test-threads 1 |
-		grep -E ' (ms|MB)$'
+	# Two of the measurements need `taut-mock --large`.
+	cargo test -q --profile fast --features tooling -p taut speed -- --ignored --nocapture --test-threads 1 \
+		--skip largest --skip memory >"$dir/frames" 2>&1 || { cat "$dir/frames" >&2; exit 1; }
+	while IFS= read -r line; do
+		check "$(sed -E 's/ +p50 .*//' <<<"$line")" "$(sed -nE 's/.* p90 +([0-9.]+) .*/\1/p' <<<"$line")" "$line"
+	done < <(sed -nE 's/^\.*(.* (ms|MB))$/\1/p' "$dir/frames") # A test that ends prints a dot.
 }
 
 [ "$what" = frames ] || app
 [ "$what" = app ] || frames
+[ -z "$failed" ] || { echo "too slow: see OVER THE LIMIT" >&2; exit 1; }

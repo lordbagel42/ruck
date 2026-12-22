@@ -620,6 +620,8 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
     tokio::spawn(sender(client.clone(), send_rx, out.clone()));
     tokio::spawn(finder(client.clone(), find_rx, out.clone()));
     tokio::spawn(canvas_writer(client.clone(), canvas_rx, out.clone()));
+    let (pref_tx, pref_rx) = unbounded_channel();
+    tokio::spawn(in_order(client.clone(), pref_rx, out.clone()));
     let hurry = Arc::new(tokio::sync::Notify::new());
     tokio::spawn(boot(client.clone(), out.clone(), hurry.clone()));
     while let Some(cmd) = cmds.recv().await {
@@ -643,6 +645,9 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
             Cmd::EditCanvas { canvas, changes } => {
                 canvas_tx.send((canvas, changes)).ok();
             }
+            pref @ Cmd::Pref { .. } => {
+                pref_tx.send(pref).ok();
+            }
             Cmd::Reconnect => {
                 hurry.notify_waiters();
                 socket_tx.send(Signal::Reconnect).ok();
@@ -651,6 +656,13 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
                 tokio::spawn(execute(client.clone(), other, out.clone()));
             }
         }
+    }
+}
+
+/// Runs commands one after the other. The last change of a setting has to arrive last.
+async fn in_order(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
+    while let Some(cmd) = cmds.recv().await {
+        execute(client.clone(), cmd, out.clone()).await;
     }
 }
 

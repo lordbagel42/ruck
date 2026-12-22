@@ -416,6 +416,11 @@ fn settings_reach_the_users_other_clients_and_come_back() {
     let mut here = App::new(&mock, ME);
     let mut there = App::new(&mock, ME);
     assert!(!here.store.pref_on("time24", false));
+    // A fast change of mind ends with the last choice.
+    for value in ["show_all", "show_unreads_only"].repeat(20) {
+        let cmd = here.store.set_pref("sidebar_behavior", value);
+        here.engine.send(cmd);
+    }
     for (name, value) in [
         ("time24", "true"),
         ("sidebar_behavior", "show_mentions_only"),

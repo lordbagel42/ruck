@@ -144,17 +144,6 @@ impl Ui {
     }
 }
 
-fn waiting(s: &State) -> impl Iterator<Item = (&Spot, &Draft)> {
-    s.composer.drafts.iter().filter(|(spot, draft)| {
-        spot.edit.is_none() && (!draft.text.text.trim().is_empty() || !draft.files.is_empty())
-    })
-}
-
-/// Throws a draft away.
-pub fn forget(s: &mut State, spot: &Spot) {
-    clear(s, spot);
-}
-
 /// The key of a box's text field.
 pub fn key(spot: &Spot) -> String {
     match (spot.thread, spot.edit) {

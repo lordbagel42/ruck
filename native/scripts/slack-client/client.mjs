@@ -125,7 +125,7 @@ await context.route('**/*', async (route) => {
   const req = route.request(),
     url = new URL(req.url())
   const asset = async (path) => {
-    const r = await fetch(MOCK + path, {
+    const r = await fetch(new URL(path, MOCK), {
       headers: {
         cookie: 'd=xoxd-mock-' + ME,
         authorization: 'Bearer xoxc-mock-' + ME,
@@ -141,7 +141,9 @@ await context.route('**/*', async (route) => {
   if (url.hostname === 'ca.slack-edge.com')
     return asset(`/public/avatar/${url.pathname.split('-')[1]}.png`)
   if (url.hostname === 'slack-imgs.com')
-    return asset(new URL(url.searchParams.get('url')).pathname)
+    return asset(
+      new URL(url.searchParams.get('url'), MOCK).pathname
+    )
   if (url.hostname.endsWith('slack-edge.com')) return route.continue()
   if (
     url.hostname === 'app.slack.com' &&

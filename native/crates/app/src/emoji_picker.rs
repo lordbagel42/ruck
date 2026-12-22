@@ -18,10 +18,20 @@ use crate::{composer, profile, theme, ui};
 
 /// How many emoji are in one row.
 const COLUMNS: usize = 9;
-const CELL: [f32; 2] = [36.0, 32.0];
+const CELL: [f32; 2] = [37.0, 33.0];
 const HEADING: f32 = 28.0;
+/// The two lines under the emoji that the pointer is on.
+const TIGHT: rune::TextStyle = rune::TextStyle {
+    line_height: 18.0,
+    ..theme::BODY_BOLD
+};
+const TIGHT_CODES: rune::TextStyle = rune::TextStyle {
+    line_height: 15.0,
+    ..theme::LABEL
+};
 const FREQUENT: usize = COLUMNS * 3;
 const CUSTOM: &str = "Custom";
+const FREQUENTLY: &str = "Frequently Used";
 
 /// Where the picked emoji goes.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -65,13 +75,13 @@ pub struct Ui {
 
 /// The categories, with their names and icons as Slack shows them.
 const CATEGORIES: [(&str, &str, Icon); 8] = [
-    ("Smileys & Emotion", "Smileys & people", Icon::Smile),
-    ("Animals & Nature", "Animals & nature", Icon::Leaf),
-    ("Food & Drink", "Food & drink", Icon::Cup),
-    ("Travel & Places", "Travel & places", Icon::Plane),
+    ("Smileys & Emotion", "Smileys & People", Icon::Smile),
+    ("Animals & Nature", "Animals & Nature", Icon::Leaf),
+    ("Food & Drink", "Food & Drink", Icon::Burger),
+    ("Travel & Places", "Travel & Places", Icon::Plane),
     ("Activities", "Activities", Icon::Ball),
     ("Objects", "Objects", Icon::Bulb),
-    ("Symbols", "Symbols", Icon::Heart),
+    ("Symbols", "Symbols", Icon::Peace),
     ("Flags", "Flags", Icon::Flag),
 ];
 
@@ -126,6 +136,11 @@ fn exists(store: &Store, name: &str) -> bool {
     emoji::get(emoji::split_tone(name).0).is_some() || store.emoji.contains_key(name)
 }
 
+/// How well a name fits. The names of custom emoji often have no word breaks, so the middle counts.
+fn fit(name: &str, query: &str) -> Option<u8> {
+    rank(name, query).or_else(|| (query.len() > 1 && name.contains(query)).then_some(4))
+}
+
 /// The emoji whose names fit, the best first.
 pub fn find(store: &Store, query: &str, limit: usize) -> Vec<String> {
     let query = query
@@ -139,7 +154,7 @@ pub fn find(store: &Store, query: &str, limit: usize) -> Vec<String> {
         let best = standard
             .names
             .iter()
-            .filter_map(|name| Some((rank(name, &query)?, *name)));
+            .filter_map(|name| Some((fit(name, &query)?, *name)));
         if let Some((rank, name)) = best.min_by_key(|(rank, name)| (*rank, name.len())) {
             found.push((
                 rank,
@@ -150,9 +165,7 @@ pub fn find(store: &Store, query: &str, limit: usize) -> Vec<String> {
         }
     }
     for name in store.emoji.keys() {
-        // The names of custom emoji often have no word breaks.
-        let rank = rank(name, &query).or_else(|| name.contains(&query).then_some(4));
-        if let Some(rank) = rank {
+        if let Some(rank) = fit(name, &query) {
             found.push((rank, !used(name), name.len(), name));
         }
     }
@@ -188,10 +201,7 @@ fn list(s: &mut State) {
             }
         };
         if query.is_empty() {
-            section(
-                "Frequently used",
-                &mut frequent(&store, FREQUENT).into_iter(),
-            );
+            section(FREQUENTLY, &mut frequent(&store, FREQUENT).into_iter());
             for (category, title, _) in CATEGORIES {
                 let all = emoji::all().iter().filter(|emoji| {
                     // Slack has one category for these two.
@@ -374,13 +384,25 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let picker = if ui.anchor.is_empty() || cx.layout(&ui.anchor).is_none() {
         let [x, y] = s.menus.place();
         picker.anchored_rect([x, y, 1.0, 1.0], Side::Bottom, Align::Start, 4.0)
+    } else if ui.target == Target::Composer {
+        // Slack puts it over the whole box, at its left edge.
+        let place = ui.anchor.strip_suffix("-emoji").unwrap_or(&ui.anchor);
+        let place = cx.layout(&format!("{place}-box"));
+        match place.or_else(|| cx.layout(&ui.anchor)) {
+            Some([x, y, w, h]) => {
+                picker.anchored_rect([x - 4.0, y, w, h], Side::Top, Align::Start, -5.0)
+            }
+            None => picker,
+        }
     } else {
-        picker.anchored(ui.anchor.clone(), Side::Top, Align::Start, 4.0)
+        picker
+            .anchored(ui.anchor.clone(), Side::Top, Align::Center, 7.0)
+            .anchored_margin(14.0)
     };
     picker
         .modal_tx(true, overlay::close)
-        .w(352.0)
-        .h(440.0)
+        .w(362.0)
+        .h(470.0)
         .radius(8.0)
         .fill(theme::bg())
         .clip_rounded(8.0)
@@ -394,12 +416,15 @@ fn tabs(ui: &Ui) -> El {
     let now = category(ui);
     let searching = !ui.query.text.is_empty();
     let tab = |title: &'static str, icon: Icon| {
-        let on = !searching && now == title;
+        let on = if searching {
+            title == FREQUENTLY
+        } else {
+            now == title
+        };
         let bar = el()
-            .pin(Some(4.0), None, Some(4.0), Some(0.0))
+            .pin(Some(0.0), None, Some(0.0), Some(0.0))
             .h(2.0)
-            .radius(1.0)
-            .fill(if on { theme::link() } else { theme::CLEAR });
+            .fill(if on { theme::tab_line() } else { theme::CLEAR });
         el().key(title)
             .role("tab")
             .label(title)
@@ -407,10 +432,10 @@ fn tabs(ui: &Ui) -> El {
             .a11y_selected(on)
             .cursor(Cursor::Pointer)
             .grow(1.0)
-            .h(36.0)
+            .h(42.0)
+            .pb(6.0)
             .center()
-            .hover_fill(theme::hover())
-            .child(icon.el(17.0, if on { theme::text() } else { theme::muted() }))
+            .child(icon.el(20.0, if on { theme::text() } else { theme::muted() }))
             .child(bar)
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 if !s.emoji_picker.query.text.is_empty() {
@@ -425,51 +450,40 @@ fn tabs(ui: &Ui) -> El {
         .key("emoji-tabs")
         .role("tablist")
         .w_full()
-        .px(6.0)
+        .px(8.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .child(tab("Frequently used", Icon::Clock))
+        .child(tab(FREQUENTLY, Icon::Search))
         .children(CATEGORIES.map(|(_, title, icon)| tab(title, icon)))
         .child(tab(CUSTOM, Icon::Slack))
 }
 
 fn search(s: &State) -> El {
     let active = s.emoji_picker.active.map(|at| format!("emoji-{at}"));
-    el().w_full()
-        .px(16.0)
-        .pt(12.0)
-        .pb(7.0)
-        .child(
-            text_input(&s.emoji_picker.query, theme::BODY)
-                .key("emoji-search")
-                .label("Search all emoji")
-                .autofocus()
-                .single_line()
-                .active_descendant(active.unwrap_or_default())
-                .color(theme::text())
-                .placeholder("Search all emoji", theme::faint())
-                .w_full()
-                .h(36.0)
-                .pl(36.0)
-                .pr(12.0)
-                .align_y(Align::Center)
-                .radius(8.0)
-                .fill(theme::bg())
-                .border(1.0, theme::input_edge())
-                .focus_ring(2.0, -1.0, theme::link())
-                .focus_ring_always()
-                .on_edit_opt(|s: &mut State| Some(&mut s.emoji_picker.query))
-                .on_input_change(|s: &mut State, tx: &mut Tx| {
-                    list(s);
-                    tx.scroll_to_instant("emoji-list", 0.0, 0.0);
-                })
-                .on_input_key(on_key),
-        )
-        .child(
-            el().pin(Some(26.0), Some(12.0), None, None)
-                .h(36.0)
-                .center()
-                .child(Icon::Search.el(16.0, theme::muted())),
-        )
+    el().w_full().px(17.0).pt(13.0).pb(6.0).child(
+        text_input(&s.emoji_picker.query, theme::BODY)
+            .key("emoji-search")
+            .label("Search all emoji")
+            .autofocus()
+            .single_line()
+            .active_descendant(active.unwrap_or_default())
+            .color(theme::text())
+            .placeholder("Search all emoji", theme::faint())
+            .w_full()
+            .h(38.0)
+            .px(12.0)
+            .align_y(Align::Center)
+            .radius(8.0)
+            .fill(theme::bg())
+            .border(1.0, theme::link())
+            .focus_ring(4.0, 0.0, theme::alpha(theme::link(), 0.35))
+            .focus_ring_always()
+            .on_edit_opt(|s: &mut State| Some(&mut s.emoji_picker.query))
+            .on_input_change(|s: &mut State, tx: &mut Tx| {
+                list(s);
+                tx.scroll_to_instant("emoji-list", 0.0, 0.0);
+            })
+            .on_input_key(on_key),
+    )
 }
 
 fn grid(s: &State) -> El {
@@ -479,21 +493,11 @@ fn grid(s: &State) -> El {
             .key("emoji-none")
             .w_full()
             .grow(1.0)
-            .center()
-            .gap(8.0)
-            .child(
-                text("No emoji found")
-                    .font(theme::BODY_BOLD)
-                    .color(theme::text()),
-            )
-            .child(
-                text("Try another word.")
-                    .font(theme::LABEL)
-                    .color(theme::muted()),
-            );
+            .child(heading("No Results"));
     }
     let list = col()
         .key("emoji-rows")
+        .growth(Default::default())
         .w_full()
         .virtual_rows(
             ui.lines.len(),
@@ -526,19 +530,23 @@ fn grid(s: &State) -> El {
         .child(list)
 }
 
+fn heading(title: &'static str) -> El {
+    row()
+        .w_full()
+        .h(HEADING)
+        .px(20.0)
+        .center_y()
+        .child(text(title).font(theme::LABEL_BOLD).color(theme::body()))
+}
+
 fn line(s: &State, at: usize) -> El {
     let ui = &s.emoji_picker;
     match ui.lines.get(at) {
-        Some(Line::Heading(title)) => row()
-            .w_full()
-            .h(HEADING)
-            .px(16.0)
-            .center_y()
-            .child(text(*title).font(theme::LABEL_BOLD).color(theme::muted())),
+        Some(Line::Heading(title)) => heading(title),
         Some(Line::Emoji(range)) => row()
             .w_full()
             .h(CELL[1])
-            .px(14.0)
+            .px(14.5)
             .children(range.clone().map(|at| cell(s, at))),
         None => row(),
     }
@@ -571,43 +579,12 @@ fn footer(s: &State) -> El {
     let line = row()
         .key("emoji-footer")
         .w_full()
-        .h(56.0)
-        .px(16.0)
+        .h(60.0)
+        .px(14.0)
         .gap(10.0)
         .center_y()
         .fill(theme::raised())
         .border_sides([1.0, 0.0, 0.0, 0.0], theme::border());
-    if ui.tones {
-        let now = s.store().skin_tone;
-        return line
-            .child(
-                text("Skin tone")
-                    .font(theme::LABEL_BOLD)
-                    .color(theme::muted()),
-            )
-            .child(spacer())
-            .children((1..=6).map(|tone| {
-                let hand = emoji::with_tone("raised_hand", tone);
-                let on = tone == now.max(1);
-                el().key(format!("tone-{tone}"))
-                    .role("radio")
-                    .label(format!("Skin tone {tone}"))
-                    .checked(on)
-                    .focusable(true)
-                    .press_on_return()
-                    .cursor(Cursor::Pointer)
-                    .size(34.0, 34.0)
-                    .center()
-                    .radius(6.0)
-                    .fill(if on { theme::selected() } else { theme::CLEAR })
-                    .hover(theme::hover())
-                    .child(body::emoji(s, &hand, 22.0))
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        set_tone(s, tone);
-                        tx.focus("emoji-search", false);
-                    })
-            }));
-    }
     let shown = ui.active.and_then(|at| ui.names.get(at));
     let line = match shown {
         Some(name) => {
@@ -619,46 +596,107 @@ fn footer(s: &State) -> El {
                     .collect::<Vec<_>>()
                     .join(" ")
             });
-            line.child(body::emoji(s, name, 30.0)).child(
+            let codes = match others {
+                Some(others) if !others.is_empty() => format!(":{bare}: {others}"),
+                _ => format!(":{bare}:"),
+            };
+            line.child(body::emoji(s, name, 32.0)).child(
                 col()
+                    .grow(1.0)
                     .shrink()
                     .child(
-                        text(format!(":{bare}:"))
-                            .font(theme::LABEL_BOLD)
-                            .color(theme::text())
+                        text(bare.replace('_', " "))
+                            .font(TIGHT)
+                            .color(theme::muted())
+                            .shrink()
                             .truncate(),
                     )
-                    .children(others.filter(|others| !others.is_empty()).map(|others| {
-                        text(others)
-                            .font(theme::SMALL)
+                    .child(
+                        text(codes)
+                            .font(TIGHT_CODES)
                             .color(theme::muted())
-                            .truncate()
-                    })),
+                            .shrink()
+                            .truncate(),
+                    ),
             )
         }
+        // Nothing is under the pointer while a search finds nothing.
+        None if !ui.query.text.is_empty() => line,
         None => line.child(
-            text("Pick an emoji")
-                .font(theme::BODY_BOLD)
-                .color(theme::muted()),
+            text("Emoji Deluxe™")
+                .font(theme::TITLE)
+                .color(theme::muted())
+                .opacity(0.6),
         ),
     };
     let hand = emoji::with_tone("raised_hand", s.store().skin_tone);
-    line.child(spacer()).child(
-        el().key("emoji-tone")
-            .role("button")
-            .label("Choose a skin tone")
-            .help("Choose a skin tone")
-            .help_above()
+    line.child(spacer())
+        .child(
+            row()
+                .key("emoji-tone")
+                .role("button")
+                .label("Choose a skin tone")
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .h(36.0)
+                .px(12.0)
+                .gap(6.0)
+                .center_y()
+                .radius(8.0)
+                .hover_fill(theme::hover())
+                .child(body::emoji(s, &hand, 20.0))
+                .child(
+                    text("Skin Tone")
+                        .font(theme::BODY_BOLD)
+                        .color(theme::body()),
+                )
+                .on_press(|s: &mut State| s.emoji_picker.tones = !s.emoji_picker.tones),
+        )
+        .children(ui.tones.then(|| tones(s)))
+}
+
+/// The six hands over the button for the skin tone.
+fn tones(s: &State) -> El {
+    let now = s.store().skin_tone.max(1);
+    let hand = |tone: u8| {
+        let on = tone == now;
+        el().key(format!("tone-{tone}"))
+            .role("radio")
+            .label(format!("Skin tone {tone}"))
+            .checked(on)
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
-            .size(34.0, 34.0)
+            .size(22.0, 26.0)
             .center()
-            .radius(6.0)
+            .radius(4.0)
+            .fill(if on {
+                theme::surface_strong()
+            } else {
+                theme::CLEAR
+            })
             .hover_fill(theme::hover())
-            .child(body::emoji(s, &hand, 22.0))
-            .on_press(|s: &mut State, _: &mut Tx| s.emoji_picker.tones = true),
-    )
+            .child(body::emoji(s, &emoji::with_tone("raised_hand", tone), 18.0))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                set_tone(s, tone);
+                tx.focus("emoji-search", false);
+            })
+    };
+    ui::surface(col())
+        .key("emoji-tones")
+        .role("radiogroup")
+        .label("Choose your default skin tone")
+        .pin(None, None, Some(20.0), Some(44.0))
+        .px(7.0)
+        .py(6.0)
+        .gap(4.0)
+        .child(
+            text("Choose your default skin tone")
+                .font(theme::LABEL)
+                .color(theme::body()),
+        )
+        .child(row().children((1..=6).map(hand)))
 }
 
 fn set_tone(s: &mut State, tone: u8) {

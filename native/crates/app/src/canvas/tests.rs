@@ -493,10 +493,11 @@ fn an_existing_canvas_becomes_a_tab() {
     window.click("menu-0-2");
     window.click("canvas-tab-ok");
     window.until("the tab shows the canvas", |s| channel_tabs::shows(s, &id));
-    let store = window.rt.state.store();
-    let shared = store.channel(&channel).unwrap();
-    assert!(shared.tabs.iter().any(|tab| tab.file.as_ref() == Some(&id)));
-    drop(store);
+    window.until("Slack reports the tab", |s| {
+        let store = s.store();
+        let tabs = store.channel(&channel).map(|channel| &channel.tabs);
+        tabs.is_some_and(|tabs| tabs.iter().any(|tab| tab.file.as_ref() == Some(&id)))
+    });
     // The channel can open it now, so a second try goes to the tab without a question.
     window.run(|s, tx| {
         let channel = s.here().unwrap();

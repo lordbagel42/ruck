@@ -503,6 +503,12 @@ fn one_letter_reaches_an_action_inside_a_submenu() {
         let last = messages.last().unwrap();
         (channel, last.ts, last.pinned_by.is_some())
     };
+    window.until("the messages are here", |s| {
+        let channel = s.shared.open.borrow().channel.clone().unwrap();
+        let store = s.store();
+        let timeline = store.timeline(&channel);
+        timeline.is_some_and(|timeline| !timeline.messages.is_empty())
+    });
     let (channel, ts, before) = pinned(&window.rt.state);
     assert!(!before);
     window.run(|s, tx| {

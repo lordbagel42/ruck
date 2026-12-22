@@ -212,7 +212,7 @@ impl World {
     }
 
     /// Makes the conversation that an accepted invitation opens.
-    fn join_up(&mut self, id: &str, info: Value, members: [&str; 2]) {
+    pub(crate) fn join_up(&mut self, id: &str, info: Value, members: [&str; 2]) {
         let kind = if info["is_im"] == true {
             "im_created"
         } else {

@@ -67,6 +67,9 @@ pub struct User {
     pub is_bot: bool,
     pub is_admin: bool,
     pub is_guest: bool,
+    /// Has no account, and came with the link of a huddle.
+    #[serde(default)]
+    pub is_outsider: bool,
     pub deleted: bool,
     pub updated: i64,
     /// The company that the person works for, where Slack tells it.
@@ -144,6 +147,7 @@ impl User {
             is_bot: flag("is_bot") || value["id"] == "USLACKBOT",
             is_admin: flag("is_admin") || flag("is_owner"),
             is_guest: flag("is_restricted") || flag("is_ultra_restricted"),
+            is_outsider: flag("is_restricted") && value["restricted_user_type"] == "external_guest",
             deleted: flag("deleted"),
             updated: value["updated"].as_i64().unwrap_or(0),
             home: Id::new(
@@ -192,9 +196,12 @@ pub struct Channel {
     pub is_open: bool,
     /// Only some members can post.
     pub is_read_only: bool,
-    /// Holds the comments of a list, and is no place to go.
+    /// Holds the comments of a list or a huddle with outsiders, and is no place to go.
     #[serde(default)]
     pub is_hidden: bool,
+    /// Exists only for a huddle that people without an account can join.
+    #[serde(default)]
+    pub is_huddle: bool,
     pub is_thread_only: bool,
     /// The channel's own canvas.
     #[serde(default)]
@@ -291,10 +298,15 @@ impl Channel {
             let text = value[key]["value"].as_str().or(value[key].as_str());
             body::unescape(text.unwrap_or_default())
         };
+        let only_huddle = value["properties"]["huddles"]["is_huddle_channel"] == true;
         Some(Self {
             id: Id::new(id),
             kind,
-            name: value["name"].as_str().unwrap_or_default().to_owned(),
+            name: if only_huddle {
+                "External huddle".to_owned()
+            } else {
+                value["name"].as_str().unwrap_or_default().to_owned()
+            },
             user: value["user"].as_str().map(Id::new),
             people: if kind == ChannelKind::Mpim {
                 decode_each(value["members"].clone())
@@ -313,7 +325,8 @@ impl Channel {
             is_shared: flag("is_ext_shared") || flag("is_org_shared") || flag("is_shared"),
             is_open: value["is_open"].as_bool().unwrap_or(true),
             is_read_only: flag("is_read_only"),
-            is_hidden: flag("is_file") || flag("is_list"),
+            is_hidden: flag("is_file") || flag("is_list") || only_huddle,
+            is_huddle: only_huddle,
             is_thread_only: flag("is_thread_only"),
             canvas: value["properties"]["canvas"]["file_id"]
                 .as_str()

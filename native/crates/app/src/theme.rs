@@ -125,6 +125,10 @@ palette! {
     /// `base-hgl-1` and `base-hgl-3`: the backgrounds of coloured text.
     blue_wash: hex(0x00_1a_2d), hex(0xe3_f8_ff);
     yellow_wash: hex(0x2f_1e_00), hex(0xff_fa_e0);
+    /// `otl-hgl-3`: the edge of a warning.
+    warning_edge: hex(0xd2_9c_00), hex(0xc7_96_00);
+    /// A strip over the message box that warns.
+    warning_wash: alpha(hex(0xe8_91_2d), 0.12), alpha(hex(0xe8_91_2d), 0.1);
     /// `otl-ter`: dividers.
     border: alpha(hex(0x79_7c_81), 0.3), alpha(hex(0x5e_5d_60), 0.13);
     /// `otl-sec`: edges of menus and buttons.

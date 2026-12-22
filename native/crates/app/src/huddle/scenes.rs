@@ -57,6 +57,25 @@ fn wait(s: &mut State, run: fn(&mut State, &mut Tx)) {
     });
 }
 
+/// A huddle about a thread, in the main window. The user is not in it.
+pub fn thread(s: &mut State, tx: &mut Tx) {
+    let channel = general(s);
+    let root = {
+        let store = s.store();
+        let messages = store.timeline(&channel).map(|timeline| &timeline.messages);
+        let found = messages.and_then(|all| all.iter().rev().find(|one| one.reply_count > 0));
+        found.map(|message| message.ts)
+    };
+    let Some(root) = root else { return };
+    s.huddle.stages = true;
+    super::enter_from(s, &channel, Some(root), tx);
+    s.open_thread(&channel, root, tx);
+    wait(s, |s, tx| {
+        super::leave(s, tx);
+        s.huddle.stages = false;
+    });
+}
+
 /// Waits until each video that a scene turned on has a picture.
 fn films(s: &mut State) {
     s.ask("api.test", Vec::new(), |s, _, _| {
@@ -296,4 +315,47 @@ pub fn invite(s: &mut State, _: &mut Tx) {
         mock.come("UADA", &channel, Voice::Silence, false);
         mock.call("UADA", &channel);
     }
+}
+
+/// Goes into a huddle with somebody who has no account, which waits in a place of its own.
+fn meet_outsider(s: &mut State, run: fn(&mut State, &mut Tx)) {
+    let place = s.mock.as_ref().map(|mock| mock.open_outside());
+    let Some(place) = place.map(Id::new) else {
+        return;
+    };
+    s.huddle.poses = true;
+    s.huddle.stages = true;
+    s.huddle.met = true;
+    fn join(s: &mut State, place: Id, run: fn(&mut State, &mut Tx)) {
+        s.ask("api.test", Vec::new(), move |s, _, tx| {
+            let ready = {
+                let store = s.store();
+                let count = store.huddle(&place).map(|huddle| huddle.people.len());
+                count == Some(2) && store.user("U0900PIPER").is_some()
+            };
+            if ready {
+                super::enter(s, &place, tx);
+                wait(s, run);
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                join(s, place, run);
+            }
+        });
+    }
+    join(s, place, run);
+    overlay::moved(s, true);
+}
+
+pub fn outside(s: &mut State, _: &mut Tx) {
+    meet_outsider(s, |_, _| {});
+}
+
+pub fn outside_end(s: &mut State, _: &mut Tx) {
+    meet_outsider(s, |s, tx| super::window::open_end(s, "huddle-end", tx));
+}
+
+pub fn outside_remove(s: &mut State, _: &mut Tx) {
+    meet_outsider(s, |s, _| {
+        super::window::ask_to_remove(s, &Id::new("U0900PIPER"))
+    });
 }

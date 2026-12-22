@@ -1260,6 +1260,29 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 Ok(json!({"files": files}))
             })
         }
+        // Ends a huddle with outsiders for everyone, or sends one of them away for good.
+        "huddles.external.end" | "huddles.external.kick" => {
+            let channel = text("channel_id");
+            let id = {
+                let world = state.lock();
+                if world.users[me]["is_restricted"] == true {
+                    return Err("permission_denied");
+                }
+                world.huddle_in(channel).map(str::to_owned)
+            };
+            let id = id.ok_or("huddle_not_found")?;
+            if method == "huddles.external.end" {
+                state.meetings.stop(&id, None, Some(410));
+                state.dismiss(&id, None);
+                state.change(|world| world.close_huddle(&id));
+            } else {
+                let user = text("user_id");
+                state.meetings.stop(&id, Some(user), Some(411));
+                state.dismiss(&id, Some(user));
+                state.change(|world| world.exit_huddle(&id, user));
+            }
+            Ok(json!({}))
+        }
         _ if method.starts_with("rooms.")
             || method.starts_with("screenhero.")
             || method.starts_with("huddles.") =>
@@ -2332,7 +2355,7 @@ async fn control(
             state.change(|world| world.set_presence(&text("user"), input["active"] != false));
             Ok(json!({}))
         }
-        // Somebody comes into a channel's huddle.
+        // Somebody comes into a channel's huddle. A new one can belong to a `thread`.
         "huddle" if input["action"] == "join" => {
             let voice = match input["tone"].as_f64() {
                 Some(hz) => taut_huddle::Voice::Tone(hz as f32),
@@ -2340,8 +2363,14 @@ async fn control(
                 None => taut_huddle::Voice::Mumble(150.0),
             };
             let user = text("user");
-            let answer = state.join_as(&user, &channel, voice, input["muted"] == true);
+            let (thread, muted) = (input["thread"].as_str(), input["muted"] == true);
+            let answer = state.join_as(&user, &channel, thread, voice, muted);
             answer.map(|()| json!({}))
+        }
+        // Two people wait in a huddle with somebody who has no account.
+        "huddle" if input["action"] == "outside" => {
+            let channel = state.open_outside();
+            Ok(json!({"channel": channel}))
         }
         // Turns the camera or the shared screen of a guest on, or off with `"on": false`.
         "huddle" if input["action"] == "camera" || input["action"] == "share" => {

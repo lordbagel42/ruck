@@ -136,8 +136,13 @@ impl World {
         }
     }
 
-    /// Starts the channel's huddle, or finds the one that runs.
-    fn start_huddle(&mut self, me: &str, channel: &str) -> Result<String, &'static str> {
+    /// Starts the channel's huddle, or finds the one that runs. It can belong to a thread.
+    fn start_huddle(
+        &mut self,
+        me: &str,
+        channel: &str,
+        thread: Option<&str>,
+    ) -> Result<String, &'static str> {
         if let Some(id) = self.huddle_in(channel) {
             return Ok(id.to_owned());
         }
@@ -176,18 +181,27 @@ impl World {
             info["pending_invitees"] = others.clone().into();
             info["last_invite_status_by_user"] = others.into();
         }
-        let message = self.post(
-            channel,
-            json!({
-                "subtype": "huddle_thread", "user": "USLACKBOT", "text": "",
-                "no_notifications": true, "suppress_notification": true, "room": info,
-                "metadata": {"event_type": "slack_system.huddle.started"},
-                "blocks": [{"type": "rich_text", "elements": [{"type": "rich_text_section",
-                    "elements": [{"type": "text", "text": "A huddle started"}]}]}],
-            }),
-        )?;
-        info["thread_root_ts"] = message["ts"].clone();
-        info["canvas_thread_ts"] = message["ts"].clone();
+        if let Some(root) = thread {
+            info["thread_root_ts"] = root.into();
+            info["canvas_thread_ts"] = root.into();
+        }
+        let mut message = json!({
+            "subtype": "huddle_thread", "user": "USLACKBOT", "text": "",
+            "no_notifications": true, "suppress_notification": true, "room": info,
+            "metadata": {"event_type": "slack_system.huddle.started"},
+            "blocks": [{"type": "rich_text", "elements": [{"type": "rich_text_section",
+                "elements": [{"type": "text", "text": "A huddle started"}]}]}],
+        });
+        if let Some(root) = thread {
+            message["subtype"] = "thread_broadcast".into();
+            message["thread_ts"] = root.into();
+            message["room_id"] = id.as_str().into();
+        }
+        let message = self.post(channel, message)?;
+        if thread.is_none() {
+            info["thread_root_ts"] = message["ts"].clone();
+            info["canvas_thread_ts"] = message["ts"].clone();
+        }
         let at = message["ts"].as_str().and_then(micros).unwrap_or_default();
         self.huddles.rooms.insert(
             id.clone(),
@@ -201,11 +215,35 @@ impl World {
         Ok(id)
     }
 
+    /// Opens a place that only exists for a huddle with somebody who has no account. Returns the
+    /// conversation and the guest.
+    pub fn open_outside(&mut self, base: &str) -> (&'static str, &'static str) {
+        let (channel, guest) = ("C0900OUTSIDE", "U0900PIPER");
+        let mut info = crate::seed::user(guest, "piper", "Piper Lane", "", "", base);
+        info["is_restricted"] = true.into();
+        info["restricted_user_type"] = "external_guest".into();
+        self.users.insert(guest.into(), info);
+        let me = self.me.clone();
+        let info = json!({
+            "id": channel, "name": "huddle-0900", "is_channel": true, "is_private": true,
+            "created": now() / 1_000_000, "creator": me, "topic": {"value": ""},
+            "purpose": {"value": ""}, "properties": {"huddles": {"is_huddle_channel": true}},
+        });
+        self.join_up(channel, info, [&me, "UADA"]);
+        if let Some(state) = self.channels.get_mut(channel) {
+            state.members.insert(guest.into());
+        }
+        // Who starts it can also end it for everyone.
+        let _ = self.start_huddle(&me, channel, None);
+        (channel, guest)
+    }
+
     /// Gives a user the credentials for a channel's huddle, as `rooms.join` answers them.
     pub fn join_huddle(
         &mut self,
         me: &str,
         channel: &str,
+        thread: Option<&str>,
         base: &str,
     ) -> Result<Value, &'static str> {
         if !self
@@ -217,7 +255,7 @@ impl World {
         {
             return Err("not_in_channel");
         }
-        let id = self.start_huddle(me, channel)?;
+        let id = self.start_huddle(me, channel, thread)?;
         let team = self.team["id"].as_str().unwrap_or_default().to_owned();
         let room = self.huddles.rooms.get_mut(&id).ok_or("room_not_found")?;
         let number = room.tokens.len() + 1;
@@ -285,6 +323,19 @@ impl World {
         });
     }
 
+    /// Ends a huddle, whoever is in it.
+    pub fn close_huddle(&mut self, id: &str) {
+        let people = self
+            .huddles
+            .rooms
+            .get(id)
+            .map(|room| room.info["participants"].clone());
+        for user in people.iter().flat_map(|all| all.as_array()).flatten() {
+            self.exit_huddle(id, user.as_str().unwrap_or_default());
+        }
+        self.end_huddle(id);
+    }
+
     /// Ends a huddle that nobody is in.
     pub fn end_huddle(&mut self, id: &str) {
         let room = self.huddles.rooms.get(id);
@@ -338,7 +389,11 @@ impl World {
                 .ok_or("room_not_found")
         };
         match method {
-            "rooms.join" => return self.join_huddle(me, channel, base),
+            "rooms.join" => {
+                let thread = params.get("thread_ts").map(String::as_str);
+                let thread = thread.filter(|root| micros(root).is_some_and(|root| root > 0));
+                return self.join_huddle(me, channel, thread, base);
+            }
             "rooms.leave" => {
                 let id = room(self)?;
                 self.exit_huddle(&id, me);

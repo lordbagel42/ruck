@@ -7,6 +7,7 @@ use taut_slack::huddles::{Draw, DrawKind, MOMENTS, Peer, STAYS, Whom};
 
 use super::video::Place;
 use super::{Link, WINDOW, stage};
+use crate::menus::Row;
 use crate::state::State;
 use crate::testing::Window;
 
@@ -650,4 +651,88 @@ fn a_line_on_a_shared_screen_goes_to_everyone_and_fades() {
         drawing(s).iter().any(|(user, ..)| &**user == "UADA")
     });
     window.until("nothing is left", |s| drawing(s).is_empty());
+}
+
+#[test]
+fn a_huddle_can_start_in_a_thread() {
+    let mut window = Window::new();
+    let channel = general(&window);
+    window.run(|s, tx| s.open_channel(&channel, tx));
+    let root = |s: &State| {
+        let store = s.store();
+        let messages = &store.timeline(&channel)?.messages;
+        Some(messages.iter().find(|one| one.reply_count > 0)?.ts)
+    };
+    window.until("a thread", |s| root(s).is_some());
+    let root = root(&window.rt.state).unwrap();
+    window.run(|s, tx| super::enter_from(s, &channel, Some(root), tx));
+    let thread = |s: &State| s.huddle.live.as_ref().and_then(|live| live.thread);
+    window.until("slack answers", |s| thread(s).is_some());
+    assert_eq!(thread(&window.rt.state), Some(root));
+    window.until("the channel hears of it", |s| {
+        let store = s.store();
+        let newest = store.timeline(&channel).unwrap().messages.last().cloned();
+        newest.is_some_and(|one| one.huddle.is_some() && one.thread_ts == Some(root))
+    });
+    for _ in 0..10 {
+        window.frame();
+    }
+    let mut elements = window.rt.elements().into_iter();
+    assert!(elements.any(|element| element.text.as_deref() == Some("started in a thread:")));
+}
+
+#[test]
+fn the_host_removes_an_outsider_and_ends_the_huddle_for_everyone() {
+    let mut window = Window::new();
+    let mock = window.rt.state.mock.as_ref().unwrap();
+    let place = Id::new(mock.open_outside());
+    let known = |s: &State| s.store().user("U0900PIPER").is_some();
+    window.until("the place", |s| {
+        s.store().huddle(&place).is_some() && known(s)
+    });
+    assert!(
+        !window
+            .rt
+            .state
+            .store()
+            .channels()
+            .any(|one| one.id == place)
+    );
+    window.run(|s, tx| super::enter(s, &place, tx));
+    window.until("three people", |s| count(s) == 3);
+    let labels = |s: &State, user: &str| {
+        let rows = super::window::tile_rows(s, &Id::new(user)).into_iter();
+        rows.filter_map(|row| match row {
+            Row::Item(item) => Some(item.label),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    let remove = "Remove from huddle".to_owned();
+    assert!(!labels(&window.rt.state, "UADA").contains(&remove));
+    assert!(labels(&window.rt.state, "U0900PIPER").contains(&remove));
+
+    window.run(|s, _| super::window::ask_to_remove(s, &Id::new("U0900PIPER")));
+    window.frame();
+    window.click("confirm-ok");
+    window.until("piper is gone", |s| count(s) == 2);
+    // Without outsiders there is nothing to end for everyone.
+    window.frame();
+    let shown = |window: &Window| {
+        let all = window.rt.elements().into_iter();
+        all.filter(|one| one.key.as_deref() == Some("bar-end"))
+            .count()
+    };
+    assert_eq!(shown(&window), 0);
+
+    let mock = window.rt.state.mock.as_ref().unwrap();
+    mock.come("U0900PIPER", &place, Voice::Silence, true);
+    window.until("piper again", |s| count(s) == 3);
+    window.frame();
+    assert_eq!(shown(&window), 1);
+    window.click("bar-end");
+    window.click("menu-0-0");
+    window.until("nobody is left", |s| {
+        s.huddle.live.is_none() && s.store().huddle(&place).is_none()
+    });
 }

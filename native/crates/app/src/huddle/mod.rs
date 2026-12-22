@@ -262,6 +262,11 @@ pub fn is_window(s: &State, cx: &rune::Cx<State>) -> bool {
 /// Starts or joins the huddle of a conversation. Asks first where that calls many people, or
 /// where it ends another huddle for the user.
 pub fn enter(s: &mut State, channel: &Id, tx: &mut Tx) {
+    enter_from(s, channel, None, tx);
+}
+
+/// Starts a huddle about a thread, whose replies show beside it. Joins the one that runs.
+pub fn enter_from(s: &mut State, channel: &Id, thread: Option<Ts>, tx: &mut Tx) {
     if is_in(s, channel) {
         return show_window(s, tx);
     }
@@ -291,7 +296,7 @@ pub fn enter(s: &mut State, channel: &Id, tx: &mut Tx) {
         None
     };
     let Some((title, text, ok)) = ask else {
-        return go_in(s, channel, tx);
+        return go_in(s, channel, thread, tx);
     };
     let channel = channel.clone();
     let confirm = Confirm {
@@ -299,7 +304,7 @@ pub fn enter(s: &mut State, channel: &Id, tx: &mut Tx) {
         text,
         ok: ok.into(),
         danger: false,
-        run: Rc::new(move |s, tx| go_in(s, &channel, tx)),
+        run: Rc::new(move |s, tx| go_in(s, &channel, thread, tx)),
     };
     overlay::confirm(s, confirm);
 }
@@ -316,7 +321,7 @@ pub fn enter_with(s: &mut State, user: &Id, tx: &mut Tx) {
     }
 }
 
-fn go_in(s: &mut State, channel: &Id, tx: &mut Tx) {
+fn go_in(s: &mut State, channel: &Id, thread: Option<Ts>, tx: &mut Tx) {
     if s.huddle.live.is_some() {
         leave(s, tx);
     }
@@ -367,7 +372,10 @@ fn go_in(s: &mut State, channel: &Id, tx: &mut Tx) {
     });
     themes::load(s);
     s.huddle.callers.remove(channel);
-    s.send(Cmd::JoinHuddle(channel.clone()));
+    s.send(Cmd::JoinHuddle {
+        channel: channel.clone(),
+        thread,
+    });
     look_for_devices(s);
     show_window(s, tx);
 }

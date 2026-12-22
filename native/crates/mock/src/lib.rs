@@ -120,7 +120,12 @@ impl Mock {
 
     /// Lets a made-up person come into the huddle of a channel.
     pub fn come(&self, user: &str, channel: &str, voice: taut_huddle::Voice, muted: bool) {
-        let _ = self.state.join_as(user, channel, voice, muted);
+        let _ = self.state.join_as(user, channel, None, voice, muted);
+    }
+
+    /// Lets two people wait in a huddle with somebody who has no account. Returns its place.
+    pub fn open_outside(&self) -> &'static str {
+        self.state.open_outside()
     }
 
     /// Lets a person ask the user into the huddle of a channel.

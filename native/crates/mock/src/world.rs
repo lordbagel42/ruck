@@ -133,7 +133,9 @@ impl World {
         message["type"] = json!("message");
         message["ts"] = json!(ts(at));
         message["team"] = self.team["id"].clone();
-        if let Some(room) = message.get_mut("room") {
+        if message["thread_ts"].is_null()
+            && let Some(room) = message.get_mut("room")
+        {
             room["thread_root_ts"] = json!(ts(at));
             room["canvas_thread_ts"] = json!(ts(at));
         }

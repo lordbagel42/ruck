@@ -308,7 +308,11 @@ pub enum Cmd {
         title: String,
     },
     /// Asks for the way into a conversation's huddle, which starts where none runs.
-    JoinHuddle(Id),
+    JoinHuddle {
+        channel: Id,
+        /// The thread that a new huddle belongs to.
+        thread: Option<Ts>,
+    },
     Reconnect,
 }
 
@@ -1783,13 +1787,15 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             let result = client.fetch(fetch).await;
             out.send(Event::Fetched { id, result });
         }
-        Cmd::JoinHuddle(channel) => {
+        Cmd::JoinHuddle { channel, thread } => {
             let region = nearest_region(&client).await;
-            let params = [
+            let thread = thread.map(|root| root.to_string());
+            let mut params = vec![
                 ("channel_id", &*channel),
                 ("regions", region.as_str()),
                 ("multidevice", "true"),
             ];
+            params.extend(thread.as_deref().map(|root| ("thread_ts", root)));
             let entry = client.call("rooms.join", &params).await.and_then(|answer| {
                 let entry = Entry::from_json(&channel, &answer);
                 let entry = entry.ok_or_else(|| Error::Slack("no_media_server".into()));

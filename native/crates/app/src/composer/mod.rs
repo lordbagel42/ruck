@@ -34,7 +34,7 @@ use crate::icons::Icon;
 use crate::menus::{self, Item};
 use crate::overlay::{self, Confirm, Never, Overlay};
 use crate::state::{Page, Pane, State};
-use crate::{blocks, emoji_picker, huddle, messages, sections, theme, times, ui};
+use crate::{blocks, emoji_picker, huddle, messages, sections, settings, theme, times, ui};
 
 pub use complete::view as suggestions;
 use upload::Attached;
@@ -1196,6 +1196,7 @@ pub fn view(s: &State, channel: &Id, thread: Option<Ts>, cx: &mut Cx<State>) -> 
     }
     area.children(upload::progress_view(s, &spot))
         .children(scheduled_note(s, &spot))
+        .children(outside_note(s, channel))
         // Slack lets the box take half of the window.
         .child(message_box(
             s,
@@ -1205,6 +1206,46 @@ pub fn view(s: &State, channel: &Id, thread: Option<Ts>, cx: &mut Cx<State>) -> 
         ))
         .child(status_line(s, &spot))
         .gap(0.0)
+}
+
+/// The strip over the box while people without an account are in the huddle here.
+fn outside_note(s: &State, channel: &Id) -> Option<El> {
+    let count = {
+        let store = s.store();
+        let huddle = store.huddle(channel)?;
+        let outside = |user: &&Id| store.user(user).is_some_and(|user| user.is_outsider);
+        huddle.people.iter().filter(outside).count()
+    };
+    let who = match count {
+        0 => return None,
+        1 => "1 person here isn’t".to_owned(),
+        _ => format!("{count} people here aren’t"),
+    };
+    let help = "https://slack.com/help/articles/57307932204819";
+    let line = format!(
+        "{who} in your workspace. Remember to not share any private information. [Learn more]({help})"
+    );
+    Some(
+        row()
+            .key("outside-note")
+            .role("note")
+            .w_full()
+            // It ends under the round corners of the box.
+            .mb(-8.0)
+            .px(12.0)
+            .pt(12.0)
+            .pb(20.0)
+            .gap(12.0)
+            .items_start()
+            .radius(8.0)
+            .fill(theme::warning_wash())
+            .child(Icon::Outsider.el(18.0, theme::muted()))
+            .child(
+                settings::styled(&line, theme::body(), theme::LABEL)
+                    .grow(1.0)
+                    .shrink(),
+            ),
+    )
 }
 
 /// The strip over the box that says when Slack sends what waits here.

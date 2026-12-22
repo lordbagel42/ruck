@@ -158,10 +158,11 @@ impl State {
         &self,
         user: &str,
         channel: &str,
+        thread: Option<&str>,
         voice: Voice,
         muted: bool,
     ) -> Result<(), &'static str> {
-        let answer = self.change(|world| world.join_huddle(user, channel, &self.base))?;
+        let answer = self.change(|world| world.join_huddle(user, channel, thread, &self.base))?;
         let text = |path: &str| {
             answer
                 .pointer(path)
@@ -246,6 +247,15 @@ impl State {
         }
     }
 
+    /// Lets two people wait in a huddle with somebody who has no account. Returns its place.
+    pub(crate) fn open_outside(&self) -> &'static str {
+        let (channel, guest) = self.change(|world| world.open_outside(&self.base));
+        for user in ["UADA", guest] {
+            let _ = self.join_as(user, channel, None, Voice::Mumble(170.0), false);
+        }
+        channel
+    }
+
     /// Lets a guest send bytes to the others in the call.
     pub(crate) fn tell(&self, user: &str, topic: &str, data: &[u8]) {
         let guests = self.guests.lock().unwrap_or_else(|p| p.into_inner());
@@ -318,7 +328,7 @@ pub async fn company(state: State) {
                     tokio::time::sleep(Duration::from_millis(wait)).await;
                     // The channel's huddle can be over by now.
                     if state.lock().huddle_in(&channel).is_some() {
-                        let _ = state.join_as(user, &channel, Voice::Mumble(voice), false);
+                        let _ = state.join_as(user, &channel, None, Voice::Mumble(voice), false);
                     }
                 }
             });

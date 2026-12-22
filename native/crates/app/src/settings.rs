@@ -489,7 +489,7 @@ fn words(content: &str, color: Color, bold: bool) -> El {
     styled(content, color, font)
 }
 
-fn styled(content: &str, color: Color, font: rune::TextStyle) -> El {
+pub fn styled(content: &str, color: Color, font: rune::TextStyle) -> El {
     let mut out = String::with_capacity(content.len());
     let mut spans = Vec::new();
     let mut links = Vec::new();

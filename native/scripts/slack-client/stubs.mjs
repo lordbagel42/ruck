@@ -237,7 +237,27 @@ export default {
       ),
     }
   },
-  'experiments.getByUser': () => ({ ok: true, assignments: {} }),
+  // `EXPERIMENTS=external_huddles,other` turns parts on that Slack still tries out.
+  'experiments.getByUser': () => ({
+    ok: true,
+    assignments: Object.fromEntries(
+      (process.env.EXPERIMENTS ?? '')
+        .split(',')
+        .filter(Boolean)
+        .map((name, id) => [
+          name,
+          {
+            experiment_id: String(id + 1),
+            type: 'user',
+            group: 'on',
+            trigger: 'finished',
+            schedule_ts: 1,
+            log_exposures: false,
+            exposure_id: 0,
+          },
+        ])
+    ),
+  }),
   'api.features': () => ({ ok: true, features: {} }),
   'features.access.policies.list': () => ({ ok: true, feature_policies: {} }),
   'client.shouldReload': () => ({

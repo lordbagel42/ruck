@@ -1064,36 +1064,37 @@ pub fn thread(s: &mut State, channel: &Id, root: Ts, button: &str, tx: &mut Tx) 
         return;
     };
     let on = first.subscribed;
-    let (label, icon) = if on {
-        ("Turn off notifications for replies", Icon::BellOff)
+    let label = if on {
+        "Turn off notifications for replies"
     } else {
-        ("Get notified about new replies", Icon::Bell)
+        "Get notified about new replies"
     };
-    let (at, opened) = (channel.clone(), channel.clone());
-    let (copied, shown) = (first.clone(), channel.clone());
+    let (at, opened, huddle) = (channel.clone(), channel.clone(), channel.clone());
     let split = Pane::Thread {
         channel: channel.clone(),
         root,
     };
     let mut rows = vec![
-        Item::new(label, icon, move |s, _| {
+        Item::plain(label, move |s, _| {
             let cmd = s.store_mut().follow(&at, root, !on);
             s.send(cmd);
         })
         .into(),
-        Row::Line,
-        Item::new("Copy link", Icon::Link, move |s, tx| {
-            let link = link(s, &opened, Some(&copied));
+        Item::plain("Copy link", move |s, tx| {
+            let link = link(s, &opened, Some(&first));
             copy(s, link, "the link", tx);
         })
         .keys("L")
         .into(),
-        Item::new("Open in Slack", Icon::External, move |s, tx| {
-            let link = link(s, &shown, Some(&first));
-            s.open_url(&link, tx);
-        })
-        .into(),
     ];
+    if s.store().huddle(channel).is_none() {
+        rows.push(
+            Item::plain("Start huddle in thread", move |s, tx| {
+                crate::huddle::enter_from(s, &huddle, Some(root), tx);
+            })
+            .into(),
+        );
+    }
     if !s.in_split {
         rows.extend([Row::Line, split_row(split, false)]);
     }

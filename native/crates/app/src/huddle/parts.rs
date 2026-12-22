@@ -5,7 +5,7 @@ use taut_slack::Id;
 use taut_slack::huddles::Huddle;
 use taut_slack::model::Message;
 
-use super::{enter, is_in, leave, menu_rows, ringing, show_window};
+use super::{enter, is_in, menu_rows, ringing, show_window};
 use crate::icons::Icon;
 use crate::messages::body;
 use crate::state::State;
@@ -17,16 +17,18 @@ pub fn bar(s: &State) -> Option<El> {
     let look = s.prefs.chrome();
     let facts = s.draw_at(&live.team, |s| {
         let store = s.store();
-        let direct = store
-            .channel(&live.channel)
-            .is_some_and(|known| known.is_dm());
+        let channel = store.channel(&live.channel);
+        let direct = channel.is_some_and(|known| known.is_dm());
+        let outside = channel.is_some_and(|known| known.is_huddle);
         let team = store.team.name.clone();
-        (ui::place_name(s, &live.channel), direct, team)
+        (ui::place_name(s, &live.channel), direct, outside, team)
     });
-    let (place, direct, team) = facts?;
-    let title = match (live.link, direct) {
-        (super::Link::Connecting, _) => format!("Joining the huddle in {place}…"),
-        (_, true) => format!("Huddle with {place}"),
+    let (place, direct, outside, team) = facts?;
+    let title = match live.link {
+        super::Link::Connecting if outside => "Joining the huddle…".to_owned(),
+        super::Link::Connecting => format!("Joining the huddle in {place}…"),
+        _ if outside => "Huddle".to_owned(),
+        _ if direct => format!("Huddle with {place}"),
         _ => format!("Huddle in {place}"),
     };
     let title = if live.away {
@@ -75,19 +77,7 @@ pub fn bar(s: &State) -> Option<El> {
                     .child(Icon::NewWindow.el(21.0, look.on_window))
                     .on_press(show_window),
             )
-            .child(
-                ui::plain_button("bar-leave", "Leave huddle")
-                    .size(80.0, 32.0)
-                    .radius(8.0)
-                    .fill(theme::red())
-                    .hover_brightness(1.1)
-                    .child(
-                        text("Leave")
-                            .font(theme::BODY_BOLD)
-                            .color(theme::on_color()),
-                    )
-                    .on_press(leave),
-            ),
+            .child(super::window::leave_button(s, live, "bar", 32.0)),
     )
 }
 
@@ -161,13 +151,7 @@ pub fn sidebar_mark(s: &State, huddle: &Huddle, selected: bool) -> El {
     };
     let store = s.store();
     let others = huddle.people.iter().filter(|user| **user != store.me);
-    let faces = others.take(2).enumerate().map(|(at, user)| {
-        ui::avatar(&s.pictures, store.user(user).map(|user| &**user), 20.0).ml(if at == 0 {
-            0.0
-        } else {
-            -1.0
-        })
-    });
+    let faces = faces(s, others.take(2));
     row()
         .key("huddle-mark")
         .role("img")
@@ -193,6 +177,15 @@ pub fn sidebar_mark(s: &State, huddle: &Huddle, selected: bool) -> El {
                         .color(ink),
                 ),
         )
+}
+
+fn faces<'a>(s: &State, people: impl Iterator<Item = &'a Id>) -> Vec<El> {
+    let store = s.store();
+    let faces = people.enumerate().map(|(at, user)| {
+        let user = store.user(user).map(|user| &**user);
+        ui::avatar(&s.pictures, user, 20.0).ml(if at == 0 { 0.0 } else { -1.0 })
+    });
+    faces.collect()
 }
 
 /// The parts of a message about a huddle.
@@ -275,8 +268,22 @@ pub fn card(s: &State, channel: &Id, message: &Message, size: f32) -> Option<Car
         }
     });
     let join = (live && !here).then(|| {
-        ui::small_button("huddle-join", "Join", ui::Look::Plain)
-            .mt(6.0)
+        let faces = faces(s, huddle.people.iter().take(3));
+        ui::plain_button("huddle-join", "Join Huddle")
+            .h(36.0)
+            .px(12.0)
+            .my(8.0)
+            .gap(8.0)
+            .center()
+            .radius(8.0)
+            .border(1.0, theme::border())
+            .fill(theme::bg())
+            .child(row().children(faces))
+            .child(
+                text("Join Huddle")
+                    .font(theme::BODY_BOLD)
+                    .color(theme::text()),
+            )
             .on_press(move |s: &mut State, tx: &mut Tx| enter(s, &to, tx))
     });
     let words = (line.is_some() || join.is_some())

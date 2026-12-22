@@ -14,7 +14,7 @@ use crate::icons::Icon;
 use crate::keys::MAC;
 use crate::menus::{self, Item, Row};
 use crate::messages::{body, list, row::Spot};
-use crate::overlay::{self, Overlay};
+use crate::overlay::{self, Confirm, Overlay};
 use crate::state::State;
 use crate::{composer, emoji_picker, settings, theme, ui};
 
@@ -139,11 +139,15 @@ fn window(s: &State, cx: &mut Cx<State>) -> El {
 /// `Huddle in general`, or the topic that somebody gave it.
 pub fn name(s: &State, channel: &Id) -> String {
     let topic = s.store().huddle(channel).map(|huddle| huddle.name.clone());
-    let direct = s
-        .store()
-        .channel(channel)
-        .is_some_and(|known| known.is_dm());
+    let (direct, outside) = {
+        let store = s.store();
+        let known = store.channel(channel);
+        known.map_or((false, false), |known| (known.is_dm(), known.is_huddle))
+    };
     let place = s.channel_name(channel);
+    if outside {
+        return place.to_string();
+    }
     match topic.filter(|topic| !topic.is_empty()) {
         Some(topic) => format!("{topic} in {place}"),
         None if direct => format!("Huddle with {place}"),
@@ -392,6 +396,67 @@ fn tiles(s: &State, live: &Live, large: bool, width: f32, height: f32) -> El {
                 .map(|arrow| arrow.pin(None, middle, Some(4.0), None)),
         )
         .children((!large).then(|| signal(live)))
+        .children(outside_marks(s, live, large))
+}
+
+/// Tells that people without an account are here. A huddle for them also shows its members there.
+fn outside_marks(s: &State, live: &Live, large: bool) -> Option<El> {
+    let place = is_for_outsiders(s, live);
+    let warned = has_outsiders(s, live);
+    if !place && !warned {
+        return None;
+    }
+    let words = "External people joined";
+    let warning = warned.then(|| {
+        let mark = row()
+            .key("huddle-outsiders")
+            .role("status")
+            .label(words)
+            .h(if large { 40.0 } else { 36.0 })
+            .px(8.0)
+            .gap(4.0)
+            .center_y()
+            .radius(12.0)
+            .fill(theme::yellow_wash())
+            .border(1.0, theme::warning_edge())
+            .child(Icon::Outsider.el(18.0, theme::orange()));
+        if large {
+            mark.child(text(words).font(theme::BODY_BOLD).color(theme::orange()))
+        } else {
+            mark.help(words)
+        }
+    });
+    let members = (large && place).then(|| {
+        ui::plain_button("huddle-members", "View members")
+            .h(40.0)
+            .px(8.0)
+            .gap(4.0)
+            .center_y()
+            .radius(12.0)
+            .fill(theme::bg())
+            .outline(1.0, 0.0, theme::border())
+            .hover_brightness(1.2)
+            .child(Icon::Person.el(18.0, theme::text()))
+            .child(
+                text(live.people.len().to_string())
+                    .font(theme::BODY_BOLD)
+                    .color(theme::text()),
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| super::panels::open(s, Panel::People, tx))
+    });
+    let marks = row().gap(8.0).children(warning).children(members);
+    Some(if large {
+        marks.pin(None, Some(16.0), Some(15.0), None)
+    } else {
+        marks.pin(Some(24.0), Some(13.0), None, None)
+    })
+}
+
+/// Whether the place exists only for a huddle with people without an account.
+fn is_for_outsiders(s: &State, live: &Live) -> bool {
+    let store = s.store();
+    let place = store.channel(&live.channel);
+    place.is_some_and(|place| place.is_huddle)
 }
 
 /// The person's camera, or else their picture.
@@ -445,12 +510,17 @@ fn person(
     let speaks = live.is_speaking(user) && !muted;
     // The small window has corners of its own and no names.
     let large = radius > 4.0;
-    let (name, pronouns) = {
+    let (name, more, outside) = {
         let store = s.store();
         let known = store.user(user);
         let name = known.map(|user| user.full_name().to_owned());
-        let pronouns = known.map(|user| user.pronouns.clone());
-        (name.unwrap_or_default(), pronouns.unwrap_or_default())
+        let outside = known.is_some_and(|user| user.is_outsider);
+        let more = if outside {
+            "Unverified".to_owned()
+        } else {
+            known.map(|user| user.pronouns.clone()).unwrap_or_default()
+        };
+        (name.unwrap_or_default(), more, outside)
     };
     let picture = self::face(s, live, user, size, radius);
     let picture = if waits.is_some() {
@@ -493,13 +563,24 @@ fn person(
                     .shrink()
                     .truncate(),
             )
-            .children((!pronouns.is_empty()).then(|| {
-                text(format!("({pronouns})"))
+            .children((!more.is_empty()).then(|| {
+                text(format!("({more})"))
                     .font(theme::LABEL)
                     .color(theme::text())
             }))
             .group_opacity(0.0, 1.0)
             .pin(Some(8.0), None, None, Some(8.0))
+    });
+    let outside = (large && outside).then(|| {
+        el().key(format!("huddle-outsider-{user}"))
+            .role("img")
+            .label("External huddle guest")
+            .size(36.0, 28.0)
+            .center()
+            .radius(14.0)
+            .fill(theme::OVERLAY)
+            .child(Icon::Outsider.el(20.0, theme::WHITE))
+            .pin(None, None, Some(8.0), Some(8.0))
     });
     let word = waits.map(|word| {
         el().pin(Some(0.0), None, Some(0.0), Some(8.0))
@@ -638,6 +719,7 @@ fn person(
         .children(gif)
         .children(mark)
         .children(label)
+        .children(outside)
         .children(word)
         .children(sticker)
         .children(pin)
@@ -720,7 +802,83 @@ pub fn tile_rows(s: &State, user: &Id) -> Vec<Row> {
     };
     let to = user.clone();
     rows.push(Item::plain(label, move |s, _| toggle_pin(s, &to)).into());
+    if is_outsider(s, user) && !is_guest(s) {
+        let to = user.clone();
+        let remove = Item::plain("Remove from huddle", move |s, _| ask_to_remove(s, &to));
+        rows.push(remove.danger().into());
+    }
     rows
+}
+
+fn is_outsider(s: &State, user: &Id) -> bool {
+    s.store().user(user).is_some_and(|user| user.is_outsider)
+}
+
+fn is_guest(s: &State) -> bool {
+    let store = s.store();
+    store.user(&store.me).is_some_and(|user| user.is_guest)
+}
+
+/// Whether somebody without an account is in the huddle.
+fn has_outsiders(s: &State, live: &Live) -> bool {
+    live.people.iter().any(|one| is_outsider(s, &one.user))
+}
+
+/// Slack lets only the person who opened a huddle with outsiders end it for everyone.
+fn can_end(s: &State, live: &Live) -> bool {
+    let store = s.store();
+    let huddle = store.huddle(&live.channel);
+    let mine = huddle.is_some_and(|huddle| huddle.started_by == store.me);
+    mine && has_outsiders(s, live) && !is_guest(s)
+}
+
+pub fn open_end(s: &mut State, key: &str, tx: &mut Tx) {
+    let end = Item::plain("End huddle for all", end_for_all).danger();
+    menus::show(s, vec![end.into()], [0.0; 2], tx);
+    menus::beside(s, key, Side::Top, Align::End);
+}
+
+fn end_for_all(s: &mut State, _: &mut Tx) {
+    let Some(live) = &s.huddle.live else { return };
+    let (team, params) = (
+        live.team.clone(),
+        vec![("channel_id", live.channel.to_string())],
+    );
+    s.at(&team, |s| {
+        s.ask("huddles.external.end", params, |s, answer, tx| {
+            if answer.is_err() {
+                s.toast("Can’t end the huddle for everyone. Try again.".into(), tx);
+            }
+        });
+    });
+}
+
+pub fn ask_to_remove(s: &mut State, user: &Id) {
+    let (name, user) = (s.user_name(user), user.clone());
+    let confirm = Confirm {
+        title: format!("Remove {name} from the huddle?"),
+        text: "They will be disconnected right away and won’t be able to rejoin this huddle."
+            .into(),
+        ok: "Remove".into(),
+        danger: true,
+        run: Rc::new(move |s, _| {
+            let Some(live) = &s.huddle.live else { return };
+            let params = vec![
+                ("channel_id", live.channel.to_string()),
+                ("user_id", user.to_string()),
+            ];
+            let (team, name) = (live.team.clone(), name.clone());
+            s.at(&team, |s| {
+                s.ask("huddles.external.kick", params, move |s, answer, tx| {
+                    if answer.is_err() {
+                        let words = format!("Couldn’t remove {name} from the huddle. Try again.");
+                        s.toast(words, tx);
+                    }
+                });
+            });
+        }),
+    };
+    overlay::confirm(s, confirm);
 }
 
 /// Keeps a person among the first tiles, or no longer. Only this window knows.
@@ -1023,6 +1181,40 @@ fn split(s: &State, on: bool, open: bool, main: El, arrow: El) -> El {
         )
 }
 
+/// The button that leaves. Its arrow ends the huddle for everyone, where the user can do that.
+pub fn leave_button(s: &State, live: &Live, place: &'static str, height: f32) -> El {
+    let ends = s.draw_at(&live.team, |s| can_end(s, live)) == Some(true);
+    let leave = ui::plain_button(format!("{place}-leave"), "Leave huddle")
+        .help_keys([crate::keys::name("Shift+H")])
+        .size(80.0, height)
+        .radius(if ends { 0.0 } else { 8.0 })
+        .fill(theme::red())
+        .hover_brightness(1.1)
+        .child(
+            text("Leave")
+                .font(theme::BODY_BOLD)
+                .color(theme::on_color()),
+        )
+        .on_press(super::leave);
+    let leave = row().radius(8.0).clip_rounded(8.0).child(leave);
+    leave.children(ends.then(|| {
+        let key = format!("{place}-end");
+        let open = menus::is_open(s, &key);
+        ui::plain_button(key.clone(), "Leave options")
+            .size(28.0, height)
+            .radius(0.0)
+            .fill(theme::red())
+            .hover_brightness(1.1)
+            .child(if open { Icon::Down } else { Icon::Up }.el(16.0, theme::on_color()))
+            .child(
+                el().size(1.0, 20.0)
+                    .fill(theme::alpha(theme::WHITE, 0.35))
+                    .pin(Some(0.0), Some((height - 20.0) / 2.0), None, None),
+            )
+            .on_press(move |s: &mut State, tx: &mut Tx| open_end(s, &key, tx))
+    }))
+}
+
 fn toolbar(s: &State, live: &Live, large: bool, width: f32) -> El {
     let mic = {
         let on = !live.muted;
@@ -1124,18 +1316,7 @@ fn toolbar(s: &State, live: &Live, large: bool, width: f32) -> El {
         menus::is_open(s, "huddle-more"),
     )
     .on_press(super::panels::open_more);
-    let leave = ui::plain_button("huddle-leave", "Leave huddle")
-        .help_keys([crate::keys::name("Shift+H")])
-        .size(80.0, 40.0)
-        .radius(8.0)
-        .fill(theme::red())
-        .hover_brightness(1.1)
-        .child(
-            text("Leave")
-                .font(theme::BODY_BOLD)
-                .color(theme::on_color()),
-        )
-        .on_press(super::leave);
+    let leave = leave_button(s, live, "huddle", 40.0);
     let middle = row()
         .key("huddle-tools")
         .role("toolbar")
@@ -1185,7 +1366,7 @@ fn toolbar(s: &State, live: &Live, large: bool, width: f32) -> El {
             )
             .on_press(|s: &mut State, tx: &mut Tx| super::panels::open(s, Panel::Health, tx)),
         )
-        .child(
+        .children((!is_for_outsiders(s, live)).then(|| {
             tool(
                 s,
                 "huddle-members",
@@ -1193,8 +1374,8 @@ fn toolbar(s: &State, live: &Live, large: bool, width: f32) -> El {
                 Icon::AddPerson,
                 matches!(s.overlay, Some(Overlay::Huddle(Panel::People))),
             )
-            .on_press(|s: &mut State, tx: &mut Tx| super::panels::open(s, Panel::People, tx)),
-        );
+            .on_press(|s: &mut State, tx: &mut Tx| super::panels::open(s, Panel::People, tx))
+        }));
     row()
         .w_full()
         .h(TOOLBAR)

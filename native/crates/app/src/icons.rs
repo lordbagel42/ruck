@@ -197,6 +197,8 @@ pub enum Icon {
     /// A ruler across a pencil.
     Tools,
     Building,
+    /// A building with a line through it, for somebody without an account.
+    Outsider,
     Connect,
     Sun,
     Moon,
@@ -505,6 +507,9 @@ impl Icon {
             }
             Self::Underline => "M6 3.5v6a4 4 0 0 0 8 0v-6M5 17h10",
             Self::Run => "M6 4.200v11.600L15.500 10z",
+            Self::Outsider => {
+                "M5 14V4.500A1.500 1.500 0 0 1 6.500 3h7A1.500 1.500 0 0 1 14.600 3.500M15 7.500V17H7M10 17v-2.500M8 6.500v.01M11 6.500v.01M8 9.500v.01M12 13v.01M17 3L3 17"
+            }
             Self::Building => {
                 "M3.500 17V4.500A1.500 1.500 0 0 1 5 3h5a1.500 1.500 0 0 1 1.500 1.500V17M11.500 8H15a1.500 1.500 0 0 1 1.500 1.500V17M2 17h16M6.300 6.300v.01M8.800 6.300v.01M6.300 9.300v.01M8.800 9.300v.01M14 11.200v.01M14 13.700v.01M7.500 17v-3.500"
             }

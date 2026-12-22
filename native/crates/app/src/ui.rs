@@ -932,11 +932,11 @@ pub fn author(s: &State, message: &Message) -> String {
 
 /// `#general`, or the names of the people in a direct message.
 pub fn place_name(s: &State, channel: &Id) -> String {
-    let dm = s
+    let bare = s
         .store()
         .channel(channel)
-        .is_some_and(|channel| channel.is_dm());
-    let mark = if dm { "" } else { "#" };
+        .is_some_and(|channel| channel.is_dm() || channel.is_huddle);
+    let mark = if bare { "" } else { "#" };
     format!("{mark}{}", s.channel_name(channel))
 }
 

@@ -350,7 +350,17 @@ pub const SCENES: &[Scene] = &[
     ("list-text", |s| s.scene = Some(lists::scenes::text)),
     ("list-todo", |s| s.scene = Some(lists::scenes::todo)),
     ("huddle", |s| s.scene = Some(huddle::scenes::plain)),
+    ("huddle-thread", |s| s.scene = Some(huddle::scenes::thread)),
     ("huddle-window", |s| s.scene = Some(huddle::scenes::window)),
+    ("huddle-outside", |s| {
+        s.scene = Some(huddle::scenes::outside);
+    }),
+    ("huddle-outside-end", |s| {
+        s.scene = Some(huddle::scenes::outside_end);
+    }),
+    ("huddle-outside-remove", |s| {
+        s.scene = Some(huddle::scenes::outside_remove);
+    }),
     ("huddle-light", |s| {
         s.prefs.mode = Mode::Light;
         s.scene = Some(huddle::scenes::window);
@@ -582,6 +592,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         0.0
     };
     s.card_width[0].set(page_width - beside);
+    s.card_width[2].set(if pane_alone { page_width } else { pane_width });
     if let Some(split) = split {
         s.card_width[1].set(if split_alone {
             cx.window_width() - chrome::RAIL - 4.0 - sidebar::docked_width(s)

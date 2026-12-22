@@ -93,7 +93,7 @@ pub fn bar(s: &State) -> Option<El> {
 
 /// The headphones over a conversation. The first part goes into its huddle, the arrow opens the
 /// rest.
-pub fn header_button(s: &State, channel: &Id, roomy: bool) -> El {
+pub fn header_button(s: &State, channel: &Id) -> El {
     let count = s
         .store()
         .huddle(channel)
@@ -108,7 +108,7 @@ pub fn header_button(s: &State, channel: &Id, roomy: bool) -> El {
     let (to, from) = (channel.clone(), channel.clone());
     let words = match (here, count) {
         (true, _) => None,
-        (false, 0) => roomy.then(|| "Huddle".to_owned()),
+        (false, 0) => Some("Huddle".to_owned()),
         (false, count) => Some(count.to_string()),
     };
     let label = match (here, count) {

@@ -94,6 +94,7 @@ pub fn open_search(s: &mut State, query: &str, tx: &mut Tx) {
 }
 
 fn show(s: &mut State, mode: Mode, query: &str, tx: &mut Tx) {
+    s.enter_card(false);
     s.switcher.mode = mode;
     s.switcher.extra = None;
     s.switcher.edit = TextEdit::default();

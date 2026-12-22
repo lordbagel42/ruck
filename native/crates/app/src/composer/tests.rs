@@ -192,6 +192,23 @@ fn a_draft_stays_with_its_conversation() {
     assert_eq!(typed(&window), "other");
 }
 
+/// Slack has one draft for a conversation, so both cards show the same words.
+#[test]
+fn a_conversation_in_both_cards_has_one_draft() {
+    let mut window = window();
+    window.write("a");
+    let channel = window.rt.state.here().unwrap();
+    window.run(|s, tx| s.open_split(crate::state::Pane::Channel(channel), tx));
+    window.write("b");
+    for (key, split) in [("composer", false), ("split-composer", true)] {
+        window.click(key);
+        assert_eq!(window.rt.state.in_split, split);
+        window.press(Key::End);
+        window.write("c");
+    }
+    assert_eq!(typed(&window), "abcc");
+}
+
 #[test]
 fn a_message_goes_out_when_its_time_comes() {
     let mut window = window();
@@ -368,7 +385,7 @@ fn the_up_key_can_go_to_the_message_list() {
         let crate::state::Page::Channel(open) = s.page.clone() else {
             panic!("no channel is open");
         };
-        super::focus_new(&open, None, tx);
+        super::focus_new(s, &open, None, tx);
     });
     let at = |window: &Window| crate::messages::hovered(&window.rt.state).map(|(_, ts)| ts);
     assert_eq!(at(&window), None);

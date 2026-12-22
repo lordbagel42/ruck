@@ -1,7 +1,8 @@
 //! The window: the bar and rail around it, sidebar, page, side pane and what lies over them.
 
-use rune::{Cx, El, Tx, col, el, row, text};
+use rune::{Cx, El, PointerButton, PointerEvent, Tx, col, el, row, text};
 use taut_plugins::Hook;
+use taut_slack::Id;
 
 use crate::icons::Icon;
 use crate::overlay::Overlay;
@@ -276,6 +277,24 @@ pub const SCENES: &[Scene] = &[
     ("canvas-selection", |s| {
         s.scene = Some(canvas::scenes::selection);
     }),
+    ("split", |s| {
+        s.scene = Some(|s, tx| s.open_split(Pane::Channel("C0003SHIP".into()), tx));
+    }),
+    ("split-pane", |s| {
+        s.scene = Some(|s, tx| {
+            messages::scenes::thread(s, tx);
+            s.open_split(Pane::Channel("C0003SHIP".into()), tx);
+        });
+    }),
+    ("split-thread", |s| {
+        s.scene = Some(|s, tx| {
+            messages::scenes::thread(s, tx);
+            if let Some(thread) = s.pane.take() {
+                s.open_split(Pane::Channel("C0003SHIP".into()), tx);
+                s.open_split(thread, tx);
+            }
+        });
+    }),
     ("canvas-pane", |s| {
         s.scene = Some(|s, tx| canvas::open(s, &canvas::first(s), tx));
     }),
@@ -487,10 +506,15 @@ fn here(s: &State) -> taut_slack::Id {
 
 /// The least width in which a page is still useful beside the side pane.
 const MIN_PAGE: f32 = 360.0;
+/// The same beside the split card, and the least width of that card.
+const MIN_CARD: f32 = 346.0;
+/// What is between the two cards.
+const GAP: f32 = 4.0;
 
 /// What the side pane holds.
 pub fn pane(s: &State, pane: &Pane, cx: &mut Cx<State>) -> El {
     match pane {
+        Pane::Channel(id) => channel(s, id, col().w_full().h_full().min_h(0.0), cx),
         Pane::Thread { channel, root } => {
             let thread = messages::thread::view(s, channel, *root, cx);
             composer::drop_zone(s, thread, channel, Some(*root))
@@ -537,11 +561,31 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let shell = simple::view(s, cx);
         return over(s, root.child(shell), cx);
     }
+    let split = (!s.split.is_empty()).then(|| split_width(s, cx));
     let room = cx.window_width() - chrome::RAIL - 4.0;
+    // The split card takes its room from the page and the side pane.
+    let room = split.map_or(room, |split| room - split - GAP - sidebar::docked_width(s));
     let pane_width = s.prefs.pane_width.clamp(300.0, (room * 0.6).max(300.0));
     let pane_alone = s.pane.is_some() && room - pane_width < MIN_PAGE;
-    let pane = s.pane.as_ref().map(|pane| {
-        let content = self::pane(s, pane, cx);
+    let split_alone = split.is_some() && room < MIN_CARD;
+    let page_width = room.min(cx.window_width() - chrome::RAIL - 4.0 - sidebar::docked_width(s));
+    let beside = if s.pane.is_some() && !pane_alone {
+        pane_width
+    } else {
+        0.0
+    };
+    s.card_width[0].set(page_width - beside);
+    if let Some(split) = split {
+        s.card_width[1].set(if split_alone {
+            cx.window_width() - chrome::RAIL - 4.0 - sidebar::docked_width(s)
+        } else {
+            split
+        });
+    }
+    s.pane_alone.set(pane_alone);
+    let split_card = split.map(|width| split_card(s, (!split_alone).then_some(width), cx));
+    let pane = s.pane.as_ref().filter(|_| !split_alone).map(|pane| {
+        let content = s.draw(false, || self::pane(s, pane, cx));
         let edge = chrome::edge(
             "pane-edge",
             "Side pane width",
@@ -564,10 +608,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(edge.pin(Some(-4.0), Some(0.0), None, Some(0.0)))
         }
     });
-    let panes = row()
-        .key("panes")
-        .grow(1.0)
-        .shrink()
+    let page = (!pane_alone && !split_alone).then(|| s.draw(false, || page(s, cx)));
+    let panes = row().key("panes");
+    let panes = if split_alone {
+        panes
+    } else {
+        panes.grow(1.0).shrink()
+    };
+    let panes = panes
         .h_full()
         .min_h(0.0)
         .radius(6.0)
@@ -575,8 +623,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .border(1.0, theme::border())
         .fill(theme::bg())
         .children(sidebar::docked(s))
-        .children((!pane_alone).then(|| page(s, cx)))
-        .children(pane);
+        .children(page)
+        .children(pane)
+        .on_focus_within_change(|s: &mut State, on, _: &mut Tx| {
+            if on {
+                s.enter_card(false);
+            }
+        });
+    // Alone, the split card needs the main one only for the sidebar.
+    let panes = (!split_alone || sidebar::is_docked(s)).then_some(panes);
     let root = root.child(
         col()
             .key("shell")
@@ -592,7 +647,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .pr(4.0)
                     .pb(4.0)
                     .child(chrome::rail(s))
-                    .child(panes),
+                    .children(panes)
+                    .children(split_card)
+                    .children(drop_place(s, cx)),
             )
             .children(huddle::bar(s)),
     );
@@ -600,6 +657,121 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let root = over(s, root, cx);
     s.started.drawn(s);
     root
+}
+
+/// The width of the split card, or the one that it will have. The defaults are those of Slack's client.
+fn split_width(s: &State, cx: &Cx<State>) -> f32 {
+    let window = cx.window_width();
+    let room = window - chrome::RAIL - 4.0 - sidebar::docked_width(s) - GAP;
+    let own = s.prefs.split_width.unwrap_or(if window < 1200.0 {
+        room / 2.0
+    } else {
+        window * 0.3 - 26.0
+    });
+    own.min(room - MIN_CARD).max(MIN_CARD).round()
+}
+
+/// The card at the right that keeps what it shows while the user goes elsewhere. Without a width
+/// it takes all the room.
+fn split_card(s: &State, width: Option<f32>, cx: &mut Cx<State>) -> El {
+    let content = s
+        .split
+        .last()
+        .map(|pane| s.draw(true, || self::pane(s, pane, cx)));
+    let card = el()
+        .key("split")
+        .role("region")
+        .label("Split view")
+        .h_full()
+        .min_h(0.0);
+    let inner = el()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .radius(6.0)
+        .clip_rounded(6.0)
+        .border(1.0, theme::border())
+        .fill(theme::bg())
+        .children(content.map(El::w_full));
+    let card = card
+        .child(inner)
+        .on_any_press(
+            |s: &mut State, _: PointerButton, at: PointerEvent, _: &mut Tx| {
+                // What hangs over the cards belongs to the one that it was opened from.
+                if s.overlay.is_none() && !profile::is_over_card(s) {
+                    let inside = at.x >= 0.0 && at.y >= 0.0 && at.x <= at.w && at.y <= at.h;
+                    s.enter_card(inside);
+                }
+            },
+        )
+        .on_focus_within_change(|s: &mut State, on, _: &mut Tx| {
+            if on {
+                s.enter_card(true);
+            }
+        });
+    let Some(width) = width else {
+        return card.grow(1.0).shrink();
+    };
+    let edge = chrome::edge(
+        "split-edge",
+        "Split view width",
+        -1.0,
+        |s| s.card_width[1].get(),
+        |s, width| s.prefs.split_width = Some(width.clamp(MIN_CARD, 1200.0).round()),
+    );
+    card.w(width)
+        .ml(GAP)
+        .child(edge.pin(Some(-6.0), Some(0.0), None, Some(0.0)))
+}
+
+/// Where a channel from the sidebar can be dropped to open it in the split card. It is a strip at
+/// the edge until the pointer comes there, or it covers the open split card.
+fn drop_place(s: &State, cx: &Cx<State>) -> Option<El> {
+    if !cx.is_app_dragging() || !s.sidebar.dragging {
+        return None;
+    }
+    let open = !s.split.is_empty();
+    let wide = open || s.split_over;
+    let width = match (open, wide) {
+        (true, _) => s.card_width[1].get(),
+        (_, true) => split_width(s, cx),
+        _ => 40.0,
+    };
+    let words = if open {
+        "Replace split view"
+    } else {
+        "Open in split view"
+    };
+    let ink = theme::link();
+    let mark = col()
+        .center()
+        .gap(4.0)
+        .child(Icon::Split.el(24.0, ink))
+        .children(wide.then(|| text(words).font(theme::BODY_BOLD).color(ink)));
+    let place = el()
+        .key("split-drop")
+        .label(words)
+        .center()
+        .w(width)
+        .border(2.0, ink)
+        .fill(ink.alpha(0.2))
+        .backdrop_blur(4.0)
+        .child(mark)
+        .accepts_payload(|_: &State, payload: &rune::DragPayload| payload.is::<sidebar::Moved>())
+        .on_payload_hover(|s: &mut State, hover: &rune::PayloadHover, _: &mut Tx| {
+            s.split_over = hover.phase() != rune::PayloadHoverPhase::Leave;
+        })
+        .on_payload_drop_as(
+            |s: &mut State, moved: &sidebar::Moved, _: PointerEvent, tx: &mut Tx| {
+                s.split_over = false;
+                s.open_split(Pane::Channel(moved.0.clone()), tx);
+            },
+        );
+    Some(if open {
+        place.radius(8.0).pin(None, Some(0.0), Some(4.0), Some(4.0))
+    } else {
+        place.radius(4.0).pin(None, Some(4.0), Some(8.0), Some(4.0))
+    })
 }
 
 /// Adds what lies over every part of the window.
@@ -612,6 +784,18 @@ fn over(s: &State, mut root: El, cx: &mut Cx<State>) -> El {
     }
     root.children(messages::hint(s))
         .children(overlay::view(s, cx))
+}
+
+/// A conversation with its header, tabs and message box.
+fn channel(s: &State, id: &Id, page: El, cx: &mut Cx<State>) -> El {
+    let page = page.child(header::view(s, id));
+    if let Some(tab) = channel_tabs::page(s, id, cx) {
+        return page.child(tab);
+    }
+    let page = page
+        .child(messages::view(s, id, cx))
+        .child(composer::view(s, id, None, cx));
+    composer::drop_zone(s, page, id, None)
 }
 
 pub fn page(s: &State, cx: &mut Cx<State>) -> El {
@@ -639,16 +823,7 @@ pub fn page(s: &State, cx: &mut Cx<State>) -> El {
             ),
             None => page.child(ui::loading("Loading the workspace")),
         },
-        Page::Channel(channel) => {
-            let page = page.child(header::view(s, channel, cx));
-            if let Some(tab) = channel_tabs::page(s, channel, cx) {
-                return page.child(tab);
-            }
-            let page = page
-                .child(messages::view(s, channel, cx))
-                .child(composer::view(s, channel, None, cx));
-            composer::drop_zone(s, page, channel, None)
-        }
+        Page::Channel(id) => channel(s, id, page, cx),
         Page::Canvas(id) => page.children(canvas::page(s, id, cx)),
         Page::List(id) => page.children(lists::page(s, id, cx)),
         Page::Threads => page

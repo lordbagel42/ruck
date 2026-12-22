@@ -4,7 +4,7 @@ use std::cell::Cell as Counter;
 use std::rc::Rc;
 
 use rune::{
-    Align, Cursor, El, Key, KeyEvent, PayloadHoverPhase, Side, TextEdit, Tx, col, el, row, text,
+    Align, Cursor, Cx, El, Key, KeyEvent, PayloadHoverPhase, Side, TextEdit, Tx, col, el, row, text,
 };
 use serde_json::{Value, json};
 use taut_slack::lists::{Choice, Column, Kind};
@@ -994,7 +994,7 @@ fn back(s: &mut State, _: &mut Tx) {
     }
 }
 
-pub fn view(s: &State) -> El {
+pub fn view(s: &State, cx: &Cx<State>) -> El {
     let Some(field) = &s.lists.field else {
         return el();
     };
@@ -1011,7 +1011,7 @@ pub fn view(s: &State) -> El {
     } else {
         ui::off(save_button)
     };
-    ui::surface(col())
+    let surface = ui::surface(col())
         .key("list-field")
         .role("dialog")
         .label(if known.is_some() {
@@ -1021,50 +1021,58 @@ pub fn view(s: &State) -> El {
         })
         .w(WIDTH)
         .min_h(0.0)
-        .max_h(600.0)
-        .anchored_fit(field.anchor.clone(), Side::Bottom, Align::Start, 2.0)
-        .modal_tx(true, overlay::close)
-        .child(
-            ui::scroller("list-field-body")
-                .child(
-                    col()
-                        .w_full()
-                        .px(16.0)
-                        .pt(12.0)
-                        .pb(16.0)
-                        .gap(8.0)
-                        .child(ui::labeled_field(
-                            "list-field-name",
-                            "",
-                            "Field name (optional)",
-                            &field.name,
-                            |s| s.lists.field.as_mut().map(|field| &mut field.name),
-                        ))
-                        .child(label("Field type").mt(4.0))
-                        .child(kind_field(field, known)),
-                )
-                .children((!about.is_empty()).then(|| {
-                    col()
-                        .w_full()
-                        .px(16.0)
-                        .py(16.0)
-                        .gap(8.0)
-                        .border_sides([1.0, 0.0, 0.0, 0.0], theme::border())
-                        .children(about)
-                })),
-        )
-        .child(
-            row()
-                .w_full()
-                .px(16.0)
-                .pb(12.0)
-                .pt(4.0)
-                .gap(8.0)
-                .justify_end()
-                .child(
-                    ui::small_button("list-field-cancel", "Cancel", ui::Look::Plain)
-                        .on_press(overlay::close),
-                )
-                .child(save_button),
-        )
+        .max_h(600.0);
+    ui::beside(
+        s,
+        cx,
+        surface,
+        &field.anchor,
+        Side::Bottom,
+        Align::Start,
+        2.0,
+    )
+    .modal_tx(true, overlay::close)
+    .child(
+        ui::scroller("list-field-body")
+            .child(
+                col()
+                    .w_full()
+                    .px(16.0)
+                    .pt(12.0)
+                    .pb(16.0)
+                    .gap(8.0)
+                    .child(ui::labeled_field(
+                        "list-field-name",
+                        "",
+                        "Field name (optional)",
+                        &field.name,
+                        |s| s.lists.field.as_mut().map(|field| &mut field.name),
+                    ))
+                    .child(label("Field type").mt(4.0))
+                    .child(kind_field(field, known)),
+            )
+            .children((!about.is_empty()).then(|| {
+                col()
+                    .w_full()
+                    .px(16.0)
+                    .py(16.0)
+                    .gap(8.0)
+                    .border_sides([1.0, 0.0, 0.0, 0.0], theme::border())
+                    .children(about)
+            })),
+    )
+    .child(
+        row()
+            .w_full()
+            .px(16.0)
+            .pb(12.0)
+            .pt(4.0)
+            .gap(8.0)
+            .justify_end()
+            .child(
+                ui::small_button("list-field-cancel", "Cancel", ui::Look::Plain)
+                    .on_press(overlay::close),
+            )
+            .child(save_button),
+    )
 }

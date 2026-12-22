@@ -12,7 +12,7 @@ use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::{self, when};
 use crate::overlay;
-use crate::state::{Page, State};
+use crate::state::{Page, Pane, State};
 use crate::{canvas, documents, lists, search, sidebar, theme, ui};
 
 /// How long the user must stop typing before Slack is asked.
@@ -707,7 +707,12 @@ pub fn show(s: &mut State, file: &File, tx: &mut Tx) {
 
 fn actions(file: &File) -> Vec<Row> {
     let (opened, saved, link, gone) = (file.clone(), file.clone(), file.clone(), file.clone());
-    vec![
+    let split = match file {
+        file if is_canvas(file) => Some(Pane::Canvas(file.id.clone())),
+        file if is_list(file) => Some(Pane::List(file.id.clone())),
+        _ => None,
+    };
+    let mut rows = vec![
         Item::plain("Open", move |s, tx| show(s, &opened, tx)).into(),
         Item::plain("Download", move |s, _| {
             messages::files::save(s, &saved.url_private, &saved.name, false);
@@ -746,7 +751,11 @@ fn actions(file: &File) -> Vec<Row> {
         })
         .danger()
         .into(),
-    ]
+    ];
+    if let Some(split) = split {
+        rows.splice(1..1, [menus::split_row(split, false)]);
+    }
+    rows
 }
 
 /// The page with the menu of kinds open, for a picture of it.

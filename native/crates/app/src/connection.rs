@@ -11,7 +11,7 @@ use taut_slack::model::Message;
 use taut_slack::{Engine, Id};
 
 use crate::persist::{Saved, Settings, Workspace};
-use crate::state::{Page, State};
+use crate::state::{Page, Pane, State};
 use crate::{notify, profile, sign_in, switcher};
 
 /// How long a lost connection stays silent. Most come back sooner.
@@ -312,7 +312,17 @@ impl State {
                 .filter(|_| gone)
                 .map(|channel| channel.id.clone())
         };
+        let gone = |pane: &Pane| {
+            let (Pane::Channel(id) | Pane::Thread { channel: id, .. }) = pane else {
+                return false;
+            };
+            self.store().channel(id).is_none()
+        };
+        if self.split.last().is_some_and(gone) {
+            self.close_split(tx);
+        }
         if let Some(first) = first {
+            self.enter_card(false);
             self.page = Page::Empty;
             self.open_channel(&first, tx);
         }
@@ -320,12 +330,17 @@ impl State {
 
     /// Loads what the open views missed while there was no connection.
     fn refresh_open(&mut self) {
-        let open = self.shared.open.borrow().clone();
-        let Some(channel) = open.channel else { return };
-        let cmd = self.store_mut().open(&channel);
-        self.send(cmd);
-        if let Some(root) = open.thread {
-            let cmd = self.store_mut().open_thread(&channel, root);
+        let page = match &self.page {
+            Page::Channel(channel) => Some(Pane::Channel(channel.clone())),
+            _ => None,
+        };
+        let shown = [page, self.pane.clone(), self.split.last().cloned()];
+        for pane in shown.into_iter().flatten() {
+            let cmd = match pane {
+                Pane::Channel(channel) => self.store_mut().open(&channel),
+                Pane::Thread { channel, root } => self.store_mut().open_thread(&channel, root),
+                _ => continue,
+            };
             self.send(cmd);
         }
     }
@@ -478,11 +493,12 @@ impl State {
 
     /// Asks Slack for the presence of the people whose dot is on the screen.
     fn watch_presence(&mut self) {
-        let profile = match &self.pane {
-            _ if profile::person(self).is_some() => profile::person(self).cloned(),
-            Some(crate::state::Pane::Profile(user)) => Some(user.clone()),
+        let mut open = self.split.last().into_iter().chain(&self.pane);
+        let of_pane = open.find_map(|pane| match pane {
+            Pane::Profile(user) => Some(user),
             _ => None,
-        };
+        });
+        let profile = profile::person(self).or(of_pane).cloned();
         let version = Some((self.store().order_version, profile.clone()));
         if self.link.presence_for == version || !self.store().booted {
             return;

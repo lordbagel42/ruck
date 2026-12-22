@@ -25,7 +25,7 @@ pub fn open(s: &mut State, id: &Id, tx: &mut Tx) {
     let params = vec![("usergroup", id.to_string())];
     let id = id.clone();
     s.ask("usergroups.users.list", params, move |s, result, _| {
-        if s.pane != Some(Pane::Group(id)) {
+        if ![s.pane.as_ref(), s.split.last()].contains(&Some(&Pane::Group(id))) {
             return;
         }
         let ui = &mut s.profile.group;
@@ -150,12 +150,10 @@ pub fn view(s: &State, id: &Id) -> El {
         .pr(12.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .children(ui::back(s))
         .child(text("User Group").font(theme::TITLE).color(theme::text()))
         .child(spacer())
-        .child(
-            ui::icon_button("group-close", "Close", Icon::Close)
-                .on_press(|s: &mut State, tx: &mut Tx| s.open_pane(None, tx)),
-        );
+        .children(ui::pane_close(s, "group-close"));
     col()
         .key("group")
         .role("complementary")

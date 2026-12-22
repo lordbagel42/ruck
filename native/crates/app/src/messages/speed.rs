@@ -62,6 +62,7 @@ fn loaded() -> (Window, Id) {
     let spot = Spot {
         channel: general.clone(),
         thread: None,
+        split: false,
     };
     window.until("every message is loaded", |s| {
         let cmd = s.shared.store.borrow_mut().load_older(&spot.channel);

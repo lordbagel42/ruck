@@ -243,6 +243,9 @@ pub fn moved(s: &mut State, in_huddle: bool) {
         return;
     }
     s.overlays.in_huddle = in_huddle;
+    if in_huddle {
+        s.enter_card(false);
+    }
     // These hang on a button of the window that the user left.
     let hangs = |overlay: &Overlay| {
         matches!(
@@ -314,7 +317,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Ask(confirm, cancel) => confirm_view(s, confirm, cancel, None),
         Overlay::Prompt(confirm, never) => confirm_view(s, confirm, never.cancel, Some(never)),
         Overlay::App => blocks::window(s, cx),
-        Overlay::AppList => blocks::list_view(s),
+        Overlay::AppList => blocks::list_view(s, cx),
         Overlay::Link => composer::link::view(s, cx),
         Overlay::Color(anchor) => settings::color_view(s, anchor),
         Overlay::ThemeImport => settings::import_view(s),
@@ -329,14 +332,14 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Snippet => composer::snippet::view(s, cx),
         Overlay::Time => times::view(s, cx),
         Overlay::Scheduled => crate::drafts::edit_view(s),
-        Overlay::Calendar => times::calendar_view(s),
+        Overlay::Calendar => times::calendar_view(s, cx),
         Overlay::Dates(ts) => messages::dates::view(s, *ts),
         Overlay::ListPick => lists::pick_view(s, cx),
         Overlay::Share => documents::share::view(s),
         Overlay::Templates => documents::templates::view(s, cx),
         Overlay::ListMenu => lists::menu_view(s, cx),
-        Overlay::ListField => lists::field_view(s),
-        Overlay::ListView => lists::form_view(s),
+        Overlay::ListField => lists::field_view(s, cx),
+        Overlay::ListView => lists::form_view(s, cx),
         Overlay::ListDetails => lists::details_view(s),
         Overlay::ListTemplates => lists::templates::view(s),
         Overlay::ListImport => lists::import::view(s),

@@ -581,6 +581,7 @@ fn follow(s: &mut State, target: &str, tx: &mut Tx) {
         "Status" => profile::open_status(s, tx),
         "Shortcuts" => {
             overlay::close(s, tx);
+            s.enter_card(false);
             s.open_pane(Some(crate::state::Pane::Shortcuts), tx);
         }
         "Folder" => plugins::open_folder(s, tx),

@@ -275,7 +275,7 @@ fn card(s: &State, open: &Open, at: usize, colors: cells::Colors) -> El {
                 crate::menus::beside(s, anchor.clone(), side, rune::Align::End);
             },
         ));
-    let is_open = matches!(&s.pane, Some(crate::state::Pane::Item { record: shown, .. }) if *shown == record.id);
+    let is_open = matches!(s.side_pane(), Some(crate::state::Pane::Item { record: shown, .. }) if *shown == record.id);
     let mut title = theme::BODY_BOLD;
     title.size = 18.0;
     title.line_height = 27.0;

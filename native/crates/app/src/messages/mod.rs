@@ -47,8 +47,8 @@ const NEW_FROM_TOP: f32 = 80.0;
 
 #[derive(Default)]
 pub struct Ui {
-    channel: Option<Reading>,
-    thread: Option<Reading>,
+    /// The lists that are open: of the page, of the side pane and of the split card.
+    open: Vec<Reading>,
     /// The reader's place in each channel they left before its end.
     places: FxHashMap<Id, (String, f32)>,
     hovered: Option<(Spot, Ts)>,
@@ -131,21 +131,11 @@ impl Reading {
 
 impl Ui {
     fn reading(&self, spot: &Spot) -> Option<&Reading> {
-        let slot = if spot.thread.is_some() {
-            &self.thread
-        } else {
-            &self.channel
-        };
-        slot.as_ref().filter(|reading| reading.spot == *spot)
+        self.open.iter().find(|reading| reading.spot == *spot)
     }
 
     fn reading_mut(&mut self, spot: &Spot) -> Option<&mut Reading> {
-        let slot = if spot.thread.is_some() {
-            &mut self.thread
-        } else {
-            &mut self.channel
-        };
-        slot.as_mut().filter(|reading| reading.spot == *spot)
+        self.open.iter_mut().find(|reading| reading.spot == *spot)
     }
 
     fn is_hovered(&self, spot: &Spot, ts: Ts) -> bool {
@@ -184,10 +174,7 @@ pub fn hovered(s: &State) -> Option<(Id, Ts)> {
 
 /// Moves the keyboard to the newest message of a conversation or a thread.
 pub fn pick_last(s: &mut State, channel: &Id, thread: Option<Ts>, tx: &mut Tx) -> bool {
-    let spot = Spot {
-        channel: channel.clone(),
-        thread,
-    };
+    let spot = Spot::new(s, channel, thread);
     s.messages.hovered = None;
     let picked = step(s, &spot, false, tx);
     if picked {
@@ -241,7 +228,7 @@ fn on_list_key(s: &mut State, spot: &Spot, event: &rune::KeyEvent, tx: &mut Tx) 
     if !step(s, spot, down, tx) && down {
         s.messages.hovered = None;
         s.messages.stepped = None;
-        crate::composer::focus_new(&spot.channel, spot.thread, tx);
+        crate::composer::focus_new(s, &spot.channel, spot.thread, tx);
     }
     true
 }
@@ -294,20 +281,21 @@ fn hover(s: &mut State, spot: &Spot, ts: Ts, on: bool, now: f64) {
 
 // ---- opening and leaving ----
 
-/// Another page is about to show. Remembers the reader's place in this one.
-pub fn leaving(s: &mut State, tx: &mut Tx) {
-    let Some(reading) = s.messages.channel.take() else {
+/// The reader goes. Remembers their place in the channel.
+fn leave(s: &mut State, reading: &Reading, tx: &mut Tx) {
+    if reading.spot.thread.is_some() {
         return;
-    };
+    }
     let channel = reading.spot.channel.clone();
     if reading.at_bottom || reading.goal.is_some() {
         s.messages.places.remove(&channel);
         return;
     }
-    let list = list::rows_key(&reading.spot);
+    let (list, prefix) = (list::rows_key(&reading.spot), reading.spot.prefix());
     tx.read_anchor(list, move |s: &mut State, place, _| {
-        if let Some(place) = place {
-            s.messages.places.insert(channel, place);
+        if let Some((key, at)) = place {
+            let key = key.strip_prefix(prefix).unwrap_or(&key).to_owned();
+            s.messages.places.insert(channel, (key, at));
         }
     });
 }
@@ -315,47 +303,45 @@ pub fn leaving(s: &mut State, tx: &mut Tx) {
 /// The window shows another page or pane now.
 pub fn opened(s: &mut State, tx: &mut Tx) {
     let page = match &s.page {
-        Page::Channel(channel) => Some(Spot {
-            channel: channel.clone(),
-            thread: None,
-        }),
+        Page::Channel(channel) => Some((channel, None, false)),
         _ => None,
     };
-    let pane = match &s.pane {
-        Some(Pane::Thread { channel, root }) => Some(Spot {
-            channel: channel.clone(),
-            thread: Some(*root),
-        }),
+    let of = |pane: Option<&'_ Pane>, split| match pane {
+        Some(Pane::Channel(channel)) => Some((channel.clone(), None, split)),
+        Some(Pane::Thread { channel, root }) => Some((channel.clone(), Some(*root), split)),
         _ => None,
     };
+    let page = page.map(|(channel, thread, split)| (channel.clone(), thread, split));
+    let shown = [page, of(s.pane.as_ref(), false), of(s.split.last(), true)];
+    let shown: Vec<Spot> = shown
+        .into_iter()
+        .flatten()
+        .map(|(channel, thread, split)| Spot {
+            channel,
+            thread,
+            split,
+        })
+        .collect();
+    s.store_mut().shown = shown.iter().map(|spot| spot.channel.clone()).collect();
     if s.page != Page::Threads {
         s.messages.page = thread::Page::default();
     }
-    media::leave(s, |spot| {
-        [&page, &pane]
-            .into_iter()
-            .flatten()
-            .any(|open| open == spot)
-    });
-    for (spot, thread) in [(page, false), (pane, true)] {
-        let ui = &mut s.messages;
-        let slot = if thread {
-            &mut ui.thread
+    media::leave(s, |spot| shown.contains(spot));
+    let open = std::mem::take(&mut s.messages.open);
+    for reading in open {
+        if shown.contains(&reading.spot) {
+            s.messages.open.push(reading);
         } else {
-            &mut ui.channel
-        };
-        let Some(spot) = spot else {
-            *slot = None;
-            continue;
-        };
-        if slot.as_ref().is_some_and(|reading| reading.spot == spot) {
+            leave(s, &reading, tx);
+        }
+    }
+    for spot in shown {
+        if s.messages.reading(&spot).is_some() {
             continue;
         }
-        *slot = Some(Reading::new(spot.clone(), Goal::Open));
-        let line = last_read(s, &spot);
-        if let Some(reading) = s.messages.reading_mut(&spot) {
-            reading.new_line = line;
-        }
+        let mut reading = Reading::new(spot.clone(), Goal::Open);
+        reading.new_line = last_read(s, &spot);
+        s.messages.open.push(reading);
         aim(s, &spot, tx);
     }
 }
@@ -420,7 +406,7 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
                         .find(|m| m.ts > line && m.user.as_ref() != Some(me))
                 });
                 if let Some((key, at)) = place.filter(|_| spot.thread.is_none()) {
-                    tx.scroll_key_to(key.clone(), *at);
+                    tx.scroll_key_to(format!("{}{key}", spot.prefix()), *at);
                 } else if let Some(first) = first_new
                     && (store.prefs.start_at_oldest || spot.thread.is_some())
                 {
@@ -453,19 +439,13 @@ fn seek(s: &mut State, spot: &Spot, goal: Goal, tx: &mut Tx) {
 
 /// Scrolls to a message and marks it for a moment. It may still be loading.
 pub fn show(s: &mut State, channel: &Id, ts: Ts, tx: &mut Tx) {
-    let spot = Spot {
-        channel: channel.clone(),
-        thread: None,
-    };
+    let spot = Spot::new(s, channel, None);
     seek(s, &spot, Goal::Message { ts, mark: true }, tx);
 }
 
 /// Scrolls to a reply in the open thread and marks it.
 pub fn show_reply(s: &mut State, channel: &Id, root: Ts, ts: Ts, tx: &mut Tx) {
-    let spot = Spot {
-        channel: channel.clone(),
-        thread: Some(root),
-    };
+    let spot = Spot::new(s, channel, Some(root));
     seek(s, &spot, Goal::Message { ts, mark: true }, tx);
 }
 
@@ -485,51 +465,57 @@ fn to_end(s: &mut State, spot: &Spot, tx: &mut Tx) {
 
 // ---- changes ----
 
+/// The lists that show this conversation or this thread.
+fn spots(s: &State, channel: &Id, thread: Option<Ts>) -> Vec<Spot> {
+    let open = s.messages.open.iter().map(|reading| &reading.spot);
+    open.filter(|spot| spot.channel == *channel && spot.thread == thread)
+        .cloned()
+        .collect()
+}
+
 /// Something arrived and is in the store now.
 pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
     match event {
         Event::Threads { .. } => thread::landed(s),
         Event::History { channel, .. } => {
-            let spot = Spot {
-                channel: channel.clone(),
-                thread: None,
-            };
-            aim(s, &spot, tx);
+            for spot in spots(s, channel, None) {
+                aim(s, &spot, tx);
+            }
         }
         Event::HistoryFailed { channel, .. } => {
-            let open = s.messages.channel.as_mut();
-            if let Some(reading) = open.filter(|reading| reading.spot.channel == *channel) {
-                reading.goal = None;
+            for spot in spots(s, channel, None) {
+                if let Some(reading) = s.messages.reading_mut(&spot) {
+                    reading.goal = None;
+                }
             }
         }
         Event::Thread { channel, root, .. } => {
-            let spot = Spot {
-                channel: channel.clone(),
-                thread: Some(*root),
-            };
-            // The root says how far the user has read, and it may only be known now.
-            let line = last_read(s, &spot);
-            if let Some(reading) = s.messages.reading_mut(&spot)
-                && reading.new_line.is_none()
-                && reading.read.is_zero()
-            {
-                reading.new_line = line;
+            for spot in spots(s, channel, Some(*root)) {
+                // The root says how far the user has read, and it may only be known now.
+                let line = last_read(s, &spot);
+                if let Some(reading) = s.messages.reading_mut(&spot)
+                    && reading.new_line.is_none()
+                    && reading.read.is_zero()
+                {
+                    reading.new_line = line;
+                }
+                aim(s, &spot, tx);
             }
-            aim(s, &spot, tx);
         }
         Event::Message { channel, message } => {
             if message.user.as_ref() == Some(&s.store().me) {
                 return;
             }
             let focused = s.window_focused;
-            for thread in [None, message.thread_ts] {
-                let spot = Spot {
-                    channel: channel.clone(),
-                    thread,
-                };
+            let threads = [None, message.thread_ts];
+            for spot in threads
+                .into_iter()
+                .flat_map(|thread| spots(s, channel, thread))
+                .collect::<Vec<_>>()
+            {
                 let read = {
                     let store = s.store();
-                    match thread {
+                    match spot.thread {
                         None => store.channel(channel).map(|channel| channel.last_read),
                         Some(root) => store.message(channel, root).and_then(|root| root.last_read),
                     }
@@ -575,9 +561,10 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.messages.pictures_seen = pictures;
         changed = true;
     }
-    let spots: Vec<Spot> = [&s.messages.channel, &s.messages.thread]
-        .into_iter()
-        .flatten()
+    let spots: Vec<Spot> = s
+        .messages
+        .open
+        .iter()
         .map(|reading| reading.spot.clone())
         .collect();
     for spot in &spots {
@@ -670,7 +657,10 @@ fn mark_read(s: &mut State, spot: &Spot) {
 
 /// Escape marks the open channel as read, as in Slack. Returns whether it did.
 pub fn on_escape(s: &mut State) -> bool {
-    let Some(reading) = &s.messages.channel else {
+    let split = s.is_split();
+    let mut open = s.messages.open.iter();
+    let here = open.find(|reading| reading.spot.thread.is_none() && reading.spot.split == split);
+    let Some(reading) = here else {
         return false;
     };
     if reading.new_line.is_none() {

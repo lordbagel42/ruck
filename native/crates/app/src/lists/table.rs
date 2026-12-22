@@ -501,7 +501,7 @@ fn record(
     } else {
         theme::canvas()
     };
-    let is_open = matches!(&s.pane, Some(crate::state::Pane::Item { record: shown, .. }) if *shown == record.id);
+    let is_open = matches!(s.side_pane(), Some(crate::state::Pane::Item { record: shown, .. }) if *shown == record.id);
     let count = open.columns.len();
     let frozen = open.view().is_some_and(|view| view.frozen);
     let cells = open.columns.iter().enumerate().map(|(place, field)| {

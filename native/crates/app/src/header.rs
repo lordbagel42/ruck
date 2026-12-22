@@ -1,6 +1,6 @@
 //! The bar over a conversation.
 
-use rune::{Align, Cursor, Cx, El, Side, Tx, col, el, row, text};
+use rune::{Align, Cursor, El, Side, Tx, col, el, row, text};
 use taut_plugins::Hook;
 use taut_slack::Id;
 use taut_slack::model::Channel;
@@ -14,7 +14,31 @@ use crate::overlay::{self, Overlay};
 use crate::state::State;
 use crate::{keys, search, settings, sidebar, switcher, theme, ui};
 
-pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
+/// The buttons that have room in the header. The menu has the others.
+#[derive(Clone, Copy)]
+pub struct Tools {
+    pub huddle: bool,
+    pub notify: bool,
+    pub search: bool,
+    /// Also the topic, and faces in place of an icon.
+    pub all: bool,
+}
+
+/// The limits are those of Slack's client.
+pub fn tools(s: &State) -> Tools {
+    let split = s.is_split();
+    let width = s.card_width[usize::from(split)].get();
+    // The split card needs room to close it.
+    let width = if split { width - 32.0 } else { width };
+    Tools {
+        huddle: width > 340.0,
+        notify: width > 450.0,
+        search: width > 520.0,
+        all: width > 560.0,
+    }
+}
+
+pub fn view(s: &State, id: &Id) -> El {
     let head = col()
         .key("header")
         .w_full()
@@ -24,7 +48,7 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
         return head.child(bar);
     };
     let direct = channel.is_dm();
-    let roomy = cx.window_width() > 900.0 || s.pane.is_none();
+    let tools = tools(s);
     let extra = if s.plugins.draws(Hook::ChannelHeader) {
         s.plugins.channel_header::<State>(&channel)
     } else {
@@ -33,13 +57,22 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
     let bell = id.clone();
     let muted = s.store().is_muted(id);
     let bar = bar
+        .children(ui::back(s))
         .children((!direct && channel.is_member).then(|| star(s, id)))
         .child(title(s, &channel))
-        .child(about(s, &channel).grow(1.0).shrink())
+        .child(if tools.all {
+            about(s, &channel).grow(1.0).shrink()
+        } else {
+            rune::spacer()
+        })
         .child(row().gap(8.0).pr(8.0).center_y().children(extra))
-        .children(roomy.then(|| members(s, &channel)).flatten())
-        .child(crate::huddle::header_button(s, id, roomy).mr(2.0))
-        .children(channel.is_member.then(|| {
+        .children(members(s, &channel, tools.all))
+        .children(
+            tools
+                .huddle
+                .then(|| crate::huddle::header_button(s, id).mr(2.0)),
+        )
+        .children((channel.is_member && tools.notify).then(|| {
             tool(
                 "notifications",
                 "Edit notifications",
@@ -47,22 +80,24 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
             )
             .on_press(move |s: &mut State, tx: &mut Tx| notify_menu(s, &bell, tx))
         }))
-        .child(
+        .children(tools.search.then(|| {
+            let id = id.clone();
             tool("search-here", "Search in this conversation", Icon::Search)
                 .help_keys([keys::name("F")])
-                .on_press({
-                    let id = id.clone();
-                    move |s: &mut State, tx: &mut Tx| {
-                        let query = search::scope(s, &id);
-                        switcher::open_search(s, &query, tx);
-                    }
-                }),
-        )
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    let query = search::scope(s, &id);
+                    switcher::open_search(s, &query, tx);
+                })
+        }))
         .child(tool("details", "More actions", Icon::More).on_press({
             let id = id.clone();
             move |s: &mut State, tx: &mut Tx| {
                 menus::header(s, &id, "details", tx);
             }
+        }))
+        .children(s.is_split().then(|| {
+            tool("close-split", "Close split view", Icon::Close)
+                .on_press(|s: &mut State, tx: &mut Tx| s.close_split(tx))
         }));
     head.child(bar)
         .child(crate::channel_tabs::view(s, &channel))
@@ -448,7 +483,7 @@ fn about(s: &State, channel: &Channel) -> El {
 }
 
 /// A few faces and how many people there are.
-fn members(s: &State, channel: &Channel) -> Option<El> {
+fn members(s: &State, channel: &Channel, faces: bool) -> Option<El> {
     if channel.user.is_some() {
         return None;
     }
@@ -482,10 +517,12 @@ fn members(s: &State, channel: &Channel) -> Option<El> {
     // Grey squares hold the place until Slack names the members.
     let blank = Id::default();
     let unknown = std::iter::repeat_n(&blank, count.saturating_sub(known.len()));
+    let shown = if faces { 3 } else { 0 };
+    let icon = (!faces).then(|| Icon::Person.el(16.0, theme::muted()));
     let faces = known
         .iter()
         .chain(unknown)
-        .take(3)
+        .take(shown)
         .enumerate()
         .map(|(at, user)| {
             el().padding(1.0)
@@ -518,7 +555,7 @@ fn members(s: &State, channel: &Channel) -> Option<El> {
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 details::open(s, &id, details::Tab::Members, tx);
             })
-            .child(row().center_y().children(faces))
+            .child(row().center_y().children(icon).children(faces))
             .child(
                 text(count.to_string())
                     .font(theme::LABEL_BOLD)

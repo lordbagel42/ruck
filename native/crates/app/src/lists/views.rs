@@ -665,7 +665,7 @@ pub fn column_rows(s: &State, id: &Id, column: &str, anchor: &str) -> Vec<Row> {
 
 // ---- panels ----
 
-pub fn menu_view(s: &State, _: &mut Cx<State>) -> El {
+pub fn menu_view(s: &State, cx: &mut Cx<State>) -> El {
     let Some(menu) = &s.lists.menu else {
         return el();
     };
@@ -718,23 +718,31 @@ pub fn menu_view(s: &State, _: &mut Cx<State>) -> El {
                 ui::icon_button("list-panel-close", "Close", Icon::Close).on_press(overlay::close),
             )
     });
-    ui::surface(col())
+    let surface = ui::surface(col())
         .key("list-panel")
         .role("dialog")
         .label(title)
         .w(width)
         .min_h(0.0)
         .max_h(560.0)
-        .radius(6.0)
-        .anchored_fit(menu.anchor.clone(), Side::Bottom, Align::Start, 4.0)
-        .modal_tx(true, overlay::close)
-        .children(head)
-        .child(
-            ui::scroller("list-panel-rows")
-                .pt(if has_head { 0.0 } else { 8.0 })
-                .pb(if has_head { 12.0 } else { 8.0 })
-                .children(body),
-        )
+        .radius(6.0);
+    ui::beside(
+        s,
+        cx,
+        surface,
+        &menu.anchor,
+        Side::Bottom,
+        Align::Start,
+        4.0,
+    )
+    .modal_tx(true, overlay::close)
+    .children(head)
+    .child(
+        ui::scroller("list-panel-rows")
+            .pt(if has_head { 0.0 } else { 8.0 })
+            .pb(if has_head { 12.0 } else { 8.0 })
+            .children(body),
+    )
 }
 
 /// The items that a view shows, for this user.
@@ -1115,7 +1123,7 @@ fn save_form(s: &mut State, tx: &mut Tx) {
     make(s, &id, name, wanted, &like);
 }
 
-pub fn form_view(s: &State) -> El {
+pub fn form_view(s: &State, cx: &Cx<State>) -> El {
     let Some(form) = &s.lists.form else {
         return el();
     };
@@ -1198,45 +1206,52 @@ pub fn form_view(s: &State) -> El {
         ok.disabled(true).opacity(0.4)
     };
     let title = if is_new { "New view" } else { "Rename view" };
-    ui::surface(col())
+    let surface = ui::surface(col())
         .key("list-view-form")
         .role("dialog")
         .label(title)
         .w(300.0)
         .min_h(0.0)
         .padding(16.0)
-        .gap(8.0)
-        .anchored_fit("list-views", Side::Bottom, Align::Start, 4.0)
-        .modal_tx(true, overlay::close)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .child(
-                    text(title)
-                        .role("heading")
-                        .font(theme::BODY_BOLD)
-                        .color(theme::text())
-                        .grow(1.0),
-                )
-                .child(
-                    ui::icon_button("list-view-close", "Close", Icon::Close)
-                        .on_press(overlay::close),
-                ),
-        )
-        .children(body)
-        .child(
-            row()
-                .w_full()
-                .mt(12.0)
-                .gap(8.0)
-                .justify_end()
-                .child(
-                    ui::small_button("list-view-cancel", "Cancel", ui::Look::Plain)
-                        .on_press(overlay::close),
-                )
-                .child(ok),
-        )
+        .gap(8.0);
+    ui::beside(
+        s,
+        cx,
+        surface,
+        "list-views",
+        Side::Bottom,
+        Align::Start,
+        4.0,
+    )
+    .modal_tx(true, overlay::close)
+    .child(
+        row()
+            .w_full()
+            .center_y()
+            .child(
+                text(title)
+                    .role("heading")
+                    .font(theme::BODY_BOLD)
+                    .color(theme::text())
+                    .grow(1.0),
+            )
+            .child(
+                ui::icon_button("list-view-close", "Close", Icon::Close).on_press(overlay::close),
+            ),
+    )
+    .children(body)
+    .child(
+        row()
+            .w_full()
+            .mt(12.0)
+            .gap(8.0)
+            .justify_end()
+            .child(
+                ui::small_button("list-view-cancel", "Cancel", ui::Look::Plain)
+                    .on_press(overlay::close),
+            )
+            .child(ok),
+    )
 }
 
 /// One of the big choices for how a view looks.

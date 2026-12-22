@@ -63,6 +63,8 @@ mod simple;
 mod sounds;
 #[cfg(test)]
 mod speed;
+#[cfg(test)]
+mod split_tests;
 mod state;
 mod sweep;
 mod switcher;

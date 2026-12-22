@@ -183,7 +183,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-pub fn view(s: &State, _: &mut Cx<State>) -> El {
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let Some(pick) = &s.lists.pick else {
         return row();
     };
@@ -282,51 +282,57 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                 fields::edit(s, &list, &column, &anchor, tx);
             })
     });
-    ui::surface(rune::col())
+    let surface = ui::surface(rune::col())
         .key("list-pick")
         .role("dialog")
         .label(hint)
         .w(300.0)
         .min_h(0.0)
-        .max_h(400.0)
-        .anchored_fit(pick.anchor.clone(), Side::Bottom, Align::Start, 2.0)
-        .modal_tx(true, overlay::close)
-        .child(
-            row()
-                .w_full()
-                .h(40.0)
-                .px(12.0)
-                .gap(8.0)
-                .center_y()
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-                .child(Icon::Search.el(16.0, theme::muted()))
-                .child(
-                    text_input(&pick.query, theme::BODY)
-                        .key("list-pick-query")
-                        .label(hint)
-                        .single_line()
-                        .no_focus_ring()
-                        .placeholder(hint, theme::faint())
-                        .color(theme::text())
-                        .grow(1.0)
-                        .shrink()
-                        .on_edit_opt(|s: &mut State| {
-                            s.lists.pick.as_mut().map(|pick| &mut pick.query)
-                        })
-                        .on_input_change(|s: &mut State, _: &mut Tx| {
-                            if let Some(pick) = &mut s.lists.pick {
-                                pick.active = 0;
-                            }
-                        })
-                        .on_input_key(on_key),
-                ),
-        )
-        .child(
-            ui::scroller("list-pick-rows")
-                .py(6.0)
-                .children(rows)
-                .children(fresh)
-                .children(empty),
-        )
-        .children(edited)
+        .max_h(400.0);
+    ui::beside(
+        s,
+        cx,
+        surface,
+        &pick.anchor,
+        Side::Bottom,
+        Align::Start,
+        2.0,
+    )
+    .modal_tx(true, overlay::close)
+    .child(
+        row()
+            .w_full()
+            .h(40.0)
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+            .child(Icon::Search.el(16.0, theme::muted()))
+            .child(
+                text_input(&pick.query, theme::BODY)
+                    .key("list-pick-query")
+                    .label(hint)
+                    .single_line()
+                    .no_focus_ring()
+                    .placeholder(hint, theme::faint())
+                    .color(theme::text())
+                    .grow(1.0)
+                    .shrink()
+                    .on_edit_opt(|s: &mut State| s.lists.pick.as_mut().map(|pick| &mut pick.query))
+                    .on_input_change(|s: &mut State, _: &mut Tx| {
+                        if let Some(pick) = &mut s.lists.pick {
+                            pick.active = 0;
+                        }
+                    })
+                    .on_input_key(on_key),
+            ),
+    )
+    .child(
+        ui::scroller("list-pick-rows")
+            .py(6.0)
+            .children(rows)
+            .children(fresh)
+            .children(empty),
+    )
+    .children(edited)
 }

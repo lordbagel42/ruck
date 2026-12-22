@@ -204,10 +204,7 @@ fn group(s: &State, id: &Id) -> El {
     let Some(messages) = messages else {
         return group.child(ui::loading("Loading messages"));
     };
-    let spot = Spot {
-        channel: id.clone(),
-        thread: None,
-    };
+    let spot = Spot::new(s, id, None);
     let skipped = messages.len().saturating_sub(MOST);
     let rows = (skipped..messages.len()).map(|at| messages_row::view(s, &spot, &messages, at));
     group.child(col().w_full().py(8.0).children(rows))

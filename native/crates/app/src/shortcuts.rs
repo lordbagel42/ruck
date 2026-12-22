@@ -156,6 +156,7 @@ const GROUPS: &[(&str, &[Line])] = &[
 
 /// Opens the pane, or closes it.
 pub fn toggle(s: &mut State, tx: &mut Tx) {
+    s.enter_card(false);
     let open = s.pane == Some(Pane::Shortcuts);
     s.open_pane((!open).then_some(Pane::Shortcuts), tx);
 }

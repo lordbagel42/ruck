@@ -21,6 +21,7 @@ impl Reader {
             spot: Spot {
                 channel: Id::new(""),
                 thread: None,
+                split: false,
             },
         };
         reader.open(channel);

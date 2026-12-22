@@ -108,7 +108,8 @@ pub fn open(s: &mut State, spot: &Spot, tx: &mut Tx) {
 pub fn open_here(s: &mut State, tx: &mut Tx) {
     let channel = s.shared.open.borrow().channel.clone();
     if let Some(channel) = channel {
-        open(s, &Spot::new(&channel, None), tx);
+        let spot = Spot::new(s, &channel, None);
+        open(s, &spot, tx);
     }
 }
 

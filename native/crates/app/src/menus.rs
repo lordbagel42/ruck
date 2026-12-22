@@ -10,7 +10,7 @@ use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::overlay::{self, Confirm, Overlay, Run};
-use crate::state::State;
+use crate::state::{Pane, State};
 use crate::{
     blocks, composer, details, emoji_picker, header, messages, profile, search, sections, settings,
     switcher, theme, times, ui,
@@ -477,11 +477,11 @@ fn height(rows: &[Row]) -> f32 {
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let ui = &s.menus;
-    let depth = ui.levels.len().saturating_sub(1);
-    let active = ui.levels.last().and_then(|level| level.active);
+    let open = &s.menus;
+    let depth = open.levels.len().saturating_sub(1);
+    let active = open.levels.last().and_then(|level| level.active);
     let active = active.map(|at| row_key(depth, at)).unwrap_or_default();
-    let mut levels = ui.levels.iter().enumerate().map(|(depth, level)| {
+    let mut levels = open.levels.iter().enumerate().map(|(depth, level)| {
         let list = ui::scroller(format!("menu-list-{depth}"));
         let rows = level.rows.iter().enumerate();
         list.children(rows.map(|(at, line)| {
@@ -504,17 +504,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }))
     });
     let face = || ui::surface(col()).role("menu").py(12.0).min_h(0.0);
-    let menu = face().key("menu").label("Actions").w(ui.width);
-    let menu = match &ui.anchor {
-        Some((key, side, align)) => menu
-            .anchored_fit(key.clone(), *side, *align, ui.gap)
-            .focus_return(key.clone()),
+    let menu = face().key("menu").label("Actions").w(open.width);
+    let menu = match &open.anchor {
+        Some((key, side, align)) => {
+            ui::beside(s, cx, menu, key, *side, *align, open.gap).focus_return(key.clone())
+        }
         None => {
             // Near the end of the window, the menu goes up as far as it needs.
-            let rows = ui.levels.first().map_or(&[][..], |level| &level.rows);
+            let rows = open.levels.first().map_or(&[][..], |level| &level.rows);
             let most = cx.window_size().1 - height(rows) - 12.0;
-            let top = ui.at[1].min(most.max(8.0));
-            menu.anchored_rect_fit([ui.at[0], top, 1.0, 1.0], Side::Bottom, Align::Start, 2.0)
+            let top = open.at[1].min(most.max(8.0));
+            menu.anchored_rect_fit([open.at[0], top, 1.0, 1.0], Side::Bottom, Align::Start, 2.0)
         }
     };
     let first = levels.next().map(|list| {
@@ -526,7 +526,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     });
     let menu = menu.modal_tx(true, overlay::close).children(first);
     let deeper = levels.enumerate().map(|(above, list)| {
-        let from = ui.levels[above].active.unwrap_or_default();
+        let from = open.levels[above].active.unwrap_or_default();
         face()
             .key(format!("menu-{}", above + 1))
             .label("More actions")
@@ -746,7 +746,7 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
             .into(),
             Item::new("Reply in thread", Icon::Thread, move |s, tx| {
                 s.open_thread(&reply, root, tx);
-                let spot = composer::Spot::new(&reply, Some(root));
+                let spot = composer::Spot::new(s, &reply, Some(root));
                 tx.focus_when_shown(composer::key(&spot), false);
             })
             .keys("T")
@@ -935,7 +935,11 @@ pub fn thread(s: &mut State, channel: &Id, root: Ts, button: &str, tx: &mut Tx) 
     };
     let (at, opened) = (channel.clone(), channel.clone());
     let (copied, shown) = (first.clone(), channel.clone());
-    let rows = vec![
+    let split = Pane::Thread {
+        channel: channel.clone(),
+        root,
+    };
+    let mut rows = vec![
         Item::new(label, icon, move |s, _| {
             let cmd = s.store_mut().follow(&at, root, !on);
             s.send(cmd);
@@ -954,6 +958,9 @@ pub fn thread(s: &mut State, channel: &Id, root: Ts, button: &str, tx: &mut Tx) 
         })
         .into(),
     ];
+    if !s.in_split {
+        rows.extend([Row::Line, split_row(split, false)]);
+    }
     show(s, rows, [0.0; 2], tx);
     beside(s, button, Side::Bottom, Align::End);
 }
@@ -1252,7 +1259,9 @@ fn conversation(s: &State, id: &Id) -> Vec<Row> {
     let person = user.filter(|user| !user.is_bot && user.id != s.store().me);
     rows.extend(person.map(|user| hide_row(s, &user)));
     conversation_end(s, &mut rows, &channel);
+    rows.extend([Row::Line, split_row(Pane::Channel(id.clone()), true)]);
     if direct {
+        rows.push(Row::Line);
         let id = id.clone();
         rows.push(
             Item::plain("Close conversation", move |s, _| {
@@ -1265,6 +1274,23 @@ fn conversation(s: &State, id: &Id) -> Vec<Row> {
         rows.push(leave_row(&channel));
     }
     rows
+}
+
+/// Opens something in the split card.
+pub fn split_row(pane: Pane, keys: bool) -> Row {
+    let item = Item::new("Open in split view", Icon::Split, move |s, tx| {
+        s.open_split(pane.clone(), tx);
+    });
+    let item = if keys {
+        item.keys(if crate::keys::MAC {
+            "\u{2318}\u{2325} Click"
+        } else {
+            "Ctrl Alt Click"
+        })
+    } else {
+        item
+    };
+    item.into()
 }
 
 fn leave_row(channel: &Channel) -> Row {
@@ -1281,6 +1307,9 @@ pub fn header(s: &mut State, id: &Id, button: &str, tx: &mut Tx) {
     beside(s, button, Side::Bottom, Align::End);
 }
 
+/// How many rows of the notification menu say when to notify.
+const LEVELS: usize = 3;
+
 fn header_rows(s: &State, id: &Id) -> Vec<Row> {
     let Some(channel) = s.store().channel(id).cloned() else {
         return Vec::new();
@@ -1288,6 +1317,35 @@ fn header_rows(s: &State, id: &Id) -> Vec<Row> {
     let user = channel.user.as_ref();
     let user = user.and_then(|user| s.store().user(user).cloned());
     let mut rows = Vec::new();
+    // What has no room in the header.
+    let tools = header::tools(s);
+    if !tools.huddle {
+        let inner = id.clone();
+        let mut options = crate::huddle::menu_rows(s, id);
+        options.truncate(1);
+        let more = move |s: &State| crate::huddle::menu_rows(s, &inner).split_off(1);
+        rows.extend(options);
+        rows.push(Item::more("More huddle options", more).into());
+        rows.push(Row::Line);
+    }
+    if channel.is_member && !tools.notify {
+        let inner = id.clone();
+        rows.push(Row::Heading("Notify you about…".into()));
+        rows.extend(header::notify_rows(s, id).into_iter().take(LEVELS));
+        // The line between the levels and the rest is not needed here.
+        let more = move |s: &State| header::notify_rows(s, &inner).split_off(LEVELS + 1);
+        rows.push(Item::more("More options", more).into());
+        rows.push(Row::Line);
+    }
+    if !tools.search {
+        let word = if channel.is_dm() {
+            "conversation"
+        } else {
+            "channel"
+        };
+        rows.push(search_row(&format!("Search in {word}"), id));
+        rows.push(Row::Line);
+    }
     if channel.is_dm() {
         rows.push(details_row("Conversation details", id));
         if let Some(user) = &user {
@@ -1304,6 +1362,9 @@ fn header_rows(s: &State, id: &Id) -> Vec<Row> {
         let person = user.filter(|user| !user.is_bot && user.id != s.store().me);
         rows.extend(person.map(|user| hide_row(s, &user)));
         conversation_end(s, &mut rows, &channel);
+        if !s.in_split {
+            rows.extend([Row::Line, split_row(Pane::Channel(id.clone()), false)]);
+        }
         return rows;
     }
     let inner = id.clone();
@@ -1330,6 +1391,9 @@ fn header_rows(s: &State, id: &Id) -> Vec<Row> {
         ]);
     }
     conversation_end(s, &mut rows, &channel);
+    if !s.in_split {
+        rows.extend([Row::Line, split_row(Pane::Channel(id.clone()), false)]);
+    }
     if channel.is_member {
         rows.extend([Row::Line, leave_row(&channel)]);
     }

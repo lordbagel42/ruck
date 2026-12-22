@@ -857,10 +857,7 @@ fn thread(s: &State, live: &Live, cx: &mut Cx<State>) -> El {
     let Some(root) = live.thread else {
         return pane.child(about(s, live));
     };
-    let spot = Spot {
-        channel: live.channel.clone(),
-        thread: Some(root),
-    };
+    let spot = Spot::new(s, &live.channel, Some(root));
     let replies = {
         let store = s.store();
         let known = store.thread(&live.channel, root);

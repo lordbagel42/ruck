@@ -31,10 +31,10 @@ struct Version {
 /// Opens the versions, or closes them where they are open.
 pub fn open(s: &mut State, id: &Id, tx: &mut Tx) {
     let pane = Pane::Versions(id.clone());
-    if s.pane == Some(pane.clone()) {
+    if s.side_pane() == Some(&pane) {
         return s.open_pane(None, tx);
     }
-    if s.pane == Some(Pane::Canvas(id.clone())) {
+    if !s.in_split && s.side_pane() == Some(&Pane::Canvas(id.clone())) {
         canvas::open_page(s, id, tx);
     }
     s.documents.history.chosen = 0;
@@ -121,10 +121,11 @@ pub fn pane(s: &State, id: &Id) -> El {
     let head = row()
         .w_full()
         .h(50.0)
-        .pl(20.0)
+        .pl(if ui::has_back(s) { 16.0 } else { 20.0 })
         .pr(12.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .children(ui::back(s))
         .child(
             text("Version history")
                 .role("heading")
@@ -132,10 +133,7 @@ pub fn pane(s: &State, id: &Id) -> El {
                 .color(theme::text()),
         )
         .child(spacer())
-        .child(
-            ui::icon_button("versions-close", "Close", Icon::Close)
-                .on_press(|s: &mut State, tx: &mut Tx| s.open_pane(None, tx)),
-        );
+        .children(ui::pane_close(s, "versions-close"));
     let ui = &s.documents.history;
     let list = match ui.versions.get(id) {
         None => ui::loading("Loading the versions"),

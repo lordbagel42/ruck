@@ -185,7 +185,7 @@ fn take(s: &mut State, draft: &model::Draft) {
     if draft.at > 0 || draft.channel.is_empty() || s.composer.sync.stashed.contains(&draft.id) {
         return;
     }
-    let spot = Spot::new(&draft.channel, draft.thread);
+    let spot = Spot::new(s, &draft.channel, draft.thread);
     let here = s.composer.drafts.get(&spot);
     let fate = match here {
         Some(here) if here.saved.is_some() => None,
@@ -232,7 +232,7 @@ fn put(s: &mut State, spot: &Spot, draft: &model::Draft) {
 
 /// Opens the conversation of a draft, with the draft in the box.
 pub fn show(s: &mut State, draft: &model::Draft, tx: &mut Tx) {
-    let spot = Spot::new(&draft.channel, draft.thread);
+    let spot = Spot::new(s, &draft.channel, draft.thread);
     swap(s, &spot, Some(draft), tx);
     match draft.thread {
         Some(root) => s.open_thread(&draft.channel, root, tx),

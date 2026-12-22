@@ -51,7 +51,7 @@ fn speed_of_typing() {
         .channel
         .clone()
         .unwrap();
-    let spot = Spot::new(&channel, None);
+    let spot = Spot::new(&window.rt.state, &channel, None);
     let fill = |window: &mut Window, text: &str, caret: usize| {
         window.run(|s, tx| {
             let mut edit = draft::fill(s, &taut_slack::body::mrkdwn(text));

@@ -228,8 +228,17 @@ pub fn first(s: &State) -> (Id, Id) {
 
 /// Opens a list as the page.
 pub fn open_page(s: &mut State, list: &Id, tx: &mut Tx) {
+    if s.splits(tx) {
+        return open_beside(s, list, tx);
+    }
     load(s, list);
     s.go(Page::List(list.clone()), tx);
+}
+
+/// Opens a list beside the page or in the split card.
+pub fn open_beside(s: &mut State, list: &Id, tx: &mut Tx) {
+    load(s, list);
+    s.open_pane(Some(Pane::List(list.clone())), tx);
 }
 
 /// Makes a list and opens it, in a tab of the channel if there is one.
@@ -257,7 +266,7 @@ fn make(
                 if let Err(error) = result {
                     s.toast(format!("Could not add the tab. {error}"), tx);
                     open_page(s, &id, tx);
-                } else if s.page == Page::Channel(channel) {
+                } else if s.shows_channel(&channel) {
                     let tab = crate::channel_tabs::Tab::List(id);
                     crate::channel_tabs::show(s, tab, tx);
                 }
@@ -707,7 +716,7 @@ fn delete(s: &mut State, id: &Id, record: &str, tx: &mut Tx) {
         open.list.apply("list_record_removed", &gone);
         refresh(s, id);
     }
-    if matches!(&s.pane, Some(Pane::Item { record: shown, .. }) if shown == record) {
+    if matches!(s.side_pane(), Some(Pane::Item { record: shown, .. }) if shown == record) {
         s.open_pane(None, tx);
     }
     let params = vec![("list_id", id.to_string()), ("ids", record.to_owned())];
@@ -833,7 +842,7 @@ fn start_edit(s: &mut State, id: &Id, what: What, in_pane: bool, tx: &mut Tx) {
 }
 
 /// Closes the text field and saves what it holds.
-fn finish(s: &mut State, _: &mut Tx) {
+pub fn finish(s: &mut State, _: &mut Tx) {
     let Some(edit) = s.lists.edit.take() else {
         return;
     };

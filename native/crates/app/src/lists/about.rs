@@ -9,7 +9,6 @@ use taut_slack::engine::Cmd;
 use taut_slack::lists::List;
 
 use super::{Open, What, cells, finish, item, open_page, refresh, send, start_edit};
-use crate::channel_tabs::{self, Tab};
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body;
@@ -29,7 +28,7 @@ pub fn menu(s: &mut State, id: &Id, tx: &mut Tx) {
         .list
         .done_column()
         .and_then(|_| Some((open.view()?.show_done, open.view()?.id.clone())));
-    let in_pane = s.pane == Some(Pane::List(id.clone()));
+    let in_pane = s.side_pane() == Some(&Pane::List(id.clone()));
     let here = || id.clone();
     let mut rows: Vec<Row> = Vec::new();
     let list = here();
@@ -92,8 +91,8 @@ pub fn menu(s: &mut State, id: &Id, tx: &mut Tx) {
         rows.push(Row::Line);
         let list = here();
         rows.push(
-            Item::new("Open in split view", Icon::Pane, move |s, tx| {
-                split(s, &list, tx);
+            Item::new("Open in split view", Icon::Split, move |s, tx| {
+                s.open_split(Pane::List(list.clone()), tx);
             })
             .into(),
         );
@@ -112,21 +111,6 @@ pub fn menu(s: &mut State, id: &Id, tx: &mut Tx) {
     menus::width(s, 248.0);
 }
 
-/// Shows the list beside a conversation.
-fn split(s: &mut State, id: &Id, tx: &mut Tx) {
-    // The same list on both sides would have every key twice.
-    match s.page.clone() {
-        Page::List(shown) if shown == *id => s.travel(false, tx),
-        Page::Channel(channel) if channel_tabs::here(s, &channel) == Tab::List(id.clone()) => {
-            channel_tabs::show(s, Tab::Messages, tx);
-        }
-        _ => {}
-    }
-    if s.page != Page::List(id.clone()) {
-        s.open_pane(Some(Pane::List(id.clone())), tx);
-    }
-}
-
 /// The list in the side pane.
 pub fn pane(s: &State, id: &Id, cx: &mut rune::Cx<State>) -> El {
     let opened = id.clone();
@@ -139,6 +123,7 @@ pub fn pane(s: &State, id: &Id, cx: &mut rune::Cx<State>) -> El {
         .gap(6.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .children(ui::back(s))
         .child(
             text(title)
                 .role("heading")
@@ -156,14 +141,7 @@ pub fn pane(s: &State, id: &Id, cx: &mut rune::Cx<State>) -> El {
                 },
             ),
         )
-        .child(
-            ui::icon_button("list-pane-close", "Close", Icon::Close).on_press(
-                |s: &mut State, tx: &mut Tx| {
-                    finish(s, tx);
-                    s.open_pane(None, tx);
-                },
-            ),
-        );
+        .children(ui::pane_close(s, "list-pane-close"));
     col()
         .key("list-pane")
         .role("complementary")
@@ -350,7 +328,7 @@ pub fn archive(s: &mut State, id: &Id, records: Vec<String>, restore: bool, tx: 
     set_archived(s, id, &records, restore);
     let is_open =
         |pane: &Pane| matches!(pane, Pane::Item { record, .. } if records.contains(record));
-    if s.pane.as_ref().is_some_and(is_open) {
+    if s.side_pane().is_some_and(is_open) {
         s.open_pane(None, tx);
     }
     let have = if records.len() == 1 { "has" } else { "have" };

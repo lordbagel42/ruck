@@ -148,10 +148,10 @@ pub fn open(s: &mut State, spot: &Spot, tx: &mut Tx) {
 /// Opens or closes the pane with all threads.
 pub fn show_all(s: &mut State, canvas: &Id, tx: &mut Tx) {
     let pane = Pane::Comments(canvas.clone());
-    if s.pane == Some(pane.clone()) {
+    if s.side_pane() == Some(&pane) {
         return s.open_pane(None, tx);
     }
-    if s.pane == Some(Pane::Canvas(canvas.clone())) {
+    if !s.in_split && s.side_pane() == Some(&Pane::Canvas(canvas.clone())) {
         open_page(s, canvas, tx);
     }
     s.open_pane(Some(pane), tx);
@@ -162,11 +162,11 @@ fn show(s: &mut State, canvas: &Id, root: Ts, tx: &mut Tx) {
     let title = s.canvas.title(canvas).unwrap_or("Canvas").to_owned();
     lists::know_comments(s, &place, &title);
     // The pane can only show one thing.
-    if s.pane == Some(Pane::Canvas(canvas.clone())) {
+    if !s.in_split && s.side_pane() == Some(&Pane::Canvas(canvas.clone())) {
         open_page(s, canvas, tx);
     }
     s.open_thread(&place, root, tx);
-    let spot = composer::Spot::new(&place, Some(root));
+    let spot = composer::Spot::new(s, &place, Some(root));
     tx.focus_when_shown(composer::key(&spot), false);
 }
 
@@ -182,7 +182,7 @@ pub fn mark(s: &State, spot: &Spot, doc: &Doc, at: usize) -> Option<El> {
         let Some(Pane::Thread {
             channel: place,
             root,
-        }) = &s.pane
+        }) = s.side_pane()
         else {
             return false;
         };
@@ -358,11 +358,12 @@ pub fn pane(s: &State, canvas: &Id) -> El {
     let head = row()
         .w_full()
         .h(50.0)
-        .pl(20.0)
+        .pl(if ui::has_back(s) { 16.0 } else { 20.0 })
         .pr(12.0)
         .gap(8.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .children(ui::back(s))
         .child(
             text("Comments")
                 .role("heading")
@@ -386,10 +387,7 @@ pub fn pane(s: &State, canvas: &Id) -> El {
                     menus::beside(s, "canvas-comments-filter", Side::Bottom, Align::End);
                 }),
         )
-        .child(
-            ui::icon_button("canvas-comments-close", "Close", Icon::Close)
-                .on_press(|s: &mut State, tx: &mut Tx| s.open_pane(None, tx)),
-        );
+        .children(ui::pane_close(s, "canvas-comments-close"));
     let list = if shown.is_empty() {
         let (title, words) = if archived {
             ("No archived threads", "Threads that you archive show here.")

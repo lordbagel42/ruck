@@ -343,8 +343,8 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) {
     if s.engine.is_none() || !s.store().booted {
         return;
     }
-    if let Page::Channel(id) = &s.page {
-        let channel = s.store().channel(id).cloned();
+    if let Some(id) = s.here() {
+        let channel = s.store().channel(&id).cloned();
         let mut ids: Vec<String> = channel
             .filter(|channel| has_any(s, channel))
             .map(|channel| on_channel(s, &channel))
@@ -697,10 +697,7 @@ pub fn build(s: &mut State, tx: &mut Tx) {
 /// The lines for the composer's menu.
 pub fn menu_rows(s: &State) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
-    let channel = match &s.page {
-        Page::Channel(id) => s.store().channel(id).cloned(),
-        _ => None,
-    };
+    let channel = s.here().and_then(|id| s.store().channel(&id).cloned());
     let Some(channel) = channel else { return rows };
     let mut seen = Vec::new();
     for (id, spot) in on_channel(s, &channel) {
@@ -886,7 +883,7 @@ fn finish(s: &mut State, tx: &mut Tx) {
         return;
     };
     overlay::close(s, tx);
-    let Page::Channel(channel) = s.page.clone() else {
+    let Some(channel) = s.here() else {
         return;
     };
     let id = one.id.clone();
@@ -900,10 +897,7 @@ fn finish(s: &mut State, tx: &mut Tx) {
 
 pub fn add_view(s: &State) -> El {
     let ui = &s.workflows;
-    let channel = match &s.page {
-        Page::Channel(id) => s.store().channel(id).cloned(),
-        _ => None,
-    };
+    let channel = s.here().and_then(|id| s.store().channel(&id).cloned());
     let taken: Vec<String> = channel.map_or_else(Vec::new, |channel| match ui.goal {
         Goal::Feature => channel.workflows.clone(),
         Goal::Bookmark => {

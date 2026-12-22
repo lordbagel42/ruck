@@ -80,7 +80,7 @@ fn a_new_message_goes_to_the_people_in_the_line() {
     window.until("the message box", |s| s.compose.is_ready());
     window.frame();
     let channel = window.rt.state.direct_with(&["UMINA".into()]).unwrap();
-    let field = composer::key(&Spot::new(&channel, None));
+    let field = composer::key(&Spot::new(&window.rt.state, &channel, None));
     window.run(|_, tx| tx.focus(field, false));
     window.write("Is the zine ready?");
     window.press(Key::Enter);
@@ -372,7 +372,7 @@ fn a_workflow_shows_its_form_and_posts_the_answers() {
     let ship = taut_slack::Id::new("C0003SHIP");
     window.run(|s, tx| s.open_channel(&ship, tx));
     window.until("the tab with workflows", |s| {
-        s.tabs.has_shortcuts() && s.store().channel(&ship).is_some()
+        s.tabs().has_shortcuts() && s.store().channel(&ship).is_some()
     });
     window.click("channel-tab-workflows");
     window.until("the names of the workflows", |s| {

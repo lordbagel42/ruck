@@ -43,6 +43,8 @@ pub struct Ui {
     visible: Range<usize>,
     /// The section under a dragged conversation.
     pub over: Option<String>,
+    /// The user drags a conversation.
+    pub dragging: bool,
     /// What the user picked while the sidebar changes. `None` is the normal sidebar.
     pub picked: Option<FxHashSet<Id>>,
     pub people: People,
@@ -324,7 +326,7 @@ pub fn is_narrow(s: &State) -> bool {
 
 /// Decides where the sidebar goes. Call this before the views, because it measures the window.
 pub fn measure(s: &State, cx: &Cx<State>) {
-    let limit = if s.pane.is_some() {
+    let limit = if s.pane.is_some() || !s.split.is_empty() {
         NARROW_WITH_PANE
     } else {
         NARROW
@@ -342,6 +344,11 @@ pub fn width(s: &State) -> f32 {
         s.prefs.sidebar_width
     };
     width.clamp(MIN_WIDTH, most)
+}
+
+/// How much of the window the sidebar beside the page takes.
+pub fn docked_width(s: &State) -> f32 {
+    if is_docked(s) { width(s) } else { 0.0 }
 }
 
 /// The sidebar beside the page.
@@ -1130,6 +1137,11 @@ fn channel(s: &State, id: &Id, section: &str) -> El {
                 },
             )
             .drag_payload(Moved(id.clone()))
+            .on_payload_drag_start(|s: &mut State, _, _: &mut Tx| s.sidebar.dragging = true)
+            .on_payload_drag_end(|s: &mut State, _, _: &mut Tx| {
+                s.sidebar.dragging = false;
+                s.split_over = false;
+            })
             .drag_preview_label(name.clone())
             .on_secondary_press(move |s: &mut State, at: PointerPress, tx: &mut Tx| {
                 menus::open(s, menus::Target::Channel(menu.clone()), [at.x, at.y], tx);

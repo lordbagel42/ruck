@@ -155,7 +155,11 @@ fn create(s: &mut State, tx: &mut Tx) {
     let comment = body::to_mrkdwn(&super::take_note(s));
     overlay::close(s, tx);
     let send = move |s: &mut State, channel: &Id| {
-        let spot = Spot::new(channel, thread.filter(|_| here.as_ref() == Some(channel)));
+        let spot = Spot::new(
+            s,
+            channel,
+            thread.filter(|_| here.as_ref() == Some(channel)),
+        );
         let file = upload::made(s, name.clone(), source.clone());
         upload::send(s, &spot, vec![file], comment.clone(), false);
     };

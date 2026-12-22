@@ -100,6 +100,12 @@ pub fn tick(s: &mut State, now: f64) -> bool {
     false
 }
 
+/// Whether the pointer is over the open card.
+pub fn is_over_card(s: &State) -> bool {
+    let card = s.profile.card.as_ref();
+    card.is_some_and(|card| card.open && card.inside)
+}
+
 /// The person on the open card, whose dot must be right.
 pub fn person(s: &State) -> Option<&Id> {
     let card = s.profile.card.as_ref();

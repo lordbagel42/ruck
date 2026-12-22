@@ -101,7 +101,7 @@ pub fn talk(s: &mut State, id: &Id, record: &str, tx: &mut Tx) {
     let title = open.list.title.clone();
     know_comments(s, &channel, &title);
     s.open_thread(&channel, root, tx);
-    let spot = composer::Spot::new(&channel, Some(root));
+    let spot = composer::Spot::new(s, &channel, Some(root));
     tx.focus_when_shown(composer::key(&spot), false);
 }
 
@@ -599,6 +599,7 @@ pub fn pane(s: &State, id: &Id, record: &str, _: &mut Cx<State>) -> El {
         .gap(6.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .children(ui::back(s))
         .child(
             text("Item")
                 .role("heading")
@@ -615,14 +616,7 @@ pub fn pane(s: &State, id: &Id, record: &str, _: &mut Cx<State>) -> El {
                 },
             ),
         )
-        .child(
-            ui::icon_button("item-close", "Close", Icon::Close).on_press(
-                |s: &mut State, tx: &mut Tx| {
-                    finish(s, tx);
-                    s.open_pane(None, tx);
-                },
-            ),
-        );
+        .children(ui::pane_close(s, "item-close"));
     let pane = col()
         .key("item-pane")
         .role("complementary")

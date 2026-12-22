@@ -14,7 +14,7 @@ use taut_slack::Id;
 use taut_slack::engine::Cmd;
 use taut_slack::model::User;
 
-pub use card::{hover_avatar, hover_link, person, tick, view as card_view};
+pub use card::{hover_avatar, hover_link, is_over_card, person, tick, view as card_view};
 pub use edit::{open as open_edit, view as edit_view};
 pub use hide::{unhide, view as hide_view};
 pub use status::{open_status, set_status_emoji, status_view};
@@ -207,12 +207,10 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
         .pr(12.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .children(ui::back(s))
         .child(text("Profile").font(theme::TITLE).color(theme::text()))
         .child(spacer())
-        .child(
-            ui::icon_button("profile-close", "Close", Icon::Close)
-                .on_press(|s: &mut State, tx: &mut Tx| s.open_pane(None, tx)),
-        );
+        .children(ui::pane_close(s, "profile-close"));
     let pane = col()
         .key("profile")
         .role("complementary")

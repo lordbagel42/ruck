@@ -394,7 +394,7 @@ fn turn(s: &mut State, by: i32) {
     }
 }
 
-pub fn calendar_view(s: &State) -> El {
+pub fn calendar_view(s: &State, cx: &Cx<State>) -> El {
     let Some(open) = &s.times.month else {
         return el();
     };
@@ -497,19 +497,27 @@ pub fn calendar_view(s: &State) -> El {
             )
             .on_press(|s: &mut State, tx: &mut Tx| end(s, Vec::new(), tx))
     });
-    ui::surface(col())
+    let surface = ui::surface(col())
         .key("calendar")
         .role("dialog")
-        .label("Choose a day")
-        .anchored_fit(open.anchor.clone(), Side::Bottom, Align::Start, 4.0)
-        .focus_return(open.anchor.clone())
-        .modal_tx(true, overlay::close)
-        .padding(12.0)
-        .gap(8.0)
-        .child(head)
-        .child(names)
-        .child(col().children(weeks))
-        .children(clear)
+        .label("Choose a day");
+    ui::beside(
+        s,
+        cx,
+        surface,
+        &open.anchor,
+        Side::Bottom,
+        Align::Start,
+        4.0,
+    )
+    .focus_return(open.anchor.clone())
+    .modal_tx(true, overlay::close)
+    .padding(12.0)
+    .gap(8.0)
+    .child(head)
+    .child(names)
+    .child(col().children(weeks))
+    .children(clear)
 }
 
 #[cfg(test)]

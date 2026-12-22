@@ -13,6 +13,7 @@ pub mod snippet;
 pub mod sync;
 pub mod upload;
 
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -32,7 +33,7 @@ use taut_slack::{Id, Ts};
 use crate::icons::Icon;
 use crate::menus::{self, Item};
 use crate::overlay::{self, Confirm, Never, Overlay};
-use crate::state::State;
+use crate::state::{Page, Pane, State};
 use crate::{blocks, emoji_picker, huddle, messages, sections, theme, times, ui};
 
 pub use complete::view as suggestions;
@@ -45,29 +46,58 @@ const TALLEST_EDIT: f32 = 320.0;
 const TYPING_EVERY: f64 = 3.0;
 
 /// One message box: of a channel, of a thread, or of a message that the user edits.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+///
+/// The same box in the main card and in the split card has the same text, so `split` does not count
+/// when two are compared.
+#[derive(Clone, Debug)]
 pub struct Spot {
     pub channel: Id,
     pub thread: Option<Ts>,
     pub edit: Option<Ts>,
     /// The words that go with something in a dialog, such as a forwarded message.
     note: bool,
+    split: bool,
 }
 
 impl Spot {
-    pub fn new(channel: &Id, thread: Option<Ts>) -> Self {
+    fn text(&self) -> (&Id, Option<Ts>, Option<Ts>, bool) {
+        (&self.channel, self.thread, self.edit, self.note)
+    }
+}
+
+impl PartialEq for Spot {
+    fn eq(&self, other: &Self) -> bool {
+        self.text() == other.text()
+    }
+}
+
+impl Eq for Spot {}
+
+impl Hash for Spot {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.text().hash(state);
+    }
+}
+
+impl Spot {
+    /// The box in the card that this is about.
+    pub fn new(s: &State, channel: &Id, thread: Option<Ts>) -> Self {
         Self {
             channel: channel.clone(),
             thread,
             edit: None,
             note: false,
+            split: s.is_split(),
         }
     }
 
     fn note(channel: &Id) -> Self {
         Self {
+            channel: channel.clone(),
+            thread: None,
+            edit: None,
             note: true,
-            ..Self::new(channel, None)
+            split: false,
         }
     }
 
@@ -211,10 +241,11 @@ pub fn key(spot: &Spot) -> String {
     if spot.note {
         return "composer-note".to_owned();
     }
+    let card = if spot.split { "split-" } else { "" };
     match (spot.thread, spot.edit) {
-        (_, Some(ts)) => format!("composer-edit-{ts}"),
-        (Some(root), _) => format!("composer-{root}"),
-        _ => "composer".to_owned(),
+        (_, Some(ts)) => format!("{card}composer-edit-{ts}"),
+        (Some(root), _) => format!("{card}composer-{root}"),
+        _ => format!("{card}composer"),
     }
 }
 
@@ -239,15 +270,17 @@ pub fn opened(s: &mut State, tx: &mut Tx) {
     s.composer.unsend = None;
     s.composer.complete.close();
     sync::flush(s, tx);
-    if let Some(channel) = s.shared.open.borrow().channel.clone() {
-        s.composer.last = Some(Spot::new(&channel, None));
+    let open = s.shared.open.borrow().channel.clone();
+    let spot = Spot::new(s, &open.unwrap_or_default(), None);
+    tx.focus_when_shown(key(&spot), false);
+    if !spot.channel.is_empty() {
+        s.composer.last = Some(spot);
     }
-    tx.focus("composer", false);
 }
 
 /// A thread opened, and the user can write a reply at once.
 pub fn thread_opened(s: &mut State, channel: &Id, root: Ts, tx: &mut Tx) {
-    let spot = Spot::new(channel, Some(root));
+    let spot = Spot::new(s, channel, Some(root));
     tx.focus(key(&spot), false);
     s.composer.last = Some(spot);
 }
@@ -263,7 +296,8 @@ fn current(s: &State) -> Option<Spot> {
     let shown = last.filter(|spot| {
         spot.channel == channel && (spot.thread.is_none() || spot.thread == open.thread)
     });
-    Some(shown.unwrap_or_else(|| Spot::new(&channel, None)))
+    let thread = shown.and_then(|spot| spot.thread);
+    Some(Spot::new(s, &channel, thread))
 }
 
 /// Empties the box of [`note_view`]. `channel` says whose members the suggestions show first.
@@ -294,8 +328,8 @@ pub fn has_note(s: &State) -> bool {
 }
 
 /// Puts the keyboard into the box for a new message.
-pub fn focus_new(channel: &Id, thread: Option<Ts>, tx: &mut Tx) {
-    tx.focus(key(&Spot::new(channel, thread)), false);
+pub fn focus_new(s: &State, channel: &Id, thread: Option<Ts>, tx: &mut Tx) {
+    tx.focus(key(&Spot::new(s, channel, thread)), false);
 }
 
 pub fn focus_note(s: &State, tx: &mut Tx) {
@@ -337,7 +371,7 @@ pub fn insert(s: &mut State, text: &str, tx: &mut Tx) {
 /// Gives a box this text in Slack's markup, unless the user wrote something else there.
 pub fn fill(s: &mut State, open: Open, text: &str) {
     let Some(channel) = open.channel else { return };
-    let spot = Spot::new(&channel, open.thread);
+    let spot = Spot::new(s, &channel, open.thread);
     let used = s
         .composer
         .text(&spot)
@@ -350,7 +384,8 @@ pub fn fill(s: &mut State, open: Open, text: &str) {
 
 pub fn empty(s: &mut State, open: Open) {
     if let Some(channel) = open.channel {
-        clear(s, &Spot::new(&channel, open.thread));
+        let spot = Spot::new(s, &channel, open.thread);
+        clear(s, &spot);
     }
 }
 
@@ -377,11 +412,10 @@ pub fn edit(s: &mut State, channel: &Id, ts: Ts, tx: &mut Tx) {
     if let Some(open) = s.composer.editing.take() {
         s.composer.drafts.remove(&open);
     }
+    let thread = message.thread_ts.filter(|_| message.is_reply());
     let spot = Spot {
-        channel: channel.clone(),
-        thread: message.thread_ts.filter(|_| message.is_reply()),
         edit: Some(ts),
-        note: false,
+        ..Spot::new(s, channel, thread)
     };
     let text = filled(s, &message.body);
     let draft = Draft {
@@ -395,10 +429,13 @@ pub fn edit(s: &mut State, channel: &Id, ts: Ts, tx: &mut Tx) {
 }
 
 /// Whether the box of [`edit_view`] takes the place of a message's content now.
-pub fn is_editing(s: &State, channel: &Id, in_thread: bool, ts: Ts) -> bool {
+pub fn is_editing(s: &State, at: &messages::Spot, ts: Ts) -> bool {
     let editing = s.composer.editing.as_ref();
     editing.is_some_and(|spot| {
-        spot.edit == Some(ts) && spot.channel == *channel && spot.thread.is_some() == in_thread
+        spot.edit == Some(ts)
+            && spot.channel == at.channel
+            && spot.thread.is_some() == at.thread.is_some()
+            && spot.split == at.split
     })
 }
 
@@ -961,7 +998,7 @@ fn clear(s: &mut State, spot: &Spot) {
 
 /// Sends what waited on the page of drafts.
 pub fn send_draft(s: &mut State, draft: &taut_slack::model::Draft, tx: &mut Tx) {
-    let spot = Spot::new(&draft.channel, draft.thread);
+    let spot = Spot::new(s, &draft.channel, draft.thread);
     let written = body::to_mrkdwn(&draft.body);
     let more = Outgoing {
         broadcast: draft.broadcast,
@@ -1105,7 +1142,7 @@ pub fn view(s: &State, channel: &Id, thread: Option<Ts>, cx: &mut Cx<State>) -> 
     if let Some(note) = closed(s, &known, thread) {
         return outer.pb(20.0).child(note);
     }
-    let spot = Spot::new(channel, thread);
+    let spot = Spot::new(s, channel, thread);
     if let Some(other) = s.plugins.composer_replace::<State>(&spot.open()) {
         return outer.pb(20.0).child(other);
     }
@@ -1363,9 +1400,29 @@ pub fn rich_input(s: &State, edit: &TextEdit) -> El {
         .spellcheck(s.prefs.spellcheck)
 }
 
+/// Whether both cards show this box. They then share its text and its caret.
+fn is_in_both(s: &State, spot: &Spot) -> bool {
+    match (s.split.last(), &s.pane) {
+        (Some(Pane::Channel(id)), _) if spot.thread.is_none() => {
+            *id == spot.channel && s.page == Page::Channel(id.clone())
+        }
+        (Some(split @ Pane::Thread { root, .. }), Some(pane)) => {
+            split == pane && spot.thread == Some(*root)
+        }
+        _ => false,
+    }
+}
+
 fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, tallest: f32) -> El {
     let (bound, typed_at) = (spot.clone(), spot.clone());
     let (moved_at, keyed, pasted) = (spot.clone(), spot.clone(), spot.clone());
+    // Where both cards show this box, only the one that the user is in has the caret.
+    let other = (edit.focused && spot.split != s.in_split).then(|| {
+        let mut other = edit.clone();
+        other.focused = false;
+        other
+    });
+    let edit = other.as_ref().unwrap_or(edit);
     let input = rich_input(s, edit)
         .key(key(spot))
         .label(placeholder(s, spot, channel))
@@ -1384,7 +1441,12 @@ fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, tallest: f3
         .px(13.0)
         .pt(9.0)
         .pb(8.0)
-        .on_edit_opt(move |s: &mut State| Some(s.composer.text_mut(&bound)))
+        .on_edit_opt(move |s: &mut State| {
+            // When the caret goes to the same box in the other card, this one must not take it
+            // away again.
+            let theirs = bound.split != s.in_split && is_in_both(s, &bound);
+            (!theirs).then(|| s.composer.text_mut(&bound))
+        })
         .on_input_change(move |s: &mut State, tx: &mut Tx| typed(s, &typed_at, tx))
         .on_input_selection(move |s: &mut State, tx: &mut Tx| changed(s, &moved_at, tx))
         .on_input_key(move |s: &mut State, event, tx: &mut Tx| on_key(s, &keyed, event, tx))

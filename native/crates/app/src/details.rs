@@ -13,7 +13,7 @@ use crate::icons::Icon;
 use crate::menus::{self, Item};
 use crate::messages::{body, when};
 use crate::overlay::{self, Confirm, Overlay};
-use crate::state::{Page, State};
+use crate::state::State;
 use crate::ui::Look;
 use crate::{
     channel_admin, channel_tabs, header, huddle, invite, settings as prefs, sidebar, theme, ui,
@@ -86,8 +86,8 @@ pub fn open(s: &mut State, channel: &Id, tab: Tab, tx: &mut Tx) {
 
 /// Opens the window of the conversation that the page shows.
 pub fn open_here(s: &mut State, tab: Tab, tx: &mut Tx) {
-    if let Page::Channel(channel) = &s.page {
-        open(s, &channel.clone(), tab, tx);
+    if let Some(channel) = s.here() {
+        open(s, &channel, tab, tx);
     }
 }
 
@@ -685,7 +685,7 @@ fn tabs_page(s: &State, channel: &Channel) -> El {
             .mb(6.0),
     ];
     lines.extend(channel_tabs::list(s, channel));
-    if s.page == Page::Channel(channel.id.clone()) {
+    if s.shows_channel(&channel.id) {
         let add = ui::icon_text_button("details-add-tab", Icon::Plus, "New Tab").on_press(
             |s: &mut State, tx: &mut Tx| {
                 channel_tabs::add_menu(s, tx);

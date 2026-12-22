@@ -1348,7 +1348,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-pub fn list_view(s: &State) -> El {
+pub fn list_view(s: &State, cx: &Cx<State>) -> El {
     let Some(list) = &s.blocks.list else {
         return el();
     };
@@ -1455,11 +1455,11 @@ pub fn list_view(s: &State) -> El {
                 })
                 .on_input_key(on_key),
         );
-    ui::surface(col())
+    let surface = ui::surface(col())
         .key("app-list")
         .role("listbox")
-        .label("Choices")
-        .anchored_fit(key.clone(), Side::Bottom, Align::Start, 4.0)
+        .label("Choices");
+    ui::beside(s, cx, surface, &key, Side::Bottom, Align::Start, 4.0)
         .focus_return(key)
         .modal_tx(true, |s: &mut State, tx: &mut Tx| {
             s.blocks.list = None;

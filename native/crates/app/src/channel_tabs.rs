@@ -11,7 +11,7 @@ use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body;
 use crate::overlay::{self, Overlay};
-use crate::state::State;
+use crate::state::{Pane, State};
 use crate::ui::{self, Look};
 use crate::{blocks, canvas, cards, details, documents, lists, theme, workflows};
 
@@ -102,18 +102,19 @@ impl Ui {
 
 /// Loads the links of the conversation that just opened.
 pub fn opened(s: &mut State, channel: &Id, tx: &mut Tx) {
-    if s.tabs.channel != *channel {
-        s.tabs = Ui {
+    if s.tabs().channel != *channel {
+        let open = std::mem::take(&mut s.tabs_mut().open);
+        *s.tabs_mut() = Ui {
             channel: channel.clone(),
-            open: std::mem::take(&mut s.tabs.open),
+            open,
             ..Ui::default()
         };
         load(s);
         if app(s, channel).is_some() {
             let at = channel.clone();
             blocks::load_home(s, channel, move |s, id| {
-                if s.tabs.channel == at {
-                    s.tabs.home = Some(id);
+                for tabs in of(s, &at) {
+                    tabs.home = Some(id.clone());
                 }
             });
         }
@@ -125,7 +126,7 @@ pub fn opened(s: &mut State, channel: &Id, tx: &mut Tx) {
 }
 
 pub fn here(s: &State, channel: &Id) -> Tab {
-    s.tabs.open.get(channel).cloned().unwrap_or_default()
+    s.tabs().open.get(channel).cloned().unwrap_or_default()
 }
 
 /// The app that a conversation is with.
@@ -136,24 +137,30 @@ fn app(s: &State, channel: &Id) -> Option<Id> {
     is_app.then_some(user)
 }
 
+/// The cards that show this conversation.
+fn of<'a>(s: &'a mut State, channel: &'a Id) -> impl Iterator<Item = &'a mut Ui> {
+    s.tabs.iter_mut().filter(|tabs| tabs.channel == *channel)
+}
+
 fn load(s: &mut State) {
-    let channel = s.tabs.channel.clone();
+    let channel = s.tabs().channel.clone();
     let params = vec![
         ("channel", channel.to_string()),
         ("include_folders", "true".into()),
     ];
     s.ask("bookmarks.list", params, move |s, result, _| {
         // A conversation without links is the usual case, so a failure stays quiet.
-        if let (Ok(found), true) = (result, s.tabs.channel == channel) {
-            s.tabs.links = serde_json::from_value(found["bookmarks"].clone()).unwrap_or_default();
+        let Ok(found) = result else { return };
+        for tabs in of(s, &channel) {
+            tabs.links = serde_json::from_value(found["bookmarks"].clone()).unwrap_or_default();
         }
     });
 }
 
 pub fn show(s: &mut State, tab: Tab, tx: &mut Tx) {
     tx.instant();
-    let channel = s.tabs.channel.clone();
-    s.tabs.open.insert(channel.clone(), tab.clone());
+    let channel = s.tabs().channel.clone();
+    s.tabs_mut().open.insert(channel.clone(), tab.clone());
     match tab {
         Tab::Messages | Tab::About | Tab::Folder(_) | Tab::Workflows => {}
         Tab::Home => blocks::looked(s, &channel, "home"),
@@ -161,24 +168,26 @@ pub fn show(s: &mut State, tab: Tab, tx: &mut Tx) {
         Tab::Canvas(id) => canvas::load(s, &id),
         Tab::Files => {
             let params = vec![("channel", channel.to_string()), ("count", "60".into())];
-            s.tabs.files = crate::files::List::loading();
+            s.tabs_mut().files = crate::files::List::loading();
             s.ask("files.list", params, move |s, result, _| {
-                if s.tabs.channel == channel {
-                    s.tabs.files.land(result);
+                for tabs in of(s, &channel) {
+                    tabs.files.land(result.clone());
                 }
             });
         }
         Tab::Pins => {
             let params = vec![("channel", channel.to_string())];
-            s.tabs.pins = cards::List::loading();
+            s.tabs_mut().pins = cards::List::loading();
             s.ask("pins.list", params, move |s, result, _| {
-                if s.tabs.channel == channel {
-                    let result = result.map(|found| cards::pinned(&channel, &found));
-                    s.tabs.pins.land(result);
+                for tabs in of(s, &channel) {
+                    let result = result.as_ref().map_err(Clone::clone);
+                    let result = result.map(|found| cards::pinned(&channel, found));
+                    tabs.pins.land(result);
                 }
             });
         }
     }
+    s.part(tx);
 }
 
 /// The tabs that the members keep on a channel, without its messages.
@@ -234,7 +243,7 @@ pub fn list(s: &State, channel: &Channel) -> Vec<El> {
     };
     let ink = theme::text();
     let mut out = vec![line(Icon::Bubble.el(18.0, ink), "Messages".into(), ink)];
-    if wants_canvas(s, channel) && s.tabs.channel == channel.id {
+    if wants_canvas(s, channel) && s.tabs().channel == channel.id {
         let add = line(Icon::AddCanvas.el(18.0, ink), "Add canvas".into(), ink);
         out.push(
             add.key("list-add-canvas")
@@ -253,13 +262,7 @@ pub fn list(s: &State, channel: &Channel) -> Vec<El> {
     let kept = &channel.tabs;
     let shown: Vec<&str> = kept.iter().map(|tab| tab.kind.as_str()).collect();
     for (tab, label, icon) in known {
-        let of = |one: &ChannelTab| match &tab {
-            Tab::Canvas(id) | Tab::List(id) => one.file.as_ref() == Some(id),
-            Tab::Files => one.kind == "files",
-            Tab::Pins => one.kind == "pins",
-            _ => one.kind == "workflows",
-        };
-        let at = kept.iter().position(of);
+        let at = tab_at(channel, &tab);
         let more = at.map(|at| {
             let (id, channel) = (kept[at].id.clone(), channel.clone());
             let key = format!("tab-more-{id}");
@@ -273,7 +276,7 @@ pub fn list(s: &State, channel: &Channel) -> Vec<El> {
         });
         out.push(line(icon.el(18.0, ink), label, ink).children(more));
     }
-    if s.tabs.channel == channel.id {
+    if s.tabs().channel == channel.id {
         out.extend(links_in(s, None).map(|link| {
             let id = link.id.clone();
             let label = if link.is_folder() {
@@ -339,6 +342,17 @@ fn change(
     });
 }
 
+/// Where a tab is among those that the members keep.
+fn tab_at(channel: &Channel, tab: &Tab) -> Option<usize> {
+    channel.tabs.iter().position(|one| match tab {
+        Tab::Canvas(id) | Tab::List(id) => one.file.as_ref() == Some(id),
+        Tab::Files => one.kind == "files",
+        Tab::Pins => one.kind == "pins",
+        Tab::Workflows => one.kind == "workflows",
+        _ => false,
+    })
+}
+
 /// What the user can do with one of the tabs that the members keep.
 fn tab_rows(channel: &Channel, at: usize) -> Vec<Row> {
     let tabs = &channel.tabs;
@@ -382,120 +396,262 @@ fn tab_rows(channel: &Channel, at: usize) -> Vec<Row> {
     let file = tabs[at].file.is_some();
     let label = if file { "Remove tab" } else { "Hide tab" };
     let gone = act(label, "remove the tab", "conversations.removeTab", own(&[]));
-    rows.push(gone.into());
+    rows.push(gone.danger().into());
     rows
 }
 
 /// The links in a folder, or the ones that have a tab of their own.
 fn links_in<'a>(s: &'a State, folder: Option<&'a str>) -> impl Iterator<Item = &'a Link> {
-    let links = s.tabs.links.iter().filter(|link| link.kind != SHORTCUT);
+    let links = s.tabs().links.iter().filter(|link| link.kind != SHORTCUT);
     links.filter(move |link| link.parent_id.as_deref().filter(|id| !id.is_empty()) == folder)
 }
 
 /// The workflows among the links of a channel: the id of each link, and what it starts.
 pub fn shortcuts(s: &State, channel: &Id) -> Vec<(String, String)> {
-    if s.tabs.channel != *channel {
+    let Some(tabs) = s.tabs.iter().find(|tabs| tabs.channel == *channel) else {
         return Vec::new();
-    }
-    let links = s.tabs.links.iter().filter(|link| link.kind == SHORTCUT);
+    };
+    let links = tabs.links.iter().filter(|link| link.kind == SHORTCUT);
     links
         .filter_map(|link| Some((link.id.clone(), link.shortcut_id.clone()?)))
         .collect()
 }
 
-pub fn view(s: &State, channel: &Channel) -> El {
-    let here = here(s, &channel.id);
-    let tab = |tab: Tab, label: &str, icon: Icon| {
-        let key = match &tab {
-            Tab::Messages => "channel-tab-messages".to_owned(),
-            Tab::Home => "channel-tab-home".to_owned(),
-            Tab::About => "channel-tab-about".to_owned(),
-            Tab::Files => "channel-tab-files".to_owned(),
-            Tab::Pins => "channel-tab-pins".to_owned(),
-            Tab::Workflows => "channel-tab-workflows".to_owned(),
-            Tab::Folder(id) => format!("channel-tab-{id}"),
-            Tab::Canvas(id) | Tab::List(id) => format!("channel-tab-{id}"),
-        };
-        ui::page_tab(key, label, icon, here == tab)
-            .on_press(move |s: &mut State, tx: &mut Tx| show(s, tab.clone(), tx))
-    };
-    let mut tabs = vec![tab(Tab::Messages, "Messages", Icon::BubbleFilled)];
-    if app(s, &channel.id).is_some() {
-        if s.tabs.channel == channel.id && s.tabs.home.is_some() {
-            tabs.insert(0, tab(Tab::Home, "Home", Icon::Home));
+/// One of the tabs under a conversation's name.
+enum Entry {
+    Page(Tab, String, Icon),
+    /// Offers to start the canvas of the conversation.
+    NewCanvas,
+    Link(Link),
+}
+
+impl Entry {
+    fn label(&self) -> &str {
+        match self {
+            Self::Page(_, label, _) => label,
+            Self::NewCanvas => "Add canvas",
+            Self::Link(link) => link.title(),
         }
-        tabs.push(tab(Tab::About, "About", Icon::Info));
+    }
+
+    /// About how wide the tab is: its icon, its label and the space around them.
+    fn width(&self) -> f32 {
+        let letters = self.label().chars().map(|letter| match letter {
+            'i' | 'j' | 'l' | 'I' | ' ' | '.' | ',' | '\'' | '!' | '|' => 3.8,
+            'f' | 'r' | 't' | '-' => 5.0,
+            'm' | 'w' | 'M' | 'W' => 11.0,
+            letter if letter.is_uppercase() || !letter.is_ascii() => 9.0,
+            _ => 7.2,
+        });
+        37.0 + letters.sum::<f32>().min(180.0)
+    }
+
+    fn view(self, s: &State, channel: &Channel, here: &Tab) -> El {
+        match self {
+            Self::Page(tab, label, icon) => page_tab(channel, tab, &label, icon, here),
+            Self::NewCanvas => {
+                let add = ui::page_tab("add-canvas", "Add canvas", Icon::AddCanvas, false);
+                add.on_press(|s: &mut State| begin_canvas(s))
+            }
+            Self::Link(link) => link_tab(s, &link),
+        }
+    }
+
+    /// The same as a line of the menu with the tabs that have no room.
+    fn row(self, here: &Tab) -> Row {
+        let label = self.label().to_owned();
+        match self {
+            Self::Page(tab, _, icon) => {
+                let open = tab == *here;
+                Item::new(label, icon, move |s, tx| show(s, tab.clone(), tx)).checked(open)
+            }
+            Self::NewCanvas => Item::new(label, Icon::AddCanvas, |s, _| begin_canvas(s)),
+            Self::Link(link) => {
+                let open = link.link.unwrap_or_default();
+                Item::new(label, Icon::Link, move |s, tx| s.open_url(&open, tx))
+            }
+        }
+        .into()
+    }
+}
+
+fn entries(s: &State, channel: &Channel, here: &Tab) -> Vec<Entry> {
+    let page = |tab, label: &str, icon| Entry::Page(tab, label.to_owned(), icon);
+    let mut out = vec![page(Tab::Messages, "Messages", Icon::BubbleFilled)];
+    if app(s, &channel.id).is_some() {
+        if s.tabs().channel == channel.id && s.tabs().home.is_some() {
+            out.insert(0, page(Tab::Home, "Home", Icon::Home));
+        }
+        out.push(page(Tab::About, "About", Icon::Info));
     }
     let known = known(channel);
     let shown: Vec<Tab> = known.iter().map(|(kind, ..)| kind.clone()).collect();
     if wants_canvas(s, channel) {
-        let add = ui::page_tab("add-canvas", "Add canvas", Icon::AddCanvas, false);
-        tabs.push(add.on_press(|s: &mut State| begin_canvas(s)));
+        out.push(Entry::NewCanvas);
     }
-    tabs.extend(
+    out.extend(
         known
             .into_iter()
-            .map(|(kind, label, icon)| tab(kind, &label, icon)),
+            .map(|(kind, label, icon)| Entry::Page(kind, label, icon)),
     );
     // Slack has no tab for these until somebody adds one, but the page needs a name.
-    if here == Tab::Files && !shown.contains(&here) {
-        tabs.push(tab(Tab::Files, "Files", Icon::Files));
+    if *here == Tab::Files && !shown.contains(here) {
+        out.push(page(Tab::Files, "Files", Icon::Files));
     }
-    if here == Tab::Pins && !shown.contains(&here) {
-        tabs.push(tab(Tab::Pins, "Pins", Icon::Pin));
+    if *here == Tab::Pins && !shown.contains(here) {
+        out.push(page(Tab::Pins, "Pins", Icon::Pin));
     }
-    if (here == Tab::Workflows || workflows::has_any(s, channel))
+    if (*here == Tab::Workflows || workflows::has_any(s, channel))
         && !shown.contains(&Tab::Workflows)
     {
-        tabs.push(tab(Tab::Workflows, "Workflows", Icon::Bolt));
+        out.push(page(Tab::Workflows, "Workflows", Icon::Bolt));
     }
-    let links = links_in(s, None).map(|link| {
+    out.extend(links_in(s, None).map(|link| {
         if link.is_folder() {
-            let id = link.id.clone();
-            return tab(Tab::Folder(id.clone()), link.title(), Icon::Folder).on_secondary_press(
-                move |s: &mut State, at, tx| {
-                    link_menu(s, &id, "Remove folder", at, tx);
-                },
-            );
+            return page(Tab::Folder(link.id.clone()), link.title(), Icon::Folder);
         }
-        let (open, id) = (link.link.clone().unwrap_or_default(), link.id.clone());
-        row()
-            .key(format!("link-{}", link.id))
-            .role("link")
-            .label(link.title().to_owned())
-            .help(open.clone())
-            .focusable(true)
-            .press_on_return()
-            .cursor(Cursor::Pointer)
-            .shrink()
+        Entry::Link(link.clone())
+    }));
+    out
+}
+
+fn page_tab(channel: &Channel, tab: Tab, label: &str, icon: Icon, here: &Tab) -> El {
+    let key = match &tab {
+        Tab::Messages => "channel-tab-messages".to_owned(),
+        Tab::Home => "channel-tab-home".to_owned(),
+        Tab::About => "channel-tab-about".to_owned(),
+        Tab::Files => "channel-tab-files".to_owned(),
+        Tab::Pins => "channel-tab-pins".to_owned(),
+        Tab::Workflows => "channel-tab-workflows".to_owned(),
+        Tab::Folder(id) => format!("channel-tab-{id}"),
+        Tab::Canvas(id) | Tab::List(id) => format!("channel-tab-{id}"),
+    };
+    let (open, channel) = (tab.clone(), channel.clone());
+    let menu = tab.clone();
+    ui::page_tab(key, label, icon, *here == tab)
+        .on_press(move |s: &mut State, tx: &mut Tx| show(s, open.clone(), tx))
+        .on_secondary_press(move |s: &mut State, at, tx| {
+            if let Tab::Folder(id) = &menu {
+                return link_menu(s, id, "Remove folder", at, tx);
+            }
+            let rows = page_rows(s, &channel, &menu);
+            menus::show(s, rows, [at.x, at.y], tx);
+        })
+}
+
+/// The menu of a tab: its place, the split card, and its end.
+fn page_rows(s: &State, channel: &Channel, tab: &Tab) -> Vec<Row> {
+    let mut rows = tab_at(channel, tab).map_or_else(Vec::new, |at| tab_rows(channel, at));
+    let pane = match tab {
+        Tab::Canvas(id) => Some(Pane::Canvas(id.clone())),
+        Tab::List(id) => Some(Pane::List(id.clone())),
+        _ => None,
+    };
+    if let Some(pane) = pane.filter(|_| !s.in_split) {
+        let split = Item::new("Open tab in split view", Icon::Split, move |s, tx| {
+            s.open_split(pane.clone(), tx);
+        });
+        let end = rows.pop();
+        if !rows.is_empty() {
+            rows.push(Row::Line);
+        }
+        rows.push(split.into());
+        rows.extend(end.into_iter().flat_map(|end| [Row::Line, end]));
+    }
+    rows
+}
+
+fn link_tab(s: &State, link: &Link) -> El {
+    let (open, id) = (link.link.clone().unwrap_or_default(), link.id.clone());
+    row()
+        .key(format!("link-{}", link.id))
+        .role("link")
+        .label(link.title().to_owned())
+        .help(open.clone())
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .shrink()
+        .h(28.0)
+        .mt(4.0)
+        .max_w(180.0)
+        .px(8.0)
+        .gap(5.0)
+        .center_y()
+        .radius(6.0)
+        .hover_fill(theme::hover())
+        .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&open, tx))
+        .on_secondary_press(move |s: &mut State, at, tx| {
+            link_menu(s, &id, "Remove link", at, tx);
+        })
+        .child(link.mark(s))
+        .child(
+            text(link.title().to_owned())
+                .font(theme::LABEL_BOLD)
+                .color(theme::muted())
+                .shrink()
+                .truncate(),
+        )
+}
+
+/// Splits the tabs into those with room and those in the menu. The open one always has room.
+fn split_entries(mut all: Vec<Entry>, here: &Tab, width: f32) -> (Vec<Entry>, Vec<Entry>) {
+    // The space at the sides, and the button that adds a tab.
+    let room = width - 32.0 - 28.0;
+    if all.iter().map(Entry::width).sum::<f32>() <= room {
+        return (all, Vec::new());
+    }
+    let room = room - MORE_WIDTH;
+    let mut used = 0.0;
+    let fits = |entry: &Entry| {
+        used += entry.width();
+        used <= room
+    };
+    let count = all.iter().map(fits).take_while(|fits| *fits).count();
+    let count = count.max(1);
+    let open = |entry: &Entry| matches!(entry, Entry::Page(tab, ..) if tab == here);
+    if let Some(at) = all.iter().position(open).filter(|at| *at >= count) {
+        let entry = all.remove(at);
+        all.insert(count - 1, entry);
+    }
+    let rest = all.split_off(count);
+    (all, rest)
+}
+
+const MORE_WIDTH: f32 = 62.0;
+
+pub fn view(s: &State, channel: &Channel) -> El {
+    let here = here(s, &channel.id);
+    let width = s.card_width[usize::from(s.is_split())].get();
+    let (tabs, rest) = split_entries(entries(s, channel, &here), &here, width);
+    let id = channel.id.clone();
+    let more = (!rest.is_empty()).then(|| {
+        ui::plain_button("tabs-more", "More tabs")
             .h(28.0)
             .mt(4.0)
-            .max_w(180.0)
             .px(8.0)
-            .gap(5.0)
-            .center_y()
-            .radius(6.0)
+            .gap(2.0)
             .hover_fill(theme::hover())
-            .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&open, tx))
-            .on_secondary_press(move |s: &mut State, at, tx| {
-                link_menu(s, &id, "Remove link", at, tx);
+            .child(text("More").font(theme::LABEL_BOLD).color(theme::muted()))
+            .child(Icon::Down.el(14.0, theme::muted()))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                let Some(channel) = s.store().channel(&id).cloned() else {
+                    return;
+                };
+                let (_, rest) = split_entries(entries(s, &channel, &here), &here, width);
+                let rows = rest.into_iter().map(|entry| entry.row(&here)).collect();
+                menus::show(s, rows, [0.0; 2], tx);
+                menus::beside(s, "tabs-more", Side::Bottom, Align::Start);
             })
-            .child(link.mark(s))
-            .child(
-                text(link.title().to_owned())
-                    .font(theme::LABEL_BOLD)
-                    .color(theme::muted())
-                    .shrink()
-                    .truncate(),
-            )
     });
+    let here = self::here(s, &channel.id);
     row()
         .role("tablist")
         .w_full()
         .h(37.0)
         .px(16.0)
-        .children(tabs)
-        .children(links)
+        .children(tabs.into_iter().map(|entry| entry.view(s, channel, &here)))
+        .children(more)
         .child(
             ui::plain_button("add-tab", "Add a tab")
                 .size(28.0, 28.0)
@@ -517,7 +673,7 @@ fn wants_canvas(s: &State, channel: &Channel) -> bool {
 
 fn begin_canvas(s: &mut State) {
     s.send(Cmd::NewCanvas {
-        channel: Some(s.tabs.channel.clone()),
+        channel: Some(s.tabs().channel.clone()),
         title: String::new(),
     });
 }
@@ -526,7 +682,7 @@ fn new_canvas() -> Vec<Row> {
     vec![
         Item::new("New blank canvas", Icon::Canvas, |s, _| begin_canvas(s)).into(),
         Item::new("Start with a template", Icon::Group, |s, tx| {
-            let to = documents::templates::To::Channel(s.tabs.channel.clone());
+            let to = documents::templates::To::Channel(s.tabs().channel.clone());
             documents::templates::open(s, to, tx);
         })
         .into(),
@@ -535,12 +691,13 @@ fn new_canvas() -> Vec<Row> {
 
 /// Whether the open tab of the open channel is this canvas.
 pub fn shows(s: &State, canvas: &Id) -> bool {
-    let open = matches!(s.page, crate::state::Page::Channel(_));
-    open && s.tabs.open.get(&s.tabs.channel) == Some(&Tab::Canvas(canvas.clone()))
+    let tabs = s.tabs();
+    let shown = tabs.open.get(&tabs.channel) == Some(&Tab::Canvas(canvas.clone()));
+    shown && s.shows_channel(&tabs.channel)
 }
 
 pub fn add_menu(s: &mut State, tx: &mut Tx) {
-    let known = s.store().channel(&s.tabs.channel).cloned();
+    let known = s.store().channel(&s.tabs().channel).cloned();
     let known = known.and_then(|channel| channel.canvas);
     let rows = vec![
         match known {
@@ -551,7 +708,7 @@ pub fn add_menu(s: &mut State, tx: &mut Tx) {
         }
         .into(),
         Item::new("List", Icon::CheckList, |s, tx| {
-            lists::templates::open(s, Some(s.tabs.channel.clone()), tx);
+            lists::templates::open(s, Some(s.tabs().channel.clone()), tx);
         })
         .into(),
         Item::new("Link", Icon::Link, add_link).into(),
@@ -578,8 +735,8 @@ fn link_menu(s: &mut State, id: &str, label: &'static str, at: rune::PointerPres
 
 /// Opens the window that makes a folder for links.
 pub fn add_folder(s: &mut State, tx: &mut Tx) {
-    s.tabs.title = TextEdit::default();
-    s.tabs.folder = true;
+    s.tabs_mut().title = TextEdit::default();
+    s.tabs_mut().folder = true;
     overlay::push(s, Overlay::ChannelLink);
     tx.focus_when_shown("link-title", false);
 }
@@ -590,20 +747,22 @@ pub fn add_link(s: &mut State, tx: &mut Tx) {
 }
 
 fn add_link_to(s: &mut State, folder: Option<String>, tx: &mut Tx) {
-    s.tabs.into = folder;
-    s.tabs.folder = false;
-    s.tabs.title = TextEdit::default();
-    s.tabs.address = TextEdit::default();
+    s.tabs_mut().into = folder;
+    s.tabs_mut().folder = false;
+    s.tabs_mut().title = TextEdit::default();
+    s.tabs_mut().address = TextEdit::default();
     overlay::push(s, Overlay::ChannelLink);
     tx.focus_when_shown("link-address", false);
 }
 
 pub fn remove(s: &mut State, id: &str) {
     let inside = |link: &Link| link.parent_id.as_deref() == Some(id);
-    s.tabs.links.retain(|link| link.id != id && !inside(link));
-    let channel = s.tabs.channel.clone();
+    s.tabs_mut()
+        .links
+        .retain(|link| link.id != id && !inside(link));
+    let channel = s.tabs().channel.clone();
     if here(s, &channel) == Tab::Folder(id.to_owned()) {
-        s.tabs.leave(&channel);
+        s.tabs_mut().leave(&channel);
     }
     let params = vec![
         ("channel", channel.to_string()),
@@ -618,7 +777,7 @@ pub fn remove(s: &mut State, id: &str) {
 }
 
 fn make_folder(s: &mut State, tx: &mut Tx) {
-    let title = s.tabs.title.text.trim();
+    let title = s.tabs().title.text.trim();
     let title = if title.is_empty() {
         "Untitled folder"
     } else {
@@ -626,17 +785,17 @@ fn make_folder(s: &mut State, tx: &mut Tx) {
     }
     .to_owned();
     overlay::close(s, tx);
-    let channel = s.tabs.channel.clone();
+    let channel = s.tabs().channel.clone();
     let params = vec![
         ("channel", channel.to_string()),
         ("title", title),
         ("type", FOLDER.into()),
     ];
     s.ask("bookmarks.add", params, move |s, result, tx| match result {
-        Ok(made) if s.tabs.channel == channel => {
+        Ok(made) if s.tabs().channel == channel => {
             if let Ok(folder) = serde_json::from_value::<Link>(made["bookmark"].clone()) {
                 let id = folder.id.clone();
-                s.tabs.links.push(folder);
+                s.tabs_mut().links.push(folder);
                 show(s, Tab::Folder(id), tx);
             }
         }
@@ -646,10 +805,10 @@ fn make_folder(s: &mut State, tx: &mut Tx) {
 }
 
 fn add(s: &mut State, tx: &mut Tx) {
-    if s.tabs.folder {
+    if s.tabs().folder {
         return make_folder(s, tx);
     }
-    let address = s.tabs.address.text.trim().to_owned();
+    let address = s.tabs().address.text.trim().to_owned();
     if address.is_empty() {
         return;
     }
@@ -658,17 +817,17 @@ fn add(s: &mut State, tx: &mut Tx) {
     } else {
         format!("https://{address}")
     };
-    let title = s.tabs.title.text.trim();
+    let title = s.tabs().title.text.trim();
     let title = if title.is_empty() { &address } else { title }.to_owned();
     overlay::close(s, tx);
     let mut params = vec![("title", title), ("type", "link".into()), ("link", address)];
-    params.extend(s.tabs.into.clone().map(|folder| ("parent_id", folder)));
+    params.extend(s.tabs().into.clone().map(|folder| ("parent_id", folder)));
     bookmark(s, params);
 }
 
 /// Keeps a link or a workflow on the open channel.
 pub fn bookmark(s: &mut State, mut params: Vec<(&str, String)>) {
-    params.push(("channel", s.tabs.channel.to_string()));
+    params.push(("channel", s.tabs().channel.to_string()));
     s.ask("bookmarks.add", params, |s, result, tx| match result {
         Ok(_) => load(s),
         Err(error) => s.toast(format!("Could not add it. {error}"), tx),
@@ -676,14 +835,14 @@ pub fn bookmark(s: &mut State, mut params: Vec<(&str, String)>) {
 }
 
 pub fn link_view(s: &State) -> El {
-    let folder = s.tabs.folder;
+    let folder = s.tabs().folder;
     let address = (!folder).then(|| {
         ui::labeled_field(
             "link-address",
             "Link",
             "https://example.com",
-            &s.tabs.address,
-            |s| Some(&mut s.tabs.address),
+            &s.tabs().address,
+            |s| Some(&mut s.tabs_mut().address),
         )
     });
     let (heading, label, hint) = if folder {
@@ -691,8 +850,8 @@ pub fn link_view(s: &State) -> El {
     } else {
         ("Add a link", "Title", "What the tab says")
     };
-    let title = ui::labeled_field("link-title", label, hint, &s.tabs.title, |s| {
-        Some(&mut s.tabs.title)
+    let title = ui::labeled_field("link-title", label, hint, &s.tabs().title, |s| {
+        Some(&mut s.tabs_mut().title)
     });
     let done = if folder { "Create" } else { "Add" };
     ui::modal(
@@ -822,12 +981,12 @@ fn about(s: &State, id: &Id) -> El {
 pub fn page(s: &State, channel: &Id, cx: &mut Cx<State>) -> Option<El> {
     let list = match here(s, channel) {
         Tab::Messages => return None,
-        Tab::Home => blocks::home(s, s.tabs.home.as_deref().unwrap_or_default()),
+        Tab::Home => blocks::home(s, s.tabs().home.as_deref().unwrap_or_default()),
         Tab::About => about(s, &app(s, channel)?),
         Tab::Canvas(id) => return Some(canvas::tab(s, &id, cx)),
         Tab::List(id) => return Some(lists::view(s, &id, cx)),
         Tab::Folder(id) => folder_page(s, &id),
-        Tab::Files => s.tabs.files.view(
+        Tab::Files => s.tabs().files.view(
             s,
             "No files yet",
             "Files that people share here show up in this list.",
@@ -835,7 +994,7 @@ pub fn page(s: &State, channel: &Id, cx: &mut Cx<State>) -> Option<El> {
         Tab::Workflows => workflows::channel_page(s, channel),
         Tab::Pins => cards::view(
             s,
-            &s.tabs.pins,
+            &s.tabs().pins,
             Icon::Pin,
             "No pins yet",
             "Pin a message from its menu to keep it in this list.",

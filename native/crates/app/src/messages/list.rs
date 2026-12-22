@@ -25,9 +25,10 @@ const OVERSCAN: f32 = 0.3;
 const PICTURES_AHEAD: usize = 20;
 
 pub fn viewport_key(spot: &Spot) -> String {
+    let card = if spot.split { "split-" } else { "" };
     match spot.thread {
-        Some(root) => format!("thread-{}-{root}", spot.channel),
-        None => format!("messages-{}", spot.channel),
+        Some(root) => format!("{card}thread-{}-{root}", spot.channel),
+        None => format!("{card}messages-{}", spot.channel),
     }
 }
 
@@ -37,10 +38,7 @@ pub fn rows_key(spot: &Spot) -> String {
 }
 
 pub fn view(s: &State, channel: &Id, _: &mut Cx<State>) -> El {
-    let spot = Spot {
-        channel: channel.clone(),
-        thread: None,
-    };
+    let spot = Spot::new(s, channel, None);
     el().w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -227,7 +225,7 @@ fn day_pill(s: &State, spot: &Spot) -> Option<El> {
     let day = when::divider(ts.secs(), when::today());
     Some(over(
         "over-day",
-        super::row::day_button(ts, &day).key("day-top"),
+        super::row::day_button(spot, ts, &day).key("day-top"),
     ))
 }
 
@@ -510,10 +508,7 @@ fn jump_button(s: &State, spot: &Spot) -> Option<El> {
 
 /// Loads and shows what was said around a time.
 pub fn jump_to_time(s: &mut State, channel: &Id, ts: Ts, tx: &mut Tx) {
-    let spot = Spot {
-        channel: channel.clone(),
-        thread: None,
-    };
+    let spot = Spot::new(s, channel, None);
     let known = timeline(&s.store(), &spot).is_some_and(|t| super::covers(t, ts));
     if !known {
         let cmd = s.store_mut().open_at(channel, ts);

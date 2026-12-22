@@ -560,7 +560,7 @@ pub fn rename_view(s: &State) -> El {
 
 /// Lets the user drop files on a conversation or thread, and says so while files are over it.
 pub fn drop_zone(s: &State, area: El, channel: &Id, thread: Option<Ts>) -> El {
-    let spot = Spot::new(channel, thread);
+    let spot = Spot::new(s, channel, thread);
     let over = s.composer.upload.over.as_ref() == Some(&spot);
     let (entered, dropped) = (spot.clone(), spot);
     let area = area

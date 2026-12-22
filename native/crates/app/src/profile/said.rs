@@ -139,10 +139,7 @@ fn fetch(s: &mut State, file: &str, then: impl FnOnce(&mut State, File) + 'stati
 
 /// The player needs a place, and a profile is not in a conversation.
 fn play(s: &mut State, file: &File) {
-    let nowhere = Spot {
-        channel: Id::default(),
-        thread: None,
-    };
+    let nowhere = Spot::new(s, &Id::default(), None);
     media::toggle(s, &nowhere, Ts::default(), file);
 }
 

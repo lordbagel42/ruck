@@ -1,8 +1,8 @@
 //! Small parts that every view uses.
 
 use rune::{
-    Align, Color, Cursor, El, IntoMemoKey, LocalTime, ScrollSpec, Side, SurfaceFit, TextEdit, Tx,
-    col, el, row, spacer, text, text_input,
+    Align, Color, Cursor, Cx, El, IntoMemoKey, LocalTime, ScrollSpec, Side, SurfaceFit, TextEdit,
+    Tx, col, el, row, spacer, text, text_input,
 };
 use taut_plugins::Tag;
 use taut_slack::model::{Message, User};
@@ -179,6 +179,62 @@ pub fn scroller(key: impl IntoMemoKey) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+}
+
+/// Whether the pane that is drawn now leads back to something.
+pub fn has_back(s: &State) -> bool {
+    if s.is_split() {
+        s.split.len() > 1
+    } else {
+        s.pane_alone.get()
+    }
+}
+
+/// The way back at the start of a pane: to what the split card showed before, or to the page that
+/// has no room beside the pane.
+pub fn back(s: &State) -> Option<El> {
+    has_back(s).then(|| {
+        plain_button("pane-back", "Back")
+            .size(28.0, 28.0)
+            .ml(1.0)
+            .mr(8.0)
+            .hover_fill(theme::hover())
+            .child(Icon::Left.el(20.0, theme::muted()))
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                if s.in_split {
+                    s.split_back(tx);
+                } else {
+                    s.open_pane(None, tx);
+                }
+            })
+    })
+}
+
+/// Closes a pane that has another way out than [`back`].
+pub fn pane_close(s: &State, key: &'static str) -> Option<El> {
+    let shown = s.is_split() || !s.pane_alone.get();
+    shown.then(|| {
+        icon_button(key, "Close", Icon::Close)
+            .on_press(|s: &mut State, tx: &mut Tx| s.open_pane(None, tx))
+    })
+}
+
+/// Puts something beside the element with the key `anchor`, in the card where the user opened it.
+/// The two cards can show the same keys.
+pub fn beside(
+    s: &State,
+    cx: &Cx<State>,
+    float: El,
+    anchor: &str,
+    side: Side,
+    align: Align,
+    gap: f32,
+) -> El {
+    let place = s.in_split.then(|| cx.window_layout_in("split", anchor));
+    match place.flatten() {
+        Some(place) => float.anchored_rect_fit(place, side, align, gap),
+        None => float.anchored_fit(anchor, side, align, gap),
+    }
 }
 
 /// A menu that opens beside the element with the key `anchor`.

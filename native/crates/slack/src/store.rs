@@ -221,6 +221,8 @@ pub struct Store {
     pub team: Team,
     pub booted: bool,
     pub connected: bool,
+    /// The conversations in the views, which keep all their messages.
+    pub shown: Vec<Id>,
     pub emoji: CustomEmoji,
     pub threads: Vec<ThreadPreview>,
     pub threads_loaded: bool,
@@ -1062,7 +1064,7 @@ impl Store {
     fn trim(&mut self, keep: &Id) {
         for (id, timeline) in &mut self.timelines {
             let extra = timeline.messages.len().saturating_sub(MAX_IDLE_MESSAGES);
-            if id != keep && extra > 0 {
+            if id != keep && !self.shown.contains(id) && extra > 0 {
                 timeline.shorten(MAX_IDLE_MESSAGES);
             }
         }

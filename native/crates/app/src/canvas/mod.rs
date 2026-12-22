@@ -157,8 +157,11 @@ pub fn open(s: &mut State, canvas: &Id, tx: &mut Tx) {
 
 /// Opens a canvas as the page.
 pub fn open_page(s: &mut State, canvas: &Id, tx: &mut Tx) {
+    if s.splits(tx) {
+        return open(s, canvas, tx);
+    }
     load(s, canvas);
-    if s.pane == Some(Pane::Canvas(canvas.clone())) {
+    if s.side_pane() == Some(&Pane::Canvas(canvas.clone())) {
         s.open_pane(None, tx);
     }
     s.go(Page::Canvas(canvas.clone()), tx);
@@ -350,13 +353,14 @@ pub fn pane(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
     let page = id.clone();
     let header = header(s, id, &title, true)
         .child(
-            ui::icon_button("canvas-expand", "Open in the main window", Icon::Expand)
-                .on_press(move |s: &mut State, tx: &mut Tx| open_page(s, &page, tx)),
+            ui::icon_button("canvas-expand", "Open in the main window", Icon::Expand).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    s.open_pane(None, tx);
+                    open_page(s, &page, tx);
+                },
+            ),
         )
-        .child(
-            ui::icon_button("canvas-close", "Close", Icon::Close)
-                .on_press(|s: &mut State, tx: &mut Tx| s.open_pane(None, tx)),
-        );
+        .children(ui::pane_close(s, "canvas-close"));
     col()
         .key("canvas-pane")
         .role("complementary")
@@ -444,14 +448,16 @@ fn header(s: &State, id: &Id, title: &str, narrow: bool) -> El {
         .docs
         .get(id)
         .is_some_and(|doc| doc.saving || doc.due.is_some());
+    let back = narrow.then(|| ui::back(s)).flatten();
     row()
         .w_full()
         .h(50.0)
-        .pl(20.0)
+        .pl(if back.is_some() { 16.0 } else { 20.0 })
         .pr(12.0)
         .gap(4.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .children(back)
         .child(Icon::Canvas.el(20.0, theme::link()))
         .child(el().w(4.0))
         .child(
@@ -484,7 +490,7 @@ fn delete(s: &mut State, id: &Id) {
             danger: true,
             run: Rc::new(move |s: &mut State, tx: &mut Tx| {
                 s.send(Cmd::DeleteFile(gone.clone()));
-                if s.pane == Some(Pane::Canvas(gone.clone())) {
+                if s.side_pane() == Some(&Pane::Canvas(gone.clone())) {
                     s.open_pane(None, tx);
                 }
                 if s.page == Page::Canvas(gone.clone()) {
@@ -577,7 +583,7 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
                 .child(page),
         )
         .children(edits.then(|| buttons(s, id, width < 560.0)))
-        .children(menu(s, id))
+        .children(menu(s, id, cx))
 }
 
 /// The room above a part. Slack uses the larger of the two margins that meet.
@@ -978,7 +984,7 @@ fn buttons(s: &State, id: &Id, narrow: bool) -> El {
 }
 
 /// The menu of what to put in.
-fn menu(s: &State, id: &Id) -> Option<El> {
+fn menu(s: &State, id: &Id, cx: &Cx<State>) -> Option<El> {
     let open = s.canvas.menu?;
     let spot = s.canvas.last.as_ref().filter(|spot| spot.canvas == *id)?;
     let (anchor, side, items, active) = match open {
@@ -1019,10 +1025,10 @@ fn menu(s: &State, id: &Id) -> Option<El> {
         .key("canvas-menu")
         .role("menu")
         .label("Insert")
-        .anchored_fit(anchor, side, Align::Start, 6.0)
         .w(240.0)
         .py(8.0)
         .children(rows.flatten());
+    let list = ui::beside(s, cx, list, &anchor, side, Align::Start, 6.0);
     Some(if active.is_none() {
         list.modal(true, |s: &mut State| s.canvas.menu = None)
     } else {

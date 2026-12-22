@@ -5,10 +5,16 @@ use taut_slack::Ts;
 
 use super::{list, when};
 use crate::overlay::Overlay;
-use crate::state::{Page, State};
+use crate::state::State;
 use crate::theme;
 
 const DAY: i64 = 86_400;
+
+/// The key of the button on a day line.
+pub fn day_key(split: bool, ts: Ts) -> String {
+    let card = if split { "split-" } else { "" };
+    format!("{card}day-{ts}")
+}
 
 pub fn open(s: &mut State, ts: Ts, _: &mut Tx) {
     s.overlay = Some(Overlay::Dates(ts));
@@ -28,10 +34,10 @@ pub fn view(s: &State, anchor: Ts) -> El {
         }
         day
     };
-    let created = match &s.page {
-        Page::Channel(channel) => s.store().channel(channel).map_or(0, |c| c.created),
-        _ => 0,
-    };
+    let created = s.here().map_or(0, |id| {
+        let store = s.store();
+        store.channel(&id).map_or(0, |channel| channel.created)
+    });
     let last_week = today - 7 - (today + 3).rem_euclid(7);
     let entries = [
         ("Most recent", None),
@@ -44,7 +50,12 @@ pub fn view(s: &State, anchor: Ts) -> El {
         .key("dates")
         .role("menu")
         .label("Jump to a date")
-        .anchored(format!("day-{anchor}"), Side::Bottom, Align::Center, 4.0)
+        .anchored(
+            day_key(s.in_split, anchor),
+            Side::Bottom,
+            Align::Center,
+            4.0,
+        )
         .w(240.0)
         .py(8.0)
         .radius(8.0)
@@ -86,7 +97,7 @@ pub fn view(s: &State, anchor: Ts) -> El {
 
 fn go(s: &mut State, secs: Option<i64>, tx: &mut Tx) {
     s.overlay = None;
-    let Page::Channel(channel) = s.page.clone() else {
+    let Some(channel) = s.here() else {
         return;
     };
     match secs {
@@ -95,10 +106,7 @@ fn go(s: &mut State, secs: Option<i64>, tx: &mut Tx) {
             list::jump_to_time(s, &channel, ts, tx);
         }
         None => {
-            let spot = super::Spot {
-                channel,
-                thread: None,
-            };
+            let spot = super::Spot::new(s, &channel, None);
             super::to_end(s, &spot, tx);
         }
     }

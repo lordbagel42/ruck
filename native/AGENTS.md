@@ -72,6 +72,7 @@ Look up Rune methods in `/tmp/src/rune/docs/api-index.md` before you guess, for 
 
 - Speed is the point. The UI thread never does I/O. Nothing runs per frame that can run per change. Rows are virtual, and memoized by `message.revision` and `State::look()`.
 - An idle window draws nothing. `poll` returns true only when something visible changed.
+- The split card shows what `State::split` holds. A view that draws a conversation asks `State::is_split()`, `here()`, `tabs()` and `side_pane()`, not `page` and `pane`, and its keys differ by card. A menu beside a button uses `ui::beside`, because both cards can have the same key.
 - Never hold `store_mut()` while you call a plugin, and never hold any store borrow across a call that takes `&mut State`. Clone the `Arc` you need, drop the borrow, then call.
 - Read users with `store.user(id)`. A miss is recorded and loaded, and `names_version` grows when it lands.
 - Tokens and cookies go only to Slack's hosts. `Client` enforces this. Never log them.

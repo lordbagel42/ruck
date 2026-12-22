@@ -7,7 +7,7 @@ use taut_slack::engine::{Cmd, Event};
 
 use super::set;
 use crate::overlay::{self, Confirm, Never, Overlay};
-use crate::state::{Page, State};
+use crate::state::State;
 use crate::{messages::body, ui};
 
 /// Uses what changes the whole window, at the start and after each change.
@@ -73,7 +73,7 @@ pub fn read_out(s: &State, event: &Event, tx: &mut Tx) {
     let Event::Message { channel, message } = event else {
         return;
     };
-    let here = s.page == Page::Channel(channel.clone()) && s.window_focused;
+    let here = s.is_on_screen(channel) && s.window_focused;
     let mine = message.user.as_ref() == Some(&s.store().me);
     if here
         && !mine

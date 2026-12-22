@@ -25,17 +25,33 @@ const GUTTER: f32 = 36.0;
 pub const HIDDEN: &str = "You’re hiding messages from this person.";
 const QUICK: [&str; 3] = ["white_check_mark", "eyes", "raised_hands"];
 
-/// Where a message shows. One message can be in the channel and in the thread pane at once.
+/// Where a message shows. One message can be in the channel, in the thread pane and in the split
+/// card at once.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Spot {
     pub channel: Id,
     pub thread: Option<Ts>,
+    pub split: bool,
 }
 
 impl Spot {
+    /// The conversation or the thread in the card that this is about.
+    pub fn new(s: &State, channel: &Id, thread: Option<Ts>) -> Self {
+        Self {
+            channel: channel.clone(),
+            thread,
+            split: s.is_split(),
+        }
+    }
+
     /// Starts every key, because keys are unique in the window.
-    fn prefix(&self) -> &'static str {
-        if self.thread.is_some() { "t" } else { "" }
+    pub fn prefix(&self) -> &'static str {
+        match (self.thread.is_some(), self.split) {
+            (false, false) => "",
+            (true, false) => "t",
+            (false, true) => "s",
+            (true, true) => "st",
+        }
     }
 
     /// The button that opens the menu of a message.
@@ -95,7 +111,7 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
     if let Some(latest) = message.latest_reply {
         when::ago(latest.secs()).hash(&mut hash);
     }
-    if composer::is_editing(s, &spot.channel, spot.thread.is_some(), message.ts) {
+    if composer::is_editing(s, spot, message.ts) {
         return build(s, spot, message, &look, &above);
     }
     memo(spot.key(message.ts), hash.finish(), || {
@@ -215,20 +231,20 @@ fn build(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above:
     }
     let mut out = col().w_full();
     match &above.day {
-        Some(day) => out = out.child(day_divider(message.ts, day, above)),
+        Some(day) => out = out.child(day_divider(spot, message.ts, day, above)),
         None => out = out.child(new_line()),
     }
     out.child(row)
 }
 
 /// The line between two days. It takes the colour of the "New" line where both fall together.
-fn day_divider(ts: Ts, day: &str, above: &Above) -> El {
+fn day_divider(spot: &Spot, ts: Ts, day: &str, above: &Above) -> El {
     let color = if above.new {
         theme::new_line()
     } else {
         theme::border()
     };
-    let pill = day_button(ts, day).opacity(if above.floats { 0.0 } else { 1.0 });
+    let pill = day_button(spot, ts, day).opacity(if above.floats { 0.0 } else { 1.0 });
     let mut out = col()
         .w_full()
         .h(49.0)
@@ -252,9 +268,9 @@ fn day_divider(ts: Ts, day: &str, above: &Above) -> El {
 }
 
 /// The name of a day. It opens a menu that jumps to another one.
-pub fn day_button(ts: Ts, day: &str) -> El {
+pub fn day_button(spot: &Spot, ts: Ts, day: &str) -> El {
     row()
-        .key(format!("day-{ts}"))
+        .key(super::dates::day_key(spot.split, ts))
         .role("button")
         .label(format!("{day}. Jump to a date"))
         .cursor(Cursor::Pointer)
@@ -360,7 +376,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         gutter
     };
 
-    let edits = composer::is_editing(s, &spot.channel, spot.thread.is_some(), message.ts);
+    let edits = composer::is_editing(s, spot, message.ts);
     let space = if compact { 1.5 } else { 4.0 };
     let mut content = col().grow(1.0).shrink().min_w(0.0).py(space);
     if edits {
@@ -668,7 +684,7 @@ fn time(s: &State, message: &Message, in_thread: bool) -> El {
 }
 
 fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]) -> Vec<El> {
-    if composer::is_editing(s, &spot.channel, spot.thread.is_some(), message.ts) {
+    if composer::is_editing(s, spot, message.ts) {
         return vec![composer::edit_view(s)];
     }
     let mut out = Vec::new();

@@ -50,10 +50,7 @@ pub fn open(s: &mut State, channel: &Id, ts: Ts, file: &Id, tx: &mut Tx) {
     let dm = s.store().channel(channel).is_some_and(|c| c.is_dm());
     let mark = if dm { "" } else { "#" };
     let quoted = message.attachments.iter().flat_map(|quote| &quote.files);
-    let spot = Spot {
-        channel: channel.clone(),
-        thread: None,
-    };
+    let spot = Spot::new(s, channel, None);
     let shots: Vec<Shot> = message
         .files
         .iter()

@@ -24,6 +24,8 @@ pub struct Side {
     pub origin: String,
     page: Page,
     pane: Option<Pane>,
+    split: Vec<Pane>,
+    in_split: bool,
     recent: Vec<Id>,
     trail: Trail,
     canvas: canvas::Ui,
@@ -80,6 +82,8 @@ impl State {
         swap(&mut *self.shared.test_origin.borrow_mut(), &mut side.origin);
         swap(&mut self.page, &mut side.page);
         swap(&mut self.pane, &mut side.pane);
+        swap(&mut self.split, &mut side.split);
+        swap(&mut self.in_split, &mut side.in_split);
         swap(&mut self.recent, &mut side.recent);
         swap(&mut self.trail, &mut side.trail);
         swap(&mut self.canvas, &mut side.canvas);
@@ -231,7 +235,6 @@ impl State {
         }
         // A huddle goes on, but not the way to one.
         self.huddle.waits_for_dm = false;
-        messages::leaving(self, tx);
         composer::sync::flush(self, tx);
         canvas::tick(self, f64::INFINITY, tx);
         self.save_copy();
@@ -262,6 +265,8 @@ impl State {
             self.pictures.connect(engine);
         }
         let (page, pane) = (std::mem::take(&mut self.page), self.pane.take());
+        let split = std::mem::take(&mut self.split);
+        self.in_split = false;
         if self.store().booted {
             let team = self.store().team.id.clone();
             self.plugins.workspace_ready(&team);
@@ -290,6 +295,10 @@ impl State {
             && self.page == Page::Channel(channel.clone())
         {
             self.open_thread(&channel, root, tx);
+        }
+        if let Some(pane) = split.into_iter().next_back() {
+            self.open_split(pane, tx);
+            self.enter_card(false);
         }
         self.moved();
     }
@@ -425,6 +434,8 @@ impl State {
     pub fn clear_views(&mut self) {
         self.page = Page::Empty;
         self.pane = None;
+        self.split.clear();
+        self.in_split = false;
         self.overlay = None;
         self.compose = Default::default();
         self.directory = Default::default();

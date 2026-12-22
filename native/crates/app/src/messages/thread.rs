@@ -14,13 +14,10 @@ use super::row::{self as message_row, Spot};
 use crate::icons::Icon;
 use crate::plugin_ui::{blur_of, blurred};
 use crate::state::State;
-use crate::{composer, menus, theme, ui};
+use crate::{composer, menus, sidebar, theme, ui};
 
 pub fn view(s: &State, channel: &Id, root: Ts, cx: &mut Cx<State>) -> El {
-    let spot = Spot {
-        channel: channel.clone(),
-        thread: Some(root),
-    };
+    let spot = Spot::new(s, channel, Some(root));
     col()
         .key("thread")
         .role("complementary")
@@ -51,6 +48,9 @@ fn header(s: &State, channel: &Id, root: Ts) -> El {
         thread: Some(root),
     };
     let id = channel.clone();
+    // Beside its conversation, a thread needs no name.
+    let alone = s.is_split() || s.pane_alone.get();
+    let place = alone.then(|| place(s, channel)).flatten();
     row()
         .w_full()
         .h(50.0)
@@ -59,15 +59,14 @@ fn header(s: &State, channel: &Id, root: Ts) -> El {
         .gap(4.0)
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .children(ui::back(s))
         .child(
             text("Thread")
                 .role("heading")
                 .font(theme::TITLE)
-                .color(theme::text())
-                .grow(1.0)
-                .shrink()
-                .truncate(),
+                .color(theme::text()),
         )
+        .child(row().grow(1.0).shrink().pl(8.0).children(place))
         .children(s.plugins.thread_header::<State>(&open))
         .child(
             ui::icon_button("thread-more", "More actions", Icon::More).on_press(
@@ -76,10 +75,33 @@ fn header(s: &State, channel: &Id, root: Ts) -> El {
                 },
             ),
         )
+        .children(ui::pane_close(s, "close-thread"))
+}
+
+/// The conversation of a thread that stands alone.
+fn place(s: &State, id: &Id) -> Option<El> {
+    let channel = s.store().channel(id).cloned()?;
+    let mark = match &channel.user {
+        Some(_) => None,
+        None => Some(sidebar::channel_mark(s, &channel, theme::muted()).size(14.0, 16.0)),
+    };
+    let to = id.clone();
+    let name = s.channel_name(id).to_string();
+    let line = ui::plain_button("thread-place", &name)
+        .shrink()
+        .h(24.0)
+        .px(2.0)
+        .gap(1.0)
+        .hover_fill(theme::hover())
+        .children(mark)
         .child(
-            ui::icon_button("close-thread", "Close", Icon::Close)
-                .on_press(|s: &mut State, tx: &mut Tx| s.open_pane(None, tx)),
-        )
+            text(name)
+                .font(theme::LABEL)
+                .color(theme::muted())
+                .shrink()
+                .truncate(),
+        );
+    Some(line.on_press(move |s: &mut State, tx: &mut Tx| s.open_channel(&to, tx)))
 }
 
 /// The line between the first message and the replies.
@@ -233,10 +255,7 @@ fn card(s: &State, thread: &ThreadPreview, cx: &mut Cx<State>) -> El {
     let dm = known.is_some_and(|channel| channel.is_dm());
     let mark = if dm { "" } else { "# " };
     let title = format!("{mark}{}", s.channel_name(&channel));
-    let spot = Spot {
-        channel: channel.clone(),
-        thread: Some(root),
-    };
+    let spot = Spot::new(s, &channel, Some(root));
     // Once the thread itself is loaded, the card has what the user sends too.
     let store = s.store();
     let loaded = store
@@ -311,7 +330,7 @@ fn card(s: &State, thread: &ThreadPreview, cx: &mut Cx<State>) -> El {
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.messages.page.replying = Some(key.clone());
                 load(s, &key);
-                let spot = composer::Spot::new(&key.0, Some(key.1));
+                let spot = composer::Spot::new(s, &key.0, Some(key.1));
                 tx.focus_when_shown(composer::key(&spot), false);
             })
     };

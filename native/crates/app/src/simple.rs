@@ -122,6 +122,7 @@ pub fn shows_page(s: &State) -> bool {
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    s.card_width[0].set(cx.window_width());
     let chrome = s.prefs.chrome();
     let (content, fill) = match (&s.pane, s.simple.level) {
         (Some(pane), _) => (crate::view::pane(s, pane, cx), theme::bg()),
@@ -288,6 +289,7 @@ fn crumbs(s: &State) -> El {
     if let Some(pane) = &s.pane {
         let name = match pane {
             Pane::Thread { .. } => "Thread",
+            Pane::Channel(_) => "Conversation",
             Pane::Profile(_) => "Profile",
             Pane::Group(_) => "User group",
             Pane::Canvas(_) => "Canvas",

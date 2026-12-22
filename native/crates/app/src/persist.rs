@@ -33,6 +33,8 @@ pub struct Prefs {
     /// The width of the lists on the tabs beside Home, which hold more.
     pub list_width: f32,
     pub pane_width: f32,
+    /// The width of the split card, or none for one that follows the window.
+    pub split_width: Option<f32>,
     pub mode: Mode,
     /// The name of one of `looks::LOOKS`, or an own theme as Slack saves it.
     pub sidebar_theme: String,
@@ -67,6 +69,7 @@ impl Default for Prefs {
             sidebar_width: 289.0,
             list_width: 457.0,
             pane_width: 400.0,
+            split_width: None,
             mode: Mode::default(),
             sidebar_theme: String::new(),
             font: String::new(),

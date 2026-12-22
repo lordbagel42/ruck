@@ -3,7 +3,7 @@
 //! The store sits in a `RefCell` that plugins also read. Never hold a mutable borrow of it while
 //! you call a plugin: take what you need, drop the borrow, then call.
 
-use std::cell::{Ref, RefCell, RefMut};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -65,9 +65,11 @@ pub enum Tab {
     Tools,
 }
 
-/// What the side pane shows.
+/// What the side pane or the split card shows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pane {
+    /// A conversation with its header and tabs. Only the split card shows it.
+    Channel(Id),
     Thread {
         channel: Id,
         root: Ts,
@@ -102,6 +104,18 @@ pub struct State {
     pub tab: Tab,
     pub page: Page,
     pub pane: Option<Pane>,
+    /// What the split card shows, after what it showed before. Empty while it is closed.
+    pub split: Vec<Pane>,
+    /// The user pressed last in the split card, so what opens next opens there.
+    pub in_split: bool,
+    /// The user drags a channel over the place that opens it in the split card.
+    pub split_over: bool,
+    /// Whether the views draw the split card now. See [`State::is_split`].
+    drawn: Cell<Option<bool>>,
+    /// How wide the page and the split card are now.
+    pub card_width: [Cell<f32>; 2],
+    /// The side pane takes all the room of the main card.
+    pub pane_alone: Cell<bool>,
     /// What the side pane showed before it closed.
     pub closed_pane: Option<Pane>,
     pub overlay: Option<Overlay>,
@@ -141,7 +155,8 @@ pub struct State {
     pub sections: sections::Ui,
     pub section_share: section_share::Ui,
     pub sweep: sweep::Ui,
-    pub tabs: channel_tabs::Ui,
+    /// The tabs of the main card and of the split card.
+    pub tabs: [channel_tabs::Ui; 2],
     pub unreads: unreads::Ui,
     pub emoji_add: emoji_add::Ui,
     pub workflows: workflows::Ui,
@@ -232,6 +247,12 @@ impl State {
             tab: Tab::default(),
             page: Page::default(),
             pane: None,
+            split: Vec::new(),
+            in_split: false,
+            split_over: false,
+            drawn: Cell::default(),
+            card_width: Default::default(),
+            pane_alone: Cell::default(),
             closed_pane: None,
             overlay: None,
             window_focused: true,
@@ -264,7 +285,7 @@ impl State {
             sections: sections::Ui::default(),
             section_share: section_share::Ui::default(),
             sweep: sweep::Ui::default(),
-            tabs: channel_tabs::Ui::default(),
+            tabs: Default::default(),
             unreads: unreads::Ui::default(),
             workflows: workflows::Ui::default(),
             asks: Asks::default(),
@@ -544,15 +565,34 @@ impl State {
 
     /// Tells the store and the plugins where the user is now.
     pub fn moved(&mut self) {
-        let open = Open {
-            channel: match &self.page {
-                Page::Channel(channel) => Some(channel.clone()),
+        let (channel, thread) = if self.in_split {
+            let mut shown = self.split.iter().rev();
+            match shown.next() {
+                Some(Pane::Thread { channel, root }) => (Some(channel), Some(*root)),
+                // A profile or a canvas belongs to the conversation that it was opened from.
+                top => {
+                    let mut all = top.into_iter().chain(shown);
+                    let channel = all.find_map(|pane| match pane {
+                        Pane::Channel(channel) | Pane::Thread { channel, .. } => Some(channel),
+                        _ => None,
+                    });
+                    (channel, None)
+                }
+            }
+        } else {
+            let channel = match &self.page {
+                Page::Channel(channel) => Some(channel),
                 _ => None,
-            },
-            thread: match &self.pane {
+            };
+            let thread = match &self.pane {
                 Some(Pane::Thread { root, .. }) => Some(*root),
                 _ => None,
-            },
+            };
+            (channel, thread)
+        };
+        let open = Open {
+            channel: channel.cloned(),
+            thread,
         };
         if *self.shared.open.borrow() != open {
             self.shared.open.replace(open.clone());
@@ -560,15 +600,180 @@ impl State {
         }
     }
 
+    /// The conversation that the user is in.
+    pub fn here(&self) -> Option<Id> {
+        self.shared.open.borrow().channel.clone()
+    }
+
+    /// Whether one of the cards shows this conversation.
+    pub fn is_on_screen(&self, channel: &Id) -> bool {
+        self.page == Page::Channel(channel.clone())
+            || matches!(self.split.last(), Some(Pane::Channel(open)) if open == channel)
+    }
+
+    // ---- the split card ----
+
+    /// Whether this is about the split card: a view that draws it asks, or something that the user
+    /// did there.
+    pub fn is_split(&self) -> bool {
+        self.drawn.get().unwrap_or(self.in_split)
+    }
+
+    /// Draws a part of the split card or of the main one.
+    pub fn draw<R>(&self, split: bool, view: impl FnOnce() -> R) -> R {
+        let before = self.drawn.replace(Some(split));
+        let out = view();
+        self.drawn.set(before);
+        out
+    }
+
+    /// The user went to one of the two cards.
+    pub fn enter_card(&mut self, split: bool) {
+        let split = split && !self.split.is_empty();
+        if self.in_split != split {
+            self.in_split = split;
+            self.moved();
+        }
+    }
+
+    pub fn tabs(&self) -> &channel_tabs::Ui {
+        &self.tabs[usize::from(self.is_split())]
+    }
+
+    pub fn tabs_mut(&mut self) -> &mut channel_tabs::Ui {
+        &mut self.tabs[usize::from(self.in_split)]
+    }
+
+    /// What stands beside the page, or on top in the split card.
+    pub fn side_pane(&self) -> Option<&Pane> {
+        if self.is_split() {
+            self.split.last()
+        } else {
+            self.pane.as_ref()
+        }
+    }
+
+    /// Opens something in the split card in place of what was there. Without a split card, as in
+    /// the simple layout, it opens as usual.
+    pub fn open_split(&mut self, pane: Pane, tx: &mut Tx) {
+        if !self.prefs.simple {
+            self.in_split = true;
+            self.split = vec![pane.clone()];
+        }
+        match pane {
+            Pane::Channel(channel) => self.open_channel(&channel, tx),
+            Pane::Thread { channel, root } => self.open_thread(&channel, root, tx),
+            Pane::Profile(user) => self.open_profile(&user, tx),
+            Pane::Canvas(id) => crate::canvas::open(self, &id, tx),
+            Pane::List(id) => lists::open_beside(self, &id, tx),
+            pane => self.open_pane(Some(pane), tx),
+        }
+    }
+
+    /// Whether what opens now goes to the split card.
+    pub fn splits(&mut self, tx: &Tx) -> bool {
+        self.split_by_keys(tx);
+        self.in_split
+    }
+
+    /// The canvases and lists that a card shows.
+    fn documents(&self, split: bool) -> impl Iterator<Item = Id> {
+        let of = |pane: Option<&Pane>| match pane {
+            Some(Pane::Canvas(id) | Pane::List(id)) => Some(id.clone()),
+            _ => None,
+        };
+        let channel = match (&self.page, self.split.last()) {
+            (_, Some(Pane::Channel(channel))) if split => Some(channel),
+            (Page::Channel(channel), _) if !split => Some(channel),
+            _ => None,
+        };
+        let tab = channel.map(|id| self.draw(split, || channel_tabs::here(self, id)));
+        let tab = match tab {
+            Some(channel_tabs::Tab::Canvas(id) | channel_tabs::Tab::List(id)) => Some(id),
+            _ => None,
+        };
+        let page = match &self.page {
+            Page::Canvas(id) | Page::List(id) if !split => Some(id.clone()),
+            _ => None,
+        };
+        let pane = if split {
+            self.split.last()
+        } else {
+            self.pane.as_ref()
+        };
+        [page, tab, of(pane)].into_iter().flatten()
+    }
+
+    /// Keeps one document out of both cards, because they would share its text fields. The card
+    /// that the user is in keeps it.
+    pub fn part(&mut self, tx: &mut Tx) {
+        let Some(shown) = self.documents(true).next() else {
+            return;
+        };
+        if !self.documents(false).any(|id| id == shown) {
+            return;
+        }
+        if !self.in_split {
+            self.close_split(tx);
+            return;
+        }
+        if matches!(&self.pane, Some(Pane::Canvas(id) | Pane::List(id)) if *id == shown) {
+            self.pane = None;
+        }
+        match self.page.clone() {
+            Page::Channel(channel) => self.tabs[0].leave(&channel),
+            Page::Canvas(id) | Page::List(id) if id == shown => {
+                self.page = self.trail.back.pop().unwrap_or(Page::Threads);
+            }
+            _ => {}
+        }
+    }
+
+    /// A click with these keys opens in the split card, whatever it opens.
+    fn split_by_keys(&mut self, tx: &Tx) {
+        let mods = tx.mods();
+        let command = if crate::keys::MAC {
+            mods.cmd
+        } else {
+            mods.ctrl
+        };
+        if command && mods.alt && !self.in_split && !self.prefs.simple {
+            self.in_split = true;
+            self.split.clear();
+        }
+    }
+
+    /// Shows what the split card showed before.
+    pub fn split_back(&mut self, tx: &mut Tx) {
+        tx.instant();
+        lists::finish(self, tx);
+        self.split.pop();
+        self.enter_card(true);
+        if let Some(Pane::Channel(channel)) = self.split.last().cloned() {
+            channel_tabs::opened(self, &channel, tx);
+        }
+        messages::opened(self, tx);
+        self.moved();
+    }
+
+    pub fn close_split(&mut self, tx: &mut Tx) {
+        tx.instant();
+        lists::finish(self, tx);
+        self.split.clear();
+        self.enter_card(false);
+        messages::opened(self, tx);
+        self.moved();
+    }
+
     pub fn go(&mut self, page: Page, tx: &mut Tx) {
         tx.instant();
+        self.enter_card(false);
         self.sidebar.drawer = false;
         crate::simple::page_opened(self, page != self.page);
         if self.prefs.simple {
             self.pane = None;
         }
         if page != self.page {
-            messages::leaving(self, tx);
             let left = std::mem::replace(&mut self.page, page);
             if left != Page::Empty {
                 self.trail.back.push(left);
@@ -578,6 +783,7 @@ impl State {
                 }
             }
         }
+        self.part(tx);
         messages::opened(self, tx);
         self.moved();
         sidebar::reveal(self, tx);
@@ -677,13 +883,31 @@ impl State {
     }
 
     pub fn open_channel(&mut self, channel: &Id, tx: &mut Tx) {
+        self.split_by_keys(tx);
         self.visited(channel);
         notify::clear(self, channel);
         let cmd = self.store_mut().open(channel);
         self.send(cmd);
-        self.go(Page::Channel(channel.clone()), tx);
+        self.show_channel(channel, tx);
+    }
+
+    fn show_channel(&mut self, channel: &Id, tx: &mut Tx) {
+        if self.in_split {
+            self.open_pane(Some(Pane::Channel(channel.clone())), tx);
+        } else {
+            self.go(Page::Channel(channel.clone()), tx);
+        }
         channel_tabs::opened(self, channel, tx);
         composer::opened(self, tx);
+    }
+
+    /// Whether the card that this is about shows a conversation.
+    pub fn shows_channel(&self, channel: &Id) -> bool {
+        if self.is_split() {
+            matches!(self.split.last(), Some(Pane::Channel(open)) if open == channel)
+        } else {
+            matches!(&self.page, Page::Channel(open) if open == channel)
+        }
     }
 
     pub fn open_thread(&mut self, channel: &Id, root: Ts, tx: &mut Tx) {
@@ -711,18 +935,18 @@ impl State {
         if let Some(root) = root {
             return self.open_reply(channel, root, ts, tx);
         }
-        self.tabs.leave(channel);
+        self.split_by_keys(tx);
+        self.tabs_mut().leave(channel);
         let cmd = self.store_mut().open_at(channel, ts);
         self.send(cmd);
-        self.go(Page::Channel(channel.clone()), tx);
-        channel_tabs::opened(self, channel, tx);
-        composer::opened(self, tx);
+        self.show_channel(channel, tx);
         messages::show(self, channel, ts, tx);
     }
 
     /// Opens a thread at one of its replies.
     pub fn open_reply(&mut self, channel: &Id, root: Ts, ts: Ts, tx: &mut Tx) {
-        if self.page != Page::Channel(channel.clone()) {
+        self.split_by_keys(tx);
+        if !self.in_split && !self.shows_channel(channel) {
             self.open_channel(channel, tx);
         }
         self.open_thread(channel, root, tx);
@@ -737,9 +961,22 @@ impl State {
 
     pub fn open_pane(&mut self, pane: Option<Pane>, tx: &mut Tx) {
         tx.instant();
-        if let Some(closed) = std::mem::replace(&mut self.pane, pane) {
+        if pane.is_some() {
+            self.split_by_keys(tx);
+        } else {
+            lists::finish(self, tx);
+        }
+        if self.in_split {
+            let Some(pane) = pane else {
+                return self.close_split(tx);
+            };
+            if self.split.last() != Some(&pane) {
+                self.split.push(pane);
+            }
+        } else if let Some(closed) = std::mem::replace(&mut self.pane, pane) {
             self.closed_pane = Some(closed);
         }
+        self.part(tx);
         messages::opened(self, tx);
         self.moved();
     }

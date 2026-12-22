@@ -80,10 +80,8 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     match (key, shift) {
         ('g', false) => switcher::open_search(s, "", tx),
         ('f', false) => {
-            let query = match &s.page {
-                Page::Channel(channel) => search::scope(s, channel),
-                _ => String::new(),
-            };
+            let channel = s.here();
+            let query = channel.map_or_else(String::new, |id| search::scope(s, &id));
             switcher::open_search(s, &query, tx);
         }
         ('[', false) if s.prefs.simple => simple::back(s, tx),
@@ -96,6 +94,7 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         ('0', false) => simple::zoom_by(s, 0),
         ('/', false) => shortcuts::toggle(s, tx),
         ('.', false) => {
+            s.enter_card(false);
             let closed = s.closed_pane.take().filter(|_| s.pane.is_none());
             s.open_pane(closed, tx);
         }
@@ -114,7 +113,10 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         ('3' | '#', true) => s.open_tab(Tab::Activity, tx),
         ('4' | '$', true) => s.open_tab(Tab::Files, tx),
         ('5' | '%', true) => s.open_tab(Tab::Later, tx),
-        ('0' | ')', true) => chrome::open_more_menu(s, tx),
+        ('0' | ')', true) => {
+            s.enter_card(false);
+            chrome::open_more_menu(s, tx);
+        }
         ('\\' | '|', true) => return react_to_last(s, tx),
         ('d', true) => sidebar::toggle(s),
         ('1'..='9', false) if s.places().len() > 1 => {
@@ -133,11 +135,8 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 /// Opens the emoji picker for the message under the pointer, else for the newest one.
 fn react_to_last(s: &mut State, tx: &mut Tx) -> bool {
     let newest = || {
-        let (channel, thread) = match (&s.pane, &s.page) {
-            (Some(Pane::Thread { channel, root }), _) => (channel, Some(*root)),
-            (_, Page::Channel(channel)) => (channel, None),
-            _ => return None,
-        };
+        let open = s.shared.open.borrow().clone();
+        let (channel, thread) = (&open.channel?, open.thread);
         let store = s.store();
         let timeline = match thread {
             Some(root) => store.thread(channel, root),
@@ -145,7 +144,7 @@ fn react_to_last(s: &mut State, tx: &mut Tx) -> bool {
         };
         let mut messages = timeline?.messages.iter().rev();
         let message = messages.find(|one| !one.is_deleted() && !one.ephemeral)?;
-        let key = Spot::new(channel, thread);
+        let key = Spot::new(s, channel, thread);
         Some((channel.clone(), message.ts, crate::composer::key(&key)))
     };
     let here = messages::hovered(s).zip(messages::hovered_key(s));
@@ -187,8 +186,7 @@ pub fn unhandled(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         {
             return true;
         }
-        let writes =
-            matches!(s.page, Page::Channel(_)) || matches!(s.pane, Some(Pane::Thread { .. }));
+        let writes = s.here().is_some() || matches!(s.pane, Some(Pane::Thread { .. }));
         if let Key::Text(text) = &event.key
             && writes
             && !text.trim().is_empty()
@@ -221,10 +219,10 @@ pub fn unhandled(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 },
             );
         }
-        Key::Escape if s.pane.is_some() => s.open_pane(None, tx),
+        Key::Escape if s.pane.is_some() && !s.in_split => s.open_pane(None, tx),
         Key::Escape if !simple::shows_page(s) => return false,
         Key::Escape => {
-            let Page::Channel(channel) = s.page.clone() else {
+            let Some(channel) = s.here() else {
                 return false;
             };
             if !messages::on_escape(s) {

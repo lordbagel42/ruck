@@ -9,6 +9,12 @@ fi
 export PATH="$HOME/.cargo/bin:$PATH"
 
 [ -f native/Cargo.toml ] || exit 0
+
+# Huddles build Opus from source, and link the system's sound and TLS libraries.
+if ! dpkg -s cmake libasound2-dev libssl-dev pkg-config >/dev/null 2>&1; then
+  sudo apt-get update -qq
+  sudo apt-get install -y -qq cmake libasound2-dev libssl-dev pkg-config
+fi
 cd native
 rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install
 

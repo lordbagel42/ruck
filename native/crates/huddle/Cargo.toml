@@ -1,0 +1,26 @@
+[package]
+name = "taut-huddle"
+description = "Calls over Amazon Chime, the service behind Slack huddles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cpal = { version = "0.18", features = ["pulseaudio"] }
+futures-util.workspace = true
+opus = "0.4"
+prost = "0.14"
+rtrb = "0.4"
+sonora = "0.3"
+str0m.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+reqwest.workspace = true
+taut-mock.workspace = true
+
+[lints]
+workspace = true

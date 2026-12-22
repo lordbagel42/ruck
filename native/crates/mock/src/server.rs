@@ -44,6 +44,7 @@ pub struct State {
     faults: Arc<Mutex<HashMap<String, Fault>>>,
     latency: Arc<AtomicU64>,
     calls: Arc<Mutex<HashMap<String, u64>>>,
+    pub(crate) meetings: crate::chime::Meetings,
 }
 
 impl State {
@@ -56,6 +57,7 @@ impl State {
             faults: Arc::default(),
             latency: Arc::default(),
             calls: Arc::default(),
+            meetings: Default::default(),
         }
     }
 
@@ -83,6 +85,7 @@ pub async fn serve(listener: tokio::net::TcpListener, state: State) {
         .route("/api/{method}", any(api))
         .route("/cache/{team}/{*what}", post(edge))
         .route("/rtm", get(socket))
+        .route("/chime/{meeting}", any(crate::chime::socket))
         .route("/upload/{id}", post(upload))
         .route("/files/{id}/{name}", get(file))
         .route("/public/{kind}/{name}", get(public))
@@ -1126,6 +1129,12 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 Ok(json!({"files": files}))
             })
         }
+        _ if method.starts_with("rooms.")
+            || method.starts_with("screenhero.")
+            || method.starts_with("huddles.") =>
+        {
+            state.change(|world| world.huddle_call(me, method, params, &state.base))
+        }
         _ => state.change(|world| world.page(me, method, params)),
     }
 }
@@ -1206,6 +1215,10 @@ async fn edge(
     let world = state.lock();
     if cookie(&headers) != Some(&format!("xoxd-mock-{user}")) || !world.users.contains_key(user) {
         return refuse("invalid_auth");
+    }
+    if let "huddles/list" | "huddles/info" = what.as_str() {
+        let channels = input["channel_ids"].as_array().map(Vec::as_slice);
+        return Json(json!({"ok": true, "huddles": world.huddles(user, channels)}));
     }
     let wanted = || input["updated_ids"].as_object().into_iter().flatten();
     let query = input["query"].as_str().unwrap_or_default().to_lowercase();
@@ -1784,6 +1797,25 @@ async fn control(
         "presence" => {
             state.change(|world| world.set_presence(&text("user"), input["active"] != false));
             Ok(json!({}))
+        }
+        // Ends a channel's huddle, or cuts the connection of one user in it.
+        "huddle" => {
+            let id = state.lock().huddle_in(&channel).map(str::to_owned);
+            match (id, input["action"].as_str()) {
+                (Some(id), Some("end")) => {
+                    state.meetings.stop(&id, None, Some(410));
+                    Ok(json!({}))
+                }
+                (Some(id), Some("drop")) => {
+                    state.meetings.stop(&id, input["user"].as_str(), None);
+                    Ok(json!({}))
+                }
+                (Some(id), Some("remove")) => {
+                    state.meetings.stop(&id, input["user"].as_str(), Some(411));
+                    Ok(json!({}))
+                }
+                _ => Err("no_huddle"),
+            }
         }
         // Any socket event, as it is.
         "event" => {

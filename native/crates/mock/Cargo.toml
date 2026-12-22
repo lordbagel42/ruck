@@ -11,6 +11,8 @@ axum.workspace = true
 futures-util.workspace = true
 pulldown-cmark.workspace = true
 serde_json.workspace = true
+str0m.workspace = true
+taut-huddle.workspace = true
 tokio.workspace = true
 
 [lints]

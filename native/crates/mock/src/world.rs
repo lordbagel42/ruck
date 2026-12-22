@@ -76,6 +76,7 @@ pub struct World {
     pub canvases: BTreeMap<String, Canvas>,
     pub lists: BTreeMap<String, crate::lists::Records>,
     pub uploads: HashMap<String, (String, String)>,
+    pub huddles: crate::huddles::Huddles,
     pub next_file: u32,
     pub last_ts: u64,
     pub outbox: Vec<Broadcast>,

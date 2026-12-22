@@ -1,12 +1,14 @@
 //! What surrounds the pages: the bar at the top with the search field, the rail of tabs, and the
 //! menus that open from them.
 
+use std::rc::Rc;
+
 use rune::{Align, Cursor, Cx, El, Side, SurfaceFit, Tx, col, el, row, spacer, text};
 use taut_slack::engine::Cmd;
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
-use crate::overlay::Overlay;
+use crate::overlay::{self, Confirm, Overlay};
 use crate::state::{Page, State, Tab};
 use crate::{
     builder, directory, invite, keys, notify, settings, sidebar, sign_in, switcher, theme, ui,
@@ -616,21 +618,25 @@ pub fn open_workspace_menu(s: &mut State, tx: &mut Tx) {
         );
     }
     rows.push(Row::Line);
+    rows.push(Item::plain("Sign in on mobile", crate::mobile::open).into());
     rows.push(
         Item::plain("Sign in to another workspace", |s, _| {
             s.sign_in = sign_in::Ui::more();
         })
         .into(),
     );
+    rows.push(Row::Line);
     if s.workspaces.get(&team.id).is_some() {
         let id = team.id.clone();
         rows.push(
-            Item::plain(format!("Remove {name}"), move |s, tx| {
+            Item::plain(format!("Remove {name} from Taut"), move |s, tx| {
                 s.forget_workspace(&id, tx)
             })
+            .detail("Your browser stays signed in")
             .into(),
         );
     }
+    rows.push(Item::plain("Sign out", sign_out).into());
     menus::show(s, rows, [RAIL - 12.0, TOP + 49.0], tx);
     menus::width(s, 320.0);
 }
@@ -647,6 +653,29 @@ fn workspace_head(s: &State) -> El {
         &team.name,
         text(address).font(theme::LABEL).color(theme::muted()),
     )
+}
+
+/// Ends the session, once the user is sure.
+fn sign_out(s: &mut State, _: &mut Tx) {
+    let team = s.store().team.clone();
+    let id = team.id;
+    let run = move |s: &mut State, _: &mut Tx| {
+        let id = id.clone();
+        s.ask_account("auth.signout", Vec::new(), move |s, result, tx| {
+            match result {
+                Ok(_) => s.forget_workspace(&id, tx),
+                Err(error) => s.toast(format!("Could not sign out. {error}"), tx),
+            };
+        });
+    };
+    let ask = Confirm {
+        title: format!("Sign out of {}?", team.name),
+        text: "This also signs out the browser that you took the session from.".into(),
+        ok: "Sign out".into(),
+        danger: true,
+        run: Rc::new(run),
+    };
+    overlay::push(s, Overlay::Confirm(ask));
 }
 
 /// A picture with a name and a quiet line, at the top of a menu.
@@ -700,6 +729,9 @@ pub fn open_account_menu(s: &mut State, tx: &mut Tx) {
         let url = format!("https://{domain}.slack.com/account/settings");
         rows.push(Item::plain("Account settings", move |s, tx| s.open_url(&url, tx)).into());
     }
+    rows.push(Row::Line);
+    let team = s.store().team.name.clone();
+    rows.push(Item::plain(format!("Sign out of {team}"), sign_out).into());
     menus::show(s, rows, [0.0; 2], tx);
     menus::beside(s, "me", Side::Right, Align::End);
     menus::gap(s, 12.0);
@@ -809,6 +841,9 @@ pub fn open_more_menu(s: &mut State, tx: &mut Tx) {
         let detail = "Canvases, documents and pictures";
         rows.push(big(Icon::Files, "Files", detail, open));
     }
+    rows.push(Row::Line);
+    let customize = |s: &mut State, _: &mut Tx| settings::open(s, "Navigation");
+    rows.push(Item::plain("Customize navigation bar", customize).into());
     menus::show(s, rows, [0.0; 2], tx);
     menus::beside(s, "tab-more", Side::Right, Align::Center);
     menus::width(s, 360.0);

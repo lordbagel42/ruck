@@ -13,6 +13,7 @@ tooling = ["rune/tooling"]
 [dependencies]
 iana-time-zone = "0.1"
 material-colors = { version = "0.5.0", default-features = false, features = ["std"] }
+qrcodegen = "1.8.0"
 rune.workspace = true
 rune-highlights.workspace = true
 rune-notify.workspace = true

@@ -2,21 +2,57 @@
 
 use std::rc::Rc;
 
-use rune::{Cursor, El, ScrollSpec, TextEdit, Tx, col, memo, row, text};
+use rune::{Align, Cursor, El, ScrollSpec, Side, TextEdit, Tx, col, memo, row, text};
 use taut_slack::Id;
 
 use crate::icons::Icon;
+use crate::menus::{self, Item};
 use crate::messages::body;
 use crate::plugin_ui::{blur_of, blurred};
 use crate::state::{Page, State};
-use crate::{profile, sidebar, theme, ui};
+use crate::{profile, settings, sidebar, theme, ui};
 
+/// The height of a row whose words fit on one line. Two lines make it higher.
 const ROW: f32 = 74.0;
+
+/// Whose conversations show.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Who {
+    #[default]
+    Everyone,
+    Inside,
+    Outside,
+}
 
 #[derive(Default)]
 pub struct Ui {
     find: TextEdit,
     unread_only: bool,
+    who: Who,
+}
+
+/// Opens the menu of the list's title.
+pub fn menu(s: &mut State, tx: &mut Tx) {
+    let rows = vec![
+        Item::plain("Manage VIP", |s, _| settings::open(s, "VIP")).into(),
+        Item::more("Filter conversations", |s| {
+            let choices = [
+                ("Everyone", Who::Everyone),
+                ("Only internal people", Who::Inside),
+                ("Only external people", Who::Outside),
+            ];
+            let row = |(label, who)| {
+                Item::plain(label, move |s, _| s.dms.who = who)
+                    .checked(s.dms.who == who)
+                    .into()
+            };
+            choices.map(row).into()
+        })
+        .into(),
+    ];
+    menus::show(s, rows, [0.0; 2], tx);
+    menus::beside(s, "dms-title", Side::Bottom, Align::Start);
+    menus::width(s, 320.0);
 }
 
 fn list(s: &State) -> Rc<[Id]> {
@@ -28,6 +64,16 @@ fn list(s: &State) -> Rc<[Id]> {
             channel.is_dm() && channel.is_member && (channel.is_open || !channel.latest.is_zero())
         })
         .filter(|channel| !s.dms.unread_only || store.is_unread(channel))
+        .filter(|channel| {
+            let user = channel.user.as_ref().and_then(|id| store.user(id));
+            let outside = channel.is_external
+                || user.is_some_and(|user| user.is_from_outside(&store.team.id));
+            match s.dms.who {
+                Who::Everyone => true,
+                Who::Inside => !outside,
+                Who::Outside => outside,
+            }
+        })
         .collect();
     list.sort_by(|a, b| b.latest.cmp(&a.latest).then_with(|| a.id.cmp(&b.id)));
     let list: Vec<Id> = list.into_iter().map(|channel| channel.id.clone()).collect();
@@ -43,11 +89,12 @@ pub fn view(s: &State) -> El {
     let header = row()
         .w_full()
         .h(50.0)
-        .pl(16.0)
+        .pl(8.0)
         .pr(12.0)
         .gap(8.0)
         .center_y()
-        .child(sidebar::title(s, "Direct messages").grow(1.0))
+        .child(sidebar::title_button(s, "dms-title", "Direct messages").on_press(menu))
+        .child(rune::spacer())
         .child(
             ui::switch(
                 s,
@@ -74,7 +121,9 @@ pub fn view(s: &State) -> El {
         .child(header)
         .child(row().w_full().px(16.0).pt(10.0).pb(12.0).child(field));
     if list.is_empty() {
-        let (title, detail) = if unread {
+        let (title, detail) = if !s.dms.find.text.trim().is_empty() || s.dms.who != Who::Everyone {
+            ("Nothing found", "Try another name or filter.")
+        } else if unread {
             ("You have read everything", "New direct messages show here.")
         } else {
             ("No direct messages", "Start one with the pen above.")
@@ -101,9 +150,8 @@ pub fn view(s: &State) -> El {
                         list.len(),
                         ROW,
                         move |_: &State, at| keys[at].to_string().into(),
-                        move |s: &State, at| draw(s, &rows[at]),
-                    )
-                    .virtual_row_heights(|_: &State, _| ROW),
+                        move |s: &State, at| s.prefs.chrome().draw(|| draw(s, &rows[at])),
+                    ),
             ),
     )
 }
@@ -131,18 +179,14 @@ fn draw(s: &State, id: &Id) -> El {
         let name = s.channel_name(id).to_string();
         let preview = last.as_ref().map(|message| {
             let words = body::plain(s, &message.body).replace('\n', " ");
-            let words = match message.files.first() {
+            match message.files.first() {
                 Some(file) if words.trim().is_empty() => format!("Sent a file: {}", file.label()),
                 _ => words,
-            };
-            let mine = message.user.as_ref() == Some(&s.store().me);
-            if mine {
-                format!("You: {words}")
-            } else if channel.user.is_none() {
-                format!("{}: {words}", ui::author(s, message))
-            } else {
-                words
             }
+        });
+        let status = channel.user.as_ref().and_then(|user| {
+            let emoji = s.store().user(user)?.status_emoji.clone();
+            (!emoji.is_empty()).then(|| body::emoji(s, &emoji, 16.0))
         });
         let open = id.clone();
         let strong = if unread {
@@ -162,9 +206,10 @@ fn draw(s: &State, id: &Id) -> El {
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
-            .h(ROW)
+            .w_full()
+            .min_h(ROW)
             .px(16.0)
-            .pt(15.0)
+            .py(14.0)
             .gap(8.0)
             .items_start()
             .border_sides([0.0, 0.0, 1.0, 0.0], s.prefs.chrome().edge())
@@ -182,7 +227,6 @@ fn draw(s: &State, id: &Id) -> El {
             col()
                 .grow(1.0)
                 .shrink()
-                .gap(2.0)
                 .child(
                     row()
                         .w_full()
@@ -203,31 +247,24 @@ fn draw(s: &State, id: &Id) -> El {
                             let chrome = s.prefs.chrome();
                             profile::vip_mark(s, user, chrome.text, chrome.sidebar)
                         }))
+                        .children(status)
                         .child(rune::spacer())
                         .children((!channel.latest.is_zero()).then(|| {
                             text(ui::when(channel.latest))
-                                .font(theme::LABEL)
+                                .font(if channel.mentions > 0 {
+                                    theme::LABEL_BOLD
+                                } else {
+                                    theme::LABEL
+                                })
                                 .color(s.prefs.chrome().text)
                         }))
                         .children((channel.mentions > 0).then(|| ui::badge(s, channel.mentions))),
                 )
-                .child(
-                    row().w_full().gap(8.0).center_y().child(blurred(
-                        body::line(
-                            s,
-                            preview.as_deref().unwrap_or_default(),
-                            theme::LABEL,
-                            if unread {
-                                s.prefs.chrome().strong
-                            } else {
-                                s.prefs.chrome().text
-                            },
-                        )
-                        .shrink()
-                        .truncate(),
-                        blur.text,
-                    )),
-                ),
+                .children(preview.map(|words| {
+                    let ink = s.prefs.chrome().strong;
+                    let words = body::line(s, &words, theme::BODY, ink);
+                    blurred(words.w_full().wrap().max_lines(2), blur.text)
+                })),
         )
     })
 }

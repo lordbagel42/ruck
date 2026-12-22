@@ -129,6 +129,13 @@ pub const SCENES: &[Scene] = &[
             s.sidebar.drawer = true;
         });
     }),
+    ("mobile", |s| s.scene = Some(crate::mobile::open)),
+    ("dms-menu", |s| {
+        s.scene = Some(|s, tx| {
+            s.open_tab(Tab::Dms, tx);
+            crate::dms::menu(s, tx);
+        });
+    }),
     ("sweep", |s| s.scene = Some(crate::sweep::scene)),
     ("section-new", |s| {
         s.scene = Some(|s, tx| {

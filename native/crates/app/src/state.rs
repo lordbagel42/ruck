@@ -159,6 +159,7 @@ pub struct State {
     pub admin: crate::channel_admin::Ui,
     pub sections: sections::Ui,
     pub section_share: section_share::Ui,
+    pub mobile: crate::mobile::Ui,
     pub sweep: sweep::Ui,
     /// The tabs of the main card and of the split card.
     pub tabs: [channel_tabs::Ui; 2],
@@ -290,6 +291,7 @@ impl State {
             admin: crate::channel_admin::Ui::default(),
             sections: sections::Ui::default(),
             section_share: section_share::Ui::default(),
+            mobile: crate::mobile::Ui::default(),
             sweep: sweep::Ui::default(),
             tabs: Default::default(),
             unreads: unreads::Ui::default(),
@@ -363,6 +365,19 @@ impl State {
                 .map(|(key, value)| (key.to_owned(), value))
                 .collect(),
         });
+    }
+
+    /// The same for a method of the user's session, such as the one that ends it.
+    pub fn ask_account(
+        &mut self,
+        method: &'static str,
+        params: Vec<(&'static str, String)>,
+        then: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Tx) + 'static,
+    ) {
+        self.asks.last += 1;
+        let id = FIRST_ASK + self.asks.last;
+        self.asks.then.insert(id, Box::new(then));
+        self.send(Cmd::CallAccount { id, method, params });
     }
 
     /// The same with a file: the name of its field, its own name, and its bytes.

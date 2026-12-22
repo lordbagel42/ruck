@@ -263,6 +263,21 @@ fn an_app_message_works_in_results_and_pins() {
 }
 
 #[test]
+fn a_user_signs_in_on_the_phone_and_out_here() {
+    let mut window = Window::new();
+    window.run(crate::mobile::open);
+    window.until("the code", crate::mobile::is_ready);
+    window.click("dialog-close");
+    window.run(crate::chrome::open_account_menu);
+    let label = "Sign out of Test Workspace";
+    wait_for_text(&mut window, label);
+    window.rt.click_by_role("menuitem", label);
+    window.frame();
+    window.click("confirm-ok");
+    window.until("the workspace is gone", |s| s.workspaces.active.is_none());
+}
+
+#[test]
 fn files_come_by_kind_owner_and_name() {
     let mut window = Window::new();
     window.run(|s, tx| s.open_tab(crate::state::Tab::Files, tx));

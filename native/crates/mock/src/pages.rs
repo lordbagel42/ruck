@@ -151,6 +151,10 @@ impl World {
                     .collect();
                 Ok(json!({"invites": answers}))
             }
+            // The path has the shape of Slack's, so that the code has its real size.
+            "auth.magicLogins.create" => Ok(json!({"magic_login_url":
+                format!("https://test.slack.com/z-app-{}-{}", "10".repeat(20), "f0".repeat(32))})),
+            "auth.signout" => Ok(json!({"signed_out": true})),
             "users.sharedInvites.list" => {
                 Ok(json!({"invites": self.pages.link.iter().collect::<Vec<_>>()}))
             }

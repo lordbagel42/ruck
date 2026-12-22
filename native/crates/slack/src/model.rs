@@ -80,7 +80,14 @@ pub struct User {
 impl Team {
     pub fn from_json(value: &Value) -> Self {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-        let icon = |size: &str| value["icon"][size].as_str().map(str::to_owned);
+        // Slack draws letters where the workspace has no picture of its own.
+        let own = value["icon"]["image_default"] != true;
+        let icon = |size: &str| {
+            value["icon"][size]
+                .as_str()
+                .filter(|_| own)
+                .map(str::to_owned)
+        };
         Self {
             id: Id::new(value["id"].as_str().unwrap_or_default()),
             name: text(&value["name"]),

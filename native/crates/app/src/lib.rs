@@ -41,6 +41,7 @@ mod lists;
 mod looks;
 mod menus;
 mod messages;
+mod mobile;
 mod notify;
 mod overlay;
 mod own_theme;

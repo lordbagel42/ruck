@@ -280,7 +280,13 @@ pub enum Cmd {
         method: String,
         params: Vec<(String, String)>,
     },
-    /// The same with a file in the field with this name.
+    /// A method for the user's session, which plugins may not call.
+    CallAccount {
+        id: u64,
+        method: &'static str,
+        params: Vec<(&'static str, String)>,
+    },
+    /// The same as [`Cmd::Call`] with a file in the field with this name.
     CallWithFile {
         id: u64,
         method: &'static str,
@@ -1763,6 +1769,14 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 .map(|(key, value)| (key.as_str(), value.as_str()))
                 .collect();
             let result = client.call_for_plugin(&method, &params).await;
+            out.send(Event::Called { id, result });
+        }
+        Cmd::CallAccount { id, method, params } => {
+            let params: Vec<_> = params
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect();
+            let result = client.call(method, &params).await;
             out.send(Event::Called { id, result });
         }
         Cmd::CallWithFile {

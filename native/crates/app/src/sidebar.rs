@@ -414,11 +414,11 @@ pub fn of_tab(s: &State, tab: Tab) -> El {
             .child(top(s))
             .child(conversations(s))
             .children(edit_bar(s)),
-        Tab::Dms => crate::dms::view(s),
-        Tab::Activity => crate::activity::view(s),
+        Tab::Dms => s.prefs.chrome().draw(|| crate::dms::view(s)),
+        Tab::Activity => s.prefs.chrome().draw(|| crate::activity::view(s)),
         Tab::Files => crate::files::sidebar(s),
         Tab::Tools => crate::workflows::sidebar(s),
-        Tab::Later => crate::later::view(s),
+        Tab::Later => s.prefs.chrome().draw(|| crate::later::view(s)),
     }
 }
 
@@ -440,6 +440,27 @@ pub fn title(s: &State, label: &str) -> El {
         .color(s.prefs.chrome().strong)
         .shrink()
         .truncate()
+}
+
+/// The title where it opens a menu.
+pub fn title_button(s: &State, key: &'static str, label: &str) -> El {
+    let chrome = s.prefs.chrome();
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .shrink()
+        .h(30.0)
+        .px(8.0)
+        .gap(5.0)
+        .center_y()
+        .radius(6.0)
+        .hover_fill(chrome.hover())
+        .child(title(s, label))
+        .child(Icon::Down.el(16.0, chrome.strong))
 }
 
 /// A field that searches the list under it.
@@ -485,7 +506,6 @@ fn top(s: &State) -> El {
     } else {
         name
     };
-    let chrome = s.prefs.chrome();
     row()
         .w_full()
         .h(50.0)
@@ -494,23 +514,9 @@ fn top(s: &State) -> El {
         .gap(4.0)
         .center_y()
         .child(
-            row()
-                .key("workspace")
-                .role("button")
+            title_button(s, "workspace", &name)
                 .label(format!("{name}, workspace menu"))
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .shrink()
-                .h(30.0)
-                .px(8.0)
-                .gap(5.0)
-                .center_y()
-                .radius(6.0)
-                .hover_fill(chrome.hover())
-                .on_press(chrome::open_workspace_menu)
-                .child(title(s, &name))
-                .child(Icon::Down.el(16.0, chrome.strong)),
+                .on_press(chrome::open_workspace_menu),
         )
         .child(rune::spacer())
         .child(

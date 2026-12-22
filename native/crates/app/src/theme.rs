@@ -250,6 +250,15 @@ impl Chrome {
         alpha(self.strong, 0.16)
     }
 
+    /// Draws a list on the sidebar with the colours that one can read there, because it can be dark
+    /// beside a light page.
+    pub fn draw<R>(&self, view: impl FnOnce() -> R) -> R {
+        let page = NOW.replace(if self.strong.g > 0.5 { &DARK } else { &LIGHT });
+        let out = view();
+        NOW.set(page);
+        out
+    }
+
     /// The fill of a quiet part on the window, from 0 to 1.
     pub fn plate(&self, strength: f32) -> Color {
         alpha(self.on_window, strength)

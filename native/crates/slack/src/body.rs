@@ -302,7 +302,7 @@ pub struct Call {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Block {
     Text(Vec<Inline>),
-    /// A title and its level, from 1 to 3. The titles of apps have 0.
+    /// A title and its level, from 1 to 3. The titles of apps have 0. Emoji are `:shortcode:`.
     Header(String, u8),
     Quote(Vec<Inline>),
     Code(String),
@@ -415,7 +415,8 @@ pub fn plain_text(body: &[Block], mut name: impl FnMut(&Inline) -> String) -> St
             Block::Context { text, .. } | Block::Thumb { text, .. } | Block::Aside { text, .. } => {
                 line(&mut out, text)
             }
-            Block::Header(text, _) | Block::Code(text) => out.push_str(text),
+            Block::Header(text, _) => out.push_str(&emoji::replace_shortcodes(text)),
+            Block::Code(text) => out.push_str(text),
             Block::Alert { text, .. } => line(&mut out, text),
             Block::Cards(cards) => {
                 for card in cards {
@@ -495,22 +496,27 @@ fn picture(value: &Value) -> Option<Picture> {
 pub fn text_object(value: &Value) -> Vec<Inline> {
     let text = str_of(value, "text");
     if str_of(value, "type") == "plain_text" {
-        let mut out = Vec::new();
-        let (mut plain, mut at) = (0, 0);
-        while let Some(colon) = text[at..].find(':').map(|colon| at + colon) {
-            at = colon + 1;
-            if let Some(end) = shortcode(text, colon) {
-                push_text(&mut out, &text[plain..colon], Style::default());
-                out.push(Inline::Emoji(text[colon + 1..end].to_owned()));
-                at = end + 1;
-                plain = at;
-            }
-        }
-        push_text(&mut out, &text[plain..], Style::default());
-        out
+        with_emoji(text)
     } else {
         flatten(mrkdwn(text))
     }
+}
+
+/// Reads text without any style but with `:shortcode:` emoji.
+pub fn with_emoji(text: &str) -> Vec<Inline> {
+    let mut out = Vec::new();
+    let (mut plain, mut at) = (0, 0);
+    while let Some(colon) = text[at..].find(':').map(|colon| at + colon) {
+        at = colon + 1;
+        if let Some(end) = shortcode(text, colon) {
+            push_text(&mut out, &text[plain..colon], Style::default());
+            out.push(Inline::Emoji(text[colon + 1..end].to_owned()));
+            at = end + 1;
+            plain = at;
+        }
+    }
+    push_text(&mut out, &text[plain..], Style::default());
+    out
 }
 
 /// Joins a parsed body into one run of inlines, for places that hold a single paragraph.
@@ -550,7 +556,7 @@ fn parse_block(block: &Value, out: &mut Body) {
             }
         }
         "header" => out.push(Block::Header(
-            emoji::replace_shortcodes(str_of(&block["text"], "text")),
+            str_of(&block["text"], "text").to_owned(),
             block["level"].as_u64().unwrap_or(0).min(3) as u8,
         )),
         "divider" => out.push(Block::Divider),

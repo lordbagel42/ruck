@@ -24,11 +24,33 @@ const TRIM_EVERY: Duration = Duration::from_millis(250);
 /// A film with more decoded bytes than this decodes again while it plays. Two minutes of a GIF
 /// would take a gigabyte. Most emoji are smaller, and dozens of them can play at once.
 const MAX_FILM: u64 = 4 << 20;
+/// The same for emoji. The picker can show a hundred of them.
+const MAX_MOVING_EMOJI: u64 = 1 << 20;
 /// The largest download that is worth decoding.
 const MAX_ENCODED: usize = 64 << 20;
-/// Pictures in lists are at most this many pixels wide or high.
-const PREVIEW_SIDE: u32 = 1024;
-const FULL_SIDE: u32 = 8192;
+/// The largest emoji that takes its picture from [`Pictures::emoji`], in points.
+pub const EMOJI: f32 = 32.0;
+
+/// How large a picture is in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Detail {
+    Emoji,
+    /// For lists.
+    Preview,
+    Full,
+}
+
+impl Detail {
+    /// The most pixels that the picture is wide or high.
+    fn side(self) -> u32 {
+        match self {
+            Self::Emoji => 2 * EMOJI as u32,
+            Self::Preview => 1024,
+            Self::Full => 8192,
+        }
+    }
+}
+
 /// How many pictures in full size stay, besides the previews.
 const FULL_KEPT: usize = 3;
 const DOWNLOADS: usize = 16;
@@ -89,7 +111,7 @@ struct Entry {
 
 #[derive(Default)]
 struct Known {
-    entries: FxHashMap<(Box<str>, bool), Entry>,
+    entries: FxHashMap<(Box<str>, Detail), Entry>,
     clock: u64,
     trimmed: Option<Instant>,
 }
@@ -142,7 +164,7 @@ impl Pictures {
 
     /// A picture that the user is about to upload. `id` names it in this run of the app.
     pub fn local(&self, id: u64, source: &Source) -> Option<Picture> {
-        let key = (format!("local:{id}").into_boxed_str(), false);
+        let key = (format!("local:{id}").into_boxed_str(), Detail::Preview);
         let mut known = self.known.borrow_mut();
         known.clock += 1;
         let used = known.clock;
@@ -218,21 +240,26 @@ impl Pictures {
 
     /// The picture at an address, small enough for a list. It starts to load on the first call.
     pub fn get(&self, url: &str) -> Option<Picture> {
-        self.load(url, false)
+        self.load(url, Detail::Preview)
     }
 
     /// The picture in its own size, for the viewer.
     pub fn get_full(&self, url: &str) -> Option<Picture> {
-        self.load(url, true)
+        self.load(url, Detail::Full)
+    }
+
+    /// A small copy for an emoji. Most emoji have 128 pixels and many frames.
+    pub fn emoji(&self, url: &str) -> Option<Picture> {
+        self.load(url, Detail::Emoji)
     }
 
     /// Lets go of a picture in its own size, which can take 256 MB.
     pub fn forget_full(&self, url: &str) {
-        let key = (Box::from(url), true);
+        let key = (Box::from(url), Detail::Full);
         self.known.borrow_mut().entries.remove(&key);
     }
 
-    fn load(&self, url: &str, full: bool) -> Option<Picture> {
+    fn load(&self, url: &str, detail: Detail) -> Option<Picture> {
         if url.is_empty() {
             return None;
         }
@@ -244,7 +271,7 @@ impl Pictures {
         if known.trimmed.is_none_or(|at| at.elapsed() > TRIM_EVERY) {
             known.trim();
         }
-        let key = (Box::from(url), full);
+        let key = (Box::from(url), detail);
         if let Some(entry) = known.entries.get_mut(&key) {
             entry.used = clock;
             let old = |at: &Option<Instant>| at.is_none_or(|at| at.elapsed() > RETRY_AFTER);
@@ -254,7 +281,7 @@ impl Pictures {
                 return Some(entry.picture.clone());
             }
         }
-        let picture = self.start(network, cache, waker, url, full);
+        let picture = self.start(network, cache, waker, url, detail);
         let entry = Entry {
             picture: picture.clone(),
             used: clock,
@@ -269,20 +296,27 @@ impl Pictures {
         cache: &Arc<ImageCache>,
         waker: &Waker,
         url: &str,
-        full: bool,
+        detail: Detail,
     ) -> Picture {
         let state = Arc::new(Progress::default());
         // Only Rune's own cache plays animations. Its fetch threads wait here for the bytes.
         let (pixels, decoder) = if is_gif(url) {
-            let limits = ImageLimits::new().with_stream_animations_over(MAX_FILM);
             let ask = || {
                 let (sender, bytes) = mpsc::channel::<Vec<u8>>();
-                let image = cache.fetch_keyed_with_limits(key(url), limits, move |_| {
+                let wait = move |_| {
                     bytes
                         .recv_timeout(Duration::from_secs(60))
                         .map(Arc::from)
                         .map_err(|error| ImageError(error.to_string()))
-                });
+                };
+                let limits = ImageLimits::new();
+                let image = if detail == Detail::Emoji {
+                    let limits = limits.with_stream_animations_over(MAX_MOVING_EMOJI);
+                    cache.fetch_keyed_scaled_with_limits(key(url), EMOJI, 2.0, limits, wait)
+                } else {
+                    let limits = limits.with_stream_animations_over(MAX_FILM);
+                    cache.fetch_keyed_with_limits(key(url), limits, wait)
+                };
                 (image, sender)
             };
             let (mut image, mut sender) = ask();
@@ -305,7 +339,7 @@ impl Pictures {
         let picture = Picture { pixels, state };
         let job = Job {
             url: url.to_owned(),
-            side: if full { FULL_SIDE } else { PREVIEW_SIDE },
+            side: detail.side(),
             picture: picture.clone(),
             decoder,
         };
@@ -350,7 +384,10 @@ impl Known {
         let mut ages: Vec<_> = self
             .entries
             .iter()
-            .map(|((_, full), entry)| (*full, entry.used, entry.picture.bytes()))
+            .map(|((_, detail), entry)| {
+                let full = *detail == Detail::Full;
+                (full, entry.used, entry.picture.bytes())
+            })
             .collect();
         ages.sort_unstable();
         // The pictures in full size come last. One of them can be larger than the budget.
@@ -368,9 +405,10 @@ impl Known {
         }
         let extra = full.len().checked_sub(FULL_KEPT + 1);
         let old_full = extra.map_or(0, |last| full[last].1);
-        self.entries.retain(|(_, full), entry| {
+        self.entries.retain(|(_, detail), entry| {
             let loads = entry.picture.state.end.get().is_none();
-            loads || entry.used > if *full { old_full } else { old }
+            let full = *detail == Detail::Full;
+            loads || entry.used > if full { old_full } else { old }
         });
     }
 }

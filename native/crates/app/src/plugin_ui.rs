@@ -11,7 +11,7 @@ use taut_plugins::{Blur, Bundled, Hook, Owner, Shared, field_key};
 use taut_slack::{Id, emoji};
 
 use crate::icons::Icon;
-use crate::images::Pictures;
+use crate::images::{self, Pictures};
 use crate::state::State;
 use crate::{theme, ui};
 
@@ -336,7 +336,11 @@ fn build_emoji(name: &str, size: f32, shared: &Shared, pictures: &Pictures) -> E
             continue;
         }
         let square = el().size(size, size);
-        return match pictures.get(url) {
+        let image = match size {
+            ..=images::EMOJI => pictures.emoji(url),
+            _ => pictures.get(url),
+        };
+        return match image {
             Some(image) => square.pixels_fit(image.pixels(), SurfaceFit::Fit),
             None => square,
         };

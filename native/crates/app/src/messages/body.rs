@@ -15,7 +15,7 @@ use super::{apps, files, look, when};
 use crate::blocks::{self, Host};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{links, menus, profile, search, theme, ui, workflows};
+use crate::{images, links, menus, profile, search, theme, ui, workflows};
 
 /// More emoji than this in a message keep their usual size.
 const MAX_JUMBO: usize = 23;
@@ -183,20 +183,21 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                 let text = run(s, items, paint);
                 out.push(if app { text.mt(above).mb(below) } else { text });
             }
-            Block::Header(title, level) => out.push(
-                text(title.clone())
-                    .font(match level {
+            Block::Header(title, level) => {
+                let paint = Paint {
+                    style: match level {
                         1 => theme::HEADER,
                         2 => theme::HEADER_MEDIUM,
                         _ => theme::NAME,
-                    })
-                    .color(paint.color)
-                    .w_full()
-                    .wrap()
-                    .mt(if view || at == 0 { 4.0 } else { 15.0 })
-                    .mb(below)
-                    .selectable(true),
-            ),
+                    },
+                    ..inner(paint)
+                };
+                out.push(
+                    run(s, &body::with_emoji(title), paint)
+                        .mt(if view || at == 0 { 4.0 } else { 15.0 })
+                        .mb(below),
+                );
+            }
             Block::Quote(items) => {
                 marked |= mark;
                 let paint = Paint {
@@ -653,7 +654,7 @@ impl<'a> Run<'a> {
             self.helps.push((range, help));
             return;
         }
-        let image = custom_emoji(self.s, name).and_then(|url| self.s.pictures.get(&url));
+        let image = custom_emoji(self.s, name).and_then(|url| self.s.pictures.emoji(&url));
         let range = self.push(&help);
         if let Some(image) = image {
             let descent = size * 0.24;
@@ -933,7 +934,11 @@ pub fn emoji(s: &State, name: &str, size: f32) -> El {
             .child(text(glyph).font(style));
     }
     let picture = el().size(size, size);
-    match custom_emoji(s, name).and_then(|url| s.pictures.get(&url)) {
+    let load = |url: String| match size {
+        ..=images::EMOJI => s.pictures.emoji(&url),
+        _ => s.pictures.get(&url),
+    };
+    match custom_emoji(s, name).and_then(load) {
         Some(image) => picture.pixels_fit(image.pixels(), SurfaceFit::Fit),
         None => picture,
     }

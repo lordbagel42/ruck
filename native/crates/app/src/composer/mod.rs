@@ -1617,7 +1617,7 @@ pub fn picture(s: &State, name: &str) -> Option<rune::InlineImage> {
         return None;
     }
     let url = s.store().custom_emoji(name).cloned()?;
-    let image = s.pictures.get(&url)?;
+    let image = s.pictures.emoji(&url)?;
     Some(rune::InlineImage::new(image.pixels().clone(), 22.0, 16.0, 6.0).label(format!(":{name}:")))
 }
 

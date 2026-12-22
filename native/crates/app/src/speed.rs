@@ -194,14 +194,19 @@ fn speed_of_the_largest_workspace() {
         ..Mods::NONE
     };
     let switches = |window: &mut Window, what: &str| {
-        let mut times = Vec::new();
+        // The first time, the frame of the key shows grey bars. The messages come in a later one.
+        let (mut first, mut slowest) = (Vec::new(), Vec::new());
         for _ in 0..100 {
             let start = Instant::now();
             window.press_with(Key::Down, alt);
-            times.push(start.elapsed().as_secs_f64() * 1e3);
-            rest(window, 0.1);
+            let time = start.elapsed().as_secs_f64() * 1e3;
+            let later = rest(window, 0.1).0;
+            first.push(time);
+            slowest.push(later.into_iter().fold(time, f64::max));
         }
-        Times::from(times).print(what);
+        println!("{what}");
+        Times::from(first).print("  the frame of the key");
+        Times::from(slowest).print("  the slowest frame until it rests");
         for _ in 0..100 {
             window.press_with(Key::Up, alt);
         }

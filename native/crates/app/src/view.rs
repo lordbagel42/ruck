@@ -9,8 +9,9 @@ use crate::state::{Page, Pane, State, Tab};
 use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
-    canvas, channel_tabs, chrome, compose, composer, directory, drafts, files, header, messages,
-    overlay, plugin_ui, profile, search, settings, sidebar, sign_in, switcher, theme, ui, unreads,
+    canvas, channel_tabs, chrome, compose, composer, details, directory, drafts, files, header,
+    messages, overlay, plugin_ui, profile, search, settings, sidebar, sign_in, switcher, theme, ui,
+    unreads,
 };
 
 /// States for `--scene NAME --snap FILE`, reached from a loaded workspace. Use `--mock --quiet`.
@@ -28,6 +29,26 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
         s.scene = Some(|s, tx| search::open(s, "zzzz", tx));
     }),
     ("browse", |s| s.scene = Some(directory::open)),
+    ("people", |s| s.scene = Some(directory::open_people)),
+    ("groups", |s| s.scene = Some(directory::open_groups)),
+    ("details", |s| {
+        s.scene = Some(|s, tx| details::open_here(s, details::Tab::About, tx));
+    }),
+    ("details-members", |s| {
+        s.scene = Some(|s, tx| details::open_here(s, details::Tab::Members, tx));
+    }),
+    ("details-tabs", |s| {
+        s.scene = Some(|s, tx| details::open_here(s, details::Tab::Tabs, tx));
+    }),
+    ("details-apps", |s| {
+        s.scene = Some(|s, tx| details::open_here(s, details::Tab::Integrations, tx));
+    }),
+    ("details-settings", |s| {
+        s.scene = Some(|s, tx| details::open_here(s, details::Tab::Settings, tx));
+    }),
+    ("add-people", |s| {
+        s.scene = Some(|s, tx| crate::invite::open_people(s, &"C0004CODE".into(), tx));
+    }),
     ("dms", |s| {
         s.scene = Some(|s, tx| s.open_tab(Tab::Dms, tx));
     }),

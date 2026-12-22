@@ -29,6 +29,8 @@ pub enum Overlay {
     Switch,
     /// Invites people to the workspace.
     Invite,
+    /// Adds people to a channel.
+    AddPeople,
     History,
     Shortcuts,
     /// Makes or changes a section of the sidebar.
@@ -163,6 +165,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Menu => menus::view(s, cx),
         Overlay::Switch => chrome::switch_menu(s),
         Overlay::Invite => crate::invite::view(s),
+        Overlay::AddPeople => crate::invite::people_view(s),
         Overlay::History => chrome::history_menu(s),
         Overlay::Details => details::view(s, cx),
         Overlay::Shortcuts => chrome::shortcuts(s),

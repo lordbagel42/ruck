@@ -1,21 +1,28 @@
-//! The window with a conversation's facts, members and settings.
+//! The window with a conversation's facts, members, tabs, apps and settings.
 
-use rune::{Cursor, Cx, El, TextEdit, Tx, col, el, row, text};
+use std::rc::Rc;
+
+use rune::{Align, Cursor, Cx, El, Side, TextEdit, Tx, col, el, row, text};
 use taut_slack::Id;
 use taut_slack::engine::Cmd;
 use taut_slack::model::{Channel, ChannelKind};
+use taut_slack::store::Level;
 
+use crate::directory::Who;
 use crate::icons::Icon;
-use crate::overlay::Overlay;
-use crate::state::State;
+use crate::menus::{self, Item};
+use crate::messages::{body, when};
+use crate::overlay::{self, Confirm, Overlay};
+use crate::state::{Page, State};
 use crate::ui::Look;
-use crate::{sidebar, theme, ui};
+use crate::{channel_tabs, header, invite, sidebar, theme, ui};
 
 #[derive(Default)]
 pub struct Ui {
     channel: Id,
     tab: Tab,
     find: TextEdit,
+    who: Who,
     edit: TextEdit,
     editing: Option<Field>,
 }
@@ -25,6 +32,8 @@ pub enum Tab {
     #[default]
     About,
     Members,
+    Tabs,
+    Integrations,
     Settings,
 }
 
@@ -54,7 +63,7 @@ impl Field {
     }
 }
 
-pub fn open(s: &mut State, channel: &Id, tab: Tab, _: &mut Tx) {
+pub fn open(s: &mut State, channel: &Id, tab: Tab, tx: &mut Tx) {
     s.details = Ui {
         channel: channel.clone(),
         tab,
@@ -63,6 +72,16 @@ pub fn open(s: &mut State, channel: &Id, tab: Tab, _: &mut Tx) {
     s.send(Cmd::ChannelInfo(channel.clone()));
     s.send(Cmd::Members(channel.clone()));
     s.overlay = Some(Overlay::Details);
+    if tab == Tab::Members {
+        tx.focus_when_shown("find-members", false);
+    }
+}
+
+/// Opens the window of the conversation that the page shows.
+pub fn open_here(s: &mut State, tab: Tab, tx: &mut Tx) {
+    if let Page::Channel(channel) = &s.page {
+        open(s, &channel.clone(), tab, tx);
+    }
 }
 
 fn save(s: &mut State, _: &mut Tx) {
@@ -94,14 +113,13 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         return el().key("details");
     };
     let id = channel.id.clone();
-    let muted = s.store().is_muted(&id);
-    let starred = s.store().is_starred(&id);
+    let direct = channel.is_dm();
     let title = row()
         .w_full()
         .pl(28.0)
-        .pr(16.0)
-        .pt(18.0)
-        .gap(8.0)
+        .pr(20.0)
+        .pt(16.0)
+        .gap(2.0)
         .center_y()
         .child(sidebar::channel_mark(s, &channel, theme::text()))
         .child(
@@ -116,36 +134,56 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         .child(
             ui::icon_button("close-dialog", "Close", Icon::Close)
                 .size(36.0, 36.0)
-                .on_press(|s: &mut State| s.overlay = None),
+                .on_press(overlay::close),
         );
-    let (star_id, mute_id) = (id.clone(), id.clone());
+    let (star_id, bell_id, call_id) = (id.clone(), id.clone(), id.clone());
+    let starred = s.store().is_starred(&id);
+    let star = if starred {
+        Icon::Starred.el(16.0, theme::yellow())
+    } else {
+        Icon::Star.el(16.0, theme::text())
+    };
+    let (bell, level) = match s.store().level(&id) {
+        Level::All => (Icon::BellRing, "All new posts"),
+        Level::Mentions => (Icon::Bell, "Just mentions"),
+        Level::Muted => (Icon::BellOff, "Muted"),
+    };
+    let down = || Icon::Down.el(14.0, theme::text());
+    let word = |label: &str| text(label).font(theme::LABEL_BOLD).color(theme::text());
     let actions = row()
         .w_full()
         .px(28.0)
-        .py(14.0)
+        .pt(6.0)
+        .pb(6.0)
         .gap(8.0)
-        .children((!channel.is_dm()).then(|| {
-            let icon = if starred { Icon::Starred } else { Icon::Star };
-            small(
-                "details-star",
-                if starred { "Starred" } else { "Star" },
-                icon,
-            )
-            .on_press(move |s: &mut State| {
-                let cmd = s.store_mut().set_starred(&star_id, !starred);
-                s.send(cmd);
-            })
+        .children((!direct).then(|| {
+            small("details-star", "Move to a section")
+                .child(star)
+                .child(down())
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    let rows = crate::sections::targets(s, &star_id);
+                    menus::show(s, rows, [0.0; 2], tx);
+                    menus::beside(s, "details-star", Side::Bottom, Align::Start);
+                })
         }))
         .child(
-            small(
-                "details-mute",
-                if muted { "Muted" } else { "Mute" },
-                if muted { Icon::BellOff } else { Icon::Bell },
-            )
-            .on_press(move |s: &mut State| {
-                let cmd = s.store_mut().set_muted(&mute_id, !muted);
-                s.send(cmd);
-            }),
+            small("details-bell", "Edit notifications")
+                .child(bell.el(16.0, theme::text()))
+                .child(word(level))
+                .child(down())
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    header::notify_menu(s, &bell_id, tx);
+                    menus::beside(s, "details-bell", Side::Bottom, Align::Start);
+                }),
+        )
+        .child(
+            small("details-huddle", "Huddle")
+                .child(Icon::Headphones.el(16.0, theme::text()))
+                .child(word("Huddle"))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    header::huddle_menu(s, &call_id, tx);
+                    menus::beside(s, "details-huddle", Side::Bottom, Align::Start);
+                }),
         );
     let count = channel
         .members
@@ -160,34 +198,38 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         tab("tab-about", "About", Tab::About),
         tab("tab-members", &count, Tab::Members),
     ];
-    if !channel.is_dm() {
+    if !direct {
+        tabs.push(tab("tab-tabs", "Tabs", Tab::Tabs));
+        tabs.push(tab("tab-integrations", "Integrations", Tab::Integrations));
         tabs.push(tab("tab-settings", "Settings", Tab::Settings));
     }
-    let body = match ui.tab {
-        Tab::About => about(s, &channel),
-        Tab::Members => members(s, &channel),
-        Tab::Settings => settings(s, &channel),
+    let (body, fill) = match ui.tab {
+        Tab::About => (about(s, &channel), theme::raised()),
+        Tab::Members => (members(s, &channel), theme::bg()),
+        Tab::Tabs => (tabs_page(s, &channel), theme::raised()),
+        Tab::Integrations => (integrations(s, &channel), theme::raised()),
+        Tab::Settings => (settings(s, &channel), theme::raised()),
     };
     ui::dialog(
         "details-dialog",
         "Channel details",
-        576.0,
+        580.0,
         [
             title,
             actions,
-            ui::tabs(tabs).px(20.0),
+            ui::tabs(tabs).px(20.0).gap(12.0),
             col()
                 .w_full()
-                .h(440.0)
+                .h(552.0)
                 .min_h(0.0)
                 .shrink()
-                .fill(theme::canvas())
+                .fill(fill)
                 .child(body),
         ],
     )
 }
 
-fn small(key: &'static str, label: &str, icon: Icon) -> El {
+fn small(key: &'static str, label: &str) -> El {
     row()
         .key(key)
         .role("button")
@@ -196,14 +238,12 @@ fn small(key: &'static str, label: &str, icon: Icon) -> El {
         .press_on_return()
         .cursor(Cursor::Pointer)
         .h(28.0)
-        .px(8.0)
+        .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(8.0)
+        .radius(4.0)
         .border(1.0, theme::edge())
         .hover_fill(theme::hover())
-        .child(icon.el(16.0, theme::text()))
-        .child(text(label).font(theme::LABEL_BOLD).color(theme::text()))
 }
 
 fn card(rows: Vec<El>) -> El {
@@ -227,10 +267,9 @@ fn fact(label: &str, value: &str) -> El {
     col()
         .w_full()
         .px(20.0)
-        .py(14.0)
-        .gap(4.0)
+        .py(16.0)
         .child(text(label).font(theme::BODY_BOLD).color(theme::text()))
-        .child(text(value).font(theme::BODY).color(theme::muted()).wrap())
+        .child(text(value).font(theme::BODY).color(theme::text()).wrap())
 }
 
 /// A text with an Edit link, or its field while the user edits it.
@@ -263,19 +302,25 @@ fn editable(s: &State, channel: &Channel, field: Field) -> El {
             );
     }
     let text_now = value.to_owned();
+    let (shown, color) = if value.is_empty() {
+        (format!("Add a {}", label.to_lowercase()), theme::muted())
+    } else {
+        (value.to_owned(), theme::text())
+    };
     row()
         .key(format!("edit-{label}"))
         .role("button")
         .label(format!("Edit {label}"))
+        .hover_group()
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w_full()
         .px(20.0)
-        .py(14.0)
+        .py(16.0)
         .gap(12.0)
         .items_start()
-        .hover_fill(theme::raised())
+        .hover_fill(theme::hover())
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.details.edit = TextEdit::default();
             s.details.edit.insert(&text_now);
@@ -286,20 +331,15 @@ fn editable(s: &State, channel: &Channel, field: Field) -> El {
             col()
                 .grow(1.0)
                 .shrink()
-                .gap(4.0)
                 .child(text(label).font(theme::BODY_BOLD).color(theme::text()))
-                .child(
-                    text(if value.is_empty() {
-                        format!("Add a {}", label.to_lowercase())
-                    } else {
-                        value.to_owned()
-                    })
-                    .font(theme::BODY)
-                    .color(theme::muted())
-                    .wrap(),
-                ),
+                .child(text(shown).font(theme::BODY).color(color).wrap()),
         )
-        .child(text("Edit").font(theme::LABEL_BOLD).color(theme::link()))
+        .child(
+            text("Edit")
+                .font(theme::LABEL_BOLD)
+                .color(theme::link())
+                .group_opacity(0.0, 1.0),
+        )
 }
 
 fn about(s: &State, channel: &Channel) -> El {
@@ -308,66 +348,37 @@ fn about(s: &State, channel: &Channel) -> El {
         facts.push(editable(s, channel, Field::Topic));
         facts.push(editable(s, channel, Field::Purpose));
         if let Some(creator) = &channel.creator {
-            let day = rune::LocalTime::at(channel.created * 1000);
-            let months = [
-                "January",
-                "February",
-                "March",
-                "April",
-                "May",
-                "June",
-                "July",
-                "August",
-                "September",
-                "October",
-                "November",
-                "December",
-            ];
-            let month = months[(day.month as usize - 1).min(11)];
             facts.push(fact(
                 "Created by",
                 &format!(
-                    "{} on {month} {}, {}",
+                    "{} on {}",
                     s.user_name(creator),
-                    day.day,
-                    day.year
+                    when::long_day(channel.created)
                 ),
             ));
         }
+        if channel.is_member {
+            let (id, private) = (channel.id.clone(), channel.kind == ChannelKind::Private);
+            facts.push(
+                danger("leave", "Leave channel").on_press(move |s: &mut State| {
+                    if private {
+                        confirm_leave(s, &id);
+                    } else {
+                        s.overlay = None;
+                        s.send(Cmd::Leave(id.clone()));
+                    }
+                }),
+            );
+        }
     }
-    let id = channel.id.clone();
-    let leave = (!channel.is_dm() && channel.is_member).then(|| {
-        card(vec![
-            row()
-                .key("leave")
-                .role("button")
-                .label("Leave channel")
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .w_full()
-                .px(20.0)
-                .py(14.0)
-                .hover_fill(theme::raised())
-                .on_press(move |s: &mut State| {
-                    s.overlay = None;
-                    s.send(Cmd::Leave(id.clone()));
-                })
-                .child(
-                    text("Leave channel")
-                        .font(theme::BODY_BOLD)
-                        .color(theme::danger()),
-                ),
-        ])
-    });
     let copy = channel.id.to_string();
     ui::scroller("about")
         .h_full()
-        .px(20.0)
-        .py(20.0)
+        .px(28.0)
+        .pt(16.0)
+        .pb(20.0)
         .gap(16.0)
         .children((!facts.is_empty()).then(|| card(facts)))
-        .children(leave)
         .child(
             row()
                 .gap(6.0)
@@ -385,155 +396,334 @@ fn about(s: &State, channel: &Channel) -> El {
         )
 }
 
+/// A red line that ends something.
+fn danger(key: &'static str, label: &str) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .px(20.0)
+        .py(16.0)
+        .hover_fill(theme::hover())
+        .child(text(label).font(theme::BODY_BOLD).color(theme::danger()))
+}
+
+fn confirm_leave(s: &mut State, id: &Id) {
+    let id = id.clone();
+    overlay::confirm(
+        s,
+        Confirm {
+            title: format!("Leave {}?", ui::place_name(s, &id)),
+            text: "The channel is private, so you can come back only when a member adds you."
+                .into(),
+            ok: "Leave channel".into(),
+            danger: true,
+            run: Rc::new(move |s, _| {
+                s.overlay = None;
+                s.send(Cmd::Leave(id.clone()));
+            }),
+        },
+    );
+}
+
+fn confirm_act(
+    s: &mut State,
+    title: String,
+    text: &str,
+    ok: &str,
+    (what, method): (&'static str, &'static str),
+    channel: &Id,
+) {
+    let channel = channel.clone();
+    overlay::confirm(
+        s,
+        Confirm {
+            title,
+            text: text.into(),
+            ok: ok.into(),
+            danger: true,
+            run: Rc::new(move |s, _| {
+                s.overlay = None;
+                s.send(Cmd::Act {
+                    what,
+                    method,
+                    params: vec![("channel", channel.to_string())],
+                    refresh: Some(channel.clone()),
+                });
+            }),
+        },
+    );
+}
+
 fn members(s: &State, channel: &Channel) -> El {
     let query = s.details.find.text.trim().to_lowercase();
-    let list = {
+    let who = s.details.who;
+    let (list, known) = {
         let store = s.store();
         let known = store
             .members(&channel.id)
             .filter(|members| !members.is_empty())
             .unwrap_or(&channel.people);
-        let mut list: Vec<(Id, String)> = known
+        let mut list: Vec<(bool, String, Id)> = known
             .iter()
-            .map(|id| {
-                let user = store.user(id);
-                (
-                    id.clone(),
-                    user.map_or_else(String::new, |user| user.name().to_lowercase()),
-                )
+            .filter_map(|id| {
+                let Some(user) = store.user(id) else {
+                    // Its name comes later. It goes to the end until then.
+                    let any = query.is_empty() && who == Who::Everyone;
+                    return any.then(|| (true, "\u{10ffff}".to_owned(), id.clone()));
+                };
+                let names = [user.name(), &user.real_name, &user.handle, &user.email];
+                let fits = names
+                    .iter()
+                    .any(|name| name.to_lowercase().contains(&query));
+                (fits && who.holds(user))
+                    .then(|| (*id != store.me, user.name().to_lowercase(), id.clone()))
             })
-            .filter(|(_, name)| name.contains(&query))
             .collect();
-        list.sort_by(|a, b| a.1.cmp(&b.1));
-        list
+        list.sort();
+        (list, !known.is_empty())
     };
-    let loading = list.is_empty() && query.is_empty();
-    let content = if loading {
+    let find = row()
+        .w_full()
+        .px(28.0)
+        .pt(16.0)
+        .pb(16.0)
+        .gap(8.0)
+        .child(
+            ui::search_field(&s.details.find, "find-members", "Find members", |s| {
+                &mut s.details.find
+            })
+            .grow(1.0)
+            .shrink(),
+        )
+        .child(
+            row()
+                .w(200.0)
+                .child(ui::select("members-who", who.label()).on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        let rows = Who::ALL.map(|who| {
+                            Item::plain(who.label(), move |s, _| s.details.who = who)
+                                .checked(s.details.who == who)
+                                .into()
+                        });
+                        menus::show(s, rows.into(), [0.0; 2], tx);
+                        menus::beside(s, "members-who", Side::Bottom, Align::End);
+                    },
+                )),
+        );
+    let id = channel.id.clone();
+    let add = (channel.user.is_none() && channel.is_member && query.is_empty()).then(|| {
+        line("add-people", "Add people")
+            .on_press(move |s: &mut State, tx: &mut Tx| invite::open_people(s, &id, tx))
+            .child(
+                el().size(36.0, 36.0)
+                    .radius(6.0)
+                    .center()
+                    .fill(theme::link_wash())
+                    .child(Icon::AddPerson.el(20.0, theme::link())),
+            )
+            .child(
+                text("Add people")
+                    .font(theme::BODY_BOLD)
+                    .color(theme::text()),
+            )
+    });
+    let content = if !known {
         ui::loading("Loading members")
     } else if list.is_empty() {
         ui::notice(
             Icon::People,
             "Nobody matches",
-            "Check the spelling of the name.",
+            "Check the spelling of the name, or look at everyone.",
         )
     } else {
-        ui::scroller("member-list")
-            .grow(1.0)
-            .pb(12.0)
-            .children(list.into_iter().map(|(id, _)| person(s, id)))
+        let people: Rc<[Id]> = list.into_iter().map(|(_, _, id)| id).collect();
+        let keys = people.clone();
+        // Channels can have thousands of members.
+        let list = ui::scroller("member-list").grow(1.0).pb(12.0).children(add);
+        list.child(
+            col()
+                .key("member-rows")
+                .role("list")
+                .w_full()
+                .growth(Default::default())
+                .virtual_rows(
+                    people.len(),
+                    PERSON,
+                    move |_: &State, at| keys[at].to_string().into(),
+                    move |s: &State, at| person(s, &people[at]),
+                )
+                .virtual_row_heights(|_: &State, _| PERSON),
+        )
     };
     col()
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(
-            el().w_full().px(20.0).py(20.0).pb(12.0).child(
-                ui::field(
-                    &s.details.find,
-                    "find-members",
-                    "Find members",
-                    "Find members",
-                )
-                .on_edit(|s: &mut State| &mut s.details.find),
-            ),
-        )
+        .child(find)
         .child(content)
 }
 
-fn person(s: &State, id: Id) -> El {
-    let user = s.store().user(&id).cloned();
-    let title = user
-        .as_ref()
-        .map(|user| {
-            if user.title.is_empty() {
-                user.real_name.clone()
-            } else {
-                user.title.clone()
-            }
-        })
-        .unwrap_or_default();
-    let you = if s.store().me == id { " (you)" } else { "" };
-    let name = format!("{}{you}", s.user_name(&id));
+const PERSON: f32 = 60.0;
+
+fn line(key: impl Into<String>, label: &str) -> El {
     row()
-        .key(format!("member-{id}"))
+        .key(key.into())
         .role("button")
-        .label(name.clone())
+        .label(label)
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w_full()
-        .h(52.0)
-        .px(20.0)
+        .h(PERSON)
+        .px(28.0)
         .gap(12.0)
         .center_y()
         .hover_fill(theme::hover())
-        .child(ui::avatar_with_presence(s, &id, 36.0))
+}
+
+/// A line with someone's picture, names and title.
+pub fn person(s: &State, id: &Id) -> El {
+    let user = s.store().user(id).cloned();
+    let you = if s.store().me == *id { " (you)" } else { "" };
+    let name = format!("{}{you}", s.user_name(id));
+    let quiet = |label: &str| {
+        text(label)
+            .font(theme::BODY)
+            .color(theme::text())
+            .shrink()
+            .truncate()
+    };
+    let (bot, guest, real, title, emoji) = user.map_or_else(Default::default, |user| {
+        (
+            user.is_bot,
+            user.is_guest,
+            user.real_name.clone(),
+            user.title.clone(),
+            user.status_emoji.clone(),
+        )
+    });
+    let open = id.clone();
+    line(format!("member-{id}"), &name)
+        .child(ui::avatar(
+            &s.pictures,
+            s.store().user(id).map(|user| &**user),
+            36.0,
+        ))
         .child(
             col()
+                .grow(1.0)
                 .shrink()
                 .child(
-                    text(name)
-                        .font(theme::BODY_BOLD)
-                        .color(theme::text())
-                        .truncate(),
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(
+                            text(name)
+                                .font(theme::BODY_BOLD)
+                                .color(theme::text())
+                                .shrink()
+                                .truncate(),
+                        )
+                        .children(bot.then(|| ui::label_tag("APP")))
+                        .children(guest.then(|| ui::label_tag("GUEST")))
+                        .child(ui::presence_dot(s.store().is_active(id), 9.0).mx(2.0))
+                        .child(quiet(&real))
+                        .children((!emoji.is_empty()).then(|| body::emoji(s, &emoji, 16.0))),
                 )
-                .children((!title.is_empty()).then(|| {
-                    text(title)
-                        .font(theme::LABEL)
-                        .color(theme::muted())
-                        .truncate()
-                })),
+                .children((!title.is_empty()).then(|| quiet(&title))),
         )
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.overlay = None;
-            s.open_profile(&id, tx);
+            s.open_profile(&open, tx);
         })
 }
 
-fn settings(s: &State, channel: &Channel) -> El {
-    let id = channel.id.clone();
-    let privacy = if channel.kind == ChannelKind::Private {
-        "Private: only invited people can find and read it."
-    } else {
-        "Public: anyone in the workspace can find and join it."
-    };
-    ui::scroller("channel-settings")
+/// A page of cards.
+fn page(key: &'static str) -> El {
+    ui::scroller(key)
         .h_full()
-        .px(20.0)
-        .py(20.0)
+        .px(28.0)
+        .pt(16.0)
+        .pb(20.0)
         .gap(16.0)
-        .child(card(vec![
-            editable(s, channel, Field::Name),
-            fact("Visibility", privacy),
-        ]))
-        .child(card(vec![
-            row()
-                .key("archive")
-                .role("button")
-                .label("Archive channel for everyone")
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .w_full()
-                .px(20.0)
-                .py(14.0)
-                .gap(8.0)
-                .center_y()
-                .hover_fill(theme::raised())
-                .on_press(move |s: &mut State| {
-                    s.overlay = None;
-                    s.send(Cmd::Act {
-                        what: "archive the channel",
-                        method: "conversations.archive",
-                        params: vec![("channel", id.to_string())],
-                        refresh: None,
-                    });
-                })
-                .child(Icon::Archive.el(18.0, theme::danger()))
-                .child(
-                    text("Archive channel for everyone")
-                        .font(theme::BODY_BOLD)
-                        .color(theme::danger()),
-                ),
-        ]))
+}
+
+fn tabs_page(s: &State, channel: &Channel) -> El {
+    page("details-tabs")
+        .child(card(channel_tabs::list(s, channel)))
+        .children((s.page == Page::Channel(channel.id.clone())).then(|| {
+            row().child(
+                ui::button("details-add-link", "Add a link", Look::Plain)
+                    .on_press(channel_tabs::add_link),
+            )
+        }))
+}
+
+/// The apps that are members of the channel.
+fn integrations(s: &State, channel: &Channel) -> El {
+    let apps: Vec<Id> = {
+        let store = s.store();
+        let members = store.members(&channel.id).unwrap_or_default();
+        let is_app = |id: &&Id| store.user(id).is_some_and(|user| user.is_bot);
+        members.iter().filter(is_app).cloned().collect()
+    };
+    let rows = if apps.is_empty() {
+        vec![fact("Apps", "This channel has no apps.")]
+    } else {
+        apps.iter().map(|id| person(s, id).px(20.0)).collect()
+    };
+    let link = format!("https://{}.slack.com/apps", s.store().team.domain);
+    page("details-apps").child(card(rows)).child(
+        row().child(
+            ui::button("add-apps", "Find apps in Slack", Look::Plain)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&link, tx)),
+        ),
+    )
+}
+
+fn settings(s: &State, channel: &Channel) -> El {
+    let private = channel.kind == ChannelKind::Private;
+    let mut rows = vec![editable(s, channel, Field::Name)];
+    if private {
+        rows.push(fact(
+            "Private channel",
+            "Only people who are invited can find it and read it.",
+        ));
+    }
+    let (hide, archive) = (channel.id.clone(), channel.id.clone());
+    let mut ends = Vec::new();
+    if !private {
+        ends.push(danger("make-private", "Change to a private channel").on_press(
+            move |s: &mut State| {
+                let title = format!("Make {} private?", ui::place_name(s, &hide));
+                confirm_act(
+                    s,
+                    title,
+                    "Only the members can find and read a private channel. You cannot undo this in Taut.",
+                    "Change to private",
+                    ("make the channel private", "conversations.convertToPrivate"),
+                    &hide,
+                );
+            },
+        ));
+    }
+    ends.push(
+        danger("archive", "Archive channel for everyone").on_press(move |s: &mut State| {
+            let title = format!("Archive {}?", ui::place_name(s, &archive));
+            confirm_act(
+                s,
+                title,
+                "Nobody can send messages there after this. The messages stay in search.",
+                "Archive channel",
+                ("archive the channel", "conversations.archive"),
+                &archive,
+            );
+        }),
+    );
+    page("channel-settings").child(card(rows)).child(card(ends))
 }

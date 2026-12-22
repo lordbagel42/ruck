@@ -1,28 +1,60 @@
-//! The list of every channel, to join or leave.
+//! The page that finds people, channels and user groups.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rune::{Cursor, Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{Align, Cursor, Cx, El, ScrollSpec, Side, SurfaceFit, TextEdit, Tx, col, el, row, text};
 use taut_slack::Id;
 use taut_slack::engine::{Cmd, Event};
-use taut_slack::model::ChannelKind;
+use taut_slack::model::{ChannelKind, User, Usergroup};
 use taut_slack::store::{Load, natural};
 
 use crate::icons::Icon;
+use crate::menus::{self, Item};
 use crate::state::{Page, State};
 use crate::ui::Look;
-use crate::{theme, ui};
+use crate::{cards, chrome, sidebar, theme, ui};
 
-const ROW: f32 = 72.0;
+const ROW: f32 = 74.0;
+/// The narrowest picture of a person, and the text under it.
+const CARD: f32 = 170.0;
+const CARD_TEXT: f32 = 62.0;
+const GAP: f32 = 16.0;
 
 #[derive(Default)]
 pub struct Ui {
+    tab: Tab,
     edit: TextEdit,
     show: Show,
+    kind: Kind,
     sort: Sort,
     load: Load,
     cache: RefCell<Cache>,
+    who: Who,
+    people: RefCell<People>,
+    group: Option<Group>,
+}
+
+impl Ui {
+    /// The field, where it looks for people whom only Slack knows.
+    pub fn typed(&self) -> &TextEdit {
+        &self.edit
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Tab {
+    People,
+    #[default]
+    Channels,
+    Groups,
+}
+
+/// One user group and the people in it.
+struct Group {
+    id: Id,
+    load: cards::Load,
+    people: Vec<Id>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -33,27 +65,147 @@ enum Show {
     Others,
 }
 
+impl Show {
+    const ALL: [Self; 3] = [Self::All, Self::Mine, Self::Others];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All channels",
+            Self::Mine => "My channels",
+            Self::Others => "Other channels",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Kind {
+    #[default]
+    Any,
+    Public,
+    Private,
+    Archived,
+}
+
+impl Kind {
+    const ALL: [Self; 4] = [Self::Any, Self::Public, Self::Private, Self::Archived];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Any channel type",
+            Self::Public => "Public",
+            Self::Private => "Private",
+            Self::Archived => "Archived",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Sort {
     #[default]
     Name,
+    Back,
     Members,
+    Least,
     Newest,
+    Oldest,
+}
+
+impl Sort {
+    const ALL: [Self; 6] = [
+        Self::Name,
+        Self::Back,
+        Self::Newest,
+        Self::Oldest,
+        Self::Members,
+        Self::Least,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Name => "A to Z",
+            Self::Back => "Z to A",
+            Self::Members => "Most members",
+            Self::Least => "Fewest members",
+            Self::Newest => "Newest channel",
+            Self::Oldest => "Oldest channel",
+        }
+    }
+}
+
+/// Which people a list shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Who {
+    #[default]
+    Everyone,
+    Members,
+    Guests,
+    Apps,
+}
+
+impl Who {
+    pub const ALL: [Self; 4] = [Self::Everyone, Self::Members, Self::Guests, Self::Apps];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Everyone => "Everyone",
+            Self::Members => "Members",
+            Self::Guests => "Guests",
+            Self::Apps => "Apps",
+        }
+    }
+
+    pub fn holds(self, user: &User) -> bool {
+        match self {
+            Self::Everyone => true,
+            Self::Members => !user.is_bot && !user.is_guest,
+            Self::Guests => user.is_guest,
+            Self::Apps => user.is_bot,
+        }
+    }
 }
 
 #[derive(Default)]
 struct Cache {
-    key: Option<(u64, String, Show, Sort)>,
+    key: Option<(u64, String, Show, Kind, Sort)>,
+    list: Rc<[Id]>,
+    version: u64,
+}
+
+#[derive(Default)]
+struct People {
+    key: Option<(u64, String, Who, bool)>,
     list: Rc<[Id]>,
     version: u64,
 }
 
 pub fn open(s: &mut State, tx: &mut Tx) {
-    if s.directory.load != Load::Ready {
-        s.directory.load = Load::Loading;
+    pick(s, Tab::Channels, tx);
+}
+
+pub fn open_people(s: &mut State, tx: &mut Tx) {
+    pick(s, Tab::People, tx);
+}
+
+pub fn open_groups(s: &mut State, tx: &mut Tx) {
+    pick(s, Tab::Groups, tx);
+}
+
+fn pick(s: &mut State, tab: Tab, tx: &mut Tx) {
+    if s.directory.tab != tab {
+        s.directory.edit = TextEdit::default();
+        s.directory.sort = Sort::Name;
     }
-    s.send(Cmd::AllChannels);
-    s.go(Page::Browse, tx);
+    s.directory.tab = tab;
+    s.directory.group = None;
+    if tab == Tab::Channels {
+        if s.directory.load != Load::Ready {
+            s.directory.load = Load::Loading;
+        }
+        s.send(Cmd::AllChannels);
+    }
+    if s.page != Page::Browse {
+        s.go(Page::Browse, tx);
+    }
     tx.focus_when_shown("directory-field", false);
 }
 
@@ -66,17 +218,29 @@ pub fn landed(s: &mut State, event: &Event) {
     }
 }
 
-fn list(s: &State) -> (Rc<[Id]>, u64) {
+fn channels(s: &State) -> (Rc<[Id]>, u64) {
     let ui = &s.directory;
     let store = s.store();
     let query = ui.edit.text.trim().trim_start_matches('#').to_lowercase();
-    let key = Some((store.order_version, query.clone(), ui.show, ui.sort));
+    let key = Some((
+        store.order_version,
+        query.clone(),
+        ui.show,
+        ui.kind,
+        ui.sort,
+    ));
     let mut cache = ui.cache.borrow_mut();
     if cache.key != key {
         let mut found: Vec<_> = store
             .channels()
-            .filter(|channel| !channel.is_dm() && !channel.is_archived)
+            .filter(|channel| !channel.is_dm())
+            .filter(|channel| channel.is_archived == (ui.kind == Kind::Archived))
             .filter(|channel| channel.is_member || channel.kind == ChannelKind::Public)
+            .filter(|channel| match ui.kind {
+                Kind::Any | Kind::Archived => true,
+                Kind::Public => channel.kind == ChannelKind::Public,
+                Kind::Private => channel.kind == ChannelKind::Private,
+            })
             .filter(|channel| match ui.show {
                 Show::All => true,
                 Show::Mine => channel.is_member,
@@ -92,8 +256,11 @@ fn list(s: &State) -> (Rc<[Id]>, u64) {
             let starts = |name: &str| !query.is_empty() && !name.starts_with(&query);
             let by = match ui.sort {
                 Sort::Name => starts(&a.name).cmp(&starts(&b.name)),
+                Sort::Back => natural(&b.name, &a.name),
                 Sort::Members => b.members.cmp(&a.members),
+                Sort::Least => a.members.cmp(&b.members),
                 Sort::Newest => b.created.cmp(&a.created),
+                Sort::Oldest => a.created.cmp(&b.created),
             };
             by.then_with(|| natural(&a.name, &b.name))
         });
@@ -107,62 +274,152 @@ fn list(s: &State) -> (Rc<[Id]>, u64) {
     (cache.list.clone(), cache.version)
 }
 
-pub fn view(s: &State, _: &mut Cx<State>) -> El {
+fn people(s: &State) -> (Rc<[Id]>, u64) {
     let ui = &s.directory;
-    let (list, version) = list(s);
-    let header = row().w_full().h(49.0).px(20.0).center_y().child(
-        text("Channels")
-            .role("heading")
-            .font(theme::TITLE)
-            .color(theme::text()),
-    );
-    let pick = |key: &'static str, label: &str, show: Show| {
-        ui::pill(key, label, ui.show == show).on_press(move |s: &mut State| s.directory.show = show)
+    let store = s.store();
+    let query = ui.edit.text.trim().trim_start_matches('@').to_lowercase();
+    let back = ui.sort == Sort::Back;
+    let key = Some((store.names_version, query.clone(), ui.who, back));
+    let mut cache = ui.people.borrow_mut();
+    if cache.key != key {
+        let mut found: Vec<(bool, String, Id)> = store
+            .users()
+            .filter(|user| !user.deleted && ui.who.holds(user))
+            .filter_map(|user| {
+                let names = [
+                    user.name(),
+                    &user.real_name,
+                    &user.handle,
+                    &user.title,
+                    &user.email,
+                ];
+                let mut names = names.iter().map(|name| name.to_lowercase());
+                let first = names.next()?;
+                let starts = first.starts_with(&query);
+                let fits = starts || first.contains(&query) || names.any(|n| n.contains(&query));
+                fits.then(|| (!starts, first, user.id.clone()))
+            })
+            .collect();
+        found.sort();
+        if back {
+            found.reverse();
+        }
+        cache.list = found.into_iter().map(|(_, _, id)| id).collect();
+        cache.key = key;
+        cache.version += 1;
+    }
+    (cache.list.clone(), cache.version)
+}
+
+/// A small button that opens a menu with choices.
+fn choices<T: Copy + PartialEq + 'static>(
+    key: &'static str,
+    all: &'static [T],
+    label: fn(T) -> &'static str,
+    now: T,
+    side: Align,
+    set: fn(&mut State, T),
+) -> El {
+    ui::drop_pill(key, label(now)).on_press(move |s: &mut State, tx: &mut Tx| {
+        let rows = all.iter().map(|&choice| {
+            Item::plain(label(choice), move |s, _| set(s, choice))
+                .checked(choice == now)
+                .into()
+        });
+        menus::show(s, rows.collect(), [0.0; 2], tx);
+        menus::beside(s, key, Side::Bottom, side);
+    })
+}
+
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let ui = &s.directory;
+    let tab = |key: &'static str, label: &str, icon: Icon, tab: Tab| {
+        ui::page_tab(key, label, icon, ui.tab == tab)
+            .on_press(move |s: &mut State, tx: &mut Tx| pick(s, tab, tx))
     };
-    let (sort, next) = match ui.sort {
-        Sort::Name => ("A to Z", Sort::Members),
-        Sort::Members => ("Most members", Sort::Newest),
-        Sort::Newest => ("Newest channel", Sort::Name),
-    };
-    let tools = row()
+    let tabs = row()
+        .role("tablist")
         .w_full()
-        .pt(12.0)
-        .pb(12.0)
-        .gap(8.0)
-        .center_y()
-        .child(pick("all-channels", "All channels", Show::All))
-        .child(pick("my-channels", "My channels", Show::Mine))
-        .child(pick("other-channels", "Other channels", Show::Others))
-        .child(rune::spacer())
-        .child(
-            ui::pill("sort", &format!("Sort: {sort}"), false)
-                .on_press(move |s: &mut State| s.directory.sort = next),
-        );
-    let field = ui::field(
-        &ui.edit,
-        "directory-field",
-        "Search for channels",
-        "Search for channels",
-    )
-    .on_edit(|s: &mut State| &mut s.directory.edit);
+        .h(37.0)
+        .px(16.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .child(tab("find-people", "People", Icon::Person, Tab::People))
+        .child(tab("find-channels", "Channels", Icon::Hash, Tab::Channels))
+        .child(tab("find-groups", "User groups", Icon::People, Tab::Groups));
     let page = col()
         .key("directory")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .items_center()
-        .child(header.border_sides([0.0, 0.0, 1.0, 0.0], theme::border()));
+        .child(ui::page_title("Directories"))
+        .child(tabs);
+    if let Some(group) = &ui.group {
+        return page.child(group_page(s, group));
+    }
+    let hint = match ui.tab {
+        Tab::People => "Search for people",
+        Tab::Channels => "Search for channels",
+        Tab::Groups => "Search for user groups",
+    };
+    let field = ui::search_field(&ui.edit, "directory-field", hint, |s| &mut s.directory.edit);
     let body = col()
         .w_full()
-        .max_w(1000.0)
         .grow(1.0)
         .min_h(0.0)
-        .px(20.0)
-        .pt(16.0)
-        .child(field)
-        .child(tools);
-    let body = if let (Load::Failed(error), true) = (&ui.load, list.is_empty()) {
-        body.child(
+        .px(16.0)
+        .pt(15.0)
+        .child(field);
+    page.child(match ui.tab {
+        Tab::People => people_page(s, body, cx),
+        Tab::Channels => channel_page(s, body),
+        Tab::Groups => group_list(s, body),
+    })
+}
+
+fn tools(left: Vec<El>, right: Option<El>) -> El {
+    row()
+        .w_full()
+        .py(14.0)
+        .gap(8.0)
+        .center_y()
+        .children(left)
+        .child(rune::spacer())
+        .children(right)
+}
+
+fn channel_page(s: &State, body: El) -> El {
+    let ui = &s.directory;
+    let (list, version) = channels(s);
+    let body = body.child(tools(
+        vec![
+            choices(
+                "directory-show",
+                &Show::ALL,
+                Show::label,
+                ui.show,
+                Align::Start,
+                |s, show| s.directory.show = show,
+            ),
+            choices(
+                "directory-kind",
+                &Kind::ALL,
+                Kind::label,
+                ui.kind,
+                Align::Start,
+                |s, kind| s.directory.kind = kind,
+            ),
+        ],
+        Some(choices(
+            "directory-sort",
+            &Sort::ALL,
+            Sort::label,
+            ui.sort,
+            Align::End,
+            |s, sort| s.directory.sort = sort,
+        )),
+    ));
+    if let (Load::Failed(error), true) = (&ui.load, list.is_empty()) {
+        return body.child(
             ui::notice(
                 Icon::Offline,
                 "The channels did not load",
@@ -173,49 +430,55 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                     .mt(12.0)
                     .on_press(open),
             ),
-        )
-    } else if list.is_empty() && ui.load == Load::Loading {
-        body.child(ui::loading("Loading channels"))
-    } else if list.is_empty() {
-        body.child(ui::notice(
+        );
+    }
+    if list.is_empty() && ui.load == Load::Loading {
+        return body.child(ui::loading("Loading channels"));
+    }
+    if list.is_empty() {
+        return body.child(ui::notice(
             Icon::Hash,
             "No channels match",
             "Check the spelling, or look at all channels.",
-        ))
-    } else {
-        let count = list.len();
-        let (keys, rows) = (list.clone(), list);
-        body.child(
+        ));
+    }
+    let count = list.len();
+    let (keys, rows) = (list.clone(), list);
+    body.child(
+        scroll("directory-list").child(
             col()
-                .key("directory-list")
+                .key("directory-rows")
+                .role("list")
                 .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(
-                    col()
-                        .key("directory-rows")
-                        .role("list")
-                        .w_full()
-                        .growth(Default::default())
-                        .virtual_rows(
-                            count,
-                            ROW,
-                            move |_: &State, at| keys[at].to_string().into(),
-                            move |s: &State, at| draw(s, &rows[at]),
-                        )
-                        .virtual_row_heights(|_: &State, _| ROW)
-                        .virtual_rows_version(version)
-                        .virtual_row_heights_version(version),
-                ),
-        )
-    };
-    page.child(body)
+                .mb(16.0)
+                .radius(8.0)
+                .border(1.0, theme::border())
+                .growth(Default::default())
+                .virtual_rows(
+                    count,
+                    ROW,
+                    move |_: &State, at| keys[at].to_string().into(),
+                    move |s: &State, at| channel(s, &rows[at], at == 0),
+                )
+                .virtual_row_heights(|_: &State, _| ROW)
+                .virtual_rows_version(version)
+                .virtual_row_heights_version(version),
+        ),
+    )
 }
 
-fn draw(s: &State, id: &Id) -> El {
+fn scroll(key: &'static str) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+}
+
+fn channel(s: &State, id: &Id, first: bool) -> El {
     let Some(channel) = s.store().channel(id).cloned() else {
         return el().h(ROW);
     };
@@ -235,12 +498,18 @@ fn draw(s: &State, id: &Id) -> El {
     } else {
         Icon::Hash
     };
-    let action = if channel.is_member {
-        ui::button("act", "Leave", Look::Plain)
-            .on_press(move |s: &mut State| s.send(Cmd::Leave(act.clone())))
+    let action = if channel.is_archived {
+        None
+    } else if channel.is_member {
+        Some(
+            ui::button("act", "Leave", Look::Plain)
+                .on_press(move |s: &mut State| s.send(Cmd::Leave(act.clone()))),
+        )
     } else {
-        ui::button("act", "Join", Look::Primary)
-            .on_press(move |s: &mut State| s.send(Cmd::Join(act.clone())))
+        Some(
+            ui::button("act", "Join", Look::Primary)
+                .on_press(move |s: &mut State| s.send(Cmd::Join(act.clone()))),
+        )
     };
     row()
         .role("listitem")
@@ -254,7 +523,10 @@ fn draw(s: &State, id: &Id) -> El {
         .px(16.0)
         .gap(12.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .border_sides(
+            [if first { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0],
+            theme::border(),
+        )
         .hover_fill(theme::raised())
         .on_press(move |s: &mut State, tx: &mut Tx| s.open_channel(&open, tx))
         .child(
@@ -295,5 +567,297 @@ fn draw(s: &State, id: &Id) -> El {
                         ),
                 ),
         )
-        .child(action.group_opacity(0.0, 1.0))
+        .children(action.map(|action| action.group_opacity(0.0, 1.0)))
+}
+
+// ---- people ----
+
+fn people_page(s: &State, body: El, cx: &Cx<State>) -> El {
+    let ui = &s.directory;
+    let (list, version) = people(s);
+    let body = body.child(tools(
+        vec![choices(
+            "directory-who",
+            &Who::ALL,
+            Who::label,
+            ui.who,
+            Align::Start,
+            |s, who| s.directory.who = who,
+        )],
+        Some(choices(
+            "directory-sort",
+            &[Sort::Name, Sort::Back],
+            Sort::label,
+            ui.sort,
+            Align::End,
+            |s, sort| s.directory.sort = sort,
+        )),
+    ));
+    if list.is_empty() {
+        return body.child(ui::notice(
+            Icon::People,
+            "Nobody matches",
+            "Check the spelling, or try a job title.",
+        ));
+    }
+    let left = if sidebar::is_docked(s) {
+        sidebar::width(s)
+    } else {
+        0.0
+    };
+    let pane = if s.pane.is_some() {
+        s.prefs.pane_width
+    } else {
+        0.0
+    };
+    let room = (cx.window_width() - chrome::RAIL - 6.0 - left - pane - 32.0).max(CARD);
+    let across = ((room + GAP) / (CARD + GAP)).floor().max(1.0);
+    let wide = ((room + GAP) / across - GAP).floor();
+    let across = across as usize;
+    let high = wide + CARD_TEXT + GAP;
+    let count = list.len().div_ceil(across);
+    let (keys, rows) = (list.clone(), list);
+    body.child(
+        scroll("people-list").child(
+            col()
+                .key("people-rows")
+                .role("list")
+                .w_full()
+                .growth(Default::default())
+                .virtual_rows(
+                    count,
+                    high,
+                    move |_: &State, at| keys[at * across].to_string().into(),
+                    move |s: &State, at| {
+                        let people = rows[at * across..].iter().take(across);
+                        row()
+                            .w_full()
+                            .h(high)
+                            .gap(GAP)
+                            .children(people.map(|id| card(s, id, wide)))
+                    },
+                )
+                .virtual_row_heights(move |_: &State, _| high)
+                .virtual_rows_version((version, across))
+                .virtual_row_heights_version((version, across, high as u32)),
+        ),
+    )
+}
+
+fn card(s: &State, id: &Id, wide: f32) -> El {
+    let user = s.store().user(id).cloned();
+    let (url, title) = user.map_or_else(Default::default, |user| {
+        (
+            user.avatar_large.clone().or_else(|| user.avatar.clone()),
+            user.title.clone(),
+        )
+    });
+    let name = s.user_name(id).to_string();
+    let photo = el().w_full().h(wide - 2.0).fill(theme::raised());
+    let photo = match url.and_then(|url| s.pictures.get(&url)) {
+        Some(image) => photo.pixels_fit(image.pixels(), SurfaceFit::Fill),
+        None => photo,
+    };
+    let open = id.clone();
+    col()
+        .key(format!("person-{id}"))
+        .role("listitem")
+        .label(name.clone())
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .w(wide)
+        .h(wide + CARD_TEXT)
+        .radius(8.0)
+        .clip_rounded(8.0)
+        .border(1.0, theme::border())
+        .hover_fill(theme::raised())
+        .on_press(move |s: &mut State, tx: &mut Tx| s.open_profile(&open, tx))
+        .child(photo)
+        .child(
+            col()
+                .w_full()
+                .px(12.0)
+                .pt(8.0)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .center_y()
+                        .child(
+                            text(name)
+                                .font(theme::BODY_BOLD)
+                                .color(theme::text())
+                                .shrink()
+                                .truncate(),
+                        )
+                        .child(ui::presence_dot(s.store().is_active(id), 9.0)),
+                )
+                .child(
+                    text(title)
+                        .font(theme::LABEL)
+                        .color(theme::muted())
+                        .w_full()
+                        .truncate(),
+                ),
+        )
+}
+
+// ---- user groups ----
+
+fn group_list(s: &State, body: El) -> El {
+    let query = s.directory.edit.text.trim().trim_start_matches('@');
+    let query = query.to_lowercase();
+    let mut groups: Vec<Usergroup> = {
+        let store = s.store();
+        let fits = |group: &&Usergroup| {
+            group.name.to_lowercase().contains(&query) || group.handle.contains(&query)
+        };
+        store.usergroups.iter().filter(fits).cloned().collect()
+    };
+    groups.sort_by(|a, b| natural(&a.name.to_lowercase(), &b.name.to_lowercase()));
+    let body = body.child(el().h(14.0));
+    if groups.is_empty() {
+        let detail = if query.is_empty() {
+            "An admin of the workspace makes user groups."
+        } else {
+            "Check the spelling of the name."
+        };
+        return body.child(ui::notice(Icon::People, "No user groups", detail));
+    }
+    let rows = groups.into_iter().enumerate().map(|(at, group)| {
+        let id = group.id.clone();
+        row()
+            .key(format!("group-{id}"))
+            .role("listitem")
+            .label(group.name.clone())
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .w_full()
+            .h(ROW)
+            .px(16.0)
+            .gap(12.0)
+            .center_y()
+            .border_sides(
+                [if at == 0 { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0],
+                theme::border(),
+            )
+            .hover_fill(theme::raised())
+            .on_press(move |s: &mut State| open_group(s, &id))
+            .child(
+                el().size(36.0, 36.0)
+                    .radius(8.0)
+                    .center()
+                    .fill(theme::raised())
+                    .child(Icon::People.el(20.0, theme::muted())),
+            )
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .child(
+                        text(group.name)
+                            .font(theme::BODY_BOLD)
+                            .color(theme::text())
+                            .truncate(),
+                    )
+                    .child(
+                        text(format!(
+                            "@{} · {}",
+                            group.handle,
+                            ui::count(group.count as usize, "member")
+                        ))
+                        .font(theme::LABEL)
+                        .color(theme::muted())
+                        .truncate(),
+                    ),
+            )
+            .child(Icon::Right.el(16.0, theme::muted()))
+    });
+    body.child(
+        ui::scroller("group-list").grow(1.0).child(
+            col()
+                .w_full()
+                .radius(8.0)
+                .border(1.0, theme::border())
+                .children(rows),
+        ),
+    )
+}
+
+fn open_group(s: &mut State, id: &Id) {
+    s.directory.group = Some(Group {
+        id: id.clone(),
+        load: cards::Load::Now,
+        people: Vec::new(),
+    });
+    let params = vec![("usergroup", id.to_string())];
+    let id = id.clone();
+    s.ask("usergroups.users.list", params, move |s, result, _| {
+        let Some(group) = s.directory.group.as_mut().filter(|group| group.id == id) else {
+            return;
+        };
+        match result {
+            Ok(found) => {
+                let users = found["users"].as_array().into_iter().flatten();
+                group.people = users.filter_map(|id| Some(Id::new(id.as_str()?))).collect();
+                group.load = cards::Load::Done;
+            }
+            Err(error) => group.load = cards::Load::Failed(error),
+        }
+    });
+}
+
+fn group_page(s: &State, group: &Group) -> El {
+    let known = {
+        let store = s.store();
+        let mut groups = store.usergroups.iter();
+        groups.find(|known| known.id == group.id).cloned()
+    };
+    let (name, handle) = known.map_or_else(Default::default, |known| (known.name, known.handle));
+    let head = row()
+        .w_full()
+        .gap(10.0)
+        .center_y()
+        .child(
+            ui::icon_button("group-back", "All user groups", Icon::ArrowLeft)
+                .on_press(|s: &mut State| s.directory.group = None),
+        )
+        .child(
+            text(name)
+                .role("heading")
+                .font(theme::TITLE)
+                .color(theme::text())
+                .shrink()
+                .truncate(),
+        )
+        .child(
+            text(format!("@{handle}"))
+                .font(theme::BODY)
+                .color(theme::muted())
+                .shrink()
+                .truncate(),
+        );
+    let list = group.load.view(
+        group.people.is_empty(),
+        Icon::People,
+        "Nobody is in this group",
+        "An admin of the workspace adds people to it.",
+    );
+    let list = list.unwrap_or_else(|| {
+        let people = group.people.iter();
+        ui::scroller("group-people")
+            .grow(1.0)
+            .pb(16.0)
+            .children(people.map(|id| crate::details::person(s, id)))
+    });
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pt(15.0)
+        .gap(10.0)
+        .child(head.px(16.0))
+        .child(list)
 }

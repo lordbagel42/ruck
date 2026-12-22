@@ -175,7 +175,7 @@ pub fn notify_rows(s: &State, id: &Id) -> Vec<Row> {
 }
 
 /// Huddles run in Slack's own client, which opens from their address.
-fn huddle_menu(s: &mut State, id: &Id, tx: &mut Tx) {
+pub fn huddle_menu(s: &mut State, id: &Id, tx: &mut Tx) {
     let team = s.store().team.id.clone();
     let link = format!("https://app.slack.com/huddle/{team}/{id}");
     let copied = link.clone();

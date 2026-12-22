@@ -627,7 +627,7 @@ pub fn open_more_menu(s: &mut State, tx: &mut Tx) {
             Icon::Directory,
             "Directories",
             "Browse people, channels and user groups",
-            directory::open,
+            directory::open_people,
         ),
         big(
             Icon::Drafts,

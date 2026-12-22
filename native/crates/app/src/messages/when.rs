@@ -112,6 +112,13 @@ pub fn long(secs: i64, hours_24: bool) -> String {
     format!("{day} at {clock}")
 }
 
+/// `March 4, 2026`.
+pub fn long_day(secs: i64) -> String {
+    let time = local(secs);
+    let month = MONTHS[time.month as usize - 1];
+    format!("{month} {}, {}", time.day, time.year)
+}
+
 /// `Mar 4`, with the year where it is another one.
 pub fn month_day(secs: i64) -> String {
     let time = local(secs);

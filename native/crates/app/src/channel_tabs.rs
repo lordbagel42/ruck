@@ -46,6 +46,15 @@ struct Link {
     emoji: Option<String>,
 }
 
+impl Link {
+    fn mark(&self, s: &State) -> El {
+        match self.emoji.as_deref().filter(|emoji| !emoji.is_empty()) {
+            Some(emoji) => body::emoji(s, emoji, 16.0),
+            None => Icon::Link.el(16.0, theme::muted()),
+        }
+    }
+}
+
 impl Ui {
     /// Shows the messages of a conversation again.
     pub fn leave(&mut self, channel: &Id) {
@@ -113,24 +122,9 @@ pub fn show(s: &mut State, tab: Tab, tx: &mut Tx) {
     }
 }
 
-pub fn view(s: &State, channel: &Channel) -> El {
-    let here = here(s, &channel.id);
-    let tab = |tab: Tab, label: &str, icon: Icon| {
-        let key = match &tab {
-            Tab::Messages => "channel-tab-messages".to_owned(),
-            Tab::Files => "channel-tab-files".to_owned(),
-            Tab::Pins => "channel-tab-pins".to_owned(),
-            Tab::Canvas(id) | Tab::List(id) => format!("channel-tab-{id}"),
-        };
-        ui::page_tab(key, label, icon, here == tab)
-            .on_press(move |s: &mut State, tx: &mut Tx| show(s, tab.clone(), tx))
-    };
-    let mut tabs = vec![tab(Tab::Messages, "Messages", Icon::BubbleFilled)];
-    let own = channel
-        .canvas
-        .iter()
-        .map(|id| (Tab::Canvas(id.clone()), "Canvas"));
-    let mut shown: Vec<Tab> = Vec::new();
+/// The tabs that the members keep on a channel, without its messages.
+fn known(channel: &Channel) -> Vec<(Tab, String, Icon)> {
+    let mut out: Vec<(Tab, String, Icon)> = Vec::new();
     for known in &channel.tabs {
         let (kind, name, icon) = match (known.kind.as_str(), &known.file) {
             ("canvas" | "channel_canvas", Some(id)) => {
@@ -146,15 +140,74 @@ pub fn view(s: &State, channel: &Channel) -> El {
         } else {
             &known.label
         };
-        tabs.push(tab(kind.clone(), label, icon));
-        shown.push(kind);
+        out.push((kind, label.to_owned(), icon));
     }
-    for (kind, name) in own {
-        if !shown.contains(&kind) {
-            tabs.push(tab(kind.clone(), name, Icon::Canvas));
-            shown.push(kind);
+    if let Some(id) = &channel.canvas {
+        let own = Tab::Canvas(id.clone());
+        if !out.iter().any(|(kind, ..)| *kind == own) {
+            out.push((own, "Canvas".into(), Icon::Canvas));
         }
     }
+    out
+}
+
+/// The tabs as a list, for the window with the channel's details.
+pub fn list(s: &State, channel: &Channel) -> Vec<El> {
+    let line = |mark: El, label: String| {
+        row()
+            .w_full()
+            .h(48.0)
+            .px(20.0)
+            .gap(12.0)
+            .center_y()
+            .child(mark)
+            .child(
+                text(label)
+                    .font(theme::BODY)
+                    .color(theme::text())
+                    .grow(1.0)
+                    .shrink()
+                    .truncate(),
+            )
+    };
+    let mut out = vec![line(
+        Icon::BubbleFilled.el(18.0, theme::text()),
+        "Messages".into(),
+    )];
+    let known = known(channel).into_iter();
+    out.extend(known.map(|(_, label, icon)| line(icon.el(18.0, theme::text()), label)));
+    if s.tabs.channel == channel.id {
+        out.extend(s.tabs.links.iter().map(|link| {
+            let id = link.id.clone();
+            line(link.mark(s), link.title.clone()).child(
+                ui::icon_button(format!("remove-{id}"), "Remove the link", Icon::Trash)
+                    .on_press(move |s: &mut State| remove(s, &id)),
+            )
+        }));
+    }
+    out
+}
+
+pub fn view(s: &State, channel: &Channel) -> El {
+    let here = here(s, &channel.id);
+    let tab = |tab: Tab, label: &str, icon: Icon| {
+        let key = match &tab {
+            Tab::Messages => "channel-tab-messages".to_owned(),
+            Tab::Files => "channel-tab-files".to_owned(),
+            Tab::Pins => "channel-tab-pins".to_owned(),
+            Tab::Canvas(id) | Tab::List(id) => format!("channel-tab-{id}"),
+        };
+        ui::page_tab(key, label, icon, here == tab)
+            .on_press(move |s: &mut State, tx: &mut Tx| show(s, tab.clone(), tx))
+    };
+    let mut tabs = vec![tab(Tab::Messages, "Messages", Icon::BubbleFilled)];
+    let known = known(channel);
+    let shown: Vec<Tab> = known.iter().map(|(kind, ..)| kind.clone()).collect();
+    tabs.extend(
+        known
+            .into_iter()
+            .map(|(kind, label, icon)| tab(kind, &label, icon)),
+    );
     // Slack has no tab for these until somebody adds one, but the page needs a name.
     if here == Tab::Files && !shown.contains(&here) {
         tabs.push(tab(Tab::Files, "Files", Icon::Files));
@@ -164,10 +217,6 @@ pub fn view(s: &State, channel: &Channel) -> El {
     }
     let links = s.tabs.links.iter().map(|link| {
         let (open, id) = (link.link.clone(), link.id.clone());
-        let mark = match link.emoji.as_deref().filter(|emoji| !emoji.is_empty()) {
-            Some(emoji) => body::emoji(s, emoji, 16.0),
-            None => Icon::Link.el(16.0, theme::muted()),
-        };
         row()
             .key(format!("link-{}", link.id))
             .role("link")
@@ -194,7 +243,7 @@ pub fn view(s: &State, channel: &Channel) -> El {
                 ];
                 menus::show(s, rows, [at.x, at.y], tx);
             })
-            .child(mark)
+            .child(link.mark(s))
             .child(
                 text(link.title.clone())
                     .font(theme::LABEL_BOLD)
@@ -225,17 +274,19 @@ fn add_menu(s: &mut State, tx: &mut Tx) {
         Item::new("Files", Icon::Files, |s, tx| show(s, Tab::Files, tx)).into(),
         Item::new("Pins", Icon::Pin, |s, tx| show(s, Tab::Pins, tx)).into(),
         menus::Row::Line,
-        Item::new("Link", Icon::Link, |s, tx| {
-            s.tabs.title = TextEdit::default();
-            s.tabs.address = TextEdit::default();
-            overlay::push(s, Overlay::ChannelLink);
-            tx.focus_when_shown("link-address", false);
-        })
-        .into(),
+        Item::new("Link", Icon::Link, add_link).into(),
     ];
     menus::show(s, rows, [0.0, 0.0], tx);
     menus::beside(s, "add-tab", Side::Bottom, Align::Start);
     menus::width(s, 300.0);
+}
+
+/// Opens the window that adds a link.
+pub fn add_link(s: &mut State, tx: &mut Tx) {
+    s.tabs.title = TextEdit::default();
+    s.tabs.address = TextEdit::default();
+    overlay::push(s, Overlay::ChannelLink);
+    tx.focus_when_shown("link-address", false);
 }
 
 fn remove(s: &mut State, id: &str) {

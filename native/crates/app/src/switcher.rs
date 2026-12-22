@@ -10,7 +10,7 @@ use taut_slack::model::{Channel, ChannelKind, User};
 
 use crate::icons::Icon;
 use crate::overlay::Overlay;
-use crate::state::State;
+use crate::state::{Page, State};
 use crate::{search, sidebar, theme, ui};
 
 const SHOWN: usize = 24;
@@ -81,11 +81,6 @@ pub fn open_search(s: &mut State, query: &str, tx: &mut Tx) {
     show(s, Mode::Search, query, tx);
 }
 
-/// Opens it to start a conversation with someone.
-pub fn open_people(s: &mut State, tx: &mut Tx) {
-    show(s, Mode::Jump, "", tx);
-}
-
 fn show(s: &mut State, mode: Mode, query: &str, tx: &mut Tx) {
     s.switcher.mode = mode;
     s.switcher.edit = TextEdit::default();
@@ -98,10 +93,14 @@ fn show(s: &mut State, mode: Mode, query: &str, tx: &mut Tx) {
 
 /// Asks Slack for names that are not here yet, once the user stops typing.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    if !matches!(s.overlay, Some(Overlay::Switcher)) {
-        return false;
-    }
-    let text = needle(&s.switcher.edit.text);
+    let text = match (&s.overlay, &s.page) {
+        (Some(Overlay::Switcher), _) => &s.switcher.edit,
+        (Some(Overlay::AddPeople), _) => &s.invite.people.find,
+        (None, Page::Compose) => &s.compose.to.find,
+        (None, Page::Browse) => s.directory.typed(),
+        _ => return false,
+    };
+    let text = needle(&text.text);
     if text.chars().count() < ASK_FROM || text == s.switcher.asked {
         return false;
     }

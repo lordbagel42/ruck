@@ -638,6 +638,10 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             {"id": "S0DESIGN", "handle": "design", "name": "Design team", "user_count": 4, "date_delete": 0},
             {"id": "S0ONCALL", "handle": "on-call", "name": "On-call engineers", "user_count": "2", "date_delete": 0},
         ]})),
+        "usergroups.users.list" => Ok(json!({"users": match need("usergroup")? {
+            "S0DESIGN" => ["UCHIYO", "UMINA", "UZOE", "UROSA"].as_slice(),
+            _ => &["UADA", "UBRAM"],
+        }})),
         "commands.list" => Ok(json!({"commands": {
             "/away": {"name": "/away", "desc": "Toggle your away status", "usage": "", "type": "core"},
             "/invite": {"name": "/invite", "desc": "Invite someone to this channel", "usage": "@user", "type": "core"},

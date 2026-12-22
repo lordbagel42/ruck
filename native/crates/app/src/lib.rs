@@ -31,6 +31,7 @@ mod messages;
 mod notify;
 mod overlay;
 mod persist;
+mod picker;
 mod place;
 mod plugin_ui;
 mod profile;

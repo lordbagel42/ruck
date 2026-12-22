@@ -124,6 +124,12 @@ impl Workspaces {
         self.list.iter().find(|workspace| *workspace.id == *id)
     }
 
+    /// The one that opens at the start.
+    pub fn first(&self) -> Option<&Id> {
+        let any = || self.list.first().map(|workspace| &workspace.id);
+        self.active.as_ref().or_else(any)
+    }
+
     /// Adds a workspace, or replaces the one with the same ID in its place.
     pub fn put(&mut self, workspace: Workspace) {
         match self.list.iter_mut().find(|known| known.id == workspace.id) {
@@ -194,21 +200,7 @@ impl Files {
     /// Reads a workspace's copy on another thread and wakes the app when it is there.
     pub fn load_copy(&self, workspace: &Id, waker: Option<Waker>) -> Option<mpsc::Receiver<Saved>> {
         let path = self.folder.as_ref()?.join(copy_name(workspace));
-        let (send, receive) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("taut-copy".into())
-            .spawn(move || {
-                // An old or damaged copy only makes this start slower.
-                if let Ok(bytes) = fs::read(path)
-                    && let Ok(copy) = serde_json::from_slice(&bytes)
-                    && send.send(copy).is_ok()
-                    && let Some(waker) = waker
-                {
-                    waker();
-                }
-            })
-            .ok()?;
-        Some(receive)
+        read_copy(move || Some(path), waker)
     }
 
     pub fn save_copy(&self, store: &Store, open: Option<Id>, recent: Vec<Id>) {
@@ -254,6 +246,35 @@ impl Files {
             writer.send(folder.join(name), Some(Box::new(encode)));
         }
     }
+}
+
+/// Reads the copy of the workspace that opens at the start, while the window is made.
+pub fn first_copy(folder: PathBuf) -> Option<mpsc::Receiver<Saved>> {
+    let path = move || {
+        let bytes = fs::read(folder.join(WORKSPACES)).ok()?;
+        let workspaces: Workspaces = serde_json::from_slice(&bytes).ok()?;
+        Some(folder.join(copy_name(workspaces.first()?)))
+    };
+    read_copy(path, None)
+}
+
+fn read_copy(
+    path: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+    waker: Option<Waker>,
+) -> Option<mpsc::Receiver<Saved>> {
+    let (send, receive) = mpsc::channel();
+    let read = move || {
+        // An old or damaged copy only makes this start slower.
+        let bytes = fs::read(path()?).ok()?;
+        let sent = send.send(serde_json::from_slice(&bytes).ok()?);
+        if let (Ok(()), Some(waker)) = (sent, waker) {
+            waker();
+        }
+        Some(())
+    };
+    let thread = std::thread::Builder::new().name("taut-copy".into());
+    thread.spawn(read).ok()?;
+    Some(receive)
 }
 
 fn copy_name(workspace: &Id) -> String {

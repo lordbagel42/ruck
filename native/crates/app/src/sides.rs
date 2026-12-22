@@ -288,13 +288,7 @@ impl State {
         let mut changed = false;
         let mut sides = std::mem::take(&mut self.sides);
         for side in &mut sides {
-            let copy = side
-                .link
-                .copy
-                .as_ref()
-                .and_then(|copy| copy.try_recv().ok());
-            if let Some(copy) = copy {
-                side.link.copy = None;
+            if let Some(copy) = side.link.take_copy() {
                 let open = copy.open;
                 if !side.store.booted {
                     side.store.restore(copy.store);

@@ -261,7 +261,7 @@ impl State {
             sign_in: sign_in::Ui::default(),
             switcher: switcher::Ui::default(),
             times: times::Ui::default(),
-            started: launch::Start::now(),
+            started: launch::Start::default(),
             launch,
             mock: None,
             waker: None,

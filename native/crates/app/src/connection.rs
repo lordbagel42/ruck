@@ -1,7 +1,7 @@
 //! Workspaces: signing in, switching between them, and what is saved for the next start.
 
 use std::sync::{Arc, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rune::Tx;
 use taut_mock::Mock;
@@ -21,6 +21,8 @@ const COPY_AFTER: f64 = 30.0;
 const STORAGE_AFTER: f64 = 1.0;
 /// How many conversations the switcher remembers, newest first.
 const RECENT: usize = 100;
+/// How long the first frame waits for the copy of the workspace, instead of being empty.
+const HOLD: Duration = Duration::from_millis(150);
 /// Slack sends the presence of at most this many people.
 const PRESENCE: usize = 300;
 
@@ -61,6 +63,15 @@ impl Link {
         }
     }
 
+    /// The copy, once it is read. After that it may be written again, also where there was none.
+    pub fn take_copy(&mut self) -> Option<Saved> {
+        let read = self.copy.as_ref()?.try_recv();
+        if !matches!(read, Err(mpsc::TryRecvError::Empty)) {
+            self.copy = None;
+        }
+        read.ok()
+    }
+
     /// The workspace is not open any longer.
     pub fn rest(&mut self) {
         self.aside = true;
@@ -97,6 +108,10 @@ pub struct Kept {
     title: String,
     title_for: Option<(u64, (u64, u64), Page)>,
     badge: u32,
+    /// The copy that is read while the window is made. The first frame waits for it.
+    pub first_copy: Option<mpsc::Receiver<Saved>>,
+    /// The channel that the first frame shows and the first poll opens.
+    first_open: Option<Id>,
 }
 
 /// The session of the default user of a test workspace.
@@ -125,9 +140,7 @@ impl State {
         } else if let Some(session) = self.launch.session.take() {
             self.connect(session, false);
         } else {
-            let last = self.workspaces.active.clone();
-            let first = || Some(self.workspaces.list.first()?.id.clone());
-            if let Some(id) = last.or_else(first) {
+            if let Some(id) = self.workspaces.first().cloned() {
                 self.open_saved(&id);
                 self.keep_active(&id);
             }
@@ -150,7 +163,10 @@ impl State {
     pub fn open_saved(&mut self, id: &Id) {
         if let Some(workspace) = self.workspaces.get(id).cloned() {
             self.connect(workspace.session, true);
-            self.link.copy = self.files.load_copy(id, self.waker.clone());
+            self.link.copy = match self.kept.first_copy.take() {
+                Some(copy) => self.first_copy(id, &copy),
+                None => self.files.load_copy(id, self.waker.clone()),
+            };
         }
     }
 
@@ -351,32 +367,54 @@ impl State {
         changed
     }
 
-    /// Fills the window from the last run, unless the network was faster.
+    /// Fills the window before its first frame. Gives the read to wait for if this one is late.
+    fn first_copy(
+        &mut self,
+        id: &Id,
+        copy: &mpsc::Receiver<Saved>,
+    ) -> Option<mpsc::Receiver<Saved>> {
+        match copy.recv_timeout(HOLD) {
+            Ok(copy) => {
+                let open = self.restore(copy)?;
+                self.page = Page::Channel(open.clone());
+                self.moved();
+                self.kept.first_open = Some(open);
+                None
+            }
+            // A late read wakes nobody, so another one does it.
+            Err(_) => self.files.load_copy(id, self.waker.clone()),
+        }
+    }
+
+    /// Fills the window from the last run.
     fn take_copy(&mut self, tx: &mut Tx) -> bool {
-        let Some(copy) = self
-            .link
-            .copy
-            .as_ref()
-            .and_then(|copy| copy.try_recv().ok())
-        else {
+        if let Some(open) = self.kept.first_open.take() {
+            self.open_channel(&open, tx);
+            return true;
+        }
+        let Some(copy) = self.link.take_copy() else {
             return false;
         };
-        self.link.copy = None;
+        tx.instant();
+        if let Some(open) = self.restore(copy) {
+            self.open_channel(&open, tx);
+        }
+        true
+    }
+
+    /// Puts the copy in the store, unless the network was faster.
+    /// Gives the channel to open, if no page is open.
+    fn restore(&mut self, copy: Saved) -> Option<Id> {
         if self.recent.is_empty() {
             self.recent = copy.recent;
         }
         if self.store().booted {
-            return false;
+            return None;
         }
-        tx.instant();
         self.store_mut().restore(copy.store);
-        if let Some(open) = copy.open
-            && self.page == Page::Empty
-            && self.store().channel(&open).is_some()
-        {
-            self.open_channel(&open, tx);
-        }
-        true
+        let known = |open: &Id| self.store().channel(open).is_some();
+        copy.open
+            .filter(|open| self.page == Page::Empty && known(open))
     }
 
     fn settings_now(&self) -> Settings {

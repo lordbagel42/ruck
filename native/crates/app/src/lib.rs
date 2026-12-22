@@ -88,11 +88,16 @@ pub fn app(launch: Launch) -> App<State> {
         on_key: Some(State::on_key),
         ..AppSpec::without_init("Taut", (1280.0, 800.0), view::view)
     };
-    App::new_with(spec, move || State::new(launch))
-        .on_key_capture(keys::capture)
-        .on_focus(State::on_focus)
-        .on_quit(|s, _| s.quit())
-        .settle_ready(Duration::from_secs(20), |s| {
-            s.scene.is_none() && !s.huddle.stages && s.pictures.is_idle()
-        })
+    let first_copy = launch.first_copy();
+    App::new_with(spec, move || {
+        let mut state = State::new(launch);
+        state.kept.first_copy = first_copy;
+        state
+    })
+    .on_key_capture(keys::capture)
+    .on_focus(State::on_focus)
+    .on_quit(|s, _| s.quit())
+    .settle_ready(Duration::from_secs(20), |s| {
+        s.scene.is_none() && !s.huddle.stages && s.pictures.is_idle()
+    })
 }

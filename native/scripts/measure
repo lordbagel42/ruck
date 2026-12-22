@@ -36,10 +36,10 @@ app() {
 		cat "$dir/out" "$dir/err" >&2
 		exit 1
 	}
-	# The first start loads everything from the network and saves a copy.
+	# The first start loads everything from the network and saves a copy after 30 s.
 	open
 	row 'first start, nothing saved' "$(awk '$1 == "full" {print $2 " ms"}' "$dir/out")"
-	sleep 8
+	sleep 33
 	kill $pid; wait $pid 2>/dev/null || true
 	for _ in 1 2 3 4 5 6 7; do
 		open
@@ -48,7 +48,8 @@ app() {
 		kill $pid; wait $pid 2>/dev/null || true
 	done
 	middle() { awk -v key="$1" '$1 == key {print $2}' "$dir/starts" | sort -n | sed -n 4p; }
-	row 'start to main()' "$(middle main) ms"
+	row 'start to window' "$(middle window.created) ms"
+	row 'start to first frame' "$(middle frame.first.presented) ms"
 	row 'start to first full frame' "$(middle full) ms"
 	row 'starts with an empty frame first' "$(grep -c 'empty-first true' "$dir/starts" || true) of 7"
 

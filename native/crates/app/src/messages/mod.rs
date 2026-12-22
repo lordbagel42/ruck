@@ -267,6 +267,19 @@ pub fn stepped(s: &State) -> Option<(Id, Ts)> {
     s.messages.stepped.and_then(|_| hovered(s))
 }
 
+/// Does what this key means for the message that the arrow keys went to.
+pub fn press_on_stepped(s: &mut State, key: &str, tx: &mut Tx) -> bool {
+    let Some((channel, ts)) = stepped(s) else {
+        return false;
+    };
+    let done = crate::menus::message_key(s, &channel, ts, key, tx);
+    if done {
+        // The rows can move under a pointer that rests.
+        s.messages.stepped = s.messages.stepped.map(|_| tx.clock());
+    }
+    done
+}
+
 /// The element of the message under the pointer, to put a menu beside.
 pub fn hovered_key(s: &State) -> Option<String> {
     let (spot, ts) = s.messages.hovered.as_ref()?;

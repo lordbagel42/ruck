@@ -11,8 +11,8 @@ use crate::emoji_picker::{self, Target};
 use crate::overlay::{self, Overlay};
 use crate::state::{Page, Pane, State, Tab};
 use crate::{
-    chrome, desktop, details, directory, feedback, lists, log, menus, messages, profile, search,
-    settings, shortcuts, sidebar, simple, switcher, unreads,
+    chrome, desktop, details, directory, feedback, lists, log, messages, profile, search, settings,
+    shortcuts, sidebar, simple, switcher, unreads,
 };
 
 pub const MAC: bool = cfg!(target_os = "macos");
@@ -124,7 +124,12 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         ('t', true) => s.open_threads(tx),
         ('e', true) => directory::open_people(s, tx),
         ('a', true) => unreads::open(s, tx),
-        ('s', true) => s.overlay = Some(Overlay::Switch),
+        ('s', true) => {
+            // As in Slack, the message that the keyboard is at comes first.
+            if !messages::press_on_stepped(s, &name("Shift+S"), tx) {
+                s.overlay = Some(Overlay::Switch);
+            }
+        }
         ('1' | '!', true) => s.open_tab(Tab::Home, tx),
         ('2' | '@', true) => s.open_tab(Tab::Dms, tx),
         ('3' | '#', true) => s.open_tab(Tab::Activity, tx),
@@ -201,10 +206,7 @@ pub fn unhandled(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             Key::Delete => "Delete",
             _ => "",
         };
-        if !key.is_empty()
-            && let Some((channel, ts)) = messages::stepped(s)
-            && menus::message_key(s, &channel, ts, key, tx)
-        {
+        if !key.is_empty() && messages::press_on_stepped(s, key, tx) {
             return true;
         }
         let writes = s.here().is_some() || matches!(s.pane, Some(Pane::Thread { .. }));

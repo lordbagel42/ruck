@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use rune::Key;
 use serde_json::{Value, json};
 use taut_slack::body::{Block, Inline};
 use taut_slack::model::Message;
@@ -9,6 +10,7 @@ use taut_slack::{Event, Id, Ts};
 
 use super::Spot;
 use crate::shell_tests::texts;
+use crate::state::State;
 use crate::testing::Window;
 
 /// Where the list is in a window of 1280 by 800.
@@ -200,7 +202,7 @@ fn reading_and_writing_go_on_after_a_time_without_a_network() {
     // Enter keeps the text, and says why.
     reader.window.click("composer");
     reader.window.write("later then");
-    reader.window.press(rune::Key::Enter);
+    reader.window.press(Key::Enter);
     reader.rest();
     assert!(shows(&reader, "as soon as you’re back online"));
     assert!(shows(&reader, "so messages can’t be sent yet"));
@@ -213,7 +215,7 @@ fn reading_and_writing_go_on_after_a_time_without_a_network() {
     reader.window.until("older messages load", |s| {
         super::timeline(&s.store(), &spot).unwrap().messages.len() > count
     });
-    reader.window.press(rune::Key::Enter);
+    reader.window.press(Key::Enter);
     reader.window.until("the message is sent", |s| {
         let store = s.store();
         let messages = &super::timeline(&store, &spot).unwrap().messages;
@@ -297,7 +299,7 @@ fn sending_from_old_messages_goes_to_the_end() {
     });
     reader.window.click("composer");
     reader.window.write("Back again");
-    reader.window.press(rune::Key::Enter);
+    reader.window.press(Key::Enter);
     let spot = reader.spot.clone();
     reader.window.until("the message shows", |s| {
         let store = s.store();
@@ -414,8 +416,34 @@ fn a_message_becomes_a_to_do_and_is_done() {
     reader.window.click("todo");
     reader.rest();
     assert_eq!(label(&reader), None);
-    let store = reader.window.rt.state.store();
-    assert!(!store.message(&channel, ts).unwrap().saved);
+    let saved = |reader: &Reader| {
+        let store = reader.window.rt.state.store();
+        let message = store.message(&channel, ts).unwrap();
+        message.saved && message.due.is_none()
+    };
+    assert!(!saved(&reader));
+
+    // The same with the keyboard, on the message that the arrows went to.
+    let open = channel.clone();
+    let picked = |s: &mut State, tx: &mut rune::Tx| {
+        assert!(super::pick_last(s, &open, None, tx));
+    };
+    reader.window.run(picked);
+    reader.rest();
+    reader.window.press(Key::Text("a".into()));
+    reader.rest();
+    assert_eq!(label(&reader).as_deref(), Some("To-do added · View to-dos"));
+    let mods = rune::Mods {
+        cmd: true,
+        ctrl: true,
+        shift: true,
+        ..rune::Mods::NONE
+    };
+    reader.window.press_with(Key::Command('s'), mods);
+    reader.rest();
+    assert_eq!(label(&reader), None);
+    assert!(saved(&reader));
+    assert!(reader.window.rt.state.overlay.is_none());
 }
 
 #[test]
@@ -447,11 +475,11 @@ fn words_in_a_thread_are_counted_while_replies_arrive() {
 
     reply(&mut reader, "Blue ink dries first");
     assert_eq!(count(&reader).as_deref(), Some("2 of 2"));
-    reader.window.press(rune::Key::Enter);
+    reader.window.press(Key::Enter);
     reader.rest();
     assert_eq!(count(&reader).as_deref(), Some("1 of 2"));
 
-    reader.window.press(rune::Key::Escape);
+    reader.window.press(Key::Escape);
     reader.rest();
     assert_eq!(count(&reader), None);
     assert!(reader.window.rt.state.pane.is_some());
@@ -602,7 +630,7 @@ fn links_to_messages_say_who_and_where() {
     };
     reader.window.click("composer");
     reader.window.write(&format!("see {url} "));
-    reader.window.press(rune::Key::Enter);
+    reader.window.press(Key::Enter);
     reader.window.until("it is sent", |s| {
         let store = s.store();
         let sent = store

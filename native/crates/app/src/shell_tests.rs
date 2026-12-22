@@ -67,6 +67,50 @@ fn the_switcher_opens_a_channel_in_home() {
 }
 
 #[test]
+fn the_search_takes_filters_as_the_user_types_them() {
+    let mut window = Window::new();
+    let place = here(&window.rt.state);
+    let general = window.rt.state.page.clone();
+    window.press_with(key('g'), CTRL);
+    window.click("search-filters");
+    // A press adds the filter, and another one takes it out.
+    window.click("search-quick-0");
+    window.click("search-quick-1");
+    window.click("search-quick-1");
+    window.write("rust from:");
+    window.write("ada");
+    window.press(Key::Enter);
+    window.write("has:li");
+    // The return key takes the value of the filter first, and then searches.
+    window.press(Key::Enter);
+    assert_eq!(window.rt.state.page, general);
+    window.press(Key::Enter);
+    assert_eq!(
+        window.rt.state.search.query(),
+        format!("in:#{place} rust from:@ada has:link")
+    );
+    // The filters come back whole, and one press of a key takes a whole one out.
+    window.press_with(key('g'), CTRL);
+    window.run(|s, tx| crate::switcher::open_search(s, "rust from:@ada has:link", tx));
+    window.press(Key::Backspace);
+    window.press(Key::Backspace);
+    window.press(Key::Enter);
+    assert_eq!(window.rt.state.search.query(), "rust from:@ada");
+    // The menu begins a filter, and a press on a value under the field ends it.
+    window.run(|s, tx| crate::switcher::open_search(s, "from:@ada ", tx));
+    window.click("search-add");
+    window.run(|s, tx| crate::menus::pick(s, "Message is", tx));
+    window.click("switcher-1");
+    window.write("pens");
+    window.press(Key::Enter);
+    let query = window.rt.state.search.query();
+    assert_eq!(query, "from:@ada is:thread pens");
+    window.press_with(key('g'), CTRL);
+    window.click("search-feedback");
+    assert!(crate::feedback::is_open(&window.rt.state));
+}
+
+#[test]
 fn the_side_buttons_of_the_mouse_go_through_the_history() {
     use rune::PointerButton::{Back, Forward};
     let mut window = Window::new();

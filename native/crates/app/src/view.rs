@@ -31,6 +31,15 @@ pub const SCENES: &[Scene] = &[
     ("switcher-search", |s| {
         s.scene = Some(|s, tx| switcher::open_search(s, "deploy", tx));
     }),
+    ("switcher-chips", |s| {
+        s.scene = Some(|s, tx| {
+            switcher::open_search(s, "in:#general from:me has:link longest thread", tx);
+        });
+    }),
+    ("switcher-half", |s| {
+        s.scene = Some(|s, tx| switcher::open_search(s, "from:@ada in:", tx));
+    }),
+    ("switcher-more", |s| s.scene = Some(switcher::scene)),
     ("search", |s| {
         s.scene = Some(|s, tx| search::open(s, "the", tx));
     }),

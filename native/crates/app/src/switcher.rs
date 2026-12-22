@@ -1,20 +1,23 @@
 //! The search window at the top. It jumps to a conversation or person, and starts a search.
 
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{
-    Cursor, Cx, El, Key, KeyEvent, Span, TextEdit, Tx, col, el, rich, row, text, text_input,
+    Align, Cursor, Cx, El, Key, KeyEvent, Mark, MarkRange, PillStyle, Side, Span, TextEdit, Tx,
+    col, el, rich, row, text, text_input,
 };
 use taut_slack::Id;
 use taut_slack::engine::Cmd;
 use taut_slack::model::{Channel, ChannelKind, User};
 
 use crate::icons::Icon;
+use crate::menus::{self, Item};
 use crate::overlay::Overlay;
 use crate::plugin_ui::{blur_of, blurred};
 use crate::state::{Page, State};
-use crate::{chrome, search, sidebar, theme, ui};
+use crate::{chrome, emoji_picker, feedback, search, sidebar, theme, times, ui};
 
 const SHOWN: usize = 24;
 /// How long the user must stop typing before Slack is asked for more people and channels.
@@ -24,10 +27,13 @@ const ASK_FROM: usize = 2;
 
 #[derive(Default)]
 pub struct Ui {
+    /// Whole filters are pills in it, whose ids are the filters as Slack reads them.
     edit: TextEdit,
     mode: Mode,
-    /// What an empty field offers in place of the usual list.
-    extra: Option<Extra>,
+    /// Whether the row with quick filters shows.
+    filters: bool,
+    /// Whether an empty field offers the last searches in place of the usual list.
+    searches: bool,
     /// The row under the keyboard, valid while the text is `at_for`.
     at: usize,
     at_for: String,
@@ -44,18 +50,12 @@ enum Mode {
     Search,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Extra {
-    Filters,
-    Searches,
-}
-
 /// Names in lower case. Folding thousands of names on every key would be slow.
 #[derive(Default)]
 struct Index {
     version: Option<(u64, u64)>,
     entries: Rc<[Entry]>,
-    found_for: Option<(String, Mode, Option<Extra>)>,
+    found_for: Option<(String, Mode, bool)>,
     found: Rc<[Row]>,
 }
 
@@ -77,12 +77,30 @@ pub enum Target {
 enum Row {
     /// Names what follows. The keys skip it.
     Head(&'static str),
+    Line,
     Threads,
     /// Search messages for the text.
     Query(String),
+    /// The same in the open conversation. The text names it.
+    Here(String),
     Go(Target),
-    /// Puts this in place of the last word.
-    Complete(String, Option<Target>, &'static str),
+    /// Puts this filter in place of the one that the user types.
+    Pick(String, String, Face),
+    /// Opens a month to end this filter.
+    Day(&'static str),
+}
+
+impl Row {
+    fn is_quiet(&self) -> bool {
+        matches!(self, Self::Head(_) | Self::Line)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Face {
+    Target(Target),
+    Icon(Icon),
+    Emoji(String),
 }
 
 /// Opens it to jump somewhere.
@@ -95,22 +113,273 @@ pub fn open_search(s: &mut State, query: &str, tx: &mut Tx) {
     show(s, Mode::Search, query, tx);
 }
 
+/// The menu with more filters, for a picture.
+pub fn scene(s: &mut State, tx: &mut Tx) {
+    show(s, Mode::Search, "", tx);
+    s.switcher.filters = true;
+    more_filters(s, 5, tx);
+}
+
 fn show(s: &mut State, mode: Mode, query: &str, tx: &mut Tx) {
     s.enter_card(false);
     s.switcher.mode = mode;
-    s.switcher.extra = None;
-    s.switcher.edit = TextEdit::default();
-    s.switcher.edit.insert(query);
-    s.switcher.at = 0;
+    s.switcher.searches = false;
+    fill(s, query);
+    s.switcher.filters = s.switcher.edit.pills().next().is_some();
     s.switcher.index.borrow_mut().found_for = None;
     s.overlay = Some(Overlay::Switcher);
     tx.focus_when_shown("switcher-field", false);
 }
 
+// ---- filters in the field ----
+
+/// What a filter says as a chip, and its picture. `None` for what is no whole filter.
+fn chip(s: &State, filter: &str) -> Option<(String, Icon)> {
+    let (name, value) = filter.split_once(':')?;
+    let store = s.store();
+    let mut label = filter.to_owned();
+    let icon = match (name, value) {
+        (_, "") => return None,
+        ("in", "activity") => Icon::Bell,
+        ("from" | "with" | "to" | "creator", "me") => {
+            label = format!("{name}:{}", search::me(s));
+            Icon::Person
+        }
+        ("from" | "with" | "to" | "creator" | "in", value) if value.starts_with('@') => {
+            store.users().find(|user| user.handle == value[1..])?;
+            Icon::Person
+        }
+        ("in", value) => {
+            let value = value.trim_start_matches('#');
+            let channel = store.channels().find(|one| one.name == value)?;
+            label = format!("in:{value}");
+            if channel.kind == ChannelKind::Private {
+                Icon::Lock
+            } else {
+                Icon::Hash
+            }
+        }
+        ("on" | "after" | "before" | "during", _) => Icon::Calendar,
+        ("has" | "hasmy", value) if value.len() > 2 && value.starts_with(':') => {
+            value.strip_suffix(':')?;
+            Icon::Smile
+        }
+        ("has", value) => HAS.iter().find(|(one, ..)| *one == value)?.2,
+        ("is", value) => IS.iter().find(|(one, ..)| *one == value)?.2,
+        ("type", _) => Icon::Files,
+        _ => return None,
+    };
+    Some((label, icon))
+}
+
+const HAS: [(&str, &str, Icon); 6] = [
+    ("action", "Action", Icon::Play),
+    ("link", "Link", Icon::Link),
+    ("pin", "Pin", Icon::Pin),
+    ("reaction", "Reaction", Icon::Smile),
+    ("file", "File", Icon::Files),
+    ("star", "Star", Icon::Star),
+];
+
+const IS: [(&str, &str, Icon); 3] = [
+    ("saved", "Saved", Icon::Later),
+    ("thread", "Thread", Icon::Thread),
+    ("dm", "DM", Icon::Dms),
+];
+
+const FILTERS: [&str; 11] = [
+    "from:", "with:", "to:", "in:", "has:", "is:", "type:", "hasmy:", "on:", "before:", "after:",
+];
+
+/// The text with the filters as Slack reads them.
+fn typed(edit: &TextEdit) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for (range, id) in edit.pills() {
+        out.push_str(&edit.text[at..range.start]);
+        out.push_str(id);
+        at = range.end;
+    }
+    out + &edit.text[at..]
+}
+
+/// Puts a search into the field.
+fn fill(s: &mut State, query: &str) {
+    let mut edit = TextEdit::new("").rich();
+    edit.insert(query);
+    absorb(s, &mut edit, true);
+    if edit.pills().any(|(range, _)| range.end == edit.text.len()) {
+        edit.insert(" ");
+    }
+    s.switcher.edit = edit;
+    s.switcher.at = 0;
+}
+
+/// Makes a pill of every whole filter. The last word can still grow, unless `all` says otherwise.
+fn absorb(s: &State, edit: &mut TextEdit, all: bool) {
+    let next = |edit: &TextEdit| {
+        let text = &edit.text;
+        let pills: Vec<_> = edit.pills().map(|(range, _)| range).collect();
+        words(text)
+            .filter(|word| all || word.end < text.len())
+            .filter(|word| {
+                !pills
+                    .iter()
+                    .any(|pill| pill.end > word.start && pill.start < word.end)
+            })
+            .find_map(|word| Some((word.clone(), chip(s, &text[word])?.0)))
+    };
+    while let Some((word, label)) = next(edit) {
+        let after = edit.text.len() - edit.range().1.max(word.end);
+        let filter = edit.text[word.clone()].to_owned();
+        edit.replace_with_pill(word, filter, &label);
+        edit.set_caret(edit.text.len() - after);
+    }
+    // Only the values of the filters are bold. A paste can bring other marks.
+    let mut marks: Vec<MarkRange> = Vec::new();
+    for mark in edit
+        .marks()
+        .iter()
+        .filter(|one| matches!(one.mark, Mark::Pill(_)))
+    {
+        let value = edit.text[mark.start..mark.end].find(':').unwrap_or(0) + 1;
+        marks.push(MarkRange {
+            start: mark.start + value,
+            end: mark.end,
+            mark: Mark::Bold,
+        });
+        marks.push(mark.clone());
+    }
+    let same = marks.len() == edit.marks().len() && marks.iter().all(|m| edit.marks().contains(m));
+    if !same {
+        edit.set_marks(marks);
+    }
+}
+
+/// Where the words of a text are.
+fn words(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let start = move |word: &str| word.as_ptr() as usize - text.as_ptr() as usize;
+    text.split_whitespace()
+        .map(move |word| start(word)..start(word) + word.len())
+}
+
+/// The filter at the end of the text that has no value yet: where it begins, its name and what
+/// the user typed after it.
+fn half(edit: &TextEdit) -> Option<(usize, &'static str, &str)> {
+    let start = edit.text.rfind(char::is_whitespace);
+    let start = start.map_or(0, |at| {
+        at + edit.text[at..].chars().next().map_or(1, char::len_utf8)
+    });
+    if edit.pills().any(|(range, _)| range.end > start) {
+        return None;
+    }
+    let word = &edit.text[start..];
+    let name = FILTERS.into_iter().find(|name| word.starts_with(name))?;
+    Some((start, name, &word[name.len()..]))
+}
+
+/// Adds a filter, or takes it out.
+fn flip(s: &mut State, filter: &str, tx: &mut Tx) {
+    let query = search::flipped(&typed(&s.switcher.edit), filter);
+    fill(s, &query);
+    tx.focus("switcher-field", false);
+}
+
+/// The filters that most searches need, with their names.
+fn quick(s: &State) -> Vec<(String, &'static str, Icon)> {
+    let mut found = Vec::new();
+    if let Page::Channel(channel) = &s.page {
+        let filter = search::scope(s, channel).trim().to_owned();
+        if let Some((_, icon)) = chip(s, &filter) {
+            let label = if icon == Icon::Person {
+                "In this DM"
+            } else {
+                "In this channel"
+            };
+            found.push((filter, label, icon));
+        }
+    }
+    found.extend([
+        ("from:me".to_owned(), "From me", Icon::Person),
+        (
+            format!("with:{}", search::me(s)),
+            "Includes me",
+            Icon::Person,
+        ),
+        ("has:link".to_owned(), "Has a link", Icon::Link),
+        ("is:thread".to_owned(), "Threads only", Icon::Thread),
+        ("in:activity".to_owned(), "In Activity", Icon::Bell),
+        (search::last_week(), "Last 7 days", Icon::Calendar),
+    ]);
+    found
+}
+
+/// Opens the filters that have no room in the row, and the ones that need a value.
+fn more_filters(s: &mut State, from: usize, tx: &mut Tx) {
+    let query = typed(&s.switcher.edit);
+    let mut rows = Vec::new();
+    let rest = quick(s).into_iter().skip(from);
+    let rest = rest.map(|(filter, label, icon)| {
+        let on = search::has(&query, &filter);
+        let item = Item::plain(label, move |s, tx| flip(s, &filter, tx));
+        menus::Row::from(item.icon(icon).checked(on))
+    });
+    rows.extend(rest);
+    if !rows.is_empty() {
+        rows.insert(0, menus::Row::Heading("Quick filters".into()));
+        rows.push(menus::Row::Line);
+    }
+    rows.push(menus::Row::Heading("More options".into()));
+    let open = [
+        ("From someone", "from:", Icon::Person),
+        ("Includes someone", "with:", Icon::Person),
+        ("In channel", "in:", Icon::Hash),
+        ("Message has", "has:", Icon::Bubble),
+        ("Message is", "is:", Icon::Bubble),
+        ("File type", "type:", Icon::Files),
+        ("My reaction", "hasmy:", Icon::Smile),
+    ];
+    rows.extend(open.map(|(label, name, icon)| {
+        let item = Item::plain(label, move |s, tx| {
+            let query = typed(&s.switcher.edit);
+            fill(s, format!("{} {name}", query.trim()).trim());
+            tx.focus("switcher-field", false);
+        });
+        item.icon(icon).keys(name).into()
+    }));
+    let dates = |_: &State| {
+        let days = [("On", "on:"), ("Before", "before:"), ("After", "after:")];
+        let rows = days.map(|(label, name)| {
+            Item::plain(label, move |s, tx| pick_day(s, name, "search-add", tx)).into()
+        });
+        rows.into()
+    };
+    rows.push(Item::more("Date", dates).icon(Icon::Calendar).into());
+    menus::show(s, rows, [0.0; 2], tx);
+    menus::beside(s, "search-add", Side::Bottom, Align::Start);
+}
+
+/// Opens a month, whose day ends a filter.
+fn pick_day(s: &mut State, name: &'static str, anchor: &str, tx: &mut Tx) {
+    let then = move |s: &mut State, day: i64, tx: &mut Tx| {
+        let query = typed(&s.switcher.edit);
+        // The filter can wait in the field already.
+        let query = query.trim_end().strip_suffix(name).unwrap_or(&query);
+        let query = format!("{query} {name}{}", search::date(day));
+        fill(s, query.trim_start());
+        tx.focus("switcher-field", false);
+    };
+    times::calendar(s, anchor, times::day_of(times::now()), Rc::new(then), tx);
+}
+
 /// Asks Slack for names that are not here yet, once the user stops typing.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let text = match (&s.overlay, &s.page) {
-        (Some(Overlay::Switcher), _) => &s.switcher.edit,
+        (Some(Overlay::Switcher), _) => match s.switcher.edit.pills().next() {
+            // Beside a filter, only another filter looks for names.
+            Some(_) if half(&s.switcher.edit).is_none() => return false,
+            _ => &s.switcher.edit,
+        },
         (Some(Overlay::AddPeople), _) => &s.invite.people.find,
         (None, Page::Compose) => &s.compose.to.find,
         (None, Page::Browse) => match s.directory.outside() {
@@ -318,109 +587,57 @@ pub fn matching(s: &State, query: &str, allow: impl Fn(&Target) -> bool) -> Vec<
         .collect()
 }
 
-const FILTERS: [(&str, &str); 11] = [
-    ("from:", "From someone"),
-    ("with:", "Includes someone"),
-    ("in:", "In a channel or DM"),
-    ("has:", "Message has a link, pin, reaction or file"),
-    ("is:", "Message is saved, in a thread or in a DM"),
-    ("type:", "File type"),
-    ("hasmy:", "My reaction"),
-    ("on:", "On a date"),
-    ("before:", "Before a date"),
-    ("after:", "After a date"),
-    ("during:", "During a month or year"),
-];
-
-/// The filters that most searches need, where the text does not have them yet.
-fn quick(s: &State, text: &str) -> Vec<Row> {
-    let mut found = Vec::new();
-    if let Page::Channel(channel) = &s.page {
-        let store = s.store();
-        let direct = store.channel(channel).is_some_and(|one| one.is_dm());
-        let label = if direct {
-            "In this DM"
-        } else {
-            "In this channel"
-        };
-        drop(store);
-        found.push((search::scope(s, channel).trim().to_owned(), label));
-    }
-    found.extend([
-        ("from:me".to_owned(), "From me"),
-        (format!("with:{}", search::me(s)), "Includes me"),
-        ("has:link".to_owned(), "Has a link"),
-        ("is:thread".to_owned(), "Threads only"),
-        (search::last_week(), "Last 7 days"),
-    ]);
-    found.retain(|(filter, _)| !search::has(text, filter));
-    let rows = found.into_iter();
-    rows.map(|(filter, label)| Row::Complete(format!("{filter} "), None, label))
-        .collect()
-}
-
 fn rows(s: &State) -> Rc<[Row]> {
-    let text = s.switcher.edit.text.trim_start().to_owned();
+    let edit = &s.switcher.edit;
+    let text = typed(edit).trim_start().to_owned();
     entries(s);
-    let key = Some((text.clone(), s.switcher.mode, s.switcher.extra));
+    let key = Some((text.clone(), s.switcher.mode, s.switcher.searches));
     if s.switcher.index.borrow().found_for == key {
         return s.switcher.index.borrow().found.clone();
     }
-    let last = text.rsplit(' ').next().unwrap_or_default();
-    let query = needle(&text);
     let mut rows = Vec::new();
-    let search = Row::Query(text.trim().to_owned());
-    if last.starts_with("from:") || last.starts_with("with:") || last.starts_with("to:") {
-        let filter = &last[..=last.find(':').unwrap_or(0)];
-        rows.push(search);
-        let people = matching(s, &query, |target| match target {
-            Target::User(_) => true,
-            Target::Channel(id) => s.store().channel(id).is_some_and(|c| c.user.is_some()),
-        });
-        rows.extend(people.into_iter().filter_map(|target| {
-            let store = s.store();
-            let user = match &target {
-                Target::User(id) => store.user(id),
-                Target::Channel(id) => store.user(store.channel(id)?.user.as_ref()?),
-            }?;
-            Some(Row::Complete(
-                format!("{filter}@{} ", user.handle),
-                Some(target),
-                "",
-            ))
-        }));
-    } else if last.starts_with("in:") {
-        rows.push(search);
-        let channels = matching(s, &query, |target| matches!(target, Target::Channel(_)));
-        rows.extend(channels.into_iter().filter_map(|target| {
-            let Target::Channel(id) = &target else {
-                return None;
-            };
-            let place = search::place(s, id);
-            Some(Row::Complete(format!("in:{place} "), Some(target), ""))
-        }));
+    if let Some((_, name, value)) = half(edit) {
+        rows = values(s, name, value);
     } else if text.trim().is_empty() {
         idle(s, &mut rows);
-    } else if text.ends_with(' ') && search::words(&text).is_empty() {
-        // Only filters so far, as in a search that began in a conversation.
-        rows.push(search);
-        rows.push(Row::Head("Quick filters"));
-        rows.extend(quick(s, &text));
     } else {
-        let mut found = matching(s, &query, |_| true).into_iter().map(Row::Go);
-        // The return key jumps in one mode and searches in the other.
-        if s.switcher.mode == Mode::Jump {
-            rows.extend(found.next());
+        let text = text.trim();
+        let here = match &s.page {
+            Page::Channel(channel) => Some(search::scope(s, channel)),
+            _ => None,
+        };
+        match here {
+            // The search began in this conversation.
+            Some(here) if search::has(text, here.trim()) => {
+                if !search::words(text).is_empty() {
+                    rows.push(Row::Here(text.to_owned()));
+                }
+                rows.push(Row::Query(text.to_owned()));
+            }
+            here => {
+                rows.push(Row::Query(text.to_owned()));
+                let elsewhere = text.split_whitespace().any(|word| word.starts_with("in:"));
+                let here = here.filter(|_| !elsewhere);
+                rows.extend(here.map(|here| Row::Here(format!("{here}{text}"))));
+            }
         }
-        rows.push(search);
-        if let Page::Channel(channel) = &s.page {
-            rows.push(Row::Query(format!(
-                "{}{}",
-                search::scope(s, channel),
-                text.trim()
-            )));
+        // A search with filters is no name.
+        if edit.pills().next().is_none() {
+            let mut found = matching(s, &needle(text), |_| true)
+                .into_iter()
+                .map(Row::Go);
+            // The return key jumps in one mode and searches in the other.
+            if s.switcher.mode == Mode::Jump
+                && let Some(first) = found.next()
+            {
+                rows.insert(0, first);
+            }
+            let found: Vec<Row> = found.collect();
+            if !found.is_empty() {
+                rows.push(Row::Line);
+                rows.extend(found);
+            }
         }
-        rows.extend(found);
     }
     let mut index = s.switcher.index.borrow_mut();
     index.found = rows.into();
@@ -428,22 +645,98 @@ fn rows(s: &State) -> Rc<[Row]> {
     index.found.clone()
 }
 
+/// What can follow the name of a filter.
+fn values(s: &State, name: &'static str, value: &str) -> Vec<Row> {
+    let value = value.to_lowercase();
+    let query = value.trim_start_matches(['#', '@']);
+    let icons = |found: &[(&str, &str, Icon)]| -> Vec<Row> {
+        let fits = found.iter().filter(|(word, label, _)| {
+            word.starts_with(query) || label.to_lowercase().starts_with(query)
+        });
+        fits.map(|(word, label, icon)| {
+            let label = (*label).to_owned();
+            Row::Pick(format!("{name}{word}"), label, Face::Icon(*icon))
+        })
+        .collect()
+    };
+    match name {
+        "from:" | "with:" | "to:" => {
+            let people = matching(s, query, |target| match target {
+                Target::User(_) => true,
+                Target::Channel(id) => s.store().channel(id).is_some_and(|c| c.user.is_some()),
+            });
+            let rows = people.into_iter().filter_map(|target| {
+                let store = s.store();
+                let user = match &target {
+                    Target::User(id) => store.user(id),
+                    Target::Channel(id) => store.user(store.channel(id)?.user.as_ref()?),
+                }?;
+                let filter = format!("{name}@{}", user.handle);
+                let label = user.name().to_owned();
+                Some(Row::Pick(filter, label, Face::Target(target)))
+            });
+            rows.collect()
+        }
+        "in:" => {
+            let mut rows = icons(&[("activity", "Activity", Icon::Bell)]);
+            let places = matching(s, query, |target| match target {
+                // Slack has no filter for a group of people.
+                Target::Channel(id) => {
+                    let store = s.store();
+                    let channel = store.channel(id);
+                    channel.is_some_and(|channel| channel.kind != ChannelKind::Mpim)
+                }
+                Target::User(_) => false,
+            });
+            rows.extend(places.into_iter().filter_map(|target| {
+                let Target::Channel(id) = &target else {
+                    return None;
+                };
+                let filter = format!("in:{}", search::place(s, id));
+                Some(Row::Pick(filter, label(s, &target).0, Face::Target(target)))
+            }));
+            rows
+        }
+        "has:" if !query.starts_with(':') => icons(&HAS),
+        "is:" => icons(&IS),
+        "type:" => icons(&search::TYPES.map(|(label, word)| (word, label, Icon::Files))),
+        "has:" | "hasmy:" => {
+            let store = s.store();
+            let found = match query.trim_matches(':') {
+                "" => emoji_picker::frequent(&store, SHOWN),
+                query => emoji_picker::find(&store, query, SHOWN),
+            };
+            let rows = found.into_iter().map(|emoji| {
+                let filter = format!("{name}:{emoji}:");
+                Row::Pick(filter, format!(":{emoji}:"), Face::Emoji(emoji))
+            });
+            rows.collect()
+        }
+        _ => {
+            let today = times::day_of(times::now());
+            let days = [("Today", today), ("Yesterday", today - 1)];
+            let days = days.map(|(label, day)| (search::date(day), label));
+            let days = days
+                .iter()
+                .map(|(day, label)| (day.as_str(), *label, Icon::Calendar));
+            let mut rows = icons(&days.collect::<Vec<_>>());
+            if query.is_empty() {
+                rows.push(Row::Day(name));
+            }
+            rows
+        }
+    }
+}
+
 /// What the window offers before the user types.
 fn idle(s: &State, rows: &mut Vec<Row>) {
-    if s.switcher.extra == Some(Extra::Filters) {
-        rows.push(Row::Head("Quick filters"));
-        rows.extend(quick(s, ""));
-        rows.push(Row::Head("More options"));
-        rows.extend(FILTERS.map(|(name, detail)| Row::Complete(name.to_owned(), None, detail)));
-        return;
-    }
     let searches = |rows: &mut Vec<Row>, count: usize| {
         if !s.prefs.searches.is_empty() {
             rows.push(Row::Head("Recent searches"));
             rows.extend(s.prefs.searches.iter().take(count).cloned().map(Row::Query));
         }
     };
-    if s.switcher.extra == Some(Extra::Searches) {
+    if s.switcher.searches {
         searches(rows, 10);
         return;
     }
@@ -513,7 +806,7 @@ fn step(rows: &[Row], from: usize, by: isize) -> usize {
     let count = rows.len().max(1) as isize;
     let mut at = (from as isize + by).rem_euclid(count);
     for _ in 0..count {
-        if !matches!(rows.get(at as usize), Some(Row::Head(_))) {
+        if !rows.get(at as usize).is_some_and(Row::is_quiet) {
             break;
         }
         at = (at + if by < 0 { -1 } else { 1 }).rem_euclid(count);
@@ -529,18 +822,22 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Up => step(&rows, now, -1),
         Key::Tab => {
             // Tab fills in what the row says, so that the user can type on.
-            if let Some(row @ Row::Complete(..)) = rows.get(now) {
+            if let Some(row @ Row::Pick(..)) = rows.get(now) {
                 take(s, row, tx);
             } else if let Some(Row::Go(target)) = rows.get(now) {
                 let name = label(s, target).0;
-                s.switcher.edit = TextEdit::default();
-                s.switcher.edit.insert(&name);
+                fill(s, &name);
             }
             return true;
         }
         Key::Enter => {
-            if let Some(row) = rows.get(now) {
-                take(s, row, tx);
+            match rows.get(now) {
+                Some(row) => take(s, row, tx),
+                // Nothing fits the filter, so this searches for the text as it is.
+                None => {
+                    let query = typed(&s.switcher.edit).trim().to_owned();
+                    take(s, &Row::Query(query), tx);
+                }
             }
             return true;
         }
@@ -554,12 +851,12 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn take(s: &mut State, row: &Row, tx: &mut Tx) {
     match row {
-        Row::Head(_) => {}
+        Row::Head(_) | Row::Line => {}
         Row::Threads => {
             s.overlay = None;
             s.open_threads(tx);
         }
-        Row::Query(query) => {
+        Row::Query(query) | Row::Here(query) => {
             s.overlay = None;
             if !query.is_empty() {
                 search::open(s, query, tx);
@@ -576,14 +873,19 @@ fn take(s: &mut State, row: &Row, tx: &mut Tx) {
                 None => s.message_people(std::slice::from_ref(user), tx),
             }
         }
-        Row::Complete(filled, ..) => {
-            let text = &s.switcher.edit.text;
-            let keep = text.rfind(' ').map_or(0, |at| at + 1);
-            let whole = format!("{}{filled}", &text[..keep]);
-            s.switcher.edit = TextEdit::default();
-            s.switcher.edit.insert(&whole);
+        Row::Pick(filter, ..) => {
+            if let Some((start, ..)) = half(&s.switcher.edit) {
+                let label = chip(s, filter).map_or_else(|| filter.clone(), |(label, _)| label);
+                let mut edit = std::mem::take(&mut s.switcher.edit);
+                edit.replace_with_pill(start..edit.text.len(), filter.clone(), &label);
+                edit.insert(" ");
+                absorb(s, &mut edit, false);
+                s.switcher.edit = edit;
+                s.switcher.at = 0;
+            }
             tx.focus("switcher-field", false);
         }
+        Row::Day(name) => pick_day(s, name, "switcher-field", tx),
     }
 }
 
@@ -630,147 +932,415 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (left, wide) = chrome::search_place(s, cx);
     let width = (wide + 50.0).max(480.0).min(cx.window_width() - 16.0);
     let left = (left - 24.0).min(cx.window_width() - width - 8.0).max(8.0);
+    let half = half(&s.switcher.edit);
+    let list = ui::scroller("switcher-list")
+        .role("listbox")
+        .shrink()
+        .children(
+            rows.iter()
+                .enumerate()
+                .map(|(at, row)| draw(s, row, at, at == now, half.is_some())),
+        );
+    let card = || {
+        col()
+            .min_h(0.0)
+            .fill(theme::bg())
+            .border(1.0, theme::border())
+            .shadow(8.0, 40.0, theme::shadow())
+    };
+    let head = card()
+        .w(width)
+        .max_h((cx.window_height() - 24.0).min(620.0))
+        .radius(8.0)
+        .clip_rounded(8.0)
+        .child(field(s, rows.get(now), now, width));
+    let feedback = || {
+        ui::plain_button("search-feedback", "Give feedback")
+            .child(
+                text("Give feedback")
+                    .font(theme::LABEL)
+                    .color(theme::link()),
+            )
+            .on_press(feedback::open)
+    };
+    let cards = col()
+        .key("switcher")
+        .role("dialog")
+        .label("Search")
+        .modal(true, |s: &mut State| s.overlay = None)
+        .on_key_preview(on_key)
+        .pin(Some(left), Some(4.0), None, None)
+        .w(width);
+    let cards = if let Some((start, name, _)) = half {
+        // The values hang on the middle of the filter's name.
+        let before = &s.switcher.edit.text[..start];
+        let chips = s.switcher.edit.pills().count() as f32;
+        let wide = |text: &str| rune::text::measure(text, &[], theme::BODY, None).0;
+        let at = 56.0 + wide(before) + chips * CHIP_ROOM + wide(name) / 2.0;
+        let foot = row()
+            .w_full()
+            .h(31.0)
+            .px(20.0)
+            .gap(4.0)
+            .center_y()
+            .border_sides([1.0, 0.0, 0.0, 0.0], theme::border())
+            .child(
+                text("Something off?")
+                    .font(theme::SMALL)
+                    .color(theme::muted()),
+            )
+            .child(feedback());
+        let values = card()
+            .w(481.0)
+            .max_h(260.0)
+            .corners([0.0, 0.0, 8.0, 8.0])
+            .child(list.py(8.0))
+            .child(foot);
+        cards.child(head).child(
+            row()
+                .w_full()
+                .pl(at.min(width - 481.0).max(0.0))
+                .child(values),
+        )
+    } else {
+        let empty = rows.is_empty().then(|| {
+            text("Nothing here yet")
+                .font(theme::BODY)
+                .color(theme::muted())
+                .px(16.0)
+                .py(16.0)
+        });
+        let quiet = rows.first().is_some_and(Row::is_quiet);
+        let list = list.pt(if quiet { 0.0 } else { 8.0 }).pb(12.0);
+        let cap = |icon: Icon| {
+            el().size(20.0, 20.0)
+                .radius(4.0)
+                .center()
+                .fill(theme::raised())
+                .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+                .child(icon.el(12.0, theme::text()))
+        };
+        let foot = row()
+            .w_full()
+            .h(44.0)
+            .px(16.0)
+            .gap(5.0)
+            .center_y()
+            .border_sides([1.0, 0.0, 0.0, 0.0], theme::border())
+            .child(cap(Icon::CaretUp))
+            .child(cap(Icon::CaretDown))
+            .child(
+                text("Select")
+                    .font(theme::LABEL)
+                    .color(theme::muted())
+                    .ml(2.0),
+            )
+            .child(rune::spacer())
+            .child(feedback());
+        let filters = s.switcher.filters.then(|| quick_row(s, width));
+        let line = el().w_full().h(1.0).fill(theme::border());
+        cards.child(
+            head.children(filters)
+                .child(line)
+                .child(list.children(empty))
+                .child(foot),
+        )
+    };
+    el().key("switcher-layer")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .child(cards)
+}
+
+/// What the picture and the edges of a chip add to its words.
+const CHIP_ROOM: f32 = 27.0;
+
+/// A chip in a text of the search.
+fn chip_style(icon: Icon, loud: bool) -> PillStyle {
+    let (fg, bg) = if loud {
+        (theme::orange(), theme::mention_wash())
+    } else {
+        (theme::link(), theme::link_wash())
+    };
+    PillStyle::new()
+        .bg(bg)
+        .fg(fg)
+        .icon(icon.glyph())
+        .radius(2.0)
+        .pad_x(4.0)
+        .margin_x(1.0)
+}
+
+fn field(s: &State, chosen: Option<&Row>, now: usize, width: f32) -> El {
+    let edit = &s.switcher.edit;
     let placeholder = match s.switcher.mode {
         Mode::Jump => "Jump to a channel, person or message",
         Mode::Search => "Search across people, channels, files, workflows, and more",
     };
-    let extra = |key: &'static str, label: &str, icon: Icon, extra: Extra| {
-        let on = s.switcher.extra == Some(extra);
-        let button =
-            ui::icon_button(key, label, icon).on_press(move |s: &mut State, tx: &mut Tx| {
-                s.switcher.extra = (!on).then_some(extra);
-                s.switcher.edit = TextEdit::default();
-                s.switcher.at = 0;
-                tx.focus("switcher-field", false);
-            });
+    let icons: Vec<(String, Icon)> = edit
+        .pills()
+        .filter_map(|(_, id)| Some((id.to_owned(), chip(s, id)?.1)))
+        .collect();
+    let icon = move |id: &str| {
+        let found = icons.iter().find(|(known, _)| known == id);
+        found.map_or(Icon::Search, |(_, icon)| *icon)
+    };
+    // What the return key does, after the text.
+    let hint = hint(s, chosen).and_then(|hint| {
+        let room = rune::text::measure(&edit.text, &[], theme::BODY, None).0;
+        let hint_wide = rune::text::measure(&hint, &[], theme::BODY, None).0;
+        let chips = edit.pills().count() as f32 * (CHIP_ROOM + 4.0);
+        if room + chips + hint_wide > width - 190.0 {
+            return None;
+        }
+        // The same text, but clear, takes the same room.
+        let mut spans = vec![Span::new(0, edit.text.len()).color(theme::CLEAR)];
+        for mark in edit.marks().iter().filter(|one| one.mark == Mark::Bold) {
+            spans.push(Span::new(mark.start, mark.end).weight(700.0));
+        }
+        let ghost = rich(format!("{}{hint}", edit.text), spans)
+            .font(theme::BODY)
+            .color(theme::muted())
+            .truncate();
+        let pills = edit.pills().map(|(range, id)| {
+            let clear = chip_style(icon(id), false)
+                .bg(theme::CLEAR)
+                .fg(theme::CLEAR);
+            (range, clear)
+        });
+        let ghost = ghost.pills(pills.collect::<Vec<_>>());
+        Some(
+            ghost
+                .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                .inert()
+                .a11y_hidden(),
+        )
+    });
+    let input = text_input(edit, theme::BODY)
+        .key("switcher-field")
+        .label("Search")
+        .role("combobox")
+        .single_line()
+        .placeholder(placeholder, theme::faint())
+        .color(theme::text())
+        .pill_style(move |id| chip_style(icon(id), false))
+        .autofocus()
+        .no_focus_ring()
+        .active_descendant(format!("switcher-{now}"))
+        .on_edit(|s: &mut State| &mut s.switcher.edit)
+        .on_input_change(|s: &mut State, _: &mut Tx| {
+            let mut edit = std::mem::take(&mut s.switcher.edit);
+            absorb(s, &mut edit, false);
+            s.switcher.edit = edit;
+        })
+        .w_full()
+        .h(24.0);
+    let some = !edit.text.is_empty();
+    let toggle = |key: &'static str, label: &str, icon: Icon, on: bool| {
+        let button = el()
+            .key(key)
+            .role("button")
+            .label(label)
+            .help(label)
+            .checked(on)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .size(28.0, 28.0)
+            .center()
+            .radius(8.0);
         if on {
-            button.fill(theme::hover())
+            let icon = icon.el(18.0, theme::bg());
+            button.fill(theme::link()).child(icon)
         } else {
-            button
+            let icon = icon.el(18.0, theme::muted());
+            button.hover_fill(theme::hover()).child(icon)
         }
     };
-    let field = row()
+    let clear = |s: &mut State, tx: &mut Tx| {
+        fill(s, "");
+        tx.focus("switcher-field", false);
+    };
+    row()
         .w_full()
-        .h(49.0)
+        .h(48.5)
         .pl(20.0)
-        .pr(10.0)
+        .pr(12.0)
         .gap(4.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
         .child(Icon::Search.el(20.0, theme::muted()).mr(12.0))
         .child(
-            text_input(&s.switcher.edit, theme::BODY)
-                .key("switcher-field")
-                .label("Search")
-                .role("combobox")
-                .single_line()
-                .placeholder(placeholder, theme::faint())
-                .color(theme::text())
-                .autofocus()
-                .no_focus_ring()
-                .active_descendant(format!("switcher-{now}"))
-                .on_edit(|s: &mut State| &mut s.switcher.edit)
-                .grow(1.0)
+            el().grow(1.0)
                 .shrink()
-                .h(24.0),
+                .h(24.0)
+                .clip_x()
+                .children(hint)
+                .child(input),
         )
-        .children((!s.switcher.edit.text.is_empty()).then(|| {
+        .children(some.then(|| {
             ui::plain_button("search-clear", "Clear")
                 .h(28.0)
                 .px(8.0)
-                .mr(4.0)
                 .hover_fill(theme::hover())
                 .child(text("Clear").font(theme::LABEL).color(theme::muted()))
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    s.switcher.edit = TextEdit::default();
-                    s.switcher.at = 0;
-                    tx.focus("switcher-field", false);
-                })
+                .on_press(clear)
         }))
-        .child(extra(
-            "search-filters",
-            "Filters",
-            Icon::Filter,
-            Extra::Filters,
-        ))
-        .children(s.switcher.edit.text.is_empty().then(|| {
-            extra(
+        .children(some.then(|| el().size(1.0, 16.0).ml(4.0).mr(4.0).fill(theme::border())))
+        .child(
+            toggle(
+                "search-filters",
+                "Filters",
+                Icon::Filter,
+                s.switcher.filters,
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.switcher.filters = !s.switcher.filters;
+                tx.focus("switcher-field", false);
+            }),
+        )
+        .children((!some).then(|| {
+            toggle(
                 "search-recent",
                 "Recent searches",
                 Icon::Clock,
-                Extra::Searches,
+                s.switcher.searches,
             )
-        }));
-    let empty = rows.is_empty().then(|| {
-        text("Nothing here yet")
-            .font(theme::BODY)
-            .color(theme::muted())
-            .px(16.0)
-            .py(16.0)
-    });
-    let list = ui::scroller("switcher-list")
-        .role("listbox")
-        .shrink()
-        .pb(12.0)
-        .children(
-            rows.iter()
-                .enumerate()
-                .map(|(at, row)| draw(s, row, at, at == now)),
-        )
-        .children(empty);
-    let cap = |icon: Icon| {
-        el().size(20.0, 20.0)
-            .radius(4.0)
-            .center()
-            .border(1.0, theme::border())
-            .child(icon.el(12.0, theme::text()))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.switcher.searches = !s.switcher.searches;
+                clear(s, tx);
+            })
+        }))
+}
+
+/// What the return key does with the chosen row, after what the user typed.
+fn hint(s: &State, chosen: Option<&Row>) -> Option<String> {
+    let text = &s.switcher.edit.text;
+    if text.trim().is_empty() {
+        return None;
+    }
+    let Some(Row::Go(target)) = chosen else {
+        return Some(" \u{2014} Search".into());
     };
-    let hint = |label: &str| text(label).font(theme::LABEL).color(theme::muted());
-    let foot = row()
-        .w_full()
-        .h(44.0)
-        .px(16.0)
-        .gap(5.0)
-        .center_y()
-        .border_sides([1.0, 0.0, 0.0, 0.0], theme::border())
-        .child(cap(Icon::CaretUp))
-        .child(cap(Icon::CaretDown))
-        .child(hint("Select").ml(4.0))
-        .child(rune::spacer())
-        .child(ui::keycap("Tab"))
-        .child(hint("Complete").ml(4.0));
-    el().key("switcher-layer")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .child(
-            col()
-                .key("switcher")
-                .role("dialog")
-                .label("Search")
-                .modal(true, |s: &mut State| s.overlay = None)
-                .on_key_preview(on_key)
-                .pin(Some(left), Some(4.0), None, None)
-                .w(width)
-                .max_h((cx.window_height() - 24.0).min(620.0))
-                .min_h(0.0)
-                .radius(8.0)
-                .clip_rounded(8.0)
-                .fill(theme::bg())
+    let name = label(s, target).0;
+    let rest = name.get(text.len()..).filter(|_| {
+        let start = name.get(..text.len());
+        start.is_some_and(|start| start.to_lowercase() == text.to_lowercase())
+    });
+    Some(format!("{} \u{2014} Open", rest.unwrap_or_default()))
+}
+
+/// The quick filters that have room, and a button for the others.
+fn quick_row(s: &State, width: f32) -> El {
+    let query = typed(&s.switcher.edit);
+    let all = quick(s);
+    let mut room = width - 32.0 - 28.0;
+    let mut shown = 0;
+    for (_, label, _) in &all {
+        let words = rune::text::measure(label, &[], theme::SMALL_BOLD, None).0;
+        room -= words + 18.0 + 24.0 + 8.0;
+        if room < 0.0 {
+            break;
+        }
+        shown += 1;
+    }
+    let button = |key: String, label: &str, on: bool| {
+        let button = el()
+            .key(key)
+            .role("button")
+            .label(label)
+            .checked(on)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .h(28.0)
+            .center()
+            .radius(8.0);
+        if on {
+            button.fill(theme::link()).border(1.0, theme::link())
+        } else {
+            button
+                .fill(theme::raised())
+                .hover_fill(theme::hover())
                 .border(1.0, theme::border())
-                .shadow(8.0, 40.0, theme::shadow())
-                .child(field)
-                .child(list)
-                .child(foot),
+        }
+    };
+    let filters = all.into_iter().take(shown).enumerate();
+    let filters = filters.map(|(at, (filter, label, icon))| {
+        let on = search::has(&query, &filter);
+        let ink = if on { theme::bg() } else { theme::muted() };
+        button(format!("search-quick-{at}"), label, on)
+            .child(
+                row()
+                    .px(12.0)
+                    .gap(4.0)
+                    .center_y()
+                    .child(icon.el(14.0, ink))
+                    .child(text(label).font(theme::SMALL_BOLD).color(ink)),
+            )
+            .on_press(move |s: &mut State, tx: &mut Tx| flip(s, &filter, tx))
+    });
+    row()
+        .w_full()
+        .h(40.0)
+        .px(16.0)
+        .pb(12.0)
+        .gap(8.0)
+        .children(filters)
+        .child(
+            button("search-add".into(), "More filters", false)
+                .w(28.0)
+                .expanded(menus::is_open(s, "search-add"))
+                .child(Icon::Plus.el(16.0, theme::muted()))
+                .on_press(move |s: &mut State, tx: &mut Tx| more_filters(s, shown, tx)),
         )
 }
 
-fn draw(s: &State, item: &Row, at: usize, selected: bool) -> El {
-    if let Row::Head(label) = item {
-        return text(*label)
-            .font(theme::LABEL)
-            .color(theme::muted())
-            .px(16.0)
-            .pt(14.0)
-            .pb(9.0);
+/// A search with its filters as chips and its words in bold.
+fn said(s: &State, lead: &str, query: &str) -> El {
+    let me = search::me(s);
+    let mut words = lead.to_owned();
+    let (mut spans, mut pills) = (Vec::new(), Vec::new());
+    for word in query.split_whitespace() {
+        if words.len() > lead.len() {
+            words.push(' ');
+        }
+        let start = words.len();
+        match chip(s, word) {
+            Some((label, icon)) => {
+                let value = start + label.find(':').map_or(0, |at| at + 1);
+                let mine = label.split_once(':').is_some_and(|(_, value)| value == me);
+                words.push_str(&label);
+                spans.push(Span::new(value, words.len()).weight(700.0));
+                pills.push((start..words.len(), chip_style(icon, mine)));
+            }
+            None => {
+                words.push_str(word);
+                spans.push(Span::new(start, words.len()).weight(700.0));
+            }
+        }
+    }
+    rich(words, spans)
+        .font(theme::BODY)
+        .color(theme::text())
+        .shrink()
+        .truncate()
+        .pills(pills)
+}
+
+fn draw(s: &State, item: &Row, at: usize, selected: bool, value: bool) -> El {
+    match item {
+        Row::Head(label) => {
+            return text(*label)
+                .font(theme::LABEL)
+                .color(theme::muted())
+                .px(16.0)
+                .pt(14.0)
+                .pb(9.0);
+        }
+        Row::Line => {
+            let line = el().w_full().h(1.0).fill(theme::border());
+            return el().w_full().py(8.0).child(line);
+        }
+        _ => {}
     }
     let taken = item.clone();
     let line = row()
@@ -781,7 +1351,7 @@ fn draw(s: &State, item: &Row, at: usize, selected: bool) -> El {
         .w_full()
         .h(40.0)
         .px(16.0)
-        .gap(11.0)
+        .gap(if value { 8.0 } else { 11.0 })
         .center_y()
         .hover_fill(theme::hover())
         .on_press(move |s: &mut State, tx: &mut Tx| take(s, &taken, tx));
@@ -789,13 +1359,6 @@ fn draw(s: &State, item: &Row, at: usize, selected: bool) -> El {
         line.fill(theme::raised())
     } else {
         line
-    };
-    let strong = |label: &str| {
-        text(label)
-            .font(theme::BODY)
-            .color(theme::text())
-            .shrink()
-            .truncate()
     };
     let soft = |label: &str| {
         text(label)
@@ -812,6 +1375,23 @@ fn draw(s: &State, item: &Row, at: usize, selected: bool) -> El {
             .child(mark)
     };
     let icon = |icon: Icon| plate(icon.el(17.0, theme::text()));
+    let bare = |mark: El| el().size(24.0, 24.0).center().child(mark);
+    // The part of a name that the user typed is bold.
+    let name = |name: &str| {
+        let typed = needle(&typed(&s.switcher.edit));
+        let at = name
+            .to_lowercase()
+            .find(&typed)
+            .filter(|_| !typed.is_empty());
+        let bold = at.map(|at| at..at + typed.len());
+        let bold = bold.filter(|range| name.get(range.clone()).is_some());
+        let spans = bold.map(|range| Span::new(range.start, range.end).weight(700.0));
+        rich(name.to_owned(), spans.into_iter().collect())
+            .font(theme::BODY)
+            .color(theme::text())
+            .shrink()
+            .truncate()
+    };
     let place = |target: &Target| match target {
         Target::Channel(id) if s.composer.has_draft(id) => icon(Icon::Edit),
         Target::Channel(id) => {
@@ -830,72 +1410,91 @@ fn draw(s: &State, item: &Row, at: usize, selected: bool) -> El {
         Target::User(user) => ui::avatar_with_presence(s, user, 24.0),
     };
     let line = match item {
-        Row::Head(_) => line,
+        Row::Head(_) | Row::Line => line,
         Row::Threads => line
             .label("Threads")
             .child(icon(Icon::Thread))
-            .child(strong("Threads"))
+            .child(name("Threads"))
             .child(rune::spacer()),
-        Row::Query(query) => {
-            let typed = s.switcher.edit.text.trim();
-            let here = match &s.page {
-                Page::Channel(id) => search::scope(s, id),
-                _ => String::new(),
-            };
-            let (mark, lead, query) = match query.strip_prefix(&here) {
+        Row::Query(query) | Row::Here(query) => {
+            let mut query = query.clone();
+            let (mark, lead) = if s.switcher.edit.text.trim().is_empty() {
                 // An older search, which the user did not type now.
-                _ if typed.is_empty() => (Icon::Clock, "", query.as_str()),
-                Some(rest) if !here.is_empty() && rest == typed => {
-                    (Icon::FindInPage, "Show results in this channel for: ", rest)
+                (Icon::Clock, "")
+            } else if matches!(item, Row::Query(_)) {
+                (Icon::Search, "Show results for: ")
+            } else {
+                if let Page::Channel(id) = &s.page {
+                    query = search::flipped(&query, search::scope(s, id).trim());
                 }
-                _ => (Icon::Search, "Show results for: ", query.as_str()),
+                (Icon::FindInPage, "Show results in this channel for: ")
             };
-            let label = format!("{lead}{query}");
-            let bold = Span::new(lead.len(), label.len()).weight(700.0);
-            line.label(label.clone())
-                .child(
-                    el().size(24.0, 24.0)
-                        .center()
-                        .child(mark.el(18.0, theme::text())),
-                )
-                .child(
-                    rich(label, vec![bold])
-                        .font(theme::BODY)
-                        .color(theme::text())
-                        .shrink()
-                        .truncate(),
-                )
+            line.label(format!("{lead}{query}"))
+                .child(bare(mark.el(18.0, theme::text())))
+                .child(said(s, lead, &query))
                 .child(rune::spacer())
         }
         Row::Go(target) => {
-            let (name, detail) = label(s, target);
+            let (title, detail) = label(s, target);
             let blur = match target {
                 Target::Channel(id) => blur_of(s, id).name,
                 Target::User(_) => 0.0,
             };
             line.hover_group()
-                .label(name.clone())
+                .label(title.clone())
                 .child(place(target))
-                .child(blurred(strong(&name), blur))
+                .child(blurred(name(&title), blur))
                 .children((!detail.is_empty()).then(|| soft(&detail)))
                 .children(status(s, target))
                 .child(rune::spacer())
                 .children(badge(s, target))
         }
-        Row::Complete(filled, target, detail) => {
-            let detail = match target {
-                Some(target) => label(s, target).0,
-                None => (*detail).to_owned(),
+        Row::Pick(filter, title, face) => {
+            let (face, detail) = match face {
+                Face::Target(target) => {
+                    let detail = label(s, target).1;
+                    let user = match target {
+                        Target::User(user) => Some(user.clone()),
+                        Target::Channel(id) => {
+                            let store = s.store();
+                            store.channel(id).and_then(|channel| channel.user.clone())
+                        }
+                    };
+                    let face = match user {
+                        Some(user) => {
+                            ui::avatar(&s.pictures, s.store().user(&user).map(|user| &**user), 20.0)
+                        }
+                        None => mark(s, target, theme::text()),
+                    };
+                    (face, detail)
+                }
+                Face::Icon(icon) => (icon.el(18.0, theme::text()), String::new()),
+                Face::Emoji(emoji) => {
+                    let emoji = crate::messages::body::emoji(s, emoji, 18.0);
+                    (emoji, String::new())
+                }
             };
-            line.label(filled.trim().to_owned())
-                .child(match target {
-                    Some(target) => place(target),
-                    None => icon(Icon::Filter),
-                })
-                .child(strong(filled.trim()))
-                .child(soft(&detail))
+            line.label(filter.clone())
+                .child(bare(face))
+                .child(
+                    text(title.clone())
+                        .font(theme::BODY_BOLD)
+                        .color(theme::text())
+                        .shrink()
+                        .truncate(),
+                )
+                .children((!detail.is_empty()).then(|| soft(&detail)))
                 .child(rune::spacer())
         }
+        Row::Day(_) => line
+            .label("Choose a day")
+            .child(bare(Icon::Calendar.el(18.0, theme::text())))
+            .child(
+                text("Choose a day\u{2026}")
+                    .font(theme::BODY_BOLD)
+                    .color(theme::text()),
+            )
+            .child(rune::spacer()),
     };
     line.children(selected.then(|| {
         text("Enter")

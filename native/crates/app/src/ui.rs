@@ -336,16 +336,6 @@ pub fn menu_item(key: impl IntoMemoKey, icon: Option<Icon>, label: &str) -> El {
 }
 
 /// A shortcut in a frame.
-pub fn keycap(keys: &str) -> El {
-    text(keys)
-        .font(theme::SMALL_BOLD)
-        .color(theme::muted())
-        .px(6.0)
-        .py(2.0)
-        .radius(4.0)
-        .border(1.0, theme::edge())
-}
-
 pub fn presence_dot(active: bool, size: f32) -> El {
     presence_dot_on(active, size, [theme::active(), theme::muted()])
 }

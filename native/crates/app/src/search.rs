@@ -403,7 +403,7 @@ pub fn has(query: &str, filter: &str) -> bool {
 }
 
 /// The search with one more filter, or without it where it is there.
-fn flipped(query: &str, filter: &str) -> String {
+pub fn flipped(query: &str, filter: &str) -> String {
     let mut words: Vec<&str> = query.split_whitespace().collect();
     if has(query, filter) {
         words.retain(|word| *word != filter);
@@ -553,7 +553,12 @@ pub fn in_rows(s: &State, of: Of) -> Vec<Row> {
 
 /// The day `back` days ago, as filters write it.
 fn day(back: i64) -> String {
-    let (year, month, day) = times::date(times::day_of(times::now()) - back);
+    date(times::day_of(times::now()) - back)
+}
+
+/// A day as a filter has it.
+pub fn date(day: i64) -> String {
+    let (year, month, day) = times::date(day);
     format!("{year}-{month:02}-{day:02}")
 }
 
@@ -593,7 +598,7 @@ pub fn date_rows(s: &State, of: Of) -> Vec<Row> {
 }
 
 /// Slack's words for the kinds of files in a search.
-const TYPES: [(&str, &str); 12] = [
+pub const TYPES: [(&str, &str); 12] = [
     ("Lists", "lists"),
     ("Canvases & Posts", "canvases"),
     ("Documents", "documents"),

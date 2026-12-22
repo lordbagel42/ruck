@@ -822,6 +822,27 @@ impl Icon {
         canvas(shape).size(size, size).a11y_hidden()
     }
 
+    /// The same as a glyph, for a pill in a text.
+    pub fn glyph(self) -> &'static rune::Icon {
+        thread_local! {
+            /// They must live for ever, so there is only one of each.
+            static GLYPHS: RefCell<FxHashMap<Icon, &'static rune::Icon>> = RefCell::default();
+        }
+        GLYPHS.with_borrow_mut(|glyphs| {
+            *glyphs.entry(self).or_insert_with(|| {
+                let body = format!(
+                    r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="{}"/>"#,
+                    self.path()
+                );
+                Box::leak(Box::new(rune::Icon {
+                    name: Box::leak(format!("{self:?}").into_boxed_str()),
+                    view: 20.0,
+                    body: Box::leak(body.into_boxed_str()),
+                }))
+            })
+        })
+    }
+
     fn shape(self, color: Color) -> Shape {
         let weight = if matches!(self, Self::Dots | Self::More | Self::Grip) {
             2.8

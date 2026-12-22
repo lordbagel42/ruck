@@ -1,9 +1,11 @@
 //! The page that finds people, channels and user groups.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Instant;
 
 use rune::{Align, Cursor, Cx, El, ScrollSpec, Side, SurfaceFit, TextEdit, Tx, col, el, row, text};
+use serde_json::Value;
 use taut_slack::Id;
 use taut_slack::engine::{Cmd, Event};
 use taut_slack::model::{ChannelKind, User, Usergroup};
@@ -32,6 +34,7 @@ pub struct Ui {
     cache: RefCell<Cache>,
     who: Who,
     people: RefCell<People>,
+    everyone: Everyone,
     group: Option<Group>,
     pub connect: connect::Ui,
 }
@@ -51,6 +54,17 @@ enum Tab {
     Groups,
     External,
     Invitations,
+}
+
+/// The people of the workspace as Slack lists them, page by page.
+#[derive(Default)]
+struct Everyone {
+    load: cards::Load,
+    /// Where the next page starts, and the last name of this one. People after it stay out of
+    /// the list, because others belong between them.
+    next: Option<(String, String)>,
+    /// Whether the end of the list shows.
+    more: Cell<bool>,
 }
 
 /// One user group and the people in it.
@@ -135,6 +149,16 @@ impl Sort {
     }
 }
 
+#[cfg(test)]
+impl State {
+    /// How many people the page shows, and whether Slack has no more.
+    pub fn people_shown(&self) -> (usize, bool) {
+        let ui = &self.directory.everyone;
+        let done = ui.load == cards::Load::Done && ui.next.is_none();
+        (people(self).0.len(), done)
+    }
+}
+
 /// Which people a list shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Who {
@@ -176,7 +200,7 @@ struct Cache {
 
 #[derive(Default)]
 struct People {
-    key: Option<(u64, String, Who, bool)>,
+    key: Option<(u64, String, Who, bool, Option<String>)>,
     list: Rc<[Id]>,
     version: u64,
 }
@@ -229,12 +253,69 @@ fn pick(s: &mut State, tab: Tab, tx: &mut Tx) {
         }
         Tab::External => connect::load_orgs(s),
         Tab::Invitations => connect::load_invites(s),
+        Tab::People if s.directory.everyone.load != cards::Load::Done => ask_everyone(s),
         Tab::People | Tab::Groups => {}
     }
     if s.page != Page::Browse {
         s.go(Page::Browse, tx);
     }
     tx.focus_when_shown("directory-field", false);
+}
+
+/// Asks for the first people of the workspace, or for those after them.
+fn ask_everyone(s: &mut State) {
+    let full = s.store().prefs.full_names;
+    let ui = &mut s.directory.everyone;
+    if ui.load == cards::Load::Now {
+        return;
+    }
+    ui.load = cards::Load::Now;
+    ui.more.set(false);
+    let index = if full {
+        "users_by_realname"
+    } else {
+        "users_by_display_name"
+    };
+    let mut params = vec![
+        ("count", "100".to_owned()),
+        ("filter", "everyone".to_owned()),
+        ("index", index.to_owned()),
+    ];
+    if let Some((marker, _)) = &ui.next {
+        // As JSON, because a marker can look like a number.
+        params.push(("marker", Value::from(marker.as_str()).to_string()));
+    }
+    s.ask("users/list", params, |s, result, _| {
+        let found = match result {
+            Ok(found) => found,
+            Err(error) => return s.directory.everyone.load = cards::Load::Failed(error),
+        };
+        let users = found["results"].as_array().into_iter().flatten();
+        let users: Vec<User> = users.filter_map(User::from_json).collect();
+        let last = users.last().map(|user| user.name().to_lowercase());
+        let marker = found["next_marker"].as_str().filter(|to| !to.is_empty());
+        s.directory.everyone.next = marker.map(str::to_owned).zip(last);
+        s.directory.everyone.load = cards::Load::Done;
+        s.store_mut().apply(Event::Users(users), Instant::now());
+    });
+}
+
+/// The user reached the end of the list. A view cannot ask Slack, so [`tick`] does it.
+fn want_more(s: &State) {
+    let ui = &s.directory.everyone;
+    let has_more = ui.next.is_some() && ui.load == cards::Load::Done;
+    if has_more
+        && !ui.more.replace(true)
+        && let Some(waker) = &s.waker
+    {
+        waker();
+    }
+}
+
+pub fn tick(s: &mut State) {
+    if s.directory.everyone.more.take() {
+        ask_everyone(s);
+    }
 }
 
 pub fn landed(s: &mut State, event: &Event) {
@@ -307,7 +388,17 @@ fn people(s: &State) -> (Rc<[Id]>, u64) {
     let store = s.store();
     let query = ui.edit.text.trim().trim_start_matches('@').to_lowercase();
     let back = ui.sort == Sort::Back;
-    let key = Some((store.names_version, query.clone(), ui.who, back));
+    let next = ui.everyone.next.as_ref();
+    let failed = matches!(ui.everyone.load, cards::Load::Failed(_));
+    let last = next.filter(|_| query.is_empty() && !back && !failed);
+    let last = last.map(|(_, name)| name.clone());
+    let key = Some((
+        store.names_version,
+        query.clone(),
+        ui.who,
+        back,
+        last.clone(),
+    ));
     let mut cache = ui.people.borrow_mut();
     if cache.key != key {
         let mut found: Vec<(bool, String, Id)> = store
@@ -325,7 +416,8 @@ fn people(s: &State) -> (Rc<[Id]>, u64) {
                 let first = names.next()?;
                 let starts = first.starts_with(&query);
                 let fits = starts || first.contains(&query) || names.any(|n| n.contains(&query));
-                fits.then(|| (!starts, first, user.id.clone()))
+                let known = last.as_ref().is_none_or(|last| first <= *last);
+                (fits && known).then(|| (!starts, first, user.id.clone()))
             })
             .collect();
         found.sort();
@@ -636,6 +728,23 @@ fn people_page(s: &State, body: El, cx: &Cx<State>) -> El {
             |s, sort| s.directory.sort = sort,
         )),
     ));
+    if ui.everyone.next.is_none() && ui.edit.text.trim().is_empty() {
+        match &ui.everyone.load {
+            cards::Load::Failed(error) => {
+                return body.child(
+                    ui::notice(Icon::Offline, "The people did not load", error).child(
+                        ui::button("retry", "Try again", Look::Plain)
+                            .mt(12.0)
+                            .on_press(|s: &mut State, _: &mut Tx| ask_everyone(s)),
+                    ),
+                );
+            }
+            cards::Load::Never | cards::Load::Now => {
+                return body.child(ui::loading("Loading people"));
+            }
+            cards::Load::Done => {}
+        }
+    }
     if list.is_empty() {
         return body.child(ui::notice(
             Icon::People,
@@ -672,6 +781,9 @@ fn people_page(s: &State, body: El, cx: &Cx<State>) -> El {
                     high,
                     move |_: &State, at| keys[at * across].to_string().into(),
                     move |s: &State, at| {
+                        if at + 2 >= count {
+                            want_more(s);
+                        }
                         let people = rows[at * across..].iter().take(across);
                         row()
                             .w_full()

@@ -347,6 +347,7 @@ impl State {
             changed = true;
         }
         crate::activity::tick(self, now);
+        crate::directory::tick(self);
         crate::workflows::tick(self, now, tx);
         self.save(now, tx);
         self.watch_presence();

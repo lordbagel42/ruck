@@ -1355,12 +1355,25 @@ async fn edge(
                     })
                 })
             };
-            world
-                .users
-                .iter()
-                .filter(|(id, _)| member(id))
-                .map(|(_, user)| user.clone())
-                .collect()
+            let users = world.users.iter().filter(|(id, _)| member(id));
+            let mut users: Vec<Value> = users.map(|(_, user)| user.clone()).collect();
+            if input["channels"].is_array() {
+                users
+            } else {
+                // Small pages, so that a test workspace has more than one.
+                const PAGE: usize = 12;
+                users.sort_by_key(|user| {
+                    let shown = user["profile"]["display_name"].as_str();
+                    let shown = shown.filter(|name| !name.is_empty());
+                    shown.or(user["real_name"].as_str()).map(str::to_lowercase)
+                });
+                let from = input["marker"].as_str().and_then(|at| at.parse().ok());
+                let from: usize = from.unwrap_or(0);
+                let next = Some(from + PAGE).filter(|next| *next < users.len());
+                let page: Vec<Value> = users.into_iter().skip(from).take(PAGE).collect();
+                let next = next.map(|next| next.to_string()).unwrap_or_default();
+                return Json(json!({"ok": true, "results": page, "next_marker": next}));
+            }
         }
         "users/search" => world
             .users

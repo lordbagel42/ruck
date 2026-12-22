@@ -379,6 +379,28 @@ fn an_invitation_from_another_company_opens_its_channel() {
 }
 
 #[test]
+fn the_end_of_the_people_loads_more_of_them() {
+    let mut window = Window::new();
+    window.run(crate::directory::open_people);
+    window.until("the first page", |s| s.people_shown().0 == 12);
+    assert!(!window.rt.state.people_shown().1);
+    for _ in 0..200 {
+        window.rt.wheel(800.0, 500.0, -2000.0);
+        window.rt.invalidate();
+        window.frame();
+        if window.rt.state.people_shown().1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let (count, done) = window.rt.state.people_shown();
+    assert!(done);
+    let store = window.rt.state.store();
+    let all = store.users().filter(|user| !user.deleted).count();
+    assert!(count > 12 && count == all, "{count} of {all}");
+}
+
+#[test]
 fn a_search_finds_the_people_of_another_company() {
     let mut window = Window::new();
     window.run(crate::directory::open_external);

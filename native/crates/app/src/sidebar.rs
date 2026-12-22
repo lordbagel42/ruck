@@ -40,12 +40,16 @@ pub struct Ui {
     pub over: Option<String>,
 }
 
+/// What the rows were made from: the store, the open page, and how many
+/// sections are closed and drafts wait.
+type Seen = (u64, Page, (usize, (usize, usize)));
+
 /// Sorting thousands of conversations takes long, so it happens once per change.
 #[derive(Default)]
 struct Cache {
     order: u64,
     sections: Rc<[SidebarSection]>,
-    seen: Option<(u64, Page, (usize, (usize, usize)))>,
+    seen: Option<Seen>,
     list: Rc<List>,
     waiting: Waiting,
 }

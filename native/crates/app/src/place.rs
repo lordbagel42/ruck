@@ -1,7 +1,6 @@
 //! A field that picks a conversation or a person.
 
 use rune::{Align, Cursor, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, row, text, text_input};
-use taut_slack::Id;
 
 use crate::icons::Icon;
 use crate::state::State;
@@ -18,15 +17,6 @@ pub struct Place {
     at: usize,
     /// The user closed the list.
     closed: bool,
-}
-
-impl Place {
-    pub fn new(channel: &Id) -> Self {
-        Self {
-            chosen: Some(Target::Channel(channel.clone())),
-            ..Self::default()
-        }
-    }
 }
 
 /// Finds the field in the state, for its handlers.

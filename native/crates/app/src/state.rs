@@ -24,7 +24,7 @@ use crate::sides::Side;
 use crate::{
     activity, blocks, builder, canvas, channel_tabs, compose, composer, create, details, directory,
     dms, documents, drafts, emoji_add, emoji_picker, file_sections, files, gifs, huddle, invite,
-    later, lists, menus, messages, notify, overlay, plugin_ui, profile, search, section_share,
+    later, lists, log, menus, messages, notify, overlay, plugin_ui, profile, search, section_share,
     sections, settings, sidebar, sign_in, sweep, switcher, times, unreads, windows, workflows,
 };
 
@@ -257,9 +257,11 @@ impl State {
         // The window does not exist yet, so reading these small files holds nothing up.
         let folder = launch.folder();
         let plugin_folder = folder.as_deref().and_then(persist::plugin_folder);
+        let log_folder = folder.as_ref().map(|folder| folder.join("log"));
         let files = Files::new(folder);
         let mut saved = files.settings();
         crate::downloads::restore(&mut saved.app.downloads);
+        log::start(&launch, log_folder, &saved.app);
         let shared = Rc::new(Shared::new(Rc::default()));
         shared.storage.borrow_mut().data = files.storage();
         let pictures = Rc::new(Pictures::default());
@@ -502,6 +504,7 @@ impl State {
             }
         }
         self.started.tell(self.launch.times);
+        log::tick();
         let mut changed = self.plugins.poll(now, tx);
         while let Some(event) = self.engine.as_ref().and_then(Engine::poll) {
             self.apply(event, tx);

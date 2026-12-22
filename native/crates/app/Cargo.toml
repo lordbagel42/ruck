@@ -18,6 +18,7 @@ ring = "0.17"
 tar = { version = "0.4", default-features = false }
 iana-time-zone = "0.1"
 material-colors = { version = "0.5.0", default-features = false, features = ["std"] }
+procwatch.workspace = true
 qrcodegen = "1.8.0"
 rune.workspace = true
 rune-highlights.workspace = true

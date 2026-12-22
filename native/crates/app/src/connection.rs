@@ -571,6 +571,7 @@ impl State {
         crate::downloads::quit(self);
         self.save_now();
         self.files.finish();
+        taut_slack::trace::finish();
     }
 
     /// Saves what else waits for a timer.

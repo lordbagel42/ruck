@@ -24,6 +24,7 @@ use crate::model::{
     Delivery, Draft, Message, Prefs, Reaction, SearchHit, Section, Team, ThreadPreview, Unsaid,
     User, Usergroup,
 };
+use crate::trace;
 
 /// How many conversations stay in memory after the user leaves them.
 const MAX_TIMELINES: usize = 40;
@@ -1705,6 +1706,7 @@ impl Store {
             }
             Event::Connected { first } => {
                 self.connected = true;
+                trace::measure("socket_open", 1.0);
                 // What the socket missed never comes.
                 self.chosen.0.clear();
                 self.uncounted = Some(FxHashMap::default());
@@ -1715,8 +1717,12 @@ impl Store {
                     }
                 }
             }
-            Event::Disconnected { .. } => self.connected = false,
+            Event::Disconnected { .. } => {
+                self.connected = false;
+                trace::measure("socket_open", 0.0);
+            }
             Event::Nobody(ids) => {
+                trace::measure("people_not_found", ids.len() as f64);
                 self.nobody.extend(ids);
                 self.names_version += 1;
             }

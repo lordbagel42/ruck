@@ -15,9 +15,9 @@ use rune_psychoscript::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use taut_slack::Id;
 use taut_slack::engine::Event;
 use taut_slack::model::{Channel, Message, Reaction, User};
+use taut_slack::{Id, trace};
 
 use crate::host::{
     self, Action, Hook, Item, Open, Outgoing, Owner, Place, Registry, Shared, Shortcut,
@@ -174,6 +174,7 @@ impl Plugin {
                 };
                 self.strikes.set(self.strikes.get() + weight);
                 eprintln!("[{}] {}", self.id, error.message);
+                trace::error("plugin", &self.id);
                 if self.strikes.get() >= MAX_STRIKES {
                     *self.error.borrow_mut() = Some(error.message.clone());
                 }
@@ -499,6 +500,7 @@ impl Plugins {
             plugin.meta.name = plugin.id.to_string();
         }
         if let Some(error) = script.error() {
+            trace::error("plugin", &plugin.id);
             *plugin.error.borrow_mut() = Some(error.message);
         } else if plugin.enabled && (hack_club || !plugin.meta.hack_club_only) {
             if let Some(waker) = &self.waker {

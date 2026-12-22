@@ -5202,6 +5202,7 @@ dependencies = [
  "flate2",
  "iana-time-zone",
  "material-colors",
+ "procwatch",
  "qrcodegen",
  "reqwest",
  "ring",

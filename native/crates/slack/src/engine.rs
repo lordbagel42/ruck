@@ -26,7 +26,7 @@ use crate::model::{
     Extras, Message, SearchHit, Section, Team, ThreadPreview, ThreadsState, User, Usergroup, View,
     decode_each,
 };
-use crate::report;
+use crate::{report, trace};
 
 pub const PAGE: usize = 60;
 const USERS_PER_CALL: usize = 100;
@@ -1280,6 +1280,10 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                             messages: messages.clone(),
                         });
                         if page["has_more"] != true || !grew {
+                            let said = messages.first().map_or(0, |root| root.reply_count);
+                            let missing = i64::from(said) - (messages.len() as i64 - 1);
+                            trace::measure("thread_replies", messages.len() as f64 - 1.0);
+                            trace::measure("thread_replies_missing", missing as f64);
                             return;
                         }
                     }

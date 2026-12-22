@@ -22,6 +22,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091
 rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db", default-features = false, features = ["compiler"] }
 rune-fs-watch = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
 rune-highlights = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
 
 axum = { version = "0.8", features = ["ws"] }

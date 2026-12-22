@@ -1,6 +1,10 @@
 //! What Taut did in the last moments, for the log at Taut's server and for bug reports. Both send
 //! the same [`Entry`]s, so the server needs only one model.
 //!
+//! [`upload`] sends the log, and what is left at the end of a run waits in a small file for the
+//! next one. That is how a crash gets there. Without the user's leave ([`share`]) nothing goes to
+//! the disk or to the server.
+//!
 //! An entry holds names, codes, sizes and times. It never holds what people wrote, the name or ID
 //! of a person, a channel or a workspace, an address, a token or a cookie. Names that the app
 //! chooses are `&'static str`, so that nothing else can get in. Names from outside go through the
@@ -8,6 +12,8 @@
 
 use std::collections::VecDeque;
 use std::panic;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -29,8 +35,10 @@ const PATIENCE: Duration = Duration::from_secs(30);
 pub const RECENT: Duration = Duration::from_secs(30);
 /// The longest description that the server takes, in characters.
 pub const LONGEST: usize = 4000;
-/// The most entries that stay in memory.
+/// The most entries that stay in memory, and that the server takes at once.
 const MOST: usize = 2000;
+/// How often the log goes to the server.
+const EVERY: Duration = Duration::from_secs(20);
 
 /// One thing that happened.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -66,10 +74,10 @@ pub enum What {
     Page(Page),
     /// Taut itself failed.
     Error {
-        /// `panic`, `plugin` or `task`.
+        /// `panic` or `plugin`.
         source: &'static str,
-        /// The place in Taut's code, such as `crates/app/src/view.rs:12:5`. Never the message,
-        /// which can quote what somebody wrote.
+        /// The place in Taut's code, such as `crates/app/src/view.rs:12:5`, or the ID of the
+        /// plugin. Never the message, which can quote what somebody wrote.
         place: String,
     },
     /// A number, such as the time that a frame took.
@@ -221,12 +229,27 @@ pub static SOURCE: LazyLock<Source> = LazyLock::new(|| Source {
     session: uuid(),
 });
 
+/// The body of `POST /v1/log`.
+#[derive(Serialize)]
+struct Batch<'a> {
+    v: u32,
+    source: &'a Source,
+    entries: Vec<&'a Entry>,
+}
+
 #[derive(Default)]
 struct Log {
     entries: VecDeque<Entry>,
     last: u64,
+    /// The last entry that the server has.
+    sent: u64,
     page: Page,
+    /// Where the rest of the log waits for the next run.
+    folder: Option<PathBuf>,
 }
+
+/// Whether the user lets Taut send the log.
+static SHARED: AtomicBool = AtomicBool::new(false);
 
 static LOG: LazyLock<Mutex<Log>> = LazyLock::new(Mutex::default);
 
@@ -247,6 +270,34 @@ impl Log {
         self.last += 1;
         let seq = self.last;
         self.entries.push_back(Entry { seq, at, what });
+        // What happens without the user's leave does not go later either.
+        if !SHARED.load(Ordering::Relaxed) {
+            self.sent = seq;
+        }
+    }
+
+    /// What the server does not have yet, as JSON, with the number of its last entry.
+    fn rest(&self) -> Option<(u64, String)> {
+        let entries: Vec<_> = self.entries.iter().filter(|e| e.seq > self.sent).collect();
+        let last = entries.last()?.seq;
+        let batch = Batch {
+            v: VERSION,
+            source: &SOURCE,
+            entries,
+        };
+        Some((last, serde_json::to_string(&batch).ok()?))
+    }
+
+    /// Writes the rest for the next run. The last seconds of a run are in no other place.
+    fn save(&self) {
+        if !SHARED.load(Ordering::Relaxed) {
+            return;
+        }
+        if let (Some(folder), Some((_, rest))) = (&self.folder, self.rest()) {
+            // There is nobody to tell when this fails.
+            let _ = std::fs::create_dir_all(folder);
+            let _ = std::fs::write(folder.join(format!("{}.json", SOURCE.session)), rest);
+        }
     }
 
     fn recent(&self, to: i64) -> Context {
@@ -283,6 +334,85 @@ pub fn server(client: Option<&Client>) -> String {
 
 pub fn note(what: What) {
     log().add(now(), what);
+}
+
+pub fn measure(name: &'static str, value: f64) {
+    note(What::Measure { name, value });
+}
+
+/// Notes that a part of Taut failed. `place` can come from outside.
+pub fn error(source: &'static str, place: &str) {
+    let place = report::method(place).to_owned();
+    note(What::Error { source, place });
+}
+
+/// Lets the log go to the server, or keeps it here.
+pub fn share(on: bool) {
+    let before = SHARED.swap(on, Ordering::Relaxed);
+    if before && !on {
+        let folder = log().folder.clone();
+        // What waits there was written while the user let it go.
+        if let Some(folder) = folder {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+}
+
+/// Sends the log now and then, from its own thread. `folder` is for what a run leaves over.
+pub fn upload(server: String, folder: Option<PathBuf>) {
+    log().folder = folder.clone();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        if let (Ok(runtime), Ok(http)) = (runtime, http().timeout(PATIENCE).build()) {
+            runtime.block_on(send_log(&http, &format!("{server}/v1/log"), folder));
+        }
+    });
+}
+
+async fn send_log(http: &reqwest::Client, to: &str, folder: Option<PathBuf>) {
+    let post = async |body: String| -> bool {
+        let sent = http.post(to).header("Content-Type", "application/json");
+        let answer = sent.body(body).send().await;
+        // What the server does not take now, it will not take later.
+        answer.is_ok_and(|answer| {
+            let status = answer.status();
+            status.is_success()
+                || status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS
+        })
+    };
+    let mut old: Vec<PathBuf> = folder
+        .and_then(|folder| std::fs::read_dir(folder).ok())
+        .map(|all| all.flatten().map(|file| file.path()).collect())
+        .unwrap_or_default();
+    loop {
+        if !SHARED.load(Ordering::Relaxed) {
+            tokio::time::sleep(EVERY).await;
+            continue;
+        }
+        while let Some(file) = old.last() {
+            if let Ok(body) = std::fs::read_to_string(file)
+                && !post(body).await
+            {
+                break;
+            }
+            let _ = std::fs::remove_file(file);
+            old.pop();
+        }
+        let rest = log().rest();
+        if let Some((last, body)) = rest
+            && post(body).await
+        {
+            log().sent = last;
+        }
+        tokio::time::sleep(EVERY).await;
+    }
+}
+
+/// Keeps the rest of the log for the next run, when the app closes.
+pub fn finish() {
+    log().save();
 }
 
 /// Tells where the user is now.
@@ -322,6 +452,7 @@ pub fn watch_panics() {
         if let Ok(mut log) = LOG.try_lock() {
             let source = "panic";
             log.add(now(), What::Error { source, place });
+            log.save();
         }
         before(info);
     }));

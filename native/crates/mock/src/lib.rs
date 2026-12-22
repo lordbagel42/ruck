@@ -243,6 +243,12 @@ impl Mock {
         self.state.record().take()
     }
 
+    /// The batches of the log that came.
+    pub fn log(&self) -> Vec<serde_json::Value> {
+        let log = self.state.log.lock().unwrap_or_else(|p| p.into_inner());
+        log.clone()
+    }
+
     /// The bug reports that came, each with its screenshot or no bytes.
     pub fn reports(&self) -> Vec<(serde_json::Value, Vec<u8>)> {
         let reports = self.state.reports.lock().unwrap_or_else(|p| p.into_inner());

@@ -82,6 +82,8 @@ pub struct Prefs {
     pub downloads: Vec<crate::downloads::Item>,
     /// The same while Taut has the links only for a sign-in in the browser.
     pub links_borrowed: Option<String>,
+    /// What Taut does goes to Taut's server. See `taut_slack::trace` for what that is.
+    pub shares_log: bool,
 }
 
 impl Default for Prefs {
@@ -118,6 +120,7 @@ impl Default for Prefs {
             download_asks: false,
             downloads: Vec::new(),
             links_borrowed: None,
+            shares_log: true,
         }
     }
 }

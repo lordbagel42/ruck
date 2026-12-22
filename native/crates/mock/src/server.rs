@@ -62,6 +62,8 @@ pub struct State {
     bound: Arc<Mutex<crate::bound::Bound>>,
     /// Bug reports with their pictures, by ID.
     pub(crate) reports: Arc<Mutex<Reports>>,
+    /// What came to the log, each batch as it is.
+    pub(crate) log: Arc<Mutex<Vec<Value>>>,
 }
 
 type Reports = BTreeMap<String, (Value, Vec<u8>)>;
@@ -89,6 +91,7 @@ impl State {
             links: Arc::default(),
             bound: Arc::default(),
             reports: Arc::default(),
+            log: Arc::default(),
         }
     }
 
@@ -159,6 +162,7 @@ pub async fn serve(listener: tokio::net::TcpListener, state: State) {
         .route("/upload/{id}", post(upload))
         .route("/files/{id}/{name}", get(file))
         .route("/public/{kind}/{name}", get(public))
+        .route("/v1/log", post(log))
         .route("/v1/reports", post(report))
         .route("/v1/reports/{id}/screenshot", put(screenshot))
         .route("/mock/{action}", post(control))
@@ -2710,6 +2714,12 @@ fn drawn(kind: &str, name: &str) -> Vec<u8> {
 }
 
 /// Makes things happen, for tests and for agents that need a certain state.
+async fn log(Shared(state): Shared<State>, Json(batch): Json<Value>) -> StatusCode {
+    let mut log = state.log.lock().unwrap_or_else(|p| p.into_inner());
+    log.push(batch);
+    StatusCode::NO_CONTENT
+}
+
 /// Takes a bug report, as Taut's own server does.
 async fn report(Shared(state): Shared<State>, Json(report): Json<Value>) -> Response {
     let Some(id) = report["id"].as_str().filter(|_| report["v"] == 1) else {

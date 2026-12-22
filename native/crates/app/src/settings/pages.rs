@@ -1646,6 +1646,22 @@ const ADVANCED: &[Part] = &[
     Part::Gap(8.0),
     Part::Own(download_options),
     Part::Line,
+    Part::Head("Help make Taut better"),
+    Part::Gap(12.0),
+    Part::Check(Check {
+        setting: Setting::App(
+            |p| p.shares_log,
+            |p, on| {
+                p.shares_log = on;
+                taut_slack::trace::share(on);
+            },
+        ),
+        label: "Send a log to the people who make Taut",
+        note: "It has the names of Slack’s methods, error codes, times, sizes, the kind of page that is open, and where Taut failed. It has no messages, names, IDs, tokens or cookies.",
+        default: true,
+        indent: false,
+    }),
+    Part::Line,
     Part::Head("What Slack refused"),
     Part::Text(
         "~A report for the people who make Taut. It has the names of Slack’s methods, the error codes, how often and when. It has no messages, names, tokens or cookies.~",

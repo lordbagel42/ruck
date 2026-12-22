@@ -226,6 +226,8 @@ async function call(
   sql: NeonQueryFunction<false, false>,
   env: Env
 ) {
+  // A report without `called` had no agent, so it is known which ones wait.
+  if (!env.AGENTS) return
   const [called] = await sql`update reports set called = now()
     where id = ${id} and called is null and reporter in (select reporter from reporters)
       and (select count(*) from reports where called > now() - interval '1 day') < ${MOST_AGENTS}

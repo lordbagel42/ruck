@@ -26,6 +26,12 @@ pub struct Huddle {
     pub shares: Vec<Id>,
     /// People who were asked to come, with Slack's word for their answer.
     pub invited: Vec<(Id, String)>,
+    /// People who asked to be let in, with Slack's word for the answer.
+    pub knocks: Vec<(Id, String)>,
+    /// The ID of the picture behind the faces.
+    pub theme: String,
+    /// The language of its captions, such as `en-US`.
+    pub language: String,
     /// The message whose thread belongs to the huddle.
     pub thread: Option<Ts>,
     pub link: String,
@@ -56,6 +62,13 @@ impl Huddle {
                 }
             }
         }
+        let knocks = value["knocks"].as_object().into_iter().flatten();
+        let knocks = knocks.filter_map(|(user, status)| {
+            Some((
+                Id::new(user),
+                status.as_str().or(status["status"].as_str())?.to_owned(),
+            ))
+        });
         let ended = number(&["date_end"]);
         Some(Self {
             id: Some(text(&["id", "call_id", "room_id"]))
@@ -75,6 +88,9 @@ impl Huddle {
             cameras: ids(&["participants_camera_on"]),
             shares: ids(&["participants_screenshare_on"]),
             invited,
+            knocks: knocks.collect(),
+            theme: text(&["background_id"]).into(),
+            language: text(&["locale"]).into(),
             // Slack writes a zero time where there is no thread yet.
             thread: Ts::parse(text(&["thread_root_ts"])).filter(|ts| ts.0 > 0),
             link: text(&["huddle_link"]).into(),
@@ -168,6 +184,15 @@ pub struct Peer {
     pub query: Option<PeerName>,
     #[prost(message, optional, tag = "13")]
     pub gone: Option<PeerName>,
+    /// Somebody was removed.
+    #[prost(message, optional, tag = "18")]
+    pub kick: Option<Kicked>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Kicked {
+    #[prost(string, tag = "1")]
+    pub user: String,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -227,6 +252,57 @@ pub struct PeerField {
     pub value: String,
     #[prost(int64, tag = "3")]
     pub at_ms: i64,
+}
+
+/// The topic on which the media server sends what it wrote down.
+pub const TRANSCRIPT: &str = "aws:chime:transcription";
+
+/// What the media server says about the captions, in the format of Amazon Chime.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Transcript {
+    #[prost(message, repeated, tag = "1")]
+    pub events: Vec<TranscriptEvent>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct TranscriptEvent {
+    #[prost(message, optional, tag = "1")]
+    pub status: Option<TranscriptStatus>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct TranscriptStatus {
+    /// 1 is started, and 4 is stopped.
+    #[prost(int32, tag = "1")]
+    pub kind: i32,
+    #[prost(int64, tag = "2")]
+    pub at_ms: i64,
+    /// JSON.
+    #[prost(string, tag = "4")]
+    pub settings: String,
+}
+
+impl Transcript {
+    pub fn read(data: &[u8]) -> Option<Self> {
+        Self::decode(data).ok()
+    }
+}
+
+impl TranscriptStatus {
+    /// Whether the captions run now, or nothing for other news.
+    pub fn runs(&self) -> Option<bool> {
+        match self.kind {
+            1 => Some(true),
+            4 => Some(false),
+            _ => None,
+        }
+    }
+
+    pub fn language(&self) -> Option<String> {
+        let settings: Value = serde_json::from_str(&self.settings).ok()?;
+        let code = settings.pointer("/EngineTranscribeSettings/LanguageCode")?;
+        Some(code.as_str()?.to_owned())
+    }
 }
 
 impl Peer {

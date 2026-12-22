@@ -962,6 +962,23 @@ impl Plugins {
         self.draw::<S>(Hook::WindowOverlay, |_| Vec::new())
     }
 
+    /// The tabs that plugins add beside a huddle's thread, as `(plugin, label)`.
+    pub fn huddle_tabs(&self) -> Vec<(Rc<str>, String)> {
+        let tab = |plugin: &Plugin| {
+            let registry = plugin.registry.borrow();
+            let label = registry.settings.get("huddle.tab")?.as_str()?.to_owned();
+            Some((plugin.id.clone(), label))
+        };
+        self.running().filter_map(tab).collect()
+    }
+
+    pub fn huddle_tab<S: 'static>(&self, plugin: &str) -> Vec<El> {
+        let plugin = self.get(plugin);
+        plugin.map_or_else(Vec::new, |plugin| {
+            self.render::<S>(plugin, &plugin.hooks(Hook::HuddleTab))
+        })
+    }
+
     /// One plugin's own settings panel.
     pub fn settings_panel<S: 'static>(&self, plugin: &Plugin) -> Vec<El> {
         self.render::<S>(plugin, &plugin.hooks(Hook::SettingsPanel))
@@ -1108,6 +1125,14 @@ impl Plugins {
     pub fn listens(&self, event: &str) -> bool {
         self.running()
             .any(|plugin| plugin.registry.borrow().events.contains_key(event))
+    }
+
+    /// Tells the plugins about a change in the huddle that the user is in.
+    pub fn emit_huddle(&self, change: &Value) {
+        if self.listens("huddle") {
+            let change = Data::from_json(change);
+            self.emit("huddle", |ctx| vec![change.to_val(ctx)]);
+        }
     }
 
     pub fn emit(&self, event: &str, args: impl Fn(&mut HostCtx<'_>) -> Vec<Val>) {

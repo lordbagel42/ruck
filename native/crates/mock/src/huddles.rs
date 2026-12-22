@@ -409,7 +409,15 @@ impl World {
                     info["background_id"] = theme.into()
                 });
             }
-            "huddles.listBackgrounds" => return Ok(json!({"backgrounds": []})),
+            "huddles.listBackgrounds" => {
+                return Ok(json!({
+                    "categories": [{"id": "CALM", "name": "Calm places", "order": 1}],
+                    "backgrounds": [
+                        {"id": "GARDEN_OFFICE", "name": "Garden office", "category_id": "CALM", "url": "", "preview_url": ""},
+                        {"id": "NIGHT_SKY", "name": "Night sky", "category_id": "CALM", "url": "", "preview_url": ""},
+                    ],
+                }));
+            }
             _ => return Err("unknown_method"),
         }
         Ok(json!({}))

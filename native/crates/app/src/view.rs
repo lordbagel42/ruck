@@ -233,6 +233,9 @@ pub const SCENES: &[Scene] = &[
         s.prefs.mode = Mode::Light;
         s.scene = Some(huddle::scenes::window);
     }),
+    ("huddle-activity", |s| {
+        s.scene = Some(huddle::scenes::activity);
+    }),
     ("huddle-marks", |s| s.scene = Some(huddle::scenes::marks)),
     ("huddle-stickers", |s| {
         s.scene = Some(huddle::scenes::stickers);

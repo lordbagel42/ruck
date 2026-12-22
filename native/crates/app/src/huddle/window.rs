@@ -1,6 +1,8 @@
 //! The huddle's own window: small with a row of faces, or large with a grid and the thread.
 
-use rune::{Align, Cx, El, Side, Span, SpanBox, Tx, col, el, row, spacer, text};
+use std::rc::Rc;
+
+use rune::{Align, Cx, El, ScrollSpec, Side, Span, SpanBox, Tx, col, el, row, spacer, text};
 use taut_slack::Id;
 
 use super::{Link, Live, Panel, RAISED_HAND, Reaction};
@@ -512,20 +514,46 @@ fn bubbles(s: &State, live: &Live) -> El {
 // ---- the thread ----
 
 fn thread(s: &State, live: &Live, cx: &mut Cx<State>) -> El {
+    let tabs = s.plugins.huddle_tabs();
+    let open = live.tab.as_ref();
+    let open = open.and_then(|tab| tabs.iter().find(|(plugin, _)| plugin == tab));
+    let title = if tabs.is_empty() {
+        text("Thread")
+            .role("heading")
+            .font(theme::TITLE)
+            .color(theme::text())
+            .grow(1.0)
+    } else {
+        let tab = |plugin: Option<Rc<str>>, label: &str| {
+            let here = plugin.as_ref() == open.map(|(plugin, _)| plugin);
+            let key = format!("huddle-tab-{}", plugin.as_deref().unwrap_or("thread"));
+            ui::tab(key, label, here).on_press(move |s: &mut State, tx: &mut Tx| {
+                if let Some(live) = &mut s.huddle.live {
+                    live.tab.clone_from(&plugin);
+                }
+                tx.instant();
+            })
+        };
+        let others = tabs
+            .iter()
+            .map(|(plugin, label)| tab(Some(plugin.clone()), label));
+        row()
+            .role("tablist")
+            .grow(1.0)
+            .h_full()
+            .items_end()
+            .gap(4.0)
+            .child(tab(None, "Thread"))
+            .children(others.collect::<Vec<_>>())
+    };
     let head = row()
         .w_full()
         .h(52.0)
-        .pl(20.0)
+        .pl(if tabs.is_empty() { 20.0 } else { 12.0 })
         .pr(8.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .child(
-            text("Thread")
-                .role("heading")
-                .font(theme::TITLE)
-                .color(theme::text())
-                .grow(1.0),
-        )
+        .child(title)
         .child(
             ui::icon_button("huddle-close-thread", "Close", Icon::Close).on_press(toggle_thread),
         );
@@ -539,6 +567,17 @@ fn thread(s: &State, live: &Live, cx: &mut Cx<State>) -> El {
         .fill(theme::bg())
         .border_sides([0.0, 0.0, 0.0, 1.0], theme::border())
         .child(head);
+    if let Some((plugin, _)) = open {
+        return pane.child(
+            col()
+                .key(format!("huddle-pane-{plugin}"))
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec { stick_bottom: true })
+                .children(s.plugins.huddle_tab::<State>(plugin)),
+        );
+    }
     let Some(root) = live.thread else {
         return pane.child(about(s, live));
     };

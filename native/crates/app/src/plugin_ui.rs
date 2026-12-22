@@ -57,6 +57,7 @@ pub const BUNDLED: &[(&str, &str)] = bundled![
     "ClickToLoad"
     "CopyReacted"
     "HaikuWarning"
+    "HuddleActivity"
     "HumanCount"
     "IdvStatus"
     "InvisibleForward"

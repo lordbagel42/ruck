@@ -153,6 +153,16 @@ pub fn toast(s: &mut State, text: String, tx: &mut Tx) {
     tx.wake_at(until);
 }
 
+/// What the toasts say.
+#[cfg(test)]
+pub fn news(s: &State) -> String {
+    let toasts = s.overlays.toasts.iter();
+    toasts
+        .map(|toast| &*toast.text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Removes old toasts, and opens the card over a name. Returns whether anything changed.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.overlay.is_none() {

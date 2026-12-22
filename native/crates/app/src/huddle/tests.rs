@@ -1,7 +1,9 @@
 //! The whole app in huddles with made-up people, over the media server of the test workspace.
 
+use serde_json::json;
 use taut_huddle::Voice;
 use taut_slack::Id;
+use taut_slack::huddles::{MOMENTS, Peer, STAYS, Whom};
 
 use super::{Link, WINDOW};
 use crate::state::State;
@@ -91,6 +93,85 @@ fn the_buttons_of_the_window_work() {
     window.press(rune::Key::Escape);
     window.click("huddle-leave");
     assert!(window.rt.state.huddle.live.is_none());
+}
+
+/// The texts of the toasts that show now.
+fn news(s: &State) -> String {
+    crate::overlay::news(s)
+}
+
+#[test]
+fn a_plugin_logs_what_happens() {
+    let mut window = inside();
+    let channel = general(&window);
+    come(&window, "UADA", Voice::Silence, false);
+    come(&window, "UWREN", Voice::Silence, false);
+    window.until("both are here", |s| count(s) == 3);
+    let live = window.rt.state.huddle.live.as_ref().unwrap();
+    let of = |user: &str| {
+        let mut people = live.people.iter();
+        let person = people.find(|person| *person.user == *user).unwrap();
+        person.attendees[0].clone()
+    };
+    let (own, wren) = (live.attendee.clone(), of("UWREN"));
+    let mute = |whom: &str| Peer {
+        mute: Some(Whom { peer: whom.into() }),
+        ..Peer::default()
+    };
+    let mock = window.rt.state.mock.as_ref().unwrap();
+    mock.tell("UADA", MOMENTS, &mute(&wren).write());
+    window.until("ada muted wren", |s| {
+        let name = |id: &str| s.user_name(&Id::new(id));
+        news(s).contains(&format!("{} muted {}.", name("UADA"), name("UWREN")))
+    });
+    let mock = window.rt.state.mock.as_ref().unwrap();
+    mock.tell("UADA", MOMENTS, &mute(&own).write());
+    window.until("ada muted the user", |s| news(s).contains(" muted you."));
+    assert!(window.rt.state.huddle.live.as_ref().unwrap().muted);
+    for (fields, says) in [
+        (
+            json!({"name": "Standup"}),
+            "renamed the huddle to \"Standup\".",
+        ),
+        (
+            json!({"background_id": "NIGHT_SKY"}),
+            "changed the huddle theme to Night sky.",
+        ),
+        (
+            json!({"locale": "de-DE"}),
+            "changed the huddle language to German (DE).",
+        ),
+        (json!({"knocks": {"UWREN": "pending"}}), "asked to join."),
+    ] {
+        let mock = window.rt.state.mock.as_ref().unwrap();
+        mock.change_huddle("UADA", &channel, &fields);
+        window.until(says, |s| news(s).contains(says));
+    }
+    // Slack repeats the state of a sticker, and only the first one is news.
+    for _ in 0..2 {
+        let mock = window.rt.state.mock.as_ref().unwrap();
+        let hand = Peer::sticker("R1", "UADA", Some(super::RAISED_HAND), 1);
+        mock.tell("UADA", STAYS, &hand.write());
+    }
+    turn(&mut window);
+    window.run(|_, tx| tx.resize_window(super::LARGE));
+    window.click("huddle-tab-HuddleActivity");
+    let log = |window: &mut Window| {
+        window.rt.invalidate();
+        window.frame();
+        let texts = window.rt.elements().into_iter().filter_map(|it| it.text);
+        texts.map(|text| format!("{text}\n")).collect::<String>()
+    };
+    let start = std::time::Instant::now();
+    while !log(&mut window).contains("raised a hand") && start.elapsed().as_secs() < 10 {}
+    let log = log(&mut window);
+    assert_eq!(log.matches("raised a hand").count(), 1, "{log}");
+    assert_eq!(
+        log.matches("ada\nchanged the huddle theme").count(),
+        1,
+        "{log}"
+    );
+    assert!(log.contains("muted you"), "{log}");
 }
 
 #[test]

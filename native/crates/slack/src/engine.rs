@@ -456,8 +456,10 @@ pub enum Event {
     /// A huddle started, changed or ended.
     Huddle {
         huddle: Box<Huddle>,
-        /// Who came in or went out, if that is what changed.
-        user: Option<(Id, bool)>,
+        /// Who changed it.
+        by: Option<Id>,
+        /// Whether that person came in or went out, if that is what changed.
+        joined: Option<bool>,
     },
     /// The answer to `Cmd::JoinHuddle`.
     HuddleEntry {
@@ -2328,9 +2330,12 @@ pub fn live_event(value: &Value) -> Option<Event> {
             }
             Event::Huddle {
                 huddle: Box::new(huddle),
-                user: (kind != "sh_room_update")
-                    .then(|| Some((id("user")?, kind == "sh_room_join")))
-                    .flatten(),
+                by: id("user"),
+                joined: match kind {
+                    "sh_room_join" => Some(true),
+                    "sh_room_leave" => Some(false),
+                    _ => None,
+                },
             }
         }
         "huddle_invite" => Event::HuddleInvite {

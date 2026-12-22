@@ -414,6 +414,13 @@ declare module 'taut' {
       size(): { width: number; height: number }
     }
 
+    huddle: {
+      /** The huddle that the user is in. `taut.on('huddle', …)` tells what happens in it. */
+      current(): Huddle | null
+      /** Adds a tab beside the huddle's thread. It scrolls, and starts at its end. */
+      tab(label: string, draw: () => Node): void
+    }
+
     settings: {
       /** Draws under the plugin's options. */
       panel(draw: () => Node): void
@@ -524,7 +531,48 @@ declare module 'taut' {
     }
     typing: { channel: string; user: string }
     presence: { users: string[]; active: boolean }
+    /** Something happened in the huddle that the user is in. */
+    huddle: HuddleChange
   }
+
+  export interface Huddle {
+    id: string
+    channel: string
+    /** Empty where nobody gave it one. */
+    topic: string
+    /** The ID of its background. */
+    theme: string
+    /** The language of its captions, such as `en-US`. */
+    language: string
+    /** IDs of the people who are in it, have their camera on, or share their screen. */
+    people: string[]
+    cameras: string[]
+    sharing: string[]
+    /** Slack's word for the state of each invitation, by user ID: `pending` or `declined`. */
+    invites: Record<string, string>
+    /** The same for those who asked to be let in: `pending`, `accepted` or `expired`. */
+    knocks: Record<string, string>
+  }
+
+  export type HuddleChange =
+    /** The user came in, or left. */
+    | { type: 'enter' | 'exit' }
+    /** A person came in or left, also the user. */
+    | { type: 'join' | 'leave'; user: string }
+    /** Its topic, theme, language, invitations, cameras or screens changed. */
+    | { type: 'room'; by?: string; before: Huddle; now: Huddle }
+    /** `by` muted or removed `user`. */
+    | { type: 'mute' | 'kick'; by: string; user: string }
+    | { type: 'reaction'; user: string; emoji: string }
+    /** A sticker on a person's picture, such as `raised_hand`. It is null when it goes. */
+    | { type: 'sticker'; user: string; emoji: string | null }
+    /** The captions started or stopped. `at` is in Unix milliseconds. */
+    | {
+        type: 'transcription'
+        on: boolean
+        language: string | null
+        at: number
+      }
 
   export interface TextRule {
     /** Whole words or phrases. */

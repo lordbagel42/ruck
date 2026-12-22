@@ -228,6 +228,18 @@ impl State {
         }
     }
 
+    /// Lets a guest send bytes to the others in the call.
+    pub(crate) fn tell(&self, user: &str, topic: &str, data: &[u8]) {
+        let guests = self.guests.lock().unwrap_or_else(|p| p.into_inner());
+        for guest in guests.iter().filter(|guest| guest.user == user) {
+            guest.call.send(Command::Send {
+                topic: topic.into(),
+                data: data.to_vec(),
+                lifetime_ms: 0,
+            });
+        }
+    }
+
     /// Lets a person ask the user into the channel's huddle.
     pub(crate) fn ask_in(&self, from: &str, channel: &str) {
         let me = self.lock().me.clone();

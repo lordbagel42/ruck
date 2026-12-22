@@ -125,6 +125,25 @@ impl Mock {
         self.state.ask_in(user, channel);
     }
 
+    /// Sends data to everybody in the call of a huddle, as a made-up person.
+    pub fn tell(&self, user: &str, topic: &str, data: &[u8]) {
+        self.state.tell(user, topic, data);
+    }
+
+    /// Changes fields of a channel's huddle, as another person.
+    pub fn change_huddle(&self, user: &str, channel: &str, fields: &serde_json::Value) {
+        self.state.change(|world| {
+            let Some(id) = world.huddle_in(channel).map(str::to_owned) else {
+                return;
+            };
+            world.change_room(&id, "sh_room_update", user, |info| {
+                for (key, value) in fields.as_object().into_iter().flatten() {
+                    info[key] = value.clone();
+                }
+            });
+        });
+    }
+
     /// Turns the camera of a made-up person on or off, or their shared screen.
     pub fn film(&self, user: &str, screen: bool, on: bool) {
         self.state.film(user, screen, on);

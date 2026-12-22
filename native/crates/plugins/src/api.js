@@ -148,6 +148,13 @@ return {
         pointer: () => native.get('pointer'),
         size: () => native.get('window'),
       },
+      huddle: {
+        current: () => native.get('huddle'),
+        tab(label, fn) {
+          draw('huddle.tab')(fn)
+          native.set('huddle.tab', String(label))
+        },
+      },
       settings: { panel: draw('settings.panel') },
       on: (event, fn) => hook(`on.${event}`)(fn),
 

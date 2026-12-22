@@ -11,6 +11,7 @@ use rune_psychoscript::{
 use rustc_hash::FxHashMap;
 use taut_slack::body::{self, Block, Inline};
 use taut_slack::client::Fetch;
+use taut_slack::huddles::Huddle;
 use taut_slack::model::{Channel, ChannelKind, Message, User};
 use taut_slack::{Id, Store, Ts};
 
@@ -54,6 +55,8 @@ pub enum Hook {
     /// Whether a message may notify.
     Notify,
     WindowOverlay,
+    /// The content of a tab beside a huddle's thread.
+    HuddleTab,
     SettingsPanel,
 }
 
@@ -88,6 +91,7 @@ impl Hook {
             "thread.header" => Self::ThreadHeader,
             "notify" => Self::Notify,
             "window.overlay" => Self::WindowOverlay,
+            "huddle.tab" => Self::HuddleTab,
             "settings.panel" => Self::SettingsPanel,
             _ => return None,
         })
@@ -268,6 +272,8 @@ pub struct Open {
 pub struct Shared {
     pub store: Rc<RefCell<Store>>,
     pub open: RefCell<Open>,
+    /// The huddle that the user is in.
+    pub huddle: RefCell<Option<Huddle>>,
     /// The inputs that plugins drew, by [`field_key`].
     pub fields: RefCell<FxHashMap<String, Field>>,
     /// Where the pointer is in the window, and the window's size, in points.
@@ -638,6 +644,10 @@ fn get(ctx: &mut HostCtx<'_>, args: &DirectArgs<'_>, scope: &Scope<'_>) -> Resul
                 None => Val::NULL,
             }
         }
+        "huddle" => match &*scope.shared.huddle.borrow() {
+            Some(huddle) => Data::from_json(&huddle_json(huddle)).to_val(ctx),
+            None => Val::NULL,
+        },
         "place" => place_val(ctx, &scope.shared.open.borrow()),
         "field" => {
             let key = field_key(scope.id, &key);
@@ -726,6 +736,30 @@ fn allowed(url: &str, hosts: &[String]) -> bool {
 }
 
 // ---- values for JavaScript ----
+
+pub fn huddle_json(huddle: &Huddle) -> serde_json::Value {
+    let by_user = |list: &[(Id, String)]| -> serde_json::Value {
+        let pairs = list
+            .iter()
+            .map(|(user, status)| (user.to_string(), status.clone().into()));
+        serde_json::Value::Object(pairs.collect())
+    };
+    fn ids(list: &[Id]) -> Vec<&str> {
+        list.iter().map(Id::as_str).collect()
+    }
+    serde_json::json!({
+        "id": huddle.id,
+        "channel": huddle.channel.as_str(),
+        "topic": huddle.name,
+        "theme": huddle.theme,
+        "language": huddle.language,
+        "people": ids(&huddle.people),
+        "cameras": ids(&huddle.cameras),
+        "sharing": ids(&huddle.shares),
+        "invites": by_user(&huddle.invited),
+        "knocks": by_user(&huddle.knocks),
+    })
+}
 
 fn point_val(ctx: &mut HostCtx<'_>, at: [f32; 2], names: [&str; 2]) -> Val {
     Record::build(ctx, 2, |out| {

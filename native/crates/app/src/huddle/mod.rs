@@ -10,14 +10,17 @@ pub mod scenes;
 mod tests;
 mod window;
 
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rune::{KeyEvent, SharedWindowSpec, TextEdit, Tx, WindowHandle};
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde_json::json;
 use taut_huddle::{Call, Command, Credentials, Device, Devices, End, Fake, Voice};
+use taut_plugins::huddle_json;
 use taut_slack::engine::{Cmd, Event};
-use taut_slack::huddles::{self, Entry, Peer, ReactionKind};
+use taut_slack::huddles::{self, Entry, Huddle, Peer, ReactionKind, Transcript};
 use taut_slack::{Id, Ts};
 
 pub use panels::{Panel, view as panel_view};
@@ -107,6 +110,8 @@ pub struct Live {
     stickers: FxHashMap<Id, (String, f64)>,
     pub thread: Option<Ts>,
     pub shows_thread: bool,
+    /// The plugin whose tab shows in place of the thread.
+    pub tab: Option<Rc<str>>,
     /// The user's own sticker.
     pub sticker: Option<String>,
     pub hides_self: bool,
@@ -221,7 +226,7 @@ pub fn enter(s: &mut State, channel: &Id, tx: &mut Tx) {
         text,
         ok: ok.into(),
         danger: false,
-        run: std::rc::Rc::new(move |s, tx| go_in(s, &channel, tx)),
+        run: Rc::new(move |s, tx| go_in(s, &channel, tx)),
     };
     overlay::confirm(s, confirm);
 }
@@ -265,6 +270,7 @@ fn go_in(s: &mut State, channel: &Id, tx: &mut Tx) {
         stickers: FxHashMap::default(),
         thread: None,
         shows_thread: true,
+        tab: None,
         sticker: None,
         hides_self: false,
         page: 0,
@@ -307,11 +313,36 @@ fn came_in(s: &mut State, entry: Entry, tx: &mut Tx) {
             return s.toast(format!("Could not join the huddle. {error}"), tx);
         }
     };
-    live.room = entry.huddle.id;
+    live.room.clone_from(&entry.huddle.id);
     live.attendee = entry.attendee;
     live.thread = entry.huddle.thread;
     live.call = Some(call);
     live.events = Some(events);
+    // Slack can leave out the room.
+    let known = Some(entry.huddle).filter(|huddle| huddle.started > 0);
+    *s.shared.huddle.borrow_mut() = known;
+    s.plugins.emit_huddle(&json!({"type": "enter"}));
+}
+
+/// Tells the plugins what changed in the huddle that the user is in.
+fn tell_plugins(s: &State, huddle: &Huddle, by: Option<&Id>, joined: Option<bool>) {
+    let before = s.shared.huddle.replace(Some(huddle.clone()));
+    let by = by.map(Id::as_str);
+    match (joined, before) {
+        (Some(joined), _) => {
+            let kind = if joined { "join" } else { "leave" };
+            s.plugins.emit_huddle(&json!({"type": kind, "user": by}));
+        }
+        (None, Some(before)) if before != *huddle && huddle.is_open() => {
+            let (before, now) = (huddle_json(&before), huddle_json(huddle));
+            let mut change = json!({"type": "room", "before": before, "now": now});
+            if let Some(by) = by {
+                change["by"] = by.into();
+            }
+            s.plugins.emit_huddle(&change);
+        }
+        _ => {}
+    }
 }
 
 pub fn devices(s: &State) -> Devices {
@@ -357,6 +388,10 @@ pub fn leave(s: &mut State, tx: &mut Tx) {
         return;
     };
     live.send(Command::Leave);
+    *s.shared.huddle.borrow_mut() = None;
+    if !live.room.is_empty() {
+        s.plugins.emit_huddle(&json!({"type": "exit"}));
+    }
     if !live.room.is_empty() && live.team == s.store().team.id {
         let params = vec![
             ("channel_id", live.channel.to_string()),
@@ -453,7 +488,11 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
                 }
             }
         }
-        Event::Huddle { huddle, .. } => {
+        Event::Huddle { huddle, by, joined } => {
+            let live = s.huddle.live.as_ref();
+            if live.is_some_and(|live| live.room == huddle.id) {
+                tell_plugins(s, huddle, by.as_ref(), *joined);
+            }
             if let Some(live) = &mut s.huddle.live
                 && live.room == huddle.id
                 && huddle.thread.is_some()
@@ -629,6 +668,19 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
             }
             return changed;
         }
+        Heard::Message(message) if message.topic == huddles::TRANSCRIPT => {
+            let news = Transcript::read(&message.data);
+            let events = news.into_iter().flat_map(|news| news.events);
+            for status in events.filter_map(|event| event.status) {
+                if let Some(on) = status.runs() {
+                    s.plugins.emit_huddle(&json!({
+                        "type": "transcription", "on": on,
+                        "language": status.language(), "at": status.at_ms,
+                    }));
+                }
+            }
+            return false;
+        }
         Heard::Message(message) => {
             let (Some(from), Some(peer)) = (
                 huddles::attendee_user(&message.user),
@@ -654,19 +706,24 @@ fn told(s: &mut State, from: &Id, peer: &Peer, now: f64) -> bool {
         && reaction.kind == ReactionKind::Standard as i32
     {
         react_from(live, from, &reaction.emoji, now);
+        let emoji = reaction.emoji.trim_matches(':');
+        s.plugins
+            .emit_huddle(&json!({"type": "reaction", "user": &**from, "emoji": emoji}));
         return true;
     }
     if let Some(state) = &peer.state
         && *from != me
     {
-        match state.get_sticker() {
-            Some(emoji) => {
-                let emoji = emoji.trim_matches(':').to_owned();
-                live.stickers.insert(from.clone(), (emoji, now));
-            }
-            None => {
-                live.stickers.remove(from);
-            }
+        let emoji = state
+            .get_sticker()
+            .map(|emoji| emoji.trim_matches(':').to_owned());
+        let before = match &emoji {
+            Some(emoji) => live.stickers.insert(from.clone(), (emoji.clone(), now)),
+            None => live.stickers.remove(from),
+        };
+        // The others repeat what they have on.
+        if before.map(|(emoji, _)| emoji) != emoji {
+            tell_sticker(s, from, emoji.as_deref());
         }
         return true;
     }
@@ -676,16 +733,41 @@ fn told(s: &mut State, from: &Id, peer: &Peer, now: f64) -> bool {
     if peer.query.is_some() && live.sticker.is_some() {
         live.tell_sticker(&me);
     }
-    if peer
-        .mute
-        .as_ref()
-        .is_some_and(|whom| whom.peer == live.attendee)
-        && !live.muted
-    {
-        set_muted(s, true);
-        return true;
+    if let Some(kick) = &peer.kick {
+        s.plugins
+            .emit_huddle(&json!({"type": "kick", "by": &**from, "user": kick.user}));
     }
-    false
+    let Some(whom) = peer.mute.as_ref().map(|whom| &whom.peer) else {
+        return false;
+    };
+    let mutes_user = *whom == live.attendee;
+    let user = if mutes_user {
+        Some(me)
+    } else {
+        let mut people = live.people.iter();
+        let person = people.find(|person| person.attendees.contains(whom));
+        person.map(|person| person.user.clone())
+    };
+    if mutes_user && live.muted {
+        return false;
+    }
+    if mutes_user {
+        set_muted(s, true);
+    }
+    if let Some(user) = user {
+        tell_mute(s, from, &user);
+    }
+    mutes_user
+}
+
+fn tell_mute(s: &State, by: &Id, user: &Id) {
+    s.plugins
+        .emit_huddle(&json!({"type": "mute", "by": &**by, "user": &**user}));
+}
+
+fn tell_sticker(s: &State, user: &Id, emoji: Option<&str>) {
+    s.plugins
+        .emit_huddle(&json!({"type": "sticker", "user": &**user, "emoji": emoji}));
 }
 
 fn react_from(live: &mut Live, user: &Id, emoji: &str, now: f64) {
@@ -735,6 +817,8 @@ pub fn set_sticker(s: &mut State, emoji: &str, tx: &Tx) {
             None => live.stickers.remove(&me),
         };
         live.tell_sticker(&me);
+        let sticker = live.sticker.clone();
+        tell_sticker(s, &me, sticker.as_deref());
     }
 }
 
@@ -746,6 +830,8 @@ pub fn react(s: &mut State, emoji: &str, tx: &mut Tx) {
         live.tell(huddles::MOMENTS, &peer);
         react_from(live, &me, emoji, now);
         tx.wake_at(now + REACTION);
+        s.plugins
+            .emit_huddle(&json!({"type": "reaction", "user": &*me, "emoji": emoji}));
     }
 }
 
@@ -763,6 +849,7 @@ fn ask_to_mute(s: &State, user: &Id) {
         };
         live.tell(huddles::MOMENTS, &peer);
     }
+    tell_mute(s, &s.store().me, user);
 }
 
 fn use_device(s: &mut State, input: bool, id: Option<String>) {

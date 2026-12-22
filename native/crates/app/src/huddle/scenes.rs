@@ -70,6 +70,16 @@ pub fn marks(s: &mut State, tx: &mut Tx) {
     });
 }
 
+/// What happened in the huddle, in the tab of a plugin.
+pub fn activity(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, tx| {
+        react(s, "tada", tx);
+        if let Some(live) = &mut s.huddle.live {
+            live.tab = Some("HuddleActivity".into());
+        }
+    });
+}
+
 pub fn stickers(s: &mut State, tx: &mut Tx) {
     pose(s, tx, |s, tx| panels::open(s, Panel::Stickers, tx));
 }

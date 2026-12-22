@@ -1,5 +1,6 @@
-//! Keeps Ruck up to date: asks the server for a newer build, loads it in the background and puts
-//! it in the place of this one at the next start.
+//! Keeps Ruck up to date: asks the server for a newer build at the start and each minute. A build
+//! that loads fast enough at the start opens at once. Any other loads in the background and takes
+//! the place of this one at the next start.
 //!
 //! Only a build that `scripts/package` made knows its number and updates itself. A new build waits
 //! in a folder beside the app, so that it takes the place of the old one with a rename. Until then,
@@ -16,7 +17,8 @@ use std::io::{self, Write};
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, OnceLock};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -41,9 +43,12 @@ const SERVER: &str = match option_env!("TAUT_UPDATE_SERVER") {
 /// `scripts/update` made it. The other half signs each build.
 const KEY: &str = include_str!("../../../update.pub");
 
-/// The start has more urgent work.
+/// How long the start waits for the server's answer, and then for a build to load.
+const ANSWER: Duration = Duration::from_millis(500);
+const LOAD: Duration = Duration::from_secs(6);
+/// The start has more urgent work than what is new and what went wrong.
 const FIRST: Duration = Duration::from_secs(10);
-const HOUR: Duration = Duration::from_secs(3600);
+const MINUTE: Duration = Duration::from_secs(60);
 const DAY: Duration = Duration::from_secs(24 * 3600);
 /// How long the server may say nothing.
 const SILENCE: Duration = Duration::from_secs(30);
@@ -61,6 +66,8 @@ const PANIC: &str = "panic";
 
 /// Where the old build waits while this one is on trial.
 static TRIAL: OnceLock<PathBuf> = OnceLock::new();
+/// The app, once there is one. The first look for a build comes before it.
+static APP: OnceLock<Arc<OnceLock<AppHandle<State>>>> = OnceLock::new();
 
 type Outcome<T> = Result<T, Fault>;
 
@@ -362,28 +369,36 @@ fn crash_note(_: u64) -> Option<serde_json::Value> {
     None
 }
 
-/// Runs at the start, when no other Ruck runs. If a new build waits, this process becomes it. Under
-/// a Ruck that runs, the program must not change: Linux then no longer knows how to start it again.
+/// Runs at the start, when no other Ruck runs. If a new build waits or loads fast enough, this
+/// process becomes it. Under a Ruck that runs, the program must not change: Linux then no longer knows how to start it again.
 pub fn apply(launch: &Launch) {
     let Some(now) = build().filter(|_| launch.is_own()) else {
         return;
     };
-    let Ok(mut exe) = std::env::current_exe() else {
+    let Ok(exe) = std::env::current_exe() else {
         return;
     };
     let Some(place) = Place::of(&exe) else {
         return;
     };
-    let changed = place.apply(now);
+    // This comes first, because the restart after it must not count as a try of a new build.
+    let renamed = place.rename();
+    let changed = match &renamed {
+        Some(_) => Ok(true),
+        None => place.apply(now),
+    };
     if place.is_on_trial(now) {
         watch(place.old());
     }
+    let changed = changed.and_then(|changed| {
+        if changed {
+            return Ok(true);
+        }
+        Ok(!rune::is_headless() && loads_at_start() && place.install(now)?)
+    });
     match changed {
         Ok(true) => {}
-        Ok(false) => match place.rename() {
-            Some(renamed) => exe = renamed,
-            None => return,
-        },
+        Ok(false) => return,
         Err(error) => {
             Fault("install", String::new()).tell();
             return eprintln!("ruck: cannot install the update: {error}");
@@ -395,6 +410,7 @@ pub fn apply(launch: &Launch) {
     let args = std::env::args_os().skip(1);
     let args = args.filter(|arg| !(again && is_for_one_start(arg)));
     rune::release_instance();
+    let exe = renamed.unwrap_or(exe);
     // It returns only when it fails. The old build then runs one more time.
     #[cfg(unix)]
     let error = std::os::unix::process::CommandExt::exec(Command::new(&exe).args(args));
@@ -402,6 +418,14 @@ pub fn apply(launch: &Launch) {
     let error = Command::new(&exe).args(args).status();
     Fault("restart", String::new()).tell();
     eprintln!("ruck: cannot start the update: {error:?}");
+}
+
+/// Starts to look for builds, and waits a moment for one. What takes longer goes on in the
+/// background.
+fn loads_at_start() -> bool {
+    let (tell, told) = mpsc::channel();
+    begin(tell);
+    told.recv_timeout(ANSWER) == Ok(true) && told.recv_timeout(LOAD) == Ok(true)
 }
 
 fn is_for_one_start(arg: &OsString) -> bool {
@@ -531,53 +555,79 @@ impl Updater {
         Some((bad, news.is_some()))
     }
 
-    /// Looks each hour for as long as Ruck runs.
-    async fn run(&self, own: u64, app: &OnceLock<AppHandle<State>>) {
-        let mut now = own;
+    /// Looks at the start and then each minute, for as long as Ruck runs. Tells the start whether
+    /// there is a build, and then whether it is ready.
+    async fn run(&self, own: u64, start: Sender<bool>) {
         fs::remove_dir_all(self.place.part()).ok();
-        if !self.place.is_on_trial(now) {
+        if !self.place.is_on_trial(own) {
             fs::remove_dir_all(self.place.old()).ok();
         }
-        let mut pause = HOUR;
-        tokio::time::sleep(FIRST).await;
-        if let Some((bad, news)) = self.tell_bad(own) {
-            now = bad;
-            if news && let Some(app) = app.get() {
-                let words = "The new version did not start, so the one before it is back.";
-                app.update(move |s, tx| s.toast(words.to_owned(), tx));
-            }
-        }
-        if let Some(changes) = self.changes().await
-            && let Some(app) = app.get()
-        {
-            app.update(move |s, _| whats_new::take(s, changes, built_at(own)));
-        }
+        // A build that did not start is no update.
+        let mut now = number(&self.place.bad()).unwrap_or(own).max(own);
+        let mut pause = MINUTE;
+        let (mut answered, mut greeted, mut ready) = (true, false, false);
         loop {
-            match self.find(now).await {
-                Ok(None) => pause = HOUR,
-                Err(error) => {
+            let found = self.find(now).await;
+            start.send(matches!(found, Ok(Some(_)))).ok();
+            let answers = found.is_ok();
+            match found {
+                Ok(None) => pause = MINUTE,
+                // Without a network, each look fails. The first one says it all.
+                Err(error) if answered => {
                     error.tell();
                     eprintln!("ruck: no answer about updates: {error}");
                 }
-                Ok(Some(offer)) => match self.load(&offer).await {
-                    Ok(()) => {
-                        now = offer.build;
-                        pause = HOUR;
-                        if let Some(app) = app.get() {
-                            app.update(|s, _| s.update_ready = true);
+                Err(_) => {}
+                Ok(Some(offer)) => {
+                    let loaded = self.load(&offer).await;
+                    start.send(loaded.is_ok()).ok();
+                    match loaded {
+                        Ok(()) => {
+                            now = offer.build;
+                            pause = MINUTE;
+                            ready = true;
+                        }
+                        Err(error) => {
+                            error.tell();
+                            eprintln!("ruck: update {} does not load: {error}", offer.build);
+                            // A build that never fits must not cost its size each minute.
+                            pause = (pause * 2).min(DAY);
                         }
                     }
-                    Err(error) => {
-                        error.tell();
-                        eprintln!("ruck: update {} does not load: {error}", offer.build);
-                        // A build that never fits must not cost its size each hour.
-                        pause = (pause * 2).min(DAY);
-                    }
-                },
+                }
+            }
+            answered = answers;
+            if !greeted {
+                greeted = true;
+                tokio::time::sleep(FIRST).await;
+                self.greet(own).await;
+            }
+            if ready && let Some(app) = app() {
+                ready = false;
+                app.update(|s, _| s.update_ready = true);
             }
             tokio::time::sleep(pause).await;
         }
     }
+
+    /// Tells the user once what is new, or that a build did not start.
+    async fn greet(&self, own: u64) {
+        if let Some((_, true)) = self.tell_bad(own)
+            && let Some(app) = app()
+        {
+            let words = "The new version did not start, so the one before it is back.";
+            app.update(move |s, tx| s.toast(words.to_owned(), tx));
+        }
+        if let Some(changes) = self.changes().await
+            && let Some(app) = app()
+        {
+            app.update(move |s, _| whats_new::take(s, changes, built_at(own)));
+        }
+    }
+}
+
+fn app() -> Option<&'static AppHandle<State>> {
+    APP.get()?.get()
 }
 
 /// What a program says about its version.
@@ -601,6 +651,17 @@ fn first_line(program: &Path) -> io::Result<String> {
 }
 
 pub fn start(app: Arc<OnceLock<AppHandle<State>>>) {
+    APP.set(app).ok();
+    begin(mpsc::channel().0);
+}
+
+/// Looks for builds on a thread of its own. Only the first call does something.
+fn begin(tell: Sender<bool>) {
+    static BEGUN: Once = Once::new();
+    BEGUN.call_once(|| look(tell));
+}
+
+fn look(tell: Sender<bool>) {
     let place = std::env::current_exe().ok().and_then(|exe| Place::of(&exe));
     let (Some(now), Some(place)) = (build(), place) else {
         return;
@@ -634,7 +695,7 @@ pub fn start(app: Arc<OnceLock<AppHandle<State>>>) {
             if let Some(old) = TRIAL.get() {
                 tokio::spawn(prove(old));
             }
-            updater.run(now, &app).await;
+            updater.run(now, tell).await;
         });
     };
     let thread = std::thread::Builder::new().name("update".to_owned());

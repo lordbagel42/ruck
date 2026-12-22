@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use rune::{El, Tx, Waker};
 use rune_psychoscript::{
-    Compiled, Data, ErrorKind, HostCtx, JsError, JsFn, Record, Script, ScriptError, ScriptOptions,
-    Sources, Val,
+    Data, ErrorKind, HostCtx, JsError, JsFn, Record, Script, ScriptError, ScriptOptions, Sources,
+    Val,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -92,8 +92,6 @@ pub struct Plugin {
     pub meta: Meta,
     pub enabled: bool,
     sources: Sources,
-    /// What `sources` compiled to, for the next start.
-    compiled: Option<Compiled>,
     /// Whether `meta` came from the plugin.
     read: bool,
     script: Option<Script>,
@@ -101,6 +99,15 @@ pub struct Plugin {
     error: RefCell<Option<String>>,
     trouble: RefCell<Option<String>>,
     strikes: Cell<u32>,
+}
+
+/// A plugin that comes with the app.
+#[derive(Clone, Copy)]
+pub struct Bundled {
+    pub id: &'static str,
+    pub source: &'static str,
+    /// What `source` compiled to when the app was built, so that the start does not have to.
+    pub code: &'static [u8],
 }
 
 impl Plugin {
@@ -115,7 +122,6 @@ impl Plugin {
             meta,
             enabled: false,
             sources,
-            compiled: None,
             read: false,
             script: None,
             registry: Rc::default(),
@@ -355,7 +361,7 @@ impl Plugins {
     pub fn new(
         shared: Rc<Shared>,
         settings: Settings,
-        bundled: &[(&str, &str)],
+        bundled: &[Bundled],
         folder: Option<PathBuf>,
         options: impl Fn(Owner) -> ScriptOptions + 'static,
     ) -> Self {
@@ -372,8 +378,10 @@ impl Plugins {
             hack_club: false,
             watcher: None,
         };
-        for (id, source) in bundled {
-            let sources = Sources::new().with("init.tsx", *source);
+        for Bundled { id, source, code } in bundled {
+            let sources = Sources::new()
+                .with("init.tsx", *source)
+                .with_psbc("init.tsx", *code);
             plugins
                 .list
                 .push(Plugin::new(Rc::from(*id), Origin::Bundled, sources));
@@ -422,38 +430,13 @@ impl Plugins {
         self.boot_all(|_, plugin| !plugin.read);
     }
 
-    /// Starts some of the plugins. They compile on all cores at once.
+    /// Starts some of the plugins.
     fn boot_all(&mut self, wanted: impl Fn(usize, &Plugin) -> bool) {
         let mut list = std::mem::take(&mut self.list);
-        let mut chosen: Vec<&mut Plugin> = list
-            .iter_mut()
-            .enumerate()
-            .filter(|(at, plugin)| wanted(*at, plugin))
-            .map(|(_, plugin)| plugin)
-            .collect();
-        let mut work: Vec<(&Sources, &mut Option<Compiled>)> = chosen
-            .iter_mut()
-            .filter(|plugin| plugin.compiled.is_none())
-            .map(|plugin| (&plugin.sources, &mut plugin.compiled))
-            .collect();
-        // A plugin that does not compile says so when it starts.
-        let compile = |work: &mut [(&Sources, &mut Option<Compiled>)]| {
-            for (sources, compiled) in work {
-                **compiled = sources.compile().ok();
+        for (at, plugin) in list.iter_mut().enumerate() {
+            if wanted(at, plugin) {
+                self.boot(plugin);
             }
-        };
-        let cores = std::thread::available_parallelism().map_or(1, usize::from);
-        let share = work.len().div_ceil(cores).max(1);
-        std::thread::scope(|scope| {
-            let mut shares = work.chunks_mut(share);
-            let own = shares.next();
-            for part in shares {
-                scope.spawn(move || compile(part));
-            }
-            own.map(compile)
-        });
-        for plugin in chosen {
-            self.boot(plugin);
         }
         self.list = list;
     }
@@ -505,10 +488,7 @@ impl Plugins {
                 })
         };
         let sources = plugin.sources.clone();
-        let script = match &plugin.compiled {
-            Some(compiled) => Script::with_compiled(&plugin.id, sources, compiled.clone(), options),
-            None => Script::with_options(&plugin.id, sources, options),
-        };
+        let script = Script::with_options(&plugin.id, sources, options);
         if let Some((meta, enabled)) = found.take() {
             plugin.meta = meta;
             plugin.enabled = enabled;

@@ -14,6 +14,6 @@ pub use host::{
     field_key, huddle_json,
 };
 pub use manager::{
-    Badge, Blur, Decoration, Entry, Meta, Opt, OptKind, Origin, Outcome, Plugin, Plugins, Settings,
-    Tag, Target,
+    Badge, Blur, Bundled, Decoration, Entry, Meta, Opt, OptKind, Origin, Outcome, Plugin, Plugins,
+    Settings, Tag, Target,
 };

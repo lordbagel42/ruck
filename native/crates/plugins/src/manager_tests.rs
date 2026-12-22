@@ -7,7 +7,7 @@ use super::*;
 
 struct App;
 
-fn plugins(sources: &[(&str, &str)]) -> Plugins {
+fn plugins(sources: &[(&'static str, &'static str)]) -> Plugins {
     let store = Rc::new(RefCell::new(Store::default()));
     let user = json!({"id": "U1", "name": "ada", "profile": {"display_name": "ada", "pronouns": "she/her"}});
     let boot = Boot {
@@ -19,7 +19,14 @@ fn plugins(sources: &[(&str, &str)]) -> Plugins {
         .borrow_mut()
         .apply(Event::Boot(Box::new(boot)), std::time::Instant::now());
     let shared = Rc::new(Shared::new(store));
-    Plugins::new(shared, Settings::default(), sources, None, |_| {
+    // Without code, the host compiles the source.
+    let bundled = |(id, source): &(&'static str, &'static str)| Bundled {
+        id,
+        source,
+        code: &[],
+    };
+    let sources: Vec<Bundled> = sources.iter().map(bundled).collect();
+    Plugins::new(shared, Settings::default(), &sources, None, |_| {
         ScriptOptions::new()
     })
 }

@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use rune::TextEdit;
-use rune_psychoscript::psychoscript::{self, CompiledModule};
+use rune_psychoscript::psychoscript::CompiledModule;
 use rune_psychoscript::{
     Completer, Data, DirectArgs, Host, HostCtx, JsError, JsFn, JsResult, JsVal, Record, Val,
 };
@@ -340,10 +340,10 @@ pub struct Storage {
 }
 
 thread_local! {
-    /// The `taut` module. Every plugin's VM runs it, so it compiles once.
-    static API: Result<CompiledModule, String> = psychoscript::Runtime::make()
-        .compile_module(include_str!("api.js"), "taut.js")
-        .map_err(|error| error.message.to_string());
+    /// The `taut` module, which `build.rs` compiled. Every plugin's VM runs it, so it is read once.
+    static API: Result<CompiledModule, String> =
+        CompiledModule::from_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/taut.psbc")))
+            .map_err(|error| error.to_string());
 }
 
 /// Binds the `taut` module into a new VM.

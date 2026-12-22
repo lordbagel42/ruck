@@ -7,7 +7,7 @@ use rune::{
 };
 use rune_psychoscript::{Data, HostNode, NodeArgs, ScriptOptions};
 use rustc_hash::FxHashMap;
-use taut_plugins::{Blur, Hook, Owner, Shared, field_key};
+use taut_plugins::{Blur, Bundled, Hook, Owner, Shared, field_key};
 use taut_slack::{Id, emoji};
 
 use crate::icons::Icon;
@@ -40,47 +40,8 @@ pub fn blurred(content: El, strength: f32) -> El {
     )
 }
 
-macro_rules! bundled {
-    ($($id:literal)*) => {
-        &[$(($id, include_str!(concat!("../../../plugins/", $id, ".tsx")))),*]
-    };
-}
-
-/// `(plugin ID, source)` of every plugin in `native/plugins`.
-pub const BUNDLED: &[(&str, &str)] = bundled![
-    "AdminBackend"
-    "AnonymizeFilenames"
-    "BetterTypingIndicator"
-    "BringBackSlackbot"
-    "Censorship"
-    "ClearURLs"
-    "ClickToLoad"
-    "CopyReacted"
-    "HaikuWarning"
-    "HuddleActivity"
-    "HumanCount"
-    "IdvStatus"
-    "InvisibleForward"
-    "LastSeen"
-    "NativeAtChannel"
-    "Nicknames"
-    "OfficeHours"
-    "Oneko"
-    "OwlMode"
-    "PrivateChannel"
-    "QuickJoin"
-    "RealMarkdown"
-    "RestrictedChannelWarning"
-    "ShowRealUser"
-    "ShowSendingBot"
-    "ShutUpSlackbot"
-    "SilentTyping"
-    "SlimMessageBox"
-    "StreamerMode"
-    "ThreadJump"
-    "UserPronouns"
-    "WhoReacted"
-];
+/// Every plugin in `native/plugins`, which `build.rs` compiled.
+pub const BUNDLED: &[Bundled] = include!(concat!(env!("OUT_DIR"), "/plugins.rs"));
 
 /// The inputs in plugin interfaces that someone edited. [`Shared`] has a copy of each, because
 /// a node is built without the app's state.

@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use rune::{App, AppSpec, Cx, El, Env, Runtime, Tx, col};
 use serde_json::{Value, json};
-use taut_plugins::{Action, Entry, Open, OptKind, Outcome, Place, Plugins, Target};
+use taut_plugins::{Action, Bundled, Entry, Open, OptKind, Outcome, Place, Plugins, Target};
 use taut_slack::Id;
 use taut_slack::engine::Event;
 use taut_slack::model::{Boot, Channel, Message, Team, User};
@@ -108,7 +108,7 @@ impl Test {
         };
         let boot = Event::Boot(Box::new(boot));
         state.store_mut().apply(boot.clone(), Instant::now());
-        for (id, _) in plugin_ui::BUNDLED {
+        for Bundled { id, .. } in plugin_ui::BUNDLED {
             let on = plugins.iter().find(|(plugin, _)| plugin == id);
             if let Some(Value::Object(options)) = on.map(|(_, options)| options) {
                 let options = options.clone().into_iter().collect();
@@ -282,7 +282,7 @@ fn send(text: &str) -> Outcome {
 fn every_plugin_starts_and_describes_itself() {
     let all: Vec<_> = plugin_ui::BUNDLED
         .iter()
-        .map(|(id, _)| (*id, json!({})))
+        .map(|plugin| (plugin.id, json!({})))
         .collect();
     let mut test = Test::new(&all);
     let types = include_str!("../../../plugins/taut.d.ts");
@@ -1197,7 +1197,7 @@ fn plugins_are_quick() {
         };
         let list: Vec<_> = plugin_ui::BUNDLED
             .iter()
-            .filter(|(id, _)| all || ids.contains(id))
+            .filter(|plugin| all || ids.contains(&plugin.id))
             .copied()
             .collect();
         time(
@@ -1209,7 +1209,7 @@ fn plugins_are_quick() {
             }),
         )
     };
-    let every: Vec<&str> = plugin_ui::BUNDLED.iter().map(|(id, _)| *id).collect();
+    let every: Vec<&str> = plugin_ui::BUNDLED.iter().map(|plugin| plugin.id).collect();
     println!("start, defaults: {:?}", load(&[], true));
     println!("start, all {} on: {:?}", every.len(), load(&every, true));
     for id in &every {

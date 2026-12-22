@@ -10,11 +10,15 @@ publish.workspace = true
 regex.workspace = true
 rune.workspace = true
 rune-fs-watch.workspace = true
-rune-psychoscript = { workspace = true, features = ["serde"] }
+rune-psychoscript = { workspace = true, features = ["runtime", "serde"] }
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 taut-slack.workspace = true
+
+# It compiles `api.js` when the app is built.
+[build-dependencies]
+rune-psychoscript.workspace = true
 
 [lints]
 workspace = true

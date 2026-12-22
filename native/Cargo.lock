@@ -3425,6 +3425,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "taut-huddle",
  "taut-mock",
  "taut-plugins",
  "taut-slack",
@@ -3481,6 +3482,7 @@ name = "taut-slack"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "prost",
  "pulldown-cmark",
  "reqwest",
  "rustc-hash",

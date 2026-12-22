@@ -10,8 +10,8 @@ use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
     canvas, channel_tabs, chrome, compose, composer, details, directory, drafts, files, header,
-    lists, messages, overlay, own_theme, plugin_ui, profile, search, settings, sidebar, sign_in,
-    switcher, theme, ui, unreads,
+    huddle, lists, messages, overlay, own_theme, plugin_ui, profile, search, settings, sidebar,
+    sign_in, switcher, theme, ui, unreads,
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -195,6 +195,17 @@ pub const SCENES: &[Scene] = &[
     ("list-select", |s| s.scene = Some(lists::scenes::select)),
     ("list-text", |s| s.scene = Some(lists::scenes::text)),
     ("list-todo", |s| s.scene = Some(lists::scenes::todo)),
+    ("huddle", |s| s.scene = Some(huddle::scenes::plain)),
+    ("huddle-window", |s| s.scene = Some(huddle::scenes::window)),
+    ("huddle-marks", |s| s.scene = Some(huddle::scenes::marks)),
+    ("huddle-stickers", |s| {
+        s.scene = Some(huddle::scenes::stickers);
+    }),
+    ("huddle-people", |s| s.scene = Some(huddle::scenes::people)),
+    ("huddle-health", |s| s.scene = Some(huddle::scenes::health)),
+    ("huddle-more", |s| s.scene = Some(huddle::scenes::more)),
+    ("huddle-audio", |s| s.scene = Some(huddle::scenes::audio)),
+    ("huddle-invite", |s| s.scene = Some(huddle::scenes::invite)),
     ("thread", |s| s.scene = Some(messages::scenes::thread)),
     ("threads", |s| {
         s.scene = Some(|s, tx| s.open_threads(tx));
@@ -278,12 +289,20 @@ fn here(s: &State) -> taut_slack::Id {
 /// The least width in which a page is still useful beside the side pane.
 const MIN_PAGE: f32 = 360.0;
 
-pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+/// Picks the dark or the light colours for the view that comes next.
+pub fn set_mode(s: &State, cx: &Cx<State>) {
     theme::set_light(match s.prefs.mode {
         Mode::Dark => false,
         Mode::Light => true,
         Mode::System => !cx.env().system_dark,
     });
+}
+
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if huddle::is_window(s, cx) {
+        return huddle::window_view(s, cx);
+    }
+    set_mode(s, cx);
     plugin_ui::sync(s, cx.window_size());
     let root = el()
         .key("root")
@@ -358,9 +377,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .pb(4.0)
                     .child(chrome::rail(s))
                     .child(panes),
-            ),
+            )
+            .children(huddle::bar(s)),
     );
-    root = root.children(sidebar::drawer(s));
+    root = root
+        .children(sidebar::drawer(s))
+        .children(huddle::invites(s));
     if s.plugins.draws(Hook::WindowOverlay) {
         root = root
             .children(s.plugins.window_overlay::<State>())

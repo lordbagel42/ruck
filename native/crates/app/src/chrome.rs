@@ -835,7 +835,7 @@ pub fn open_create_menu(s: &mut State, tx: &mut Tx) {
             "Start a video or audio chat",
             |s, tx| {
                 if let Page::Channel(id) = s.page.clone() {
-                    crate::header::huddle_menu(s, &id, tx);
+                    crate::huddle::enter(s, &id, tx);
                 }
             },
         ));

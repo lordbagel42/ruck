@@ -9,8 +9,8 @@ use taut_slack::Ts;
 use crate::state::State;
 use crate::ui::{self, Look};
 use crate::{
-    blocks, chrome, composer, details, emoji_picker, lists, menus, messages, profile, settings,
-    switcher, theme, times,
+    blocks, chrome, composer, details, emoji_picker, huddle, lists, menus, messages, profile,
+    settings, switcher, theme, times,
 };
 
 /// How many seconds a toast stays.
@@ -77,6 +77,8 @@ pub enum Overlay {
     ListMenu,
     /// Makes or changes a field of a list.
     ListField,
+    /// A panel over a button of the huddle's window.
+    Huddle(huddle::Panel),
     /// A picture over the whole window.
     Viewer,
     /// The words of a recording.
@@ -123,6 +125,8 @@ pub struct Ui {
     count: u64,
     /// Whether the box of [`Never`] is on.
     never: bool,
+    /// Whether they show in the huddle's window, not in the main one. They follow the user.
+    in_huddle: bool,
 }
 
 pub fn toast(s: &mut State, text: String, tx: &mut Tx) {
@@ -177,10 +181,34 @@ pub fn close(s: &mut State, tx: &mut Tx) {
     s.overlay = s.overlays.below.pop();
 }
 
+/// The user went to the huddle's window or to the main one.
+pub fn moved(s: &mut State, in_huddle: bool) {
+    if s.overlays.in_huddle == in_huddle {
+        return;
+    }
+    s.overlays.in_huddle = in_huddle;
+    // These hang on a button of the window that the user left.
+    let hangs = |overlay: &Overlay| {
+        matches!(
+            overlay,
+            Overlay::Menu | Overlay::EmojiPicker | Overlay::Switch | Overlay::History
+        ) || matches!(
+            overlay,
+            Overlay::Huddle(_) | Overlay::ListPick | Overlay::ListMenu
+        )
+    };
+    if s.overlay.as_ref().is_some_and(hangs) {
+        s.overlay = s.overlays.below.pop();
+    }
+}
+
 /// The place over all windows for lists that belong to a field in a dialog.
 pub const POPUPS: &str = "popups";
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
+    if s.overlays.in_huddle != huddle::is_window(s, cx) {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     let mut suggestions = composer::suggestions(s, cx);
     // They lie over a dialog only where the user writes in one.
@@ -240,6 +268,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::ListPick => lists::pick_view(s, cx),
         Overlay::ListMenu => lists::menu_view(s, cx),
         Overlay::ListField => lists::field_view(s),
+        Overlay::Huddle(panel) => huddle::panel_view(s, *panel, cx),
         Overlay::Viewer => messages::viewer::view(s),
         Overlay::Words => messages::media::words(s),
         Overlay::Source => messages::source::view(s),

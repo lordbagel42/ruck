@@ -1544,6 +1544,7 @@ impl Store {
                 self.sidebar_version += 1;
             }
             Event::SignedOut(_)
+            | Event::HuddleEntry { .. }
             | Event::HuddleInvite { .. }
             | Event::HuddleInviteGone(_)
             | Event::AllChannels(_)

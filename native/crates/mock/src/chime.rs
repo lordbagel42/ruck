@@ -33,7 +33,7 @@ use tokio::{
     time::{interval, sleep_until},
 };
 
-use crate::{seed::ME, server::State};
+use crate::server::State;
 
 /// How long a dropped attendee keeps its place, and an empty huddle stays open.
 const GRACE: Duration = Duration::from_secs(4);
@@ -194,6 +194,17 @@ impl State {
         Ok(())
     }
 
+    /// Lets a person ask the user into the channel's huddle.
+    pub(crate) fn ask_in(&self, from: &str, channel: &str) {
+        let me = self.lock().me.clone();
+        let params = std::collections::HashMap::from([
+            ("channel_id".to_owned(), channel.to_owned()),
+            ("user_id".to_owned(), me),
+        ]);
+        let _ =
+            self.change(|world| world.huddle_call(from, "rooms.notifyMember", &params, &self.base));
+    }
+
     /// Sends one guest away, or all of them.
     pub(crate) fn dismiss(&self, meeting: &str, user: Option<&str>) {
         let mut guests = self.guests.lock().unwrap_or_else(|p| p.into_inner());
@@ -215,10 +226,15 @@ pub async fn company(state: State) {
                 .map(|(id, room)| {
                     let members = world.channels[&room.channel].members.iter();
                     let others: Vec<String> = members
-                        .filter(|user| *user != ME && world.users[*user]["is_bot"] != true)
+                        .filter(|user| **user != world.me && world.users[*user]["is_bot"] != true)
                         .cloned()
                         .collect();
-                    (id.clone(), room.channel.clone(), room.has(ME), others)
+                    (
+                        id.clone(),
+                        room.channel.clone(),
+                        room.has(&world.me),
+                        others,
+                    )
                 })
                 .collect()
         };

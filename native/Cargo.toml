@@ -25,6 +25,7 @@ rune-notify = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290de
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
 regex = "1"
+prost = "0.14"
 pulldown-cmark = { version = "0.13", default-features = false }
 reqwest = { version = "0.12", default-features = false, features = ["gzip", "http2", "multipart", "rustls-tls", "stream"] }
 rustc-hash = "2"

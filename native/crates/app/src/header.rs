@@ -29,58 +29,41 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
     } else {
         Vec::new()
     };
-    let (bell, call) = (id.clone(), id.clone());
+    let bell = id.clone();
     let muted = s.store().is_muted(id);
-    let bar =
-        bar.children((!direct && channel.is_member).then(|| star(s, id)))
-            .child(title(s, &channel))
-            .child(about(s, &channel).grow(1.0).shrink())
-            .child(row().gap(8.0).pr(8.0).center_y().children(extra))
-            .children(roomy.then(|| members(s, &channel)).flatten())
-            .child(
-                ui::plain_button("huddle", "Huddle")
-                    .h(28.0)
-                    .px(7.0)
-                    .hover_fill(theme::hover())
-                    .on_press(move |s: &mut State, tx: &mut Tx| huddle_menu(s, &call, tx))
-                    .child(
-                        row()
-                            .gap(4.0)
-                            .center_y()
-                            .child(Icon::Headphones.el(16.0, theme::muted()))
-                            .children(roomy.then(|| {
-                                text("Huddle").font(theme::LABEL_BOLD).color(theme::muted())
-                            }))
-                            .child(el().w(2.0))
-                            .child(Icon::Down.el(14.0, theme::muted())),
-                    ),
+    let bar = bar
+        .children((!direct && channel.is_member).then(|| star(s, id)))
+        .child(title(s, &channel))
+        .child(about(s, &channel).grow(1.0).shrink())
+        .child(row().gap(8.0).pr(8.0).center_y().children(extra))
+        .children(roomy.then(|| members(s, &channel)).flatten())
+        .child(crate::huddle::header_button(s, id, roomy).mr(2.0))
+        .children(channel.is_member.then(|| {
+            tool(
+                "notifications",
+                "Edit notifications",
+                if muted { Icon::BellOff } else { Icon::Bell },
             )
-            .children(channel.is_member.then(|| {
-                tool(
-                    "notifications",
-                    "Edit notifications",
-                    if muted { Icon::BellOff } else { Icon::Bell },
-                )
-                .on_press(move |s: &mut State, tx: &mut Tx| notify_menu(s, &bell, tx))
-            }))
-            .child(
-                tool("search-here", "Search in this conversation", Icon::Search)
-                    .help_keys([keys::name("F")])
-                    .on_press({
-                        let id = id.clone();
-                        move |s: &mut State, tx: &mut Tx| {
-                            let query = search::scope(s, &id);
-                            switcher::open_search(s, &query, tx);
-                        }
-                    }),
-            )
-            .child(tool("details", "More actions", Icon::More).on_press({
-                let id = id.clone();
-                move |s: &mut State, tx: &mut Tx| {
-                    menus::open(s, menus::Target::Channel(id.clone()), [0.0, 0.0], tx);
-                    menus::beside(s, "details", Side::Bottom, Align::End);
-                }
-            }));
+            .on_press(move |s: &mut State, tx: &mut Tx| notify_menu(s, &bell, tx))
+        }))
+        .child(
+            tool("search-here", "Search in this conversation", Icon::Search)
+                .help_keys([keys::name("F")])
+                .on_press({
+                    let id = id.clone();
+                    move |s: &mut State, tx: &mut Tx| {
+                        let query = search::scope(s, &id);
+                        switcher::open_search(s, &query, tx);
+                    }
+                }),
+        )
+        .child(tool("details", "More actions", Icon::More).on_press({
+            let id = id.clone();
+            move |s: &mut State, tx: &mut Tx| {
+                menus::open(s, menus::Target::Channel(id.clone()), [0.0, 0.0], tx);
+                menus::beside(s, "details", Side::Bottom, Align::End);
+            }
+        }));
     head.child(bar)
         .child(crate::channel_tabs::view(s, &channel))
 }
@@ -172,25 +155,6 @@ pub fn notify_rows(s: &State, id: &Id) -> Vec<Row> {
         .into(),
     );
     rows
-}
-
-/// Huddles run in Slack's own client, which opens from their address.
-pub fn huddle_menu(s: &mut State, id: &Id, tx: &mut Tx) {
-    let team = s.store().team.id.clone();
-    let link = format!("https://app.slack.com/huddle/{team}/{id}");
-    let copied = link.clone();
-    let rows = vec![
-        Item::new("Start huddle in Slack", Icon::Headphones, move |s, tx| {
-            s.open_url(&link, tx);
-        })
-        .into(),
-        Item::new("Copy huddle link", Icon::Link, move |s, tx| {
-            menus::copy(s, copied.clone(), "the link", tx);
-        })
-        .into(),
-    ];
-    menus::show(s, rows, [0.0, 0.0], tx);
-    menus::beside(s, "huddle", Side::Bottom, Align::End);
 }
 
 fn title(s: &State, channel: &Channel) -> El {

@@ -15,7 +15,7 @@ use crate::messages::{body, when};
 use crate::overlay::{self, Confirm, Overlay};
 use crate::state::{Page, State};
 use crate::ui::Look;
-use crate::{channel_tabs, header, invite, sidebar, theme, ui};
+use crate::{channel_tabs, header, huddle, invite, sidebar, theme, ui};
 
 #[derive(Default)]
 pub struct Ui {
@@ -181,8 +181,8 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                 .child(Icon::Headphones.el(16.0, theme::text()))
                 .child(word("Huddle"))
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    header::huddle_menu(s, &call_id, tx);
-                    menus::beside(s, "details-huddle", Side::Bottom, Align::Start);
+                    overlay::close(s, tx);
+                    huddle::enter(s, &call_id, tx);
                 }),
         );
     let count = channel

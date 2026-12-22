@@ -45,6 +45,8 @@ pub enum Target {
     Status,
     /// The mark of a section of the sidebar.
     Section,
+    /// A reaction for everyone in the huddle.
+    Huddle,
 }
 
 enum Line {
@@ -263,6 +265,7 @@ fn pick(s: &mut State, at: usize, tx: &mut Tx) {
         }
         Target::Status => profile::set_status_emoji(s, name),
         Target::Section => s.sections.emoji = name,
+        Target::Huddle => crate::huddle::react(s, &name, tx),
     }
 }
 
@@ -402,7 +405,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     picker
         .modal_tx(true, overlay::close)
         .w(362.0)
-        .h(470.0)
+        // The huddle's window can be low.
+        .h(470.0_f32.min(cx.window_height() - 70.0))
         .radius(8.0)
         .fill(theme::bg())
         .clip_rounded(8.0)

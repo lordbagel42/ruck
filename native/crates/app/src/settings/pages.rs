@@ -1288,8 +1288,6 @@ const MARK_AS_READ: &[Part] = &[
 // ---- Audio & video ----
 
 const AUDIO: &[Part] = &[
-    Part::Text("~Taut has no huddles yet. These settings are for Slack’s other apps.~"),
-    Part::Gap(10.0),
     Part::Head("When joining a huddle…"),
     Part::Gap(6.0),
     explained(

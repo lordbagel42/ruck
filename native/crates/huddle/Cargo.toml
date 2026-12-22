@@ -10,7 +10,7 @@ publish.workspace = true
 cpal = { version = "0.18", features = ["pulseaudio"] }
 futures-util.workspace = true
 opus = "0.4"
-prost = "0.14"
+prost.workspace = true
 rtrb = "0.4"
 sonora = "0.3"
 str0m.workspace = true

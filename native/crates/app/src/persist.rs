@@ -44,6 +44,9 @@ pub struct Prefs {
     pub collapsed: BTreeSet<String>,
     /// What the user searched for, newest first.
     pub searches: Vec<String>,
+    /// The devices for huddles, or none for those that the system uses.
+    pub microphone: Option<String>,
+    pub speaker: Option<String>,
 }
 
 impl Default for Prefs {
@@ -61,6 +64,8 @@ impl Default for Prefs {
             spellcheck: true,
             collapsed: BTreeSet::new(),
             searches: Vec::new(),
+            microphone: None,
+            speaker: None,
         }
     }
 }

@@ -8,6 +8,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use rustc_hash::FxHashSet;
 use serde_json::{Map, Value, json};
+use tokio::sync::OnceCell;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::tungstenite;
@@ -16,7 +17,7 @@ use crate::body::{self, Body};
 use crate::canvas::{self, Canvas, Change};
 use crate::client::{Client, Error, Fetch, Fetched, NewFile, Session};
 use crate::emoji;
-use crate::huddles::Huddle;
+use crate::huddles::{Entry, Huddle};
 use crate::id::{Id, Ts};
 use crate::model::{
     AppAction, Boot, Channel, Command, Count, CustomEmoji, Draft, Message, SearchHit, Section,
@@ -290,6 +291,8 @@ pub enum Cmd {
         channel: Option<Id>,
         title: String,
     },
+    /// Asks for the way into a conversation's huddle, which starts where none runs.
+    JoinHuddle(Id),
     Reconnect,
 }
 
@@ -451,6 +454,11 @@ pub enum Event {
         huddle: Box<Huddle>,
         /// Who came in or went out, if that is what changed.
         user: Option<(Id, bool)>,
+    },
+    /// The answer to `Cmd::JoinHuddle`.
+    HuddleEntry {
+        channel: Id,
+        entry: Result<Box<Entry>, Error>,
     },
     /// Somebody asks the user to come into a huddle.
     HuddleInvite {
@@ -1699,6 +1707,20 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             let result = client.fetch(fetch).await;
             out.send(Event::Fetched { id, result });
         }
+        Cmd::JoinHuddle(channel) => {
+            let region = nearest_region(&client).await;
+            let params = [
+                ("channel_id", &*channel),
+                ("regions", region.as_str()),
+                ("multidevice", "true"),
+            ];
+            let entry = client.call("rooms.join", &params).await.and_then(|answer| {
+                let entry = Entry::from_json(&channel, &answer);
+                let entry = entry.ok_or_else(|| Error::Slack("no_media_server".into()));
+                entry.map(Box::new)
+            });
+            out.send(Event::HuddleEntry { channel, entry });
+        }
         // `run` handles these before it calls this function.
         Cmd::Send(_)
         | Cmd::Find(_)
@@ -1986,6 +2008,28 @@ async fn socket(client: Client, mut frames: UnboundedReceiver<Signal>, out: Out)
         }
         wait = (wait * 2).min(Duration::from_secs(30));
     }
+}
+
+/// The closest place where Slack can hold a call. Without one, Slack picks a place itself.
+async fn nearest_region(client: &Client) -> String {
+    static KNOWN: OnceCell<String> = OnceCell::const_new();
+    if !client.session().base_url.ends_with(".slack.com") {
+        return String::new();
+    }
+    let ask = async || {
+        let fetch = Fetch {
+            url: "https://nearest-media-region.l.chime.aws".into(),
+            method: "GET".into(),
+            headers: Vec::new(),
+            body: None,
+            hosts: vec!["nearest-media-region.l.chime.aws".into()],
+        };
+        let answer = timeout(Duration::from_secs(2), client.fetch(fetch)).await;
+        let answer: Value = serde_json::from_str(&answer.ok()?.ok()?.body).ok()?;
+        Some(answer["region"].as_str()?.to_owned())
+    };
+    let region = KNOWN.get_or_try_init(async || ask().await.ok_or(())).await;
+    region.cloned().unwrap_or_default()
 }
 
 async fn refresh_huddles(client: Client, out: Out) {

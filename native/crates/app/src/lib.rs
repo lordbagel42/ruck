@@ -20,6 +20,7 @@ mod drafts;
 mod emoji_picker;
 mod files;
 mod header;
+mod huddle;
 mod icons;
 mod images;
 mod invite;
@@ -82,5 +83,7 @@ pub fn app(launch: Launch) -> App<State> {
         .app_id("app.taut.native")
         .on_focus(State::on_focus)
         .on_quit(|s, _| s.quit())
-        .settle_ready(Duration::from_secs(20), |s| s.pictures.is_idle())
+        .settle_ready(Duration::from_secs(20), |s| {
+            s.scene.is_none() && !s.huddle.stages && s.pictures.is_idle()
+        })
 }

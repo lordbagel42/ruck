@@ -16,6 +16,8 @@ use crate::ui::{self, Look};
 pub struct Ui {
     emails: TextEdit,
     channel: Id,
+    /// Whether the people come into the channel's huddle, not into the channel.
+    huddle: bool,
     pub people: Picker,
     error: Option<String>,
     busy: bool,
@@ -175,9 +177,22 @@ pub fn open_people(s: &mut State, channel: &Id, tx: &mut Tx) {
     tx.focus_when_shown(PEOPLE.key, false);
 }
 
-fn add(s: &mut State, _: &mut Tx) {
+/// Opens the window that asks people into the user's huddle.
+pub fn open_huddle(s: &mut State, channel: &Id, tx: &mut Tx) {
+    open_people(s, channel, tx);
+    s.invite.huddle = true;
+}
+
+fn add(s: &mut State, tx: &mut Tx) {
     let people = s.invite.people.people();
     if people.is_empty() || s.invite.busy {
+        return;
+    }
+    if s.invite.huddle {
+        overlay::close(s, tx);
+        for user in &people {
+            crate::huddle::invite(s, user);
+        }
         return;
     }
     s.invite.busy = true;
@@ -217,10 +232,18 @@ pub fn people_view(s: &State) -> El {
     let mut body = vec![field];
     body.extend(PEOPLE.list(s, 472.0));
     body.extend(alert(ui));
-    let ok = if ui.busy { "Adding…" } else { "Add" };
+    let ok = match (ui.huddle, ui.busy) {
+        (true, _) => "Invite",
+        (false, true) => "Adding…",
+        (false, false) => "Add",
+    };
     ui::modal(
         "add-people",
-        &format!("Add people to {}", ui::place_name(s, &ui.channel)),
+        &if ui.huddle {
+            "Invite people to the huddle".to_owned()
+        } else {
+            format!("Add people to {}", ui::place_name(s, &ui.channel))
+        },
         520.0,
         body,
         vec![

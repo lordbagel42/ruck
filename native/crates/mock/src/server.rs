@@ -1830,14 +1830,9 @@ async fn control(
                 }
                 // Asks the user to come.
                 (Some(id), Some("invite")) => {
-                    let params = HashMap::from([
-                        ("room_id".to_owned(), id),
-                        ("user_id".to_owned(), ME.to_owned()),
-                    ]);
-                    let from = text("user");
-                    state.change(|world| {
-                        world.huddle_call(&from, "rooms.notifyMember", &params, &state.base)
-                    })
+                    state.ask_in(&text("user"), &channel);
+                    let _ = id;
+                    Ok(json!({}))
                 }
                 (Some(id), Some("remove")) => {
                     state.meetings.stop(&id, input["user"].as_str(), Some(411));

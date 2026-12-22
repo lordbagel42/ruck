@@ -23,8 +23,8 @@ use crate::persist::{self, Files, Prefs, Workspaces};
 use crate::sides::Side;
 use crate::{
     activity, blocks, canvas, channel_tabs, compose, composer, create, details, directory, dms,
-    drafts, emoji_picker, files, invite, later, lists, menus, messages, notify, overlay, plugin_ui,
-    profile, search, sections, settings, sidebar, sign_in, switcher, times, unreads,
+    drafts, emoji_picker, files, huddle, invite, later, lists, menus, messages, notify, overlay,
+    plugin_ui, profile, search, sections, settings, sidebar, sign_in, switcher, times, unreads,
 };
 
 /// What the middle of the window shows.
@@ -111,6 +111,7 @@ pub struct State {
     pub composer: composer::Ui,
     pub drafts: drafts::Ui,
     pub files_page: files::Ui,
+    pub huddle: huddle::Ui,
     pub later: later::Ui,
     pub lists: lists::Ui,
     pub invite: invite::Ui,
@@ -219,6 +220,7 @@ impl State {
             composer: composer::Ui::default(),
             drafts: drafts::Ui::default(),
             files_page: files::Ui::default(),
+            huddle: huddle::Ui::default(),
             later: later::Ui::default(),
             lists: lists::Ui::default(),
             invite: invite::Ui::default(),
@@ -357,6 +359,7 @@ impl State {
         changed |= composer::tick(self, now, tx);
         changed |= canvas::tick(self, now, tx);
         changed |= lists::tick(self);
+        changed |= huddle::tick(self, now, tx);
         let expiry = {
             let mut store = self.store_mut();
             store.expire_typing(Instant::now())
@@ -430,6 +433,7 @@ impl State {
         canvas::landed(self, &notice, tx);
         composer::sync::landed(self, &notice);
         lists::landed(self, &notice);
+        huddle::landed(self, &notice, tx);
         notify::landed(self, &notice);
         activity::landed(self, &notice, tx);
         self.plugins.notice(&notice);
@@ -793,6 +797,9 @@ impl State {
 
     pub fn on_focus(&mut self, focused: bool, _: &mut Tx) {
         self.window_focused = focused;
+        if focused {
+            overlay::moved(self, false);
+        }
     }
 
     pub fn on_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {

@@ -63,6 +63,13 @@ pub fn list() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
             ],
         ),
         (
+            "Huddles",
+            vec![
+                ("Start, join or leave a huddle", name("Shift+H")),
+                ("Mute or unmute", name("Shift+Space")),
+            ],
+        ),
+        (
             "Messages",
             vec![
                 ("Mark the channel as read", "Esc".to_owned()),
@@ -80,6 +87,9 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if plugin_shortcut(event).is_some_and(|pressed| s.plugins.press_shortcut(&pressed, tx)) {
+        return true;
+    }
+    if crate::huddle::key(s, event, tx) {
         return true;
     }
     let shift = event.mods.shift;

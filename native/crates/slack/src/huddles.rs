@@ -1,5 +1,8 @@
 //! Huddles as Slack describes them: who is in which one. `taut-huddle` carries the sound.
 
+use std::fmt;
+
+use prost::Message as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -93,6 +96,194 @@ impl Huddle {
     }
 }
 
+/// What Slack gives to somebody who comes into a huddle.
+#[derive(Clone, PartialEq)]
+pub struct Entry {
+    pub huddle: Huddle,
+    pub attendee: String,
+    /// Opens the media server, so it is a secret.
+    pub token: String,
+    pub signaling_url: String,
+    pub audio_host: String,
+}
+
+impl fmt::Debug for Entry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Entry")
+            .field("huddle", &self.huddle)
+            .field("attendee", &self.attendee)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Entry {
+    /// Reads the answer of `rooms.join`.
+    pub fn from_json(channel: &Id, value: &Value) -> Option<Self> {
+        let media = &value["call"]["free_willy"];
+        let text = |path: &str| Some(media.pointer(path)?.as_str()?.to_owned());
+        let mut huddle = Huddle::from_json(&value["huddle"]).unwrap_or_default();
+        huddle.channel = channel.clone();
+        if let Some(id) = value["call"]["call_id"].as_str() {
+            huddle.id = id.into();
+        }
+        Some(Self {
+            huddle,
+            attendee: text("/attendee/AttendeeId")?,
+            token: text("/attendee/JoinToken")?,
+            signaling_url: text("/meeting/MediaPlacement/SignalingUrl")?,
+            audio_host: text("/meeting/MediaPlacement/AudioHostUrl")?,
+        })
+    }
+}
+
+/// The Slack user behind an attendee, whose name in the call is `TEAM-ROOM-USER`.
+pub fn attendee_user(external: &str) -> Option<Id> {
+    let own = external.split('#').next().unwrap_or(external);
+    let mut parts = own.split('-').rev();
+    let user = parts.find(|part| part.starts_with(['U', 'W']) && part.len() > 2);
+    user.map(Id::new)
+}
+
+/// The topic of what shows for a moment, such as a reaction.
+pub const MOMENTS: &str = "data-channel";
+/// The topic of what stays, such as a raised hand.
+pub const STAYS: &str = "awareness-sync-channel";
+/// The field that holds a sticker.
+const STICKER: &str = "stickyEmoji";
+
+/// What the people in a huddle send each other over the call, in Slack's own format.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Peer {
+    #[prost(message, optional, tag = "1")]
+    pub reaction: Option<Reaction>,
+    #[prost(string, tag = "4")]
+    pub from: String,
+    /// Asks somebody to mute.
+    #[prost(message, optional, tag = "10")]
+    pub mute: Option<Whom>,
+    #[prost(message, optional, tag = "11")]
+    pub state: Option<PeerState>,
+    /// Asks everyone for their state.
+    #[prost(message, optional, tag = "12")]
+    pub query: Option<PeerName>,
+    #[prost(message, optional, tag = "13")]
+    pub gone: Option<PeerName>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Reaction {
+    #[prost(string, tag = "1")]
+    pub emoji: String,
+    #[prost(enumeration = "ReactionKind", tag = "2")]
+    pub kind: i32,
+    #[prost(string, tag = "3")]
+    pub url: String,
+    #[prost(string, tag = "4")]
+    pub to: String,
+    #[prost(uint32, tag = "5")]
+    pub variant: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+pub enum ReactionKind {
+    Unknown = 0,
+    /// Covers the whole huddle, such as confetti.
+    Effect = 1,
+    Standard = 2,
+    Gif = 3,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Whom {
+    #[prost(string, tag = "1")]
+    pub peer: String,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct PeerName {
+    /// The ID of the huddle.
+    #[prost(string, tag = "1")]
+    pub channel: String,
+    #[prost(string, tag = "2")]
+    pub user: String,
+}
+
+/// All that stays on about a person. It replaces what they said before.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct PeerState {
+    #[prost(string, tag = "1")]
+    pub channel: String,
+    #[prost(string, tag = "2")]
+    pub user: String,
+    #[prost(message, repeated, tag = "3")]
+    pub fields: Vec<PeerField>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct PeerField {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(string, tag = "2")]
+    pub value: String,
+    #[prost(int64, tag = "3")]
+    pub at_ms: i64,
+}
+
+impl Peer {
+    pub fn read(data: &[u8]) -> Option<Self> {
+        Self::decode(data).ok()
+    }
+
+    pub fn write(&self) -> Vec<u8> {
+        self.encode_to_vec()
+    }
+
+    pub fn react(from: &str, emoji: &str, kind: ReactionKind) -> Self {
+        Self {
+            reaction: Some(Reaction {
+                emoji: emoji.into(),
+                kind: kind as i32,
+                ..Reaction::default()
+            }),
+            from: from.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn ask(huddle: &str, user: &str) -> Self {
+        Self {
+            query: Some(PeerName {
+                channel: huddle.into(),
+                user: user.into(),
+            }),
+            ..Self::default()
+        }
+    }
+
+    pub fn sticker(huddle: &str, user: &str, sticker: Option<&str>, at_ms: i64) -> Self {
+        let field = |emoji: &str| PeerField {
+            name: STICKER.into(),
+            value: emoji.into(),
+            at_ms,
+        };
+        Self {
+            state: Some(PeerState {
+                channel: huddle.into(),
+                user: user.into(),
+                fields: sticker.map(field).into_iter().collect(),
+            }),
+            ..Self::default()
+        }
+    }
+}
+
+impl PeerState {
+    pub fn get_sticker(&self) -> Option<&str> {
+        let field = self.fields.iter().find(|field| field.name == STICKER)?;
+        (!field.value.is_empty()).then_some(field.value.as_str())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -124,6 +315,36 @@ mod tests {
         assert!(room.rings("U3") && brief.rings("U3"));
         assert!(!room.rings("U4") && !room.rings("U2"));
         assert!(room.is_open() && brief.is_open());
+    }
+
+    #[test]
+    fn a_raised_hand_has_the_bytes_of_slacks_format() {
+        // Written by hand from the field numbers of Slack's `PeerMessage`.
+        let mut state = vec![0x0a, 2];
+        state.extend(b"R1");
+        state.extend([0x12, 2]);
+        state.extend(b"U1");
+        let mut field = vec![0x0a, 11];
+        field.extend(b"stickyEmoji");
+        field.extend([0x12, 11]);
+        field.extend(b"raised_hand");
+        field.extend([0x18, 5]);
+        state.extend([0x1a, field.len() as u8]);
+        state.extend(field);
+        let mut bytes = vec![0x5a, state.len() as u8];
+        bytes.extend(state);
+        let peer = Peer::sticker("R1", "U1", Some("raised_hand"), 5);
+        assert_eq!(peer.write(), bytes);
+        let read = Peer::read(&bytes).unwrap().state.unwrap();
+        assert_eq!(read.get_sticker(), Some("raised_hand"));
+    }
+
+    #[test]
+    fn finds_the_user_of_an_attendee() {
+        let user = |name: &str| attendee_user(name).map(|id| id.to_string());
+        assert_eq!(user("T1-R123-U0ME").as_deref(), Some("U0ME"));
+        assert_eq!(user("T1-R123-W0ME#content").as_deref(), Some("W0ME"));
+        assert_eq!(user("T1-R123-"), None);
     }
 
     #[test]

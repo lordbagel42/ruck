@@ -874,11 +874,18 @@ fn channel(s: &State, id: &Id, section: &str) -> El {
         )
     };
     let draft = !selected && s.composer.has_draft(id);
+    let huddle = s
+        .store()
+        .huddle(id)
+        .filter(|one| !one.people.is_empty())
+        .cloned();
     let facts = (
         (s.look(), s.store().order_version, draft),
         (selected, unread, active),
         s.prefs.sidebar_theme.clone(),
         channel.mentions,
+        huddle.as_ref().map(|huddle| huddle.people.clone()),
+        s.pictures.changes() * u64::from(huddle.is_some()),
     );
     memo(format!("channel-{id}"), facts, || {
         let name = s.channel_name(id).to_string();
@@ -926,6 +933,7 @@ fn channel(s: &State, id: &Id, section: &str) -> El {
                     .children(tags.iter().map(ui::tag)),
             )
             .children(draft.then(|| Icon::Edit.el(14.0, color)))
+            .children(huddle.map(|huddle| crate::huddle::sidebar_mark(s, &huddle, selected)))
             .children((channel.mentions > 0).then(|| ui::badge(s, channel.mentions)))
     })
 }

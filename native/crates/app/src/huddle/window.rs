@@ -1,0 +1,870 @@
+//! The huddle's own window: small with a row of faces, or large with a grid and the thread.
+
+use rune::{Align, Cx, El, Side, Span, SpanBox, Tx, col, el, row, spacer, text};
+use taut_slack::Id;
+
+use super::{LARGE, Link, Live, Panel, RAISED_HAND, Reaction, SMALL};
+use crate::icons::Icon;
+use crate::menus::{self, Item, Row};
+use crate::messages::{body, list, row::Spot};
+use crate::overlay::{self, Overlay};
+use crate::state::State;
+use crate::{composer, emoji_picker, settings, theme, ui};
+
+const TITLE: f32 = 31.0;
+const TOOLBAR: f32 = 56.0;
+const PANE: f32 = 360.0;
+/// Slack keeps this much free under the grid, where reactions rise.
+const CLEAR: f32 = 61.0;
+const GAP: f32 = 16.0;
+const SMALL_GAP: f32 = 8.0;
+const SMALL_TILE: f32 = 150.0;
+const LEAST_TILE: f32 = 106.0;
+
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    crate::view::set_mode(s, cx);
+    let size = cx.window_size();
+    let root = el()
+        .key("huddle-root")
+        .w_full()
+        .h_full()
+        .child(settings::backdrop(s, size));
+    let Some(live) = &s.huddle.live else {
+        return root;
+    };
+    let large = size.0 >= 700.0 && size.1 >= 480.0;
+    let content = if large {
+        let pane = live.shows_thread && size.0 >= 860.0;
+        let room = size.0 - 8.0 - if pane { PANE } else { 0.0 };
+        let height = size.1 - TITLE - TOOLBAR;
+        row()
+            .key("huddle-content")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .px(3.0)
+            .child(
+                row()
+                    .w_full()
+                    .h_full()
+                    .min_h(0.0)
+                    .radius(6.0)
+                    .clip_rounded(6.0)
+                    .border(1.0, s.prefs.chrome().edge())
+                    .child(tiles(s, live, true, room, height).grow(1.0).h_full())
+                    .children(pane.then(|| thread(s, live, cx))),
+            )
+    } else {
+        tiles(s, live, false, size.0, size.1 - TITLE - TOOLBAR).grow(1.0)
+    };
+    root.child(
+        col()
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(title(s, live, large))
+            .child(content)
+            .child(toolbar(s, live, large, size.0)),
+    )
+    .children(overlay::view(s, cx))
+}
+
+/// `Huddle in general`, or the topic that somebody gave it.
+pub fn name(s: &State, channel: &Id) -> String {
+    let topic = s.store().huddle(channel).map(|huddle| huddle.name.clone());
+    let direct = s
+        .store()
+        .channel(channel)
+        .is_some_and(|known| known.is_dm());
+    let place = s.channel_name(channel);
+    match topic.filter(|topic| !topic.is_empty()) {
+        Some(topic) => format!("{topic} in {place}"),
+        None if direct => format!("Huddle with {place}"),
+        None => format!("Huddle in {place}"),
+    }
+}
+
+fn title(s: &State, live: &Live, large: bool) -> El {
+    let chrome = s.prefs.chrome();
+    let detail = match live.link {
+        Link::Connecting => "Connecting…".to_owned(),
+        Link::Broken => "Reconnecting…".to_owned(),
+        Link::Good if !live.microphone && !live.muted => "No microphone found".to_owned(),
+        Link::Good if large => super::people_count(live.people.len()),
+        Link::Good => String::new(),
+    };
+    let to = if large { SMALL } else { LARGE };
+    row()
+        .key("huddle-title")
+        .w_full()
+        .h(TITLE)
+        .pl(27.0)
+        .pr(20.0)
+        .center_y()
+        .window_drag()
+        .child(Icon::Headphones.el(14.0, chrome.on_window).mr(3.0))
+        .child(
+            text(name(s, &live.channel))
+                .role("heading")
+                .font(theme::LABEL_BOLD)
+                .color(chrome.on_window)
+                .shrink()
+                .truncate(),
+        )
+        .children((!detail.is_empty()).then(|| {
+            text(detail)
+                .key("huddle-link")
+                .role("status")
+                .font(theme::LABEL)
+                .color(chrome.plate(0.7))
+                .ml(8.0)
+        }))
+        .child(spacer())
+        .child(
+            ui::plain_button(
+                "huddle-size",
+                if large { "Make small" } else { "Make large" },
+            )
+            .size(26.0, 24.0)
+            .hover_fill(chrome.plate(0.1))
+            .child(if large { Icon::Shrink } else { Icon::Grow }.el(19.0, chrome.plate(0.75)))
+            .on_press(move |_: &mut State, tx: &mut Tx| tx.resize_window(to)),
+        )
+}
+
+// ---- the people ----
+
+/// How many columns fill the place best, and how large the tiles are then.
+pub fn grid(count: usize, width: f32, height: f32, gap: f32, most: f32) -> (usize, f32) {
+    let mut best = (1, 0.0);
+    for columns in 1..=count.max(1) {
+        let rows = count.max(1).div_ceil(columns);
+        let wide = (width - gap * (columns - 1) as f32) / columns as f32;
+        let high = (height - gap * (rows - 1) as f32) / rows as f32;
+        let size = wide.min(high).min(most).floor();
+        if size > best.1 {
+            best = (columns, size);
+        }
+    }
+    best
+}
+
+/// A face in the huddle.
+struct Tile {
+    user: Id,
+    muted: bool,
+    /// The word on a person who is not here yet.
+    waits: Option<&'static str>,
+}
+
+fn faces(s: &State, live: &Live) -> Vec<Tile> {
+    let store = s.store();
+    let mut out: Vec<Tile> = live
+        .people
+        .iter()
+        .filter(|person| !(live.hides_self && person.user == store.me && live.people.len() > 1))
+        .map(|person| Tile {
+            user: person.user.clone(),
+            muted: person.muted,
+            waits: None,
+        })
+        .collect();
+    let huddle = store.huddle(&live.channel);
+    for (user, answer) in huddle.into_iter().flat_map(|huddle| &huddle.invited) {
+        let here = huddle.is_some_and(|huddle| huddle.people.contains(user));
+        let word = match answer.as_str() {
+            "pending" => "Invited",
+            "joining_soon" => "Joining soon",
+            "declined" => "Declined",
+            _ => continue,
+        };
+        if !here && !out.iter().any(|tile| tile.user == *user) {
+            out.push(Tile {
+                user: user.clone(),
+                muted: false,
+                waits: Some(word),
+            });
+        }
+    }
+    out
+}
+
+fn tiles(s: &State, live: &Live, large: bool, width: f32, height: f32) -> El {
+    let faces = faces(s, live);
+    let (gap, most, low) = if large {
+        (GAP, f32::INFINITY, CLEAR)
+    } else {
+        (SMALL_GAP, SMALL_TILE, 4.0)
+    };
+    let (w, h) = if large {
+        (width - 2.0 * GAP, height - 8.0 - CLEAR)
+    } else {
+        (width - 32.0, height - 36.0)
+    };
+    // As many as fit without too small tiles. The rest is on other pages.
+    let least = if large { LEAST_TILE } else { 72.0 };
+    let fits = |space: f32| ((space + gap) / (least + gap)).floor().max(1.0) as usize;
+    let page_size = (fits(w) * fits(h)).max(1);
+    let pages = faces.len().div_ceil(page_size).max(1);
+    let page = live.page.min(pages - 1);
+    let shown = &faces[page * page_size..faces.len().min((page + 1) * page_size)];
+    let (columns, size) = grid(shown.len(), w, h, gap, most);
+    let rows = shown.chunks(columns).map(|line| {
+        row()
+            .gap(gap)
+            .center()
+            .children(line.iter().map(|face| tile(s, live, face, size, large)))
+    });
+    let arrow = |key: &'static str, label: &str, icon: Icon, to: Option<usize>, left: bool| {
+        to.map(|to| {
+            ui::plain_button(key, label)
+                .size(28.0, 40.0)
+                .radius(8.0)
+                .fill(theme::raised())
+                .hover_brightness(1.2)
+                .child(icon.el(18.0, theme::text()))
+                .on_press(move |s: &mut State, _: &mut Tx| {
+                    if let Some(live) = &mut s.huddle.live {
+                        live.page = to;
+                    }
+                })
+                .pin(
+                    left.then_some(4.0),
+                    Some(height / 2.0 - 20.0),
+                    (!left).then_some(4.0),
+                    None,
+                )
+        })
+    };
+    el().key("huddle-people")
+        .role("list")
+        .label("People in the huddle")
+        .w_full()
+        .min_h(0.0)
+        .child(
+            col()
+                .w_full()
+                .h_full()
+                .gap(gap)
+                .center()
+                .pt(if large { 8.0 } else { 45.0 })
+                .pb(low)
+                .children(rows),
+        )
+        .children(arrow(
+            "huddle-before",
+            "Previous page",
+            Icon::Left,
+            page.checked_sub(1),
+            true,
+        ))
+        .children(arrow(
+            "huddle-after",
+            "Next page",
+            Icon::Right,
+            Some(page + 1).filter(|next| *next < pages),
+            false,
+        ))
+        .children((!large).then(|| signal(live)))
+        .child(bubbles(s, live))
+}
+
+fn tile(s: &State, live: &Live, face: &Tile, size: f32, large: bool) -> El {
+    let user = &face.user;
+    let speaks = live.is_speaking(user) && !face.muted;
+    let radius = if large { 12.0 } else { 4.0 };
+    let (name, pronouns) = {
+        let store = s.store();
+        let known = store.user(user);
+        let name = known.map(|user| user.full_name().to_owned());
+        let pronouns = known.map(|user| user.pronouns.clone());
+        (name.unwrap_or_default(), pronouns.unwrap_or_default())
+    };
+    let picture = {
+        let store = s.store();
+        ui::avatar(&s.pictures, store.user(user).map(|user| &**user), size).radius(radius)
+    };
+    let picture = if face.waits.is_some() {
+        picture.opacity(0.35)
+    } else {
+        picture
+    };
+    let mark = (face.muted || speaks).then(|| {
+        let (fill, icon, ink) = if speaks {
+            (theme::WHITE, Icon::Audio, theme::SEND)
+        } else {
+            (theme::OVERLAY, Icon::MicOff, theme::WHITE)
+        };
+        let mark = el().center().fill(fill).child(icon.el(16.0, ink));
+        if large {
+            mark.size(36.0, 28.0)
+                .radius(14.0)
+                .pin(Some(8.0), None, None, Some(8.0))
+        } else {
+            mark.size(24.0, 24.0)
+                .radius(6.0)
+                .pin(Some(5.0), None, None, Some(5.0))
+        }
+    });
+    let label = (large && face.waits.is_none()).then(|| {
+        row()
+            .h(28.0)
+            .px(8.0)
+            .gap(4.0)
+            .center_y()
+            .radius(14.0)
+            .fill(theme::raised())
+            .border(1.0, theme::border())
+            .max_w(size - 16.0)
+            .children(face.muted.then(|| Icon::MicOff.el(16.0, theme::text())))
+            .child(
+                text(name.clone())
+                    .font(theme::LABEL_BOLD)
+                    .color(theme::text())
+                    .shrink()
+                    .truncate(),
+            )
+            .children((!pronouns.is_empty()).then(|| {
+                text(format!("({pronouns})"))
+                    .font(theme::LABEL)
+                    .color(theme::text())
+            }))
+            .group_opacity(0.0, 1.0)
+            .pin(Some(8.0), None, None, Some(8.0))
+    });
+    let waits = face.waits.map(|word| {
+        el().pin(Some(0.0), None, Some(0.0), Some(8.0))
+            .items_center()
+            .child(
+                el().h(24.0)
+                    .px(8.0)
+                    .center()
+                    .radius(12.0)
+                    .fill(theme::OVERLAY)
+                    .child(text(word).font(theme::SMALL_BOLD).color(theme::WHITE)),
+            )
+    });
+    let sticker = live.sticker_of(user).map(|emoji| {
+        let word = super::panels::STICKERS
+            .iter()
+            .find(|(known, _)| *known == taut_slack::emoji::split_tone(emoji).0)
+            .map(|(_, word)| *word);
+        let pill = row()
+            .key(format!("huddle-sticker-{user}"))
+            .role("img")
+            .label(word.unwrap_or(emoji))
+            .center()
+            .fill(theme::bg())
+            .border(1.0, theme::border())
+            .child(body::emoji(s, emoji, if large { 20.0 } else { 18.0 }));
+        if large {
+            pill.h(32.0)
+                .px(10.0)
+                .gap(4.0)
+                .radius(16.0)
+                .children(word.map(|word| text(word).font(theme::LABEL_BOLD).color(theme::text())))
+                .pin(Some(8.0), Some(8.0), None, None)
+        } else {
+            pill.size(32.0, 28.0)
+                .radius(14.0)
+                .pin(Some(4.0), Some(4.0), None, None)
+        }
+    });
+    let key = format!("huddle-tile-{user}");
+    let (one, two, spot) = (
+        user.clone(),
+        user.clone(),
+        format!("huddle-tile-menu-{user}"),
+    );
+    let anchor = spot.clone();
+    let more = (large && face.waits.is_none()).then(|| {
+        ui::plain_button(spot, &format!("Actions for {name}"))
+            .size(32.0, 32.0)
+            .radius(8.0)
+            .fill(theme::WHITE)
+            .child(Icon::More.el(18.0, theme::BLACK))
+            .group_opacity(0.0, 1.0)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                let rows = tile_rows(s, &one);
+                menus::show(s, rows, [0.0; 2], tx);
+                menus::beside(s, anchor.clone(), Side::Bottom, Align::End);
+            })
+            .pin(None, Some(8.0), Some(8.0), None)
+    });
+    let state = match (face.waits, face.muted, speaks) {
+        (Some(word), ..) => word,
+        (_, true, _) => "muted",
+        (_, _, true) => "speaking",
+        _ => "listening",
+    };
+    let tile = el()
+        .key(key)
+        .role("listitem")
+        .label(format!("{name}, {state}"))
+        .hover_group()
+        .size(size, size)
+        .radius(radius)
+        .child(picture)
+        .children(mark)
+        .children(label)
+        .children(waits)
+        .children(sticker)
+        .children(more)
+        .on_secondary_press(move |s: &mut State, at, tx| {
+            let rows = tile_rows(s, &two);
+            menus::show(s, rows, [at.x, at.y], tx);
+        });
+    let tile = if large { tile } else { tile.help(name) };
+    if speaks {
+        tile.outline(2.0, 0.0, theme::WHITE)
+            .shadow(0.0, 14.0, theme::alpha(theme::WHITE, 0.8))
+    } else {
+        tile.outline(1.0, 0.0, s.prefs.chrome().edge())
+    }
+}
+
+/// What the user can do with a person in the huddle.
+fn tile_rows(s: &State, user: &Id) -> Vec<Row> {
+    let me = *user == s.store().me;
+    let (muted, hidden) = s.huddle.live.as_ref().map_or((false, false), |live| {
+        let person = live.people.iter().find(|person| person.user == *user);
+        (person.is_some_and(|person| person.muted), live.hides_self)
+    });
+    let to = user.clone();
+    let mut rows = vec![
+        Item::plain("View profile", move |s, tx| {
+            overlay::moved(s, false);
+            tx.focus_window("main");
+            s.open_profile(&to, tx);
+        })
+        .into(),
+    ];
+    if me {
+        let label = if muted { "Unmute" } else { "Mute" };
+        rows.push(Item::plain(label, |s, _| super::toggle_mute(s)).into());
+        let label = if hidden {
+            "Show self-view"
+        } else {
+            "Hide self-view"
+        };
+        rows.push(Item::plain(label, |s, _| super::panels::toggle_self(s)).into());
+        return rows;
+    }
+    let to = user.clone();
+    rows.push(
+        Item::plain("Send a message", move |s, tx| {
+            overlay::moved(s, false);
+            tx.focus_window("main");
+            s.message_people(std::slice::from_ref(&to), tx);
+        })
+        .into(),
+    );
+    if !muted {
+        let to = user.clone();
+        rows.push(
+            Item::plain("Ask to mute", move |s, tx| {
+                super::ask_to_mute(s, &to);
+                let name = s.user_name(&to);
+                s.toast(format!("{name} was asked to mute"), tx);
+            })
+            .into(),
+        );
+    }
+    rows
+}
+
+/// The reactions of the last seconds, the newest at the bottom.
+fn bubbles(s: &State, live: &Live) -> El {
+    let me = s.store().me.clone();
+    let bubble = |reaction: &Reaction| {
+        let own = reaction.user == me;
+        let (fill, ink) = if own {
+            (theme::hex(0xe8_f5_fa), theme::hex(0x12_64_a3))
+        } else {
+            (theme::WHITE, theme::BLACK)
+        };
+        let name = if own {
+            "You".into()
+        } else {
+            s.user_name(&reaction.user)
+        };
+        row()
+            .key(format!("huddle-reaction-{}", reaction.id))
+            .role("status")
+            .label(format!("{name} reacted with {}", reaction.emoji))
+            .h(30.0)
+            .px(9.0)
+            .gap(5.0)
+            .center_y()
+            .radius(15.0)
+            .fill(fill)
+            .shadow(1.0, 3.0, theme::shadow())
+            .child(text(name.to_string()).font(theme::LABEL_BOLD).color(ink))
+            .child(body::emoji(s, &reaction.emoji, 21.0))
+    };
+    col()
+        .key("huddle-reactions")
+        .items_end()
+        .gap(6.0)
+        .pin(None, None, Some(10.0), Some(10.0))
+        .children(live.reactions.iter().map(bubble))
+}
+
+// ---- the thread ----
+
+fn thread(s: &State, live: &Live, cx: &mut Cx<State>) -> El {
+    let head = row()
+        .w_full()
+        .h(52.0)
+        .pl(20.0)
+        .pr(8.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+        .child(
+            text("Thread")
+                .role("heading")
+                .font(theme::TITLE)
+                .color(theme::text())
+                .grow(1.0),
+        )
+        .child(
+            ui::icon_button("huddle-close-thread", "Close", Icon::Close).on_press(toggle_thread),
+        );
+    let pane = col()
+        .key("huddle-thread")
+        .role("complementary")
+        .label("Thread")
+        .w(PANE)
+        .h_full()
+        .min_h(0.0)
+        .fill(theme::bg())
+        .border_sides([0.0, 0.0, 0.0, 1.0], theme::border())
+        .child(head);
+    let Some(root) = live.thread else {
+        return pane.child(about(s, live));
+    };
+    let spot = Spot {
+        channel: live.channel.clone(),
+        thread: Some(root),
+    };
+    let replies = {
+        let store = s.store();
+        let known = store.message(&live.channel, root);
+        known.map_or(0, |message| message.reply_count)
+    };
+    let pane = if replies == 0 {
+        pane.child(about(s, live))
+    } else {
+        pane.child(
+            el().w_full()
+                .shrink()
+                .min_h(0.0)
+                .items_stretch()
+                .child(list::scroller(s, &spot)),
+        )
+    };
+    pane.child(composer::view(s, &live.channel, Some(root), cx))
+}
+
+fn about(s: &State, live: &Live) -> El {
+    let place = ui::place_name(s, &live.channel);
+    let start =
+        "Send messages, files, and links to everyone in the huddle. They’re saved as a thread in ";
+    let words = format!("{start}{place}, so you can access it even after the huddle is done.");
+    let (from, to) = (start.len(), start.len() + place.len());
+    col()
+        .w_full()
+        .px(16.0)
+        .pt(18.0)
+        .pb(18.0)
+        .gap(4.0)
+        .child(
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(Icon::Message.el(16.0, theme::text()))
+                .child(
+                    text("Every huddle has a thread")
+                        .font(theme::BODY_BOLD)
+                        .color(theme::text()),
+                ),
+        )
+        .child(
+            text(words)
+                .font(theme::BODY)
+                .color(theme::muted())
+                .w_full()
+                .wrap()
+                .spans([Span::new(from, to).color(theme::link())])
+                .span_boxes([(
+                    from..to,
+                    SpanBox::new()
+                        .bg(theme::link_wash())
+                        .pad(2.0)
+                        .vpad(1.0)
+                        .radius(2.0),
+                )]),
+        )
+}
+
+pub fn toggle_thread(s: &mut State, tx: &mut Tx) {
+    if let Some(live) = &mut s.huddle.live {
+        live.shows_thread = !live.shows_thread;
+        tx.instant();
+    }
+}
+
+// ---- the buttons ----
+
+/// How strong the connection is. It opens the details.
+fn signal(live: &Live) -> El {
+    ui::plain_button("huddle-signal", "Connection")
+        .size(32.0, 28.0)
+        .radius(8.0)
+        .fill(theme::WHITE)
+        .hover_brightness(0.95)
+        .child(Icon::Signal.el(18.0, ink_of(live.link)))
+        .on_press(|s: &mut State, tx: &mut Tx| super::panels::open(s, Panel::Health, tx))
+        .pin(None, Some(17.0), Some(24.0), None)
+}
+
+fn ink_of(link: Link) -> rune::Color {
+    match link {
+        Link::Good => theme::BLACK,
+        Link::Connecting => theme::hex(0x86_86_86),
+        Link::Broken => theme::red(),
+    }
+}
+
+fn plate(s: &State, on: bool) -> (rune::Color, rune::Color) {
+    let chrome = s.prefs.chrome();
+    if on {
+        (chrome.pressed(), chrome.window)
+    } else {
+        (chrome.plate(0.24), chrome.on_window)
+    }
+}
+
+fn tool(s: &State, key: &'static str, label: &str, icon: Icon, on: bool) -> El {
+    let (fill, ink) = plate(s, on);
+    ui::plain_button(key, label)
+        .size(40.0, 40.0)
+        .radius(8.0)
+        .fill(fill)
+        .hover_brightness(1.12)
+        .checked(on)
+        .child(icon.el(20.0, ink))
+}
+
+/// A button with an arrow beside it that opens more.
+fn split(s: &State, on: bool, open: bool, main: El, arrow: El) -> El {
+    let (fill, _) = plate(s, on);
+    let (arrow_fill, ink) = plate(s, on || open);
+    let icon = if open { Icon::Down } else { Icon::Up };
+    row()
+        .h(40.0)
+        .radius(8.0)
+        .clip_rounded(8.0)
+        .child(
+            main.size(35.0, 40.0)
+                .radius(0.0)
+                .fill(fill)
+                .hover_brightness(1.12),
+        )
+        .child(
+            el().w(1.0)
+                .h(40.0)
+                .py(10.0)
+                .fill(fill)
+                .child(el().w(1.0).h(20.0).fill(theme::alpha(ink, 0.35))),
+        )
+        .child(
+            arrow
+                .size(28.0, 40.0)
+                .radius(0.0)
+                .fill(arrow_fill)
+                .hover_brightness(1.12)
+                .child(icon.el(16.0, ink)),
+        )
+}
+
+fn toolbar(s: &State, live: &Live, large: bool, width: f32) -> El {
+    let mic = {
+        let on = !live.muted;
+        let (label, icon) = if on {
+            ("Mute microphone", Icon::MicFilled)
+        } else {
+            ("Unmute microphone", Icon::MicOff)
+        };
+        let main = ui::plain_button("huddle-mic", label)
+            .help_keys([crate::keys::name("Shift+Space")])
+            .checked(on)
+            .child(icon.el(20.0, plate(s, on).1))
+            .on_press(|s: &mut State, _: &mut Tx| super::toggle_mute(s));
+        let more =
+            ui::plain_button("huddle-audio", "Audio settings").on_press(super::panels::open_audio);
+        split(s, on, menus::is_open(s, "huddle-audio"), main, more)
+    };
+    let ink = plate(s, false).1;
+    let camera = {
+        let main = ui::plain_button("huddle-camera", "Turn on video")
+            .child(Icon::VideoOff.el(20.0, ink))
+            .on_press(no_video);
+        let more = ui::plain_button("huddle-video", "Video settings").on_press(no_video);
+        split(s, false, false, main, more)
+    };
+    let screen = tool(s, "huddle-share", "Share screen", Icon::Screen, false).on_press(no_video);
+    let hand = {
+        let on = live.sticker.is_some();
+        let raised = live.sticker.as_deref() == Some(RAISED_HAND);
+        let label = if raised { "Lower hand" } else { "Raise hand" };
+        let main = ui::plain_button("huddle-hand", label)
+            .checked(raised)
+            .child(body::emoji(
+                s,
+                live.sticker.as_deref().unwrap_or(RAISED_HAND),
+                21.0,
+            ))
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                let on = s.huddle.live.as_ref().and_then(|live| live.sticker.clone());
+                super::set_sticker(s, on.as_deref().unwrap_or(RAISED_HAND), tx);
+            });
+        let more = ui::plain_button("huddle-stickers", "Choose sticker")
+            .on_press(|s: &mut State, tx: &mut Tx| super::panels::open(s, Panel::Stickers, tx));
+        let open = matches!(s.overlay, Some(Overlay::Huddle(Panel::Stickers)));
+        split(s, on, open, main, more)
+    };
+    let emoji = tool(
+        s,
+        "huddle-emoji",
+        "Add reaction",
+        Icon::Smile,
+        emoji_picker::is_open(s, "huddle-emoji"),
+    )
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        emoji_picker::open(s, emoji_picker::Target::Huddle, "huddle-emoji", tx);
+    });
+    let talk = tool(
+        s,
+        "huddle-talk",
+        "Show or hide the thread",
+        if large && live.shows_thread {
+            Icon::MessageFilled
+        } else {
+            Icon::Message
+        },
+        large && live.shows_thread,
+    )
+    .on_press(move |s: &mut State, tx: &mut Tx| {
+        if large {
+            toggle_thread(s, tx);
+        } else {
+            if let Some(live) = &mut s.huddle.live {
+                live.shows_thread = true;
+            }
+            tx.resize_window(LARGE);
+        }
+    });
+    let more = tool(
+        s,
+        "huddle-more",
+        "More actions",
+        Icon::More,
+        menus::is_open(s, "huddle-more"),
+    )
+    .on_press(super::panels::open_more);
+    let leave = ui::plain_button("huddle-leave", "Leave huddle")
+        .help_keys([crate::keys::name("Shift+H")])
+        .size(80.0, 40.0)
+        .radius(8.0)
+        .fill(theme::red())
+        .hover_brightness(1.1)
+        .child(
+            text("Leave")
+                .font(theme::BODY_BOLD)
+                .color(theme::on_color()),
+        )
+        .on_press(super::leave);
+    let middle = row()
+        .key("huddle-tools")
+        .role("toolbar")
+        .label("Huddle actions")
+        .gap(8.0)
+        .center_y()
+        .child(mic)
+        .child(camera)
+        .child(screen)
+        .child(hand)
+        .child(emoji)
+        .child(talk)
+        .child(more);
+    if !large {
+        let gap = if width < 440.0 { 4.0 } else { 8.0 };
+        return row()
+            .w_full()
+            .h(TOOLBAR)
+            .pb(6.0)
+            .gap(gap)
+            .center()
+            .child(middle.gap(gap))
+            .child(leave);
+    }
+    let left = row()
+        .gap(8.0)
+        .child(
+            tool(
+                s,
+                "huddle-signal",
+                "Connection",
+                Icon::Signal,
+                matches!(s.overlay, Some(Overlay::Huddle(Panel::Health))),
+            )
+            .children((live.link == Link::Broken).then(|| {
+                el().size(8.0, 8.0).radius(4.0).fill(theme::red()).pin(
+                    None,
+                    Some(4.0),
+                    Some(4.0),
+                    None,
+                )
+            }))
+            .on_press(|s: &mut State, tx: &mut Tx| super::panels::open(s, Panel::Health, tx)),
+        )
+        .child(
+            tool(
+                s,
+                "huddle-members",
+                "View members",
+                Icon::AddPerson,
+                matches!(s.overlay, Some(Overlay::Huddle(Panel::People))),
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| super::panels::open(s, Panel::People, tx)),
+        );
+    row()
+        .w_full()
+        .h(TOOLBAR)
+        .px(6.0)
+        .center_y()
+        .child(row().w(100.0).grow(1.0).child(left))
+        .child(middle)
+        .child(row().w(100.0).grow(1.0).justify_end().child(leave))
+}
+
+fn no_video(s: &mut State, tx: &mut Tx) {
+    s.toast("Taut cannot send video yet".to_owned(), tx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grid;
+
+    #[test]
+    fn the_grid_is_the_one_that_slack_draws() {
+        // Read from Slack's own window of 1100 by 760 points, with the thread open.
+        let (w, h) = (735.0 - 32.0, 673.0 - 8.0 - 61.0);
+        assert_eq!(grid(3, w, h, 16.0, f32::INFINITY), (2, 294.0));
+        assert_eq!(grid(5, w, h, 16.0, f32::INFINITY), (3, 223.0));
+        // Its small window has one row.
+        assert_eq!(grid(3, 533.0, 233.0, 8.0, 150.0), (3, 150.0));
+        assert_eq!(grid(1, 533.0, 233.0, 8.0, 150.0), (1, 150.0));
+    }
+}

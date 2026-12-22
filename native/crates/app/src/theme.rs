@@ -104,6 +104,12 @@ palette! {
     link: hex(0x2b_a5_ce), hex(0x12_64_a3);
     /// The row under the keyboard in menus and lists. The text on it is `on_color`.
     selected: hex(0x11_64_a3), hex(0x12_64_a3);
+    /// The button of a huddle that runs, and the mark on its message.
+    huddle: hex(0x25_9b_69), hex(0x00_7a_5a);
+    /// The row of a huddle that runs.
+    green_wash: hex(0x05_24_1b), hex(0xe3_ff_f3);
+    huddle_badge: hex(0x8d_d2_b5), hex(0x00_7a_5a);
+    on_huddle_badge: hex(0x05_24_1b), hex(0xff_ff_ff);
     /// Text on `selected`, `green`, `red` and `accent`.
     on_color: hex(0xf8_f8_f8), hex(0xff_ff_ff);
     /// `base-inv-hgl-1`: checked boxes, the open tab in dialogs and the pill for new messages.
@@ -175,6 +181,10 @@ palette! {
 /// The send button.
 pub const SEND: Color = hex(0x00_7a_5a);
 pub const SEND_HOVER: Color = hex(0x14_85_67);
+pub const WHITE: Color = hex(0xff_ff_ff);
+pub const BLACK: Color = hex(0x1d_1c_1d);
+/// Behind a mark on a picture.
+pub const OVERLAY: Color = alpha(hex(0x1d_1c_1d), 0.65);
 pub const CLEAR: Color = alpha(hex(0x00_00_00), 0.0);
 /// Behind the emoji that the pointer is on, in turn.
 pub const PASTELS: [Color; 6] = [
@@ -219,6 +229,21 @@ impl Chrome {
     /// The fill of a quiet part on the window, from 0 to 1.
     pub fn plate(&self, strength: f32) -> Color {
         alpha(self.on_window, strength)
+    }
+
+    /// The fill of a button that is on: nearly white, with a breath of the window's colour.
+    pub fn pressed(&self) -> Color {
+        let most = self.window.r.max(self.window.g).max(self.window.b);
+        if most < 0.01 || self.on_window.g < 0.5 {
+            return self.plate(0.85);
+        }
+        let tint = |part: f32| 0.83 * (0.7 + 0.3 * part / most);
+        Color {
+            r: tint(self.window.r),
+            g: tint(self.window.g),
+            b: tint(self.window.b),
+            a: 1.0,
+        }
     }
 }
 

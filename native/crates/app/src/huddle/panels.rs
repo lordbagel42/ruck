@@ -1,0 +1,405 @@
+//! What opens over the buttons of the huddle's window.
+
+use rune::{Align, Cx, El, Side, TextEdit, Tx, col, el, row, spacer, text};
+use taut_huddle::Device;
+use taut_slack::Id;
+
+use super::{LARGE, Link, SMALL};
+use crate::icons::Icon;
+use crate::menus::{self, Item, Row};
+use crate::messages::body;
+use crate::overlay::{self, Overlay};
+use crate::state::State;
+use crate::ui::{self, Look};
+use crate::{invite, theme};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Stickers,
+    People,
+    /// The connection and the devices.
+    Health,
+    Topic,
+}
+
+/// Slack's stickers, with its words for them.
+pub const STICKERS: [(&str, &str); 5] = [
+    ("raised_hand", "Raise hand"),
+    ("coffee", "Be right back"),
+    ("+1", "Yes"),
+    ("-1", "No"),
+    ("white_check_mark", "Done"),
+];
+
+pub fn open(s: &mut State, panel: Panel, tx: &mut Tx) {
+    tx.instant();
+    overlay::moved(s, true);
+    overlay::push(s, Overlay::Huddle(panel));
+}
+
+pub fn view(s: &State, panel: Panel, _: &mut Cx<State>) -> El {
+    match panel {
+        Panel::Stickers => stickers(s),
+        Panel::People => people(s),
+        Panel::Health => health(s),
+        Panel::Topic => topic(s),
+    }
+}
+
+fn panel(key: &'static str, label: &str, anchor: &str, align: Align) -> El {
+    ui::surface(col())
+        .key(key)
+        .role("dialog")
+        .label(label)
+        .anchored_fit(anchor, Side::Top, align, 8.0)
+        .modal_tx(true, overlay::close)
+        .radius(8.0)
+}
+
+fn stickers(s: &State) -> El {
+    let own = s.huddle.live.as_ref().and_then(|live| live.sticker.clone());
+    let button = |(emoji, word): (&'static str, &'static str)| {
+        let on = own.as_deref() == Some(emoji);
+        let button = ui::plain_button(format!("sticker-{emoji}"), word)
+            .checked(on)
+            .w(146.0)
+            .h(48.0)
+            .radius(8.0)
+            .fill(theme::raised())
+            .hover_fill(theme::hover())
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                super::set_sticker(s, emoji, tx);
+                overlay::close(s, tx);
+            })
+            .child(
+                row()
+                    .w_full()
+                    .px(14.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(body::emoji(s, emoji, 22.0))
+                    .child(text(word).font(theme::LABEL_BOLD).color(theme::text())),
+            );
+        if on {
+            button.border(2.0, theme::link())
+        } else {
+            button
+        }
+    };
+    let lines = STICKERS.chunks(2).map(|line| {
+        row()
+            .gap(14.0)
+            .children(line.iter().map(|one| button(*one)))
+    });
+    panel(
+        "huddle-sticker-panel",
+        "Stickers",
+        "huddle-stickers",
+        Align::End,
+    )
+    .w(322.0)
+    .fill(theme::bg())
+    .px(8.0)
+    .pb(12.0)
+    .gap(14.0)
+    .child(
+        row()
+            .w_full()
+            .h(36.0)
+            .pl(6.0)
+            .center_y()
+            .child(
+                text("Stickers stay on until you remove them.")
+                    .font(theme::SMALL)
+                    .color(theme::muted()),
+            )
+            .child(spacer())
+            .child(
+                ui::icon_button("stickers-close", "Close", Icon::Close).on_press(overlay::close),
+            ),
+    )
+    .children(lines)
+}
+
+fn people(s: &State) -> El {
+    let users: Vec<(Id, bool)> = s.huddle.live.as_ref().map_or_else(Vec::new, |live| {
+        let people = live.people.iter();
+        people.map(|one| (one.user.clone(), one.muted)).collect()
+    });
+    let line = |key: String, face: El, name: String, detail: String| {
+        row()
+            .key(key)
+            .role("listitem")
+            .label(format!("{name}, {detail}"))
+            .w_full()
+            .h(52.0)
+            .px(20.0)
+            .gap(12.0)
+            .center_y()
+            .child(face)
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .child(
+                        text(name)
+                            .font(theme::BODY_BOLD)
+                            .color(theme::text())
+                            .truncate(),
+                    )
+                    .child(
+                        text(detail)
+                            .font(theme::LABEL)
+                            .color(theme::muted())
+                            .truncate(),
+                    ),
+            )
+    };
+    let plate = el()
+        .size(36.0, 36.0)
+        .center()
+        .radius(6.0)
+        .fill(theme::hex(0xe8_f5_fa))
+        .child(Icon::AddPerson.el(18.0, theme::hex(0x12_64_a3)));
+    let invite = line(
+        "huddle-invite".into(),
+        plate,
+        "Invite people".into(),
+        "They’ll receive a notification to join.".into(),
+    )
+    .role("button")
+    .focusable(true)
+    .press_on_return()
+    .cursor(rune::Cursor::Pointer)
+    .hover_fill(theme::hover())
+    .on_press(open_invite);
+    let store = s.store();
+    let rows = users.into_iter().map(|(user, muted)| {
+        let known = store.user(&user);
+        let title = known.map(|user| user.title.clone()).unwrap_or_default();
+        let mut name = s.user_name(&user).to_string();
+        if user == store.me {
+            name.push_str(" (you)");
+        }
+        let face = ui::avatar(&s.pictures, known.map(|user| &**user), 36.0);
+        line(format!("huddle-person-{user}"), face, name, title)
+            .children(muted.then(|| Icon::MicOff.el(16.0, theme::muted())))
+    });
+    panel(
+        "huddle-people-panel",
+        "People in the huddle",
+        "huddle-members",
+        Align::Start,
+    )
+    .w(328.0)
+    .py(10.0)
+    .child(
+        ui::scroller("huddle-people-list")
+            .child(invite)
+            .children(rows),
+    )
+}
+
+fn open_invite(s: &mut State, tx: &mut Tx) {
+    let Some(live) = &s.huddle.live else { return };
+    let channel = live.channel.clone();
+    if matches!(s.overlay, Some(Overlay::Huddle(_))) {
+        overlay::close(s, tx);
+    }
+    invite::open_huddle(s, &channel, tx);
+}
+
+fn health(s: &State) -> El {
+    let Some(live) = &s.huddle.live else {
+        return el();
+    };
+    let known = s.huddle.devices.lock().unwrap_or_else(|p| p.into_inner());
+    let named = |devices: &[Device], id: &Option<String>| {
+        let found = devices
+            .iter()
+            .find(|device| Some(&device.id) == id.as_ref());
+        found
+            .map_or("System default", |device| device.name.as_str())
+            .to_owned()
+    };
+    let good = theme::active();
+    let network = match live.link {
+        Link::Good => ("Good".to_owned(), good),
+        Link::Connecting => ("Connecting…".to_owned(), theme::muted()),
+        Link::Broken => ("Reconnecting…".to_owned(), theme::danger()),
+    };
+    let microphone = if live.microphone {
+        (named(&known.inputs, &s.prefs.microphone), good)
+    } else {
+        ("Not found".to_owned(), theme::danger())
+    };
+    let speaker = (named(&known.outputs, &s.prefs.speaker), good);
+    let line = |label: &str, (value, color): (String, rune::Color)| {
+        row()
+            .w_full()
+            .h(32.0)
+            .gap(16.0)
+            .center_y()
+            .child(text(label).font(theme::BODY_BOLD).color(theme::text()))
+            .child(spacer())
+            .child(
+                text(value)
+                    .font(theme::BODY_BOLD)
+                    .color(color)
+                    .shrink()
+                    .truncate(),
+            )
+    };
+    panel("huddle-health", "Connection", "huddle-signal", Align::Start)
+        .w(380.0)
+        .px(20.0)
+        .py(14.0)
+        .child(line("Network", network))
+        .child(line("Microphone", microphone))
+        .child(line("Speaker", speaker))
+}
+
+// ---- menus ----
+
+fn device_rows(s: &State, input: bool) -> Vec<Row> {
+    let known = s.huddle.devices.lock().unwrap_or_else(|p| p.into_inner());
+    let (title, devices, used) = if input {
+        ("Microphone", &known.inputs, &s.prefs.microphone)
+    } else {
+        ("Speaker", &known.outputs, &s.prefs.speaker)
+    };
+    let mut rows = vec![
+        Row::Heading(title.into()),
+        Item::plain("System default", move |s, _| {
+            super::use_device(s, input, None)
+        })
+        .checked(used.is_none())
+        .into(),
+    ];
+    rows.extend(devices.iter().map(|device| {
+        let id = device.id.clone();
+        Item::plain(device.name.clone(), move |s, _| {
+            super::use_device(s, input, Some(id.clone()));
+        })
+        .checked(Some(&device.id) == used.as_ref())
+        .into()
+    }));
+    rows
+}
+
+pub fn open_audio(s: &mut State, tx: &mut Tx) {
+    super::look_for_devices(s);
+    overlay::moved(s, true);
+    let mut rows = device_rows(s, true);
+    rows.push(Row::Line);
+    rows.extend(device_rows(s, false));
+    rows.push(Row::Line);
+    rows.push(Item::plain("Audio & video preferences", super::open_preferences).into());
+    menus::show(s, rows, [0.0; 2], tx);
+    menus::beside(s, "huddle-audio", Side::Top, Align::Center);
+}
+
+pub fn toggle_self(s: &mut State) {
+    if let Some(live) = &mut s.huddle.live {
+        live.hides_self = !live.hides_self;
+    }
+}
+
+pub fn open_more(s: &mut State, tx: &mut Tx) {
+    let Some(live) = &s.huddle.live else { return };
+    let (channel, to, hidden) = (live.channel.clone(), live.channel.clone(), live.hides_self);
+    let place = ui::place_name(s, &channel);
+    let topic = s.store().huddle(&channel).map(|huddle| huddle.name.clone());
+    let topic = if topic.is_some_and(|topic| !topic.is_empty()) {
+        "Edit topic"
+    } else {
+        "Add topic"
+    };
+    overlay::moved(s, true);
+    let rows = vec![
+        Item::plain("Invite people", open_invite).into(),
+        Item::plain("Copy huddle link", move |s, tx| {
+            let link = super::link(s, &channel);
+            menus::copy(s, link, "the link", tx);
+        })
+        .into(),
+        Item::plain(format!("Go to {place}"), move |s, tx| {
+            overlay::moved(s, false);
+            tx.focus_window("main");
+            s.open_channel(&to, tx);
+        })
+        .into(),
+        Row::Line,
+        Item::plain(topic, open_topic).into(),
+        Item::plain("Connection and devices", |s, tx| open(s, Panel::Health, tx)).into(),
+        Item::plain(
+            if hidden {
+                "Show self-view"
+            } else {
+                "Hide self-view"
+            },
+            |s, _| {
+                toggle_self(s);
+            },
+        )
+        .into(),
+        Row::Line,
+        Item::plain("Small window", |_, tx| tx.resize_window(SMALL)).into(),
+        Item::plain("Large window", |_, tx| tx.resize_window(LARGE)).into(),
+        Row::Line,
+        Item::plain("Huddle preferences", super::open_preferences).into(),
+    ];
+    menus::show(s, rows, [0.0; 2], tx);
+    menus::beside(s, "huddle-more", Side::Top, Align::Center);
+}
+
+// ---- the topic ----
+
+fn open_topic(s: &mut State, tx: &mut Tx) {
+    let Some(live) = &s.huddle.live else { return };
+    let topic = s
+        .store()
+        .huddle(&live.channel)
+        .map(|huddle| huddle.name.clone());
+    s.huddle.topic = TextEdit::new(topic.unwrap_or_default());
+    overlay::push(s, Overlay::Huddle(Panel::Topic));
+    tx.focus_when_shown("huddle-topic", true);
+}
+
+fn save_topic(s: &mut State, tx: &mut Tx) {
+    let Some(live) = &s.huddle.live else { return };
+    let params = vec![
+        ("room", live.room.clone()),
+        ("room_name", s.huddle.topic.text.trim().to_owned()),
+    ];
+    overlay::close(s, tx);
+    s.ask("screenhero.rooms.rename", params, |s, result, tx| {
+        if let Err(error) = result {
+            s.toast(format!("Could not change the topic. {error}"), tx);
+        }
+    });
+}
+
+fn topic(s: &State) -> El {
+    let field = ui::labeled_field(
+        "huddle-topic",
+        "Topic",
+        "What is this huddle about?",
+        &s.huddle.topic,
+        |s| Some(&mut s.huddle.topic),
+    );
+    ui::modal(
+        "huddle-topic-window",
+        "Huddle topic",
+        420.0,
+        vec![field],
+        vec![
+            ui::button("topic-cancel", "Cancel", Look::Plain).on_press(overlay::close),
+            ui::button("topic-save", "Save", Look::Primary)
+                .default_button()
+                .on_press(save_topic),
+        ],
+        overlay::close,
+    )
+}

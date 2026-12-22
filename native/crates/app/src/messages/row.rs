@@ -86,6 +86,10 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
     ui.folds().hash(&mut hash);
     ui.media.version(spot, message.ts).hash(&mut hash);
     s.pictures.changes().hash(&mut hash);
+    let huddle = message.huddle.as_ref();
+    huddle
+        .map(|_| crate::huddle::is_in(s, &spot.channel))
+        .hash(&mut hash);
     s.blocks.version.hash(&mut hash);
     if let Some(latest) = message.latest_reply {
         when::ago(latest.secs()).hash(&mut hash);
@@ -122,8 +126,8 @@ fn above(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize, look: &Lo
     };
     let in_channel = spot.thread.is_none();
     let plain = |message: &Message| {
-        !message.is_system()
-            && !message.is_deleted()
+        let own = message.is_system() || message.huddle.is_some();
+        !own && !message.is_deleted()
             && !message.is_broadcast()
             && !(in_channel && message.reply_count > 0)
     };
@@ -296,6 +300,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
     let compact = s.store().prefs.compact;
     let joined = above.joined && !compact;
     let hovered = s.messages.is_hovered(spot, message.ts);
+    let mut card = crate::huddle::card(s, &spot.channel, message, GUTTER);
     let gutter = el().w(if compact { 58.0 } else { GUTTER }).mr(8.0);
     let gutter = if joined || compact {
         gutter
@@ -310,6 +315,8 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
                 .fill(theme::white(0.13))
                 .child(Icon::Trash.el(18.0, theme::time())),
         )
+    } else if let Some(card) = card.as_mut().filter(|_| !compact) {
+        gutter.child(std::mem::replace(&mut card.mark, el()))
     } else if !joined && !compact {
         let avatar = look.avatar(s, GUTTER);
         gutter.child(match look.user.clone() {
@@ -355,7 +362,13 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         content = content.pt(8.0);
     }
     let named = !joined && !message.is_deleted() && !edits;
-    if compact {
+    if let Some(card) = &mut card {
+        let title = std::mem::replace(&mut card.title, el());
+        content = content
+            .child(title.child(time(s, message, spot.thread.is_some())))
+            .children(card.words.take())
+            .children(extras(s, spot, message));
+    } else if compact {
         content = content.child(
             row()
                 .key("compact")
@@ -382,6 +395,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         line = line.opacity(0.4);
     }
     let (labels, tint) = labels(s, spot, message);
+    let tint = card.and_then(|card| card.tint).or(tint);
     let target = menus::Target::Message {
         channel: spot.channel.clone(),
         ts: message.ts,
@@ -537,21 +551,23 @@ fn head(s: &State, look: &Look) -> El {
 
 /// The line over a message: the author and the time.
 fn timed_head(s: &State, message: &Message, look: &Look, in_thread: bool) -> El {
+    head(s, look).w_full().child(time(s, message, in_thread))
+}
+
+fn time(s: &State, message: &Message, in_thread: bool) -> El {
     let hours_24 = s.store().prefs.hours_24;
     let secs = message.ts.secs();
-    head(s, look).w_full().child(
-        text(if in_thread {
-            when::long(secs, hours_24)
-        } else {
-            when::clock(secs, hours_24)
-        })
-        .font(theme::SMALL)
-        .color(theme::time())
-        .key("time")
-        .ml(3.7)
-        .mt(1.0)
-        .help(when::full(secs, hours_24)),
-    )
+    text(if in_thread {
+        when::long(secs, hours_24)
+    } else {
+        when::clock(secs, hours_24)
+    })
+    .font(theme::SMALL)
+    .color(theme::time())
+    .key("time")
+    .ml(3.7)
+    .mt(1.0)
+    .help(when::full(secs, hours_24))
 }
 
 fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]) -> Vec<El> {
@@ -613,6 +629,13 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, crowd: &[Id]
     if message.delivery == Delivery::Failed {
         out.push(failed(spot, message.ts));
     }
+    out.extend(extras(s, spot, message));
+    out
+}
+
+/// What others added to a message: reactions and replies.
+fn extras(s: &State, spot: &Spot, message: &Message) -> Vec<El> {
+    let mut out = Vec::new();
     if !message.reactions.is_empty() {
         out.push(reactions::view(s, spot.prefix(), &spot.channel, message));
     }

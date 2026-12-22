@@ -114,6 +114,16 @@ impl Mock {
     }
 
     /// A canvas as Slack's HTML.
+    /// Lets a made-up person come into the huddle of a channel.
+    pub fn come(&self, user: &str, channel: &str, voice: taut_huddle::Voice, muted: bool) {
+        let _ = self.state.join_as(user, channel, voice, muted);
+    }
+
+    /// Lets a person ask the user into the huddle of a channel.
+    pub fn call(&self, user: &str, channel: &str) {
+        self.state.ask_in(user, channel);
+    }
+
     pub fn canvas(&self, id: &str) -> Option<String> {
         self.state.lock().canvases.get(id).map(canvas::Canvas::html)
     }

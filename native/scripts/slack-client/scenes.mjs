@@ -79,6 +79,24 @@ export default {
   'huddle-more': inHuddle('huddle_toolbar_menu_button'),
   'huddle-network': inHuddle('Open troubleshooting panel'),
   'huddle-people': inHuddle('View members'),
+  // What the others see of a sticker and a reaction, and the name under the pointer.
+  'huddle-marks': huddle([1100, 760], async (frame, page) => {
+    await frame.locator('[aria-label="Raise hand"]').click()
+    await frame.locator('[aria-label="Add reaction"]').click()
+    await page.waitForTimeout(800)
+    await frame.locator('[data-name="tada"]').first().click()
+    await frame.locator(qa('huddle_peer_tile_userId_UWREN')).hover()
+    await page.waitForTimeout(400)
+  }),
+  // Somebody asks the user to come in.
+  'huddle-invite': async (page) => {
+    await mock('huddle', { channel: 'general', action: 'end' })
+    await page.waitForTimeout(1500)
+    await guest('UADA', { tone: 300 })
+    await page.waitForTimeout(1500)
+    await mock('huddle', { channel: 'general', action: 'invite', user: 'UADA' })
+    await page.waitForTimeout(2500)
+  },
   list: listTab,
   'list-board': listView('Board'),
   'list-groups': listView('By status'),

@@ -11,7 +11,7 @@ use taut_slack::{Engine, Id, Store};
 use crate::connection::Link;
 use crate::persist::Workspace;
 use crate::state::{Asks, Names, Page, Pane, State, Tab, Trail};
-use crate::{activity, canvas, composer, lists, messages, notify, settings};
+use crate::{activity, canvas, composer, huddle, lists, messages, notify, settings};
 
 /// What a [`State`] knows about one workspace.
 #[derive(Default)]
@@ -186,6 +186,7 @@ impl State {
         if self.engine.is_none() || self.store().team.id.is_empty() {
             return self.leave_workspace();
         }
+        huddle::leave(self, tx);
         messages::leaving(self, tx);
         composer::sync::flush(self, tx);
         canvas::tick(self, f64::INFINITY, tx);
@@ -355,6 +356,9 @@ impl State {
             }
             Event::Canvas(_) | Event::CanvasFailed { .. } => canvas::landed(self, &notice, tx),
             Event::Message { channel, .. } => self.store_mut().limit(channel),
+            Event::HuddleInvite { .. } | Event::HuddleInviteGone(_) => {
+                huddle::landed(self, &notice, tx);
+            }
             _ => {}
         }
         composer::sync::landed(self, &notice);

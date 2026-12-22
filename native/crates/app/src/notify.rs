@@ -314,6 +314,24 @@ fn show(s: &mut State, channel: &Id, message: &Message) {
     }
 }
 
+/// Somebody asks the user to come into a huddle.
+pub fn huddle(s: &mut State, channel: &Id, from: &Id) {
+    let now = times::now();
+    if !s.prefs.notifications || s.link.paused > now || is_quiet(&s.store(), now) {
+        return;
+    }
+    let title = format!("{} invites you to a huddle", s.user_name(from));
+    let notification = Notification::new(format!("{channel}-huddle"), title)
+        .body(place(s, channel))
+        .group(channel.as_str())
+        .sound(sounds(s))
+        .info("channel", channel.as_str());
+    s.notifier.shown.insert(channel.clone());
+    if !rune::is_headless() {
+        std::thread::spawn(move || rune_notify::post(&notification));
+    }
+}
+
 fn compose(s: &State, channel: &Id, message: &Message) -> Option<Notification> {
     let author = ui::author(s, message);
     let direct = s.store().channel(channel)?.user.is_some();

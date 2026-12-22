@@ -20,7 +20,7 @@ use crate::menus;
 use crate::messages::body;
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{header, search, theme};
+use crate::{search, theme};
 
 #[derive(Default)]
 pub struct Ui {
@@ -154,19 +154,6 @@ pub fn open_files(s: &mut State, id: &Id, tx: &mut Tx) {
     let handle = s.store().user(id).map(|user| user.handle.clone());
     let query = format!("from:@{}", handle.unwrap_or_default());
     search::open_files(s, &query, tx);
-}
-
-/// Offers a huddle with a person beside the button with this key.
-fn huddle(s: &mut State, user: &Id, button: &'static str, tx: &mut Tx) {
-    let dm = s.store().dm_with(user);
-    match dm {
-        Some(dm) => {
-            header::huddle_menu(s, &dm, tx);
-            menus::beside(s, button, Side::Bottom, Align::Start);
-        }
-        // The conversation has the button too.
-        None => s.send(Cmd::OpenDm(vec![user.clone()])),
-    }
 }
 
 // ---- pane ----
@@ -376,9 +363,8 @@ fn buttons(s: &State, user: &User, active: bool) -> El {
             out = out.child(
                 ui::icon_text_button("profile-huddle", Icon::Headphones, "Huddle")
                     .grow(1.0)
-                    .child(Icon::Down.el(14.0, theme::text()))
                     .on_press(move |s: &mut State, tx: &mut Tx| {
-                        huddle(s, &id, "profile-huddle", tx);
+                        crate::huddle::enter_with(s, &id, tx);
                     }),
             );
         } else if !user.is_bot {

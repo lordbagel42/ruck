@@ -1,7 +1,10 @@
 //! Reads messages in the real window: scrolling, jumping and what arrives meanwhile.
 
-use serde_json::json;
-use taut_slack::{Id, Ts};
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use taut_slack::model::Message;
+use taut_slack::{Event, Id, Ts};
 
 use super::Spot;
 use crate::shell_tests::texts;
@@ -481,4 +484,125 @@ fn long_use() {
     }
     println!("{looks} looks at older messages, {jumps} times wrong, {round} channels");
     assert_eq!(jumps, 0);
+}
+
+/// Breaks a random part of a message, as an app or a newer Slack could.
+fn spoil(value: &mut Value, rng: &mut Rng) {
+    let odd = [
+        Value::Null,
+        json!(""),
+        json!([]),
+        json!({}),
+        json!(-1),
+        json!(1e300),
+        json!("\u{202e}<@>:<!date^x^y|:```*_~"),
+        json!([null, 1, "a", {"type": "rich_text", "elements": [[], {}]}]),
+        json!("W".repeat(3_000)),
+    ];
+    let count = match value {
+        Value::Object(map) => map.len(),
+        Value::Array(items) => items.len(),
+        _ => 0,
+    };
+    if count == 0 || rng.below(5) == 0 {
+        *value = odd[rng.below(odd.len())].clone();
+        return;
+    }
+    let at = rng.below(count);
+    match value {
+        Value::Object(map) => {
+            let key = map.keys().nth(at).unwrap().clone();
+            match rng.below(6) {
+                0 => drop(map.remove(&key)),
+                _ => spoil(&mut map[&key], rng),
+            }
+        }
+        Value::Array(items) => match rng.below(6) {
+            0 => drop(items.remove(at)),
+            1 => items.push(items[at].clone()),
+            _ => spoil(&mut items[at], rng),
+        },
+        _ => {}
+    }
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as usize % limit
+    }
+}
+
+#[test]
+fn no_shape_of_a_message_stops_the_app() {
+    let mut reader = Reader::new("design");
+    let whole: Vec<Value> = {
+        let s = &reader.window.rt.state;
+        let engine = s.engine.as_ref().unwrap();
+        let client = engine.client().clone();
+        let store = s.store();
+        let named = |name: &str| {
+            store
+                .channels()
+                .find(|c| c.name == name)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let load = [named("general"), named("design")].map(|id| {
+            let client = client.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            engine.spawner().unwrap().spawn(async move {
+                let params = [("channel", id.as_str()), ("limit", "40")];
+                tx.send(client.call("conversations.history", &params).await)
+                    .ok();
+            });
+            rx.recv().unwrap().unwrap()["messages"]
+                .as_array()
+                .unwrap()
+                .clone()
+        });
+        load.concat()
+    };
+    let seed = std::env::var("SEED").map_or(7, |seed| seed.parse().unwrap());
+    let rounds = std::env::var("ROUNDS").map_or(6, |rounds| rounds.parse().unwrap());
+    let mut rng = Rng(seed);
+    for round in 0..rounds {
+        let (mut page, mut all) = (Vec::new(), 0);
+        for at in 0..60 {
+            let mut message = whole[rng.below(whole.len())].clone();
+            for _ in 0..1 + rng.below(3) {
+                spoil(&mut message, &mut rng);
+            }
+            if message.is_object() {
+                message["ts"] = json!(format!("{}.{:06}", 1_700_000_000 + round * 1_000 + at, at));
+                all += 1;
+                page.extend(Message::from_json(&message).map(Arc::new));
+            }
+        }
+        assert_eq!(page.len(), all, "messages must not disappear");
+        let history = Event::History {
+            channel: reader.spot.channel.clone(),
+            messages: page,
+            has_more: false,
+            before: None,
+            after: None,
+            around: None,
+        };
+        reader
+            .window
+            .rt
+            .state
+            .store_mut()
+            .apply(history, std::time::Instant::now());
+        for _ in 0..80 {
+            reader.window.rt.invalidate();
+            reader.scroll(400.0);
+        }
+    }
 }

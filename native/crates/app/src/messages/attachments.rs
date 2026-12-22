@@ -2,7 +2,7 @@
 
 use rune::{Color, Cursor, El, Tx, col, el, row, text};
 use taut_slack::body::Block;
-use taut_slack::model::{Attachment, Message};
+use taut_slack::model::{Attachment, Field, Message};
 
 use super::body::{self, Paint};
 use super::{Spot, files, links, when};
@@ -36,7 +36,16 @@ pub fn view(s: &State, spot: &Spot, message: &Message, held: Option<&str>) -> Ve
         .map(|(at, attachment)| {
             let card = one(s, spot, message, attachment);
             let first = at == 0 && links::kind(attachment).is_some();
-            if first { card.mt(4.0) } else { card }
+            let card = if first { card.mt(4.0) } else { card };
+            if attachment.pretext.is_empty() {
+                return card;
+            }
+            let paint = Paint {
+                color: theme::text(),
+                ..Paint::default()
+            };
+            let above = body::draw(s, &attachment.pretext, paint);
+            col().w_full().items_start().children(above).child(card)
         })
         .collect()
 }
@@ -133,7 +142,7 @@ fn one(s: &State, spot: &Spot, message: &Message, attachment: &Attachment) -> El
     content = content.children(if quoted {
         quoted_footer(s, attachment)
     } else {
-        footer(attachment)
+        footer(s, attachment)
     });
     let mut out = frame(bar, content);
     // Slack lets authors take the preview of a link away again.
@@ -208,7 +217,15 @@ fn author(s: &State, attachment: &Attachment, quoted: bool) -> Option<El> {
                 .key("quoted-author")
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.open_profile(&user, tx)),
-            None => name,
+            None => match attachment.author_link.clone().filter(|_| !quoted) {
+                Some(url) => name
+                    .key(format!("author-{}", attachment.id))
+                    .role("link")
+                    .help(url.clone())
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut State, tx: &mut Tx| body::follow(s, &url, tx)),
+                None => name,
+            },
         }),
     )
 }
@@ -244,26 +261,26 @@ fn fields(s: &State, attachment: &Attachment) -> El {
         jumbo: false,
         ..Paint::default()
     };
-    let field = |(title, content): &(String, _)| {
+    let field = |field: &Field| {
         col()
             .grow(1.0)
             .shrink()
             .child(
-                text(title.clone())
+                text(field.title.clone())
                     .font(theme::BODY_BOLD)
                     .color(theme::text())
                     .w_full()
                     .wrap()
                     .selectable(true),
             )
-            .children(body::draw(s, content, paint))
+            .children(body::draw(s, &field.text, paint))
     };
-    for pair in attachment.fields.chunks(2) {
+    for pair in attachment.field_rows() {
         let mut line = row().w_full().gap(12.0).items_start();
         for one in pair {
             line = line.child(field(one));
         }
-        if pair.len() == 1 {
+        if pair.len() == 1 && pair[0].is_short {
             line = line.child(el().grow(1.0));
         }
         grid = grid.child(line);
@@ -271,16 +288,33 @@ fn fields(s: &State, attachment: &Attachment) -> El {
     grid
 }
 
-fn footer(attachment: &Attachment) -> Option<El> {
-    let footer = attachment.footer.clone()?;
+fn footer(s: &State, attachment: &Attachment) -> Option<El> {
+    let time = attachment
+        .footer_time
+        .filter(|_| attachment.quoted_ts.is_none());
+    let time = time.map(|secs| {
+        // Only the last days are worth a clock.
+        if when::today() - when::day(secs) > 1 {
+            return when::month_day(secs);
+        }
+        when::short(secs, s.store().prefs.hours_24)
+    });
+    let words = match (attachment.footer.clone(), time) {
+        (Some(footer), Some(time)) => format!("{footer} | {time}"),
+        (footer, time) => footer.or(time)?,
+    };
+    let icon = attachment.footer_icon.as_ref();
+    let line = row().w_full().pt(5.0).pb(2.5).gap(4.0).items_center();
     Some(
-        text(footer)
-            .font(theme::SMALL)
-            .color(theme::faint())
-            .w_full()
-            .wrap()
-            .pt(5.0)
-            .pb(2.5),
+        line.children(icon.map(|icon| files::square(s, icon, 16.0, 2.0)))
+            .child(
+                text(taut_slack::emoji::replace_shortcodes(&words))
+                    .font(theme::SMALL)
+                    .color(theme::faint())
+                    .shrink()
+                    .wrap()
+                    .selectable(true),
+            ),
     )
 }
 

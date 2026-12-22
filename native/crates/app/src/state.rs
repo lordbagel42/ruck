@@ -1233,7 +1233,12 @@ impl State {
             }
         }
         let Some(user) = self.store().user(id).cloned() else {
-            return Rc::from("…");
+            // As in Slack, an ID is all there is of somebody that Slack does not know.
+            return Rc::from(if self.store().is_nobody(id) {
+                id
+            } else {
+                "…"
+            });
         };
         let name = self.plugins.member_name(&user);
         let own = if self.store().prefs.full_names {

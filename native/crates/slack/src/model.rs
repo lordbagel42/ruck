@@ -446,6 +446,9 @@ pub struct File {
     pub size: u64,
     #[serde(deserialize_with = "lenient")]
     pub mode: String,
+    /// Why the user cannot see it, in Slack's words.
+    #[serde(deserialize_with = "lenient")]
+    pub file_access: String,
     #[serde(deserialize_with = "lenient")]
     pub url_private: String,
     #[serde(deserialize_with = "lenient")]
@@ -535,6 +538,27 @@ impl File {
         self.mode == "tombstone"
     }
 
+    /// Why there is nothing to show or to load.
+    pub fn trouble(&self) -> Option<&'static str> {
+        let is = |what: &str| self.mode == what || self.file_access == what;
+        if self.is_deleted() || is("file_deleted") {
+            Some("This file was deleted.")
+        } else if is("hidden_by_limit") {
+            Some("This file is hidden, because the workspace is over its limit.")
+        } else if is("access_denied") || is("not_visible") {
+            Some("You don’t have access to this file.")
+        } else if is("not_found") || is("file_not_found") {
+            Some("This file could not be found.")
+        } else if self.url_private.is_empty()
+            && self.permalink.is_empty()
+            && self.label().is_empty()
+        {
+            Some("This file can’t be displayed.")
+        } else {
+            None
+        }
+    }
+
     /// The smallest picture that still looks sharp in a message.
     pub fn picture_url(&self) -> &str {
         // A thumbnail of a GIF does not move.
@@ -565,6 +589,15 @@ impl File {
     }
 }
 
+/// A small table entry of an app's attachment.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Field {
+    pub title: String,
+    pub text: Body,
+    /// Two of these stand side by side.
+    pub is_short: bool,
+}
+
 /// A link preview or a legacy bot attachment.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Attachment {
@@ -578,14 +611,20 @@ pub struct Attachment {
     pub from_url: Option<String>,
     /// The address of a music player that the link offers.
     pub player: Option<String>,
+    /// Stands above the attachment.
+    pub pretext: Body,
     pub body: Body,
-    pub fields: Vec<(String, Body)>,
+    pub fields: Vec<Field>,
     pub image: Option<body::Picture>,
     /// The size of the picture's file.
     #[serde(default)]
     pub image_bytes: u64,
     pub thumb: Option<String>,
     pub footer: Option<String>,
+    pub footer_icon: Option<String>,
+    /// When what it tells happened, in Unix seconds.
+    pub footer_time: Option<i64>,
+    pub author_link: Option<String>,
     /// The address that somebody wrote, where Slack looked at the page itself.
     #[serde(default)]
     pub original_url: Option<String>,
@@ -620,6 +659,15 @@ pub struct Attachment {
 }
 
 impl Attachment {
+    /// The fields in lines: two short ones side by side, or one long one.
+    pub fn field_rows(&self) -> impl Iterator<Item = &[Field]> {
+        let mut pairs = false;
+        self.fields.chunk_by(move |a, b| {
+            pairs = !pairs && a.is_short && b.is_short;
+            pairs
+        })
+    }
+
     pub fn from_json(value: &Value) -> Self {
         let some = |key: &str| {
             value[key]
@@ -634,10 +682,26 @@ impl Attachment {
             None => &value["blocks"],
         };
         let mut content = body::parse(blocks, value["text"].as_str().unwrap_or_default());
-        if let Some(pretext) = value["pretext"].as_str().filter(|text| !text.is_empty()) {
-            content.splice(0..0, body::mrkdwn(pretext));
+        let pretext = body::mrkdwn(value["pretext"].as_str().unwrap_or_default());
+        // Slack writes this one where an app gave nothing for old clients.
+        let fallback = some("fallback").filter(|text| text != "[no preview available]");
+        let shows = [
+            "title",
+            "author_name",
+            "service_name",
+            "image_url",
+            "thumb_url",
+            "footer",
+        ];
+        let lists = ["fields", "actions", "files"];
+        let is_empty = content.is_empty()
+            && pretext.is_empty()
+            && shows.iter().all(|key| some(key).is_none())
+            && lists.iter().all(|key| value[*key][0].is_null());
+        if let Some(fallback) = fallback.filter(|_| is_empty) {
+            content = body::mrkdwn(&fallback);
         }
-        let size = |key: &str| value[key].as_u64().unwrap_or(0).min(20_000) as u32;
+        let size = |key: &str| body::whole(&value[key]).unwrap_or(0).clamp(0, 20_000) as u32;
         Self {
             id: size("id"),
             color: some("color"),
@@ -650,15 +714,24 @@ impl Attachment {
                 let (_, source) = html.split_once("src=\"")?;
                 Some(body::unescape(source.split('"').next()?))
             }),
+            pretext,
             body: content,
             fields: value["fields"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .map(|field| {
-                    let title = field["title"].as_str().unwrap_or_default().to_owned();
-                    let text = field["value"].as_str().unwrap_or_default();
-                    (title, body::mrkdwn(text))
+                    let title = field["title"].as_str().unwrap_or_default();
+                    let text = match &field["value"] {
+                        Value::String(text) => text.clone(),
+                        Value::Null => String::new(),
+                        other => other.to_string(),
+                    };
+                    Field {
+                        title: body::unescape(title),
+                        text: body::mrkdwn(&text),
+                        is_short: field["short"] == true,
+                    }
                 })
                 .collect(),
             image: some("image_url").map(|url| body::Picture {
@@ -670,6 +743,9 @@ impl Attachment {
             image_bytes: value["image_bytes"].as_u64().unwrap_or(0),
             thumb: some("thumb_url"),
             footer: some("footer"),
+            footer_icon: some("footer_icon"),
+            footer_time: body::whole(&value["ts"]).filter(|secs| *secs > 0),
+            author_link: some("author_link"),
             original_url: some("original_url"),
             service: some("service_name"),
             service_icon: some("service_icon"),
@@ -780,25 +856,53 @@ impl Message {
 
     /// Joins, topic changes and other lines Slack writes itself.
     pub fn is_system(&self) -> bool {
-        self.subtype.as_deref().is_some_and(|subtype| {
-            !matches!(
-                subtype,
-                "bot_message"
-                    | "thread_broadcast"
-                    | "me_message"
-                    | "file_share"
-                    | "file_comment"
-                    | "reminder_add"
-                    | "assistant_app_thread"
-                    | "huddle_thread"
-                    | "tombstone"
-                    | "slackbot_response"
-            )
-        })
+        self.subtype.as_deref().is_some_and(is_system)
     }
 
     pub fn is_deleted(&self) -> bool {
         self.subtype.as_deref() == Some("tombstone")
+    }
+
+    /// What Slack's client writes for a line of Slack itself. The server writes the author, too,
+    /// who already stands above the line.
+    fn system_text(value: &Value, subtype: &str) -> Option<String> {
+        let part = |key: &str| value[key].as_str().filter(|text| !text.is_empty());
+        let set = |what: &str, key: &str| match part(key) {
+            Some(new) => format!("set the channel {what}: {new}"),
+            None => format!("cleared the channel {what}"),
+        };
+        Some(match subtype {
+            "channel_topic" | "group_topic" if value["topic"].is_string() => set("topic", "topic"),
+            "channel_purpose" | "group_purpose" if value["purpose"].is_string() => {
+                set("description", "purpose")
+            }
+            "channel_name" | "group_name" => match (part("old_name"), part("name")) {
+                (Some(old), Some(new)) => format!("renamed the channel from “{old}” to “{new}”"),
+                (None, Some(new)) => format!("named the conversation “{new}”"),
+                (Some(old), None) => format!("removed the conversation name “{old}”"),
+                (None, None) => return None,
+            },
+            "channel_archive" | "group_archive" => "archived this channel. The contents will \
+                still be browsable and available in search."
+                .to_owned(),
+            "channel_unarchive" | "group_unarchive" => "unarchived this channel".to_owned(),
+            "canvas_open_by_default" => {
+                "changed the default visibility setting for the channel canvas.".to_owned()
+            }
+            "canvas_editing_permissions_changed" => {
+                "changed editing permissions for the channel canvas.".to_owned()
+            }
+            "retention_threshold" => "Due to the retention policies of an organization in this \
+                channel, all their messages and files from before this date have been deleted."
+                .to_owned(),
+            _ => {
+                let after = part("text")?
+                    .strip_prefix("<@")?
+                    .strip_prefix(part("user")?)?;
+                let words = after.split_once('>')?.1.trim_start();
+                words.strip_prefix("has ").unwrap_or(words).to_owned()
+            }
+        })
     }
 
     pub fn from_json(value: &Value) -> Option<Self> {
@@ -811,7 +915,14 @@ impl Message {
         let ts = |key: &str| value[key].as_str().and_then(Ts::parse);
         let has = |key: &str| value[key].as_array().is_some_and(|items| !items.is_empty());
         let text = value["text"].as_str().unwrap_or_default();
-        let mut content = body::parse(&value["blocks"], text);
+        let subtype = value["subtype"]
+            .as_str()
+            .filter(|subtype| is_system(subtype));
+        let own = subtype.and_then(|subtype| Self::system_text(value, subtype));
+        let mut content = match own {
+            Some(own) if value["blocks"][0].is_null() => body::mrkdwn(&own),
+            _ => body::parse(&value["blocks"], text),
+        };
         let files: Vec<File> = decode_each(value["files"].clone());
         if some("subtype").as_deref() == Some("me_message") {
             italicize(&mut content);
@@ -884,6 +995,23 @@ impl Message {
             })
             .collect()
     }
+}
+
+fn is_system(subtype: &str) -> bool {
+    let of_people = [
+        "",
+        "bot_message",
+        "thread_broadcast",
+        "me_message",
+        "file_share",
+        "file_comment",
+        "reminder_add",
+        "assistant_app_thread",
+        "huddle_thread",
+        "tombstone",
+        "slackbot_response",
+    ];
+    !of_people.contains(&subtype)
 }
 
 /// Whether an entry of "Later" is still to do.

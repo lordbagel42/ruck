@@ -300,7 +300,12 @@ impl State {
                     self.send(Cmd::Threads { before: None });
                 }
             }
-            Event::Connected { .. } => self.refresh_open(),
+            Event::Connected { first } => {
+                if !first {
+                    self.pictures.retry();
+                }
+                self.refresh_open();
+            }
             _ => {}
         }
     }

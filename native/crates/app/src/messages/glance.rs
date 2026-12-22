@@ -2,7 +2,7 @@
 
 use rune::{Align, Cursor, El, Side, SurfaceFit, Tx, col, row, text};
 use taut_slack::Ts;
-use taut_slack::model::{Attachment, Message};
+use taut_slack::model::{Attachment, Field, Message};
 
 use super::{Spot, body, links};
 use crate::state::State;
@@ -177,7 +177,7 @@ pub fn view(s: &State) -> Option<El> {
 }
 
 fn fields(s: &State, attachment: &Attachment) -> El {
-    let field = |(name, content): &(String, _)| {
+    let field = |field: &Field| {
         let line = |words: String, font, color| {
             let line = text(words).font(font).color(color);
             line.w_full().wrap()
@@ -186,11 +186,16 @@ fn fields(s: &State, attachment: &Attachment) -> El {
             .grow(1.0)
             .flex_basis(0.0)
             .min_w(0.0)
-            .child(line(name.clone(), theme::SMALL_BOLD, theme::text()))
-            .child(line(body::plain(s, content), theme::SMALL, theme::muted()))
+            .child(line(field.title.clone(), theme::SMALL_BOLD, theme::text()))
+            .child(line(
+                body::plain(s, &field.text),
+                theme::SMALL,
+                theme::muted(),
+            ))
     };
-    let lines = attachment.fields.chunks(2).map(|pair| {
-        let filler = (pair.len() < 2).then(|| rune::el().grow(1.0).flex_basis(0.0));
+    let lines = attachment.field_rows().map(|pair| {
+        let filler =
+            (pair.len() < 2 && pair[0].is_short).then(|| rune::el().grow(1.0).flex_basis(0.0));
         let line = row().w_full().gap(8.0).items_start();
         line.children(pair.iter().map(field)).children(filler)
     });

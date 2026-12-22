@@ -471,8 +471,14 @@ fn opt(value: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// A number that some apps send as text.
+pub(crate) fn whole(value: &Value) -> Option<i64> {
+    let text = || value.as_str()?.parse::<f64>().ok();
+    value.as_f64().or_else(text).map(|number| number as i64)
+}
+
 fn dim(value: &Value, key: &str) -> u32 {
-    value[key].as_u64().unwrap_or(0).min(20_000) as u32
+    whole(&value[key]).unwrap_or(0).clamp(0, 20_000) as u32
 }
 
 fn picture(value: &Value) -> Option<Picture> {
@@ -490,7 +496,17 @@ pub fn text_object(value: &Value) -> Vec<Inline> {
     let text = str_of(value, "text");
     if str_of(value, "type") == "plain_text" {
         let mut out = Vec::new();
-        push_text(&mut out, text, Style::default());
+        let (mut plain, mut at) = (0, 0);
+        while let Some(colon) = text[at..].find(':').map(|colon| at + colon) {
+            at = colon + 1;
+            if let Some(end) = shortcode(text, colon) {
+                push_text(&mut out, &text[plain..colon], Style::default());
+                out.push(Inline::Emoji(text[colon + 1..end].to_owned()));
+                at = end + 1;
+                plain = at;
+            }
+        }
+        push_text(&mut out, &text[plain..], Style::default());
         out
     } else {
         flatten(mrkdwn(text))
@@ -540,10 +556,11 @@ fn parse_block(block: &Value, out: &mut Body) {
         "divider" => out.push(Block::Divider),
         "markdown" => out.extend(crate::markdown::parse(str_of(block, "text"))),
         "image" => {
-            if let Some(picture) = picture(block) {
-                let title = opt(&block["title"], "text");
-                out.push(Block::Image { picture, title });
-            }
+            let title = opt(&block["title"], "text");
+            out.push(match picture(block) {
+                Some(picture) => Block::Image { picture, title },
+                None => Block::Unsupported("image".into()),
+            });
         }
         "video" => {
             let by = [str_of(block, "provider_name"), str_of(block, "author_name")];
@@ -738,7 +755,10 @@ fn rich_inline(value: &Value) -> Option<Inline> {
             id: Id::new(str_of(value, "usergroup_id")),
             handle: None,
         },
-        "broadcast" => Inline::Broadcast(Broadcast::parse(str_of(value, "range"))?),
+        "broadcast" => match Broadcast::parse(str_of(value, "range")) {
+            Some(range) => Inline::Broadcast(range),
+            None => Inline::Text(format!("@{}", opt(value, "range")?), style),
+        },
         "emoji" => {
             let name = str_of(value, "name");
             Inline::Emoji(match value["skin_tone"].as_u64() {
@@ -748,7 +768,7 @@ fn rich_inline(value: &Value) -> Option<Inline> {
         }
         "color" => Inline::Text(opt(value, "value")?, style),
         "date" => Inline::Date {
-            secs: value["timestamp"].as_i64()?,
+            secs: whole(&value["timestamp"]).unwrap_or(0),
             format: opt(value, "format").unwrap_or_else(|| "{date_short}".into()),
             fallback: str_of(value, "fallback").to_owned(),
         },
@@ -757,7 +777,11 @@ fn rich_inline(value: &Value) -> Option<Inline> {
             id: opt(value, "id")?,
             kind: str_of(value, "data_type").to_owned(),
         },
-        _ => return None,
+        // Something new, or something wrong. Its words are better than a hole in the text.
+        _ => {
+            let names = ["text", "fallback", "name", "title", "url", "value"];
+            Inline::Text(names.iter().find_map(|name| opt(value, name))?, style)
+        }
     })
 }
 

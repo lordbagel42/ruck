@@ -354,6 +354,13 @@ pub enum Event {
     },
     SignedOut(String),
     Emoji(CustomEmoji),
+    /// People that Slack does not know, or does not show to this user.
+    Nobody(Vec<Id>),
+    /// Somebody removed custom emoji, or gave one a new name.
+    EmojiGone {
+        names: Vec<String>,
+        new: CustomEmoji,
+    },
     /// A page of all custom emoji came. This is the marker of the next one.
     EmojiPage(Option<String>),
     Users(Vec<User>),
@@ -2223,7 +2230,13 @@ async fn finder(
                     return;
                 }
                 let args = json!({"check_interaction": true, "include_profile_only_users": true, "updated_ids": ids});
-                let found = users(&found(&client, "users/info", args).await);
+                let answer = found(&client, "users/info", args).await;
+                let found = users(&answer);
+                let mut nobody = chunk;
+                nobody.retain(|id| answer.is_array() && !found.iter().any(|user| user.id == *id));
+                if !nobody.is_empty() {
+                    out.send(Event::Nobody(nobody));
+                }
                 if !found.is_empty() {
                     out.send(Event::Users(found));
                 }
@@ -2819,6 +2832,21 @@ pub fn live_event(value: &Value) -> Option<Event> {
             ))
             .collect(),
         ),
+        "emoji_changed" if value["subtype"] == "remove" => {
+            let names = value["names"].as_array()?.iter();
+            Event::EmojiGone {
+                names: names.filter_map(|n| Some(n.as_str()?.to_owned())).collect(),
+                new: CustomEmoji::default(),
+            }
+        }
+        "emoji_changed" if value["subtype"] == "rename" => {
+            let name = value["new_name"].as_str()?.to_owned();
+            let picture = value["value"].as_str().map(str::to_owned);
+            Event::EmojiGone {
+                names: vec![value["old_name"].as_str()?.to_owned()],
+                new: picture.map(|picture| (name, picture)).into_iter().collect(),
+            }
+        }
         "subteam_created" | "subteam_updated" => Event::Usergroups(
             Usergroup::from_json(&value["subteam"])
                 .into_iter()

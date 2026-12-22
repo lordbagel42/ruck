@@ -344,6 +344,8 @@ pub struct Store {
     /// The conversations with new messages since the socket opened, and which of these name the
     /// user, while the counts are on their way.
     uncounted: Option<FxHashMap<Id, Vec<Ts>>>,
+    /// People that Slack does not know.
+    nobody: FxHashSet<Id>,
     /// What the user read and Slack did not hear yet.
     marking: FxHashMap<Id, Ts>,
     /// The newest message that the counts include, where the socket did not bring it yet.
@@ -450,6 +452,11 @@ impl Store {
             self.want(id);
         }
         user
+    }
+
+    /// Whether Slack has no name for a person.
+    pub fn is_nobody(&self, id: &str) -> bool {
+        self.nobody.contains(id)
     }
 
     /// Asks once for a user or channel that is not loaded.
@@ -1708,6 +1715,17 @@ impl Store {
                 }
             }
             Event::Disconnected { .. } => self.connected = false,
+            Event::Nobody(ids) => {
+                self.nobody.extend(ids);
+                self.names_version += 1;
+            }
+            Event::EmojiGone { names, new } => {
+                for name in names {
+                    self.emoji.remove(&name);
+                }
+                self.emoji.extend(new);
+                self.names_version += 1;
+            }
             Event::Emoji(emoji) => {
                 for (name, value) in emoji {
                     if self.emoji.get(&name) != Some(&value) {
@@ -2104,7 +2122,7 @@ impl Store {
     }
 
     fn put_channel(&mut self, mut channel: Channel) {
-        let mut moves = true;
+        let moves;
         if let Some(known) = self.channels.get(&channel.id) {
             // Lists and join events do not carry the read state.
             channel.last_read = channel.last_read.max(known.last_read);
@@ -2125,6 +2143,7 @@ impl Store {
         } else {
             // Messages that name it show its ID or nothing until now.
             self.names_version += 1;
+            moves = channel.is_member || channel.is_open;
         }
         self.channels.insert(channel.id.clone(), channel);
         self.detail_version += 1;

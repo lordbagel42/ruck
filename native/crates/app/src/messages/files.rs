@@ -174,11 +174,11 @@ fn list(s: &State, spot: &Spot, ts: Ts, files: &[File]) -> Vec<El> {
             out.push(snippet(s, file));
             continue;
         }
-        if file.is_audio() && !file.is_deleted() {
+        if file.is_audio() && file.trouble().is_none() {
             out.push(media::audio(s, spot, ts, file, CARD));
             continue;
         }
-        if file.is_video() && !file.is_deleted() {
+        if file.is_video() && file.trouble().is_none() {
             let size = [file.original_w, file.original_h];
             let picture = if size[0] == 0 { [480, 270] } else { size };
             let picture = image(s, &file.thumb_video, picture, MAX, 8.0);
@@ -191,8 +191,8 @@ fn list(s: &State, spot: &Spot, ts: Ts, files: &[File]) -> Vec<El> {
             continue;
         }
         count += 1;
-        cards = cards.child(if file.is_deleted() {
-            gone(file, width)
+        cards = cards.child(if let Some(trouble) = file.trouble() {
+            gone(file, trouble, width)
         } else {
             let width = match file.filetype.as_str() {
                 "quip" if files.len() == 1 => CANVAS_CARD,
@@ -251,7 +251,7 @@ fn files_title(files: &[File], folded: bool) -> El {
     if files.len() > 1 {
         let all: Vec<(String, String)> = files
             .iter()
-            .filter(|file| !file.is_deleted())
+            .filter(|file| file.trouble().is_none())
             .map(|file| (file.url_private.clone(), file.name.clone()))
             .collect();
         line = line
@@ -527,11 +527,16 @@ fn card(s: &State, file: &File, width: f32) -> El {
         .child(actions(file, None).group_opacity(0.0, 1.0))
 }
 
-fn gone(file: &File, width: f32) -> El {
-    let label = if file.name.is_empty() {
-        "This file was deleted.".to_owned()
-    } else {
+fn gone(file: &File, trouble: &str, width: f32) -> El {
+    let label = if file.is_deleted() && !file.name.is_empty() {
         format!("{} was deleted.", file.name)
+    } else {
+        trouble.to_owned()
+    };
+    let icon = if file.is_deleted() {
+        Icon::Trash
+    } else {
+        Icon::Info
     };
     row()
         .w(width)
@@ -541,7 +546,7 @@ fn gone(file: &File, width: f32) -> El {
         .items_center()
         .radius(12.0)
         .border(1.0, theme::border())
-        .child(Icon::Trash.el(20.0, theme::faint()))
+        .child(icon.el(20.0, theme::faint()))
         .child(
             text(label)
                 .font(theme::BODY)

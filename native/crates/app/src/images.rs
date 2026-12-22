@@ -25,6 +25,8 @@ const PREVIEW_SIDE: u32 = 1024;
 const FULL_SIDE: u32 = 8192;
 const DOWNLOADS: usize = 16;
 const RETRY_AFTER: Duration = Duration::from_secs(20);
+/// A long fling asks for thousands of pictures. Only the last ones can still show.
+const MAX_WAITING: usize = 300;
 
 /// A picture that may still load.
 #[derive(Clone)]
@@ -35,7 +37,8 @@ pub struct Picture {
 
 #[derive(Default)]
 struct Progress {
-    end: OnceLock<Result<[u32; 2], Instant>>,
+    /// The size, or when it failed. `None` where the picture was not worth the wait.
+    end: OnceLock<Result<[u32; 2], Option<Instant>>>,
     /// A view needs to know the size to lay the picture out.
     awaited: AtomicBool,
     /// The decoder of a picture that moves.
@@ -156,7 +159,7 @@ impl Pictures {
             let size = rune::probe_raster(&bytes, ImageLimits::new());
             let end = size
                 .map(|size| size.encoded_size)
-                .map_err(|_| Instant::now());
+                .map_err(|_| Some(Instant::now()));
             progress.end.set(end).ok();
             if progress.awaited.load(Ordering::Relaxed) {
                 changes.fetch_add(1, Ordering::Relaxed);
@@ -180,6 +183,16 @@ impl Pictures {
     /// Grows when a picture failed, or when one has a size that a view did not know.
     pub fn changes(&self) -> u64 {
         self.changes.load(Ordering::Relaxed)
+    }
+
+    /// The network is back, so what failed loads again.
+    pub fn retry(&self) {
+        let entries = &mut self.known.borrow_mut().entries;
+        let before = entries.len();
+        entries.retain(|_, entry| !entry.picture.failed());
+        if entries.len() < before {
+            self.changes.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Whether every picture that a view asked for has loaded or failed.
@@ -209,7 +222,9 @@ impl Pictures {
         let key = (Box::from(url), full);
         if let Some(entry) = known.entries.get_mut(&key) {
             entry.used = clock;
-            let stale = matches!(entry.picture.state.end.get(), Some(Err(at)) if at.elapsed() > RETRY_AFTER);
+            let old = |at: &Option<Instant>| at.is_none_or(|at| at.elapsed() > RETRY_AFTER);
+            let end = entry.picture.state.end.get();
+            let stale = end.is_some_and(|end| end.as_ref().is_err_and(old));
             if !stale {
                 return Some(entry.picture.clone());
             }
@@ -258,7 +273,14 @@ impl Pictures {
             decoder,
         };
         self.waiting.fetch_add(1, Ordering::AcqRel);
-        lock(&network.jobs).push(job);
+        {
+            let mut jobs = lock(&network.jobs);
+            jobs.push(job);
+            if jobs.len() > MAX_WAITING {
+                // Its view asks again if it comes back.
+                jobs.remove(0).picture.state.end.set(Err(None)).ok();
+            }
+        }
         let (network, cache) = (network.clone(), cache.clone());
         let (changes, waiting) = (self.changes.clone(), self.waiting.clone());
         let waker = waker.clone();
@@ -270,7 +292,7 @@ impl Pictures {
                 let state = job.picture.state.clone();
                 let end = run(&network.client, &cache, job).await;
                 let failed = end.is_err();
-                state.end.set(end).ok();
+                state.end.set(end.map_err(Some)).ok();
                 if failed || state.awaited.load(Ordering::Relaxed) {
                     changes.fetch_add(1, Ordering::Relaxed);
                 }

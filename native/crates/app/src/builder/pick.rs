@@ -52,7 +52,7 @@ pub fn open(s: &mut State, anchor: impl Into<String>, want: Want, then: Then, tx
     match &*want.kind {
         "list_id" => load_files(s, "lists"),
         "canvas_id" => load_files(s, "canvases"),
-        "usergroup_id" => s.send(Cmd::FindGroups {
+        "usergroup_id" | "collection" | "member" => s.send(Cmd::FindGroups {
             query: String::new(),
         }),
         _ => {}
@@ -79,6 +79,9 @@ fn of<'a>(kind: &'a str, value: &str) -> &'a str {
     match kind {
         "entity" if value.starts_with(['U', 'W']) => "user_id",
         "entity" => "channel_id",
+        "member" if value.starts_with('S') => "usergroup_id",
+        "member" => "user_id",
+        "collection" => "usergroup_id",
         other => other,
     }
 }
@@ -99,7 +102,11 @@ pub fn words(s: &State, kind: &str, value: &str) -> String {
         "usergroup_id" => {
             let store = s.store();
             let group = store.usergroup(value);
-            group.map_or_else(|| value.to_owned(), |group| format!("@{}", group.handle))
+            let name = |group: &taut_slack::model::Usergroup| match kind {
+                "collection" => group.name.clone(),
+                _ => format!("@{}", group.handle),
+            };
+            group.map_or_else(|| value.to_owned(), |group| name(group))
         }
         "list_id" | "canvas_id" => {
             let known = s.builder.names.get(value);
@@ -166,7 +173,7 @@ fn lines(s: &State, pick: &Pick) -> Vec<Line> {
         let heading = (group != Some(&var.from)).then(|| {
             let step = flow.and_then(|flow| Some((flow.number(&var.from)?, flow.step(&var.from)?)));
             match step {
-                Some((number, step)) => format!("{number}. {}", step.function.title),
+                Some((number, step)) => format!("{number} {}", step.function.title),
                 None => flow.map(|flow| flow.title.clone()).unwrap_or_default(),
             }
         });
@@ -195,8 +202,22 @@ fn lines(s: &State, pick: &Pick) -> Vec<Line> {
         names.sort_unstable_by(|a, b| a.1.cmp(&b.1));
         names
     };
+    let groups = || {
+        let store = s.store();
+        let groups = store.usergroups.iter().filter(|group| {
+            group.name.to_lowercase().contains(&query) || group.handle.contains(&query)
+        });
+        let groups = groups.map(|group| {
+            let id = group.id.to_string();
+            if pick.kind == "collection" {
+                return (id, group.name.clone(), String::new());
+            }
+            (id, format!("@{}", group.handle), group.name.clone())
+        });
+        groups.collect::<Vec<_>>()
+    };
     let (title, found) = match &*pick.kind {
-        "user_id" => {
+        "user_id" | "member" => {
             let found = s.store().find_users(&query, SHOWN, &Default::default());
             (
                 "People",
@@ -230,28 +251,24 @@ fn lines(s: &State, pick: &Pick) -> Vec<Line> {
             });
             ("People and channels", targets(found))
         }
-        "usergroup_id" => {
-            let store = s.store();
-            let groups = store.usergroups.iter().filter(|group| {
-                group.name.to_lowercase().contains(&query) || group.handle.contains(&query)
-            });
-            let groups = groups.map(|group| {
-                let name = format!("@{}", group.handle);
-                (group.id.to_string(), name, group.name.clone())
-            });
-            ("User groups", groups.collect())
-        }
+        "usergroup_id" | "collection" => ("User groups", groups()),
         "list_id" => ("Lists", files("lists")),
         "canvas_id" => ("Canvases", files("canvases")),
         _ => ("", Vec::new()),
     };
-    for (at, (id, name, detail)) in found.into_iter().enumerate() {
-        out.push(Line {
-            heading: (at == 0 && !title.is_empty()).then(|| title.to_owned()),
-            id,
-            name,
-            detail,
-        });
+    let mut all = vec![(title, found)];
+    if pick.kind == "member" {
+        all.push(("User groups", groups()));
+    }
+    for (title, found) in all {
+        for (at, (id, name, detail)) in found.into_iter().enumerate() {
+            out.push(Line {
+                heading: (at == 0 && !title.is_empty()).then(|| title.to_owned()),
+                id,
+                name,
+                detail,
+            });
+        }
     }
     out
 }
@@ -352,11 +369,7 @@ pub fn view(s: &State) -> El {
             .pr(20.0)
             .gap(6.0)
             .center_y()
-            .fill(if here {
-                theme::selected()
-            } else {
-                theme::CLEAR
-            })
+            .fill(if here { theme::accent() } else { theme::CLEAR })
             .on_pointer_move(move |s: &mut State, _| {
                 if let Some(pick) = &mut s.builder.pick {
                     pick.at = row_at;

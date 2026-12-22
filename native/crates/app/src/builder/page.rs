@@ -3,15 +3,16 @@
 use std::rc::Rc;
 
 use rune::{
-    Align, Cx, El, LineCap, PointerPress, Shape, Side, Tx, canvas, col, el, row, spacer, text,
+    Align, Color, Cx, El, LineCap, PointerPress, Shape, Side, Tx, canvas, col, el, row, spacer,
+    text,
 };
 use serde_json::Value;
 use taut_slack::body;
 
-use super::flow::{BRANCHES, FORM, Flow, Kind, Step};
+use super::flow::{BRANCHES, FORM, Flow, Function, GATHER, Kind, REPEAT, Step};
 use super::{
     branch, copy_step, create, delete_step, form, label, library, load, move_step, open, pick,
-    plate, publish, question, runs, start, token, transfer,
+    plate, publish, question, repeat, runs, start, token, transfer,
 };
 use crate::cards::Load;
 use crate::icons::Icon;
@@ -37,6 +38,8 @@ pub fn icon(function: &str, category: &str) -> Icon {
         "add_pin" => return Icon::Pin,
         "delay" => return Icon::Clock,
         "case_step" => return Icon::AddBranch,
+        REPEAT => return Icon::Repeat,
+        GATHER => return Icon::Search,
         _ => {}
     }
     match category {
@@ -48,6 +51,14 @@ pub fn icon(function: &str, category: &str) -> Icon {
         "User Groups" => Icon::Mention,
         "Utilities" => Icon::Tools,
         _ => Icon::Bolt,
+    }
+}
+
+/// What stands for a step: the picture of its app, or its icon.
+pub fn sign(s: &State, function: &Function, size: f32, color: Color) -> El {
+    match &function.app {
+        Some((_, Some(url))) => ui::picture(&s.pictures, url, size),
+        _ => icon(&function.name, &function.category).el(size, color),
     }
 }
 
@@ -327,11 +338,15 @@ fn plain(words: impl Into<String>) -> El {
 }
 
 fn box_icon(icon: Icon) -> El {
+    box_sign(icon.el(20.0, theme::body()))
+}
+
+fn box_sign(sign: El) -> El {
     el().size(36.0, 36.0)
         .radius(8.0)
         .center()
         .fill(theme::bg())
-        .child(icon.el(20.0, theme::body()))
+        .child(sign)
 }
 
 fn card() -> El {
@@ -623,6 +638,7 @@ fn edit_step(s: &mut State, step: &Step, tx: &mut Tx) {
     match step.kind {
         Kind::Step => form::edit(s, step, tx),
         Kind::Case => branch::edit(s, step, tx),
+        Kind::Loop => repeat::edit(s, step, tx),
         Kind::Switch => {}
     }
 }
@@ -707,7 +723,7 @@ fn function_card(s: &State, flow: &Flow, step: &Step) -> El {
     let line = row()
         .h(CARD)
         .pl(13.0)
-        .child(box_icon(icon(&step.function.name, &step.function.category)))
+        .child(box_sign(sign(s, &step.function, 20.0, theme::body())))
         .child(
             row()
                 .grow(1.0)
@@ -921,14 +937,8 @@ fn switch(s: &State, flow: &Flow, step: &Step) -> Vec<El> {
     out
 }
 
-/// What usually follows a form.
-fn suggestion(form: &Step) -> El {
-    let button = |key: &'static str, label: &str, icon: Icon, name: &'static str| {
-        let after = form.id.clone();
-        ui::icon_text_button(key, icon, label)
-            .radius(8.0)
-            .on_press(move |s: &mut State, tx: &mut Tx| library::add(s, name, &after, tx))
-    };
+/// A blue card with what usually follows a step.
+fn advice(detail: &str, buttons: Vec<El>) -> El {
     row()
         .w_full()
         .pl(13.0)
@@ -939,6 +949,7 @@ fn suggestion(form: &Step) -> El {
         .radius(8.0)
         .fill(theme::blue_wash())
         .border(1.0, theme::alpha(theme::link(), 0.6))
+        .border_dash(4.0, 3.0)
         .child(
             el().size(36.0, 36.0)
                 .mt(3.0)
@@ -952,35 +963,81 @@ fn suggestion(form: &Step) -> El {
                 .grow(1.0)
                 .shrink()
                 .child(plain("Suggested Step"))
-                .child(words(
-                    "Choose where you’d like to save your form responses.",
-                    theme::BODY,
-                    theme::body(),
-                ))
-                .child(
-                    row()
-                        .mt(11.0)
-                        .gap(8.0)
-                        .child(button(
-                            "suggest-list",
-                            "List",
-                            Icon::CheckList,
-                            "list_add_record",
-                        ))
-                        .child(button(
-                            "suggest-message",
-                            "Channel Message",
-                            Icon::Bubble,
-                            "send_message",
-                        ))
-                        .child(button(
-                            "suggest-branch",
-                            "Add a Branch",
-                            Icon::AddBranch,
-                            "case_step",
-                        )),
-                ),
+                .child(words(detail, theme::BODY, theme::body()))
+                .child(row().mt(11.0).gap(8.0).children(buttons)),
         )
+}
+
+fn suggestion(form: &Step) -> El {
+    let button = |key: &'static str, label: &str, icon: Icon, name: &'static str| {
+        let after = form.id.clone();
+        ui::icon_text_button(key, icon, label)
+            .radius(8.0)
+            .on_press(move |s: &mut State, tx: &mut Tx| library::add(s, name, &after, tx))
+    };
+    advice(
+        "Choose where you’d like to save your form responses.",
+        vec![
+            button("suggest-list", "List", Icon::CheckList, "list_add_record"),
+            button(
+                "suggest-message",
+                "Channel Message",
+                Icon::Bubble,
+                "send_message",
+            ),
+            button(
+                "suggest-branch",
+                "Add a Branch",
+                Icon::AddBranch,
+                "case_step",
+            ),
+        ],
+    )
+}
+
+fn suggest_repeat(made: &Step) -> El {
+    let after = made.id.clone();
+    let button = ui::small_button("suggest-repeat", "", Look::Plain)
+        .label("Repeat")
+        .w(80.0)
+        .h(36.0)
+        .radius(8.0)
+        .child(Icon::Repeat.el(18.0, theme::text()))
+        .on_press(move |s: &mut State, tx: &mut Tx| library::add(s, REPEAT, &after, tx));
+    advice("Repeat for each item in your collection.", vec![button])
+}
+
+/// The card of a loop, with the steps that it repeats.
+fn loop_card(s: &State, flow: &Flow, step: &Step) -> El {
+    let orange = theme::hex(0xe8_91_2d);
+    let over = pick::words(s, "collection", &step.over);
+    let line = row()
+        .h(CARD)
+        .pl(13.0)
+        .child(box_sign(Icon::Repeat.el(20.0, orange)).fill(theme::alpha(orange, 0.18)))
+        .child(
+            row()
+                .grow(1.0)
+                .shrink()
+                .gap(5.0)
+                .center_y()
+                .child(plain("Repeat for each item in"))
+                .child(if super::flow::is_token(&step.over) {
+                    token(&over)
+                } else {
+                    plate(&over, None)
+                }),
+        );
+    let inner = if step.steps.is_empty() {
+        let after = step.id.clone();
+        let add = add_button(format!("add-step-{after}"), "Add a step", Icon::Plus);
+        let add = add.on_press(move |s: &mut State, tx: &mut Tx| library::steps(s, &after, tx));
+        vec![el().h(20.0), add]
+    } else {
+        steps(s, flow, &step.steps, &step.id)
+    };
+    let inner = col().w_full().px(20.0).pb(20.0).children(inner);
+    step_card(s, step, "Repeat".to_owned(), line, Some(inner))
 }
 
 /// A list of steps, each with the space after it, and the button that adds one. `parent` is the
@@ -993,15 +1050,22 @@ fn steps(s: &State, flow: &Flow, list: &[Step], parent: &str) -> Vec<El> {
     for step in list {
         if step.kind == Kind::Switch {
             out.extend(switch(s, flow, step));
+        } else if step.kind == Kind::Loop {
+            out.push(loop_card(s, flow, step));
         } else {
             out.push(function_card(s, flow, step));
             out.push(gap(s, &step.id));
         }
     }
     let last = list.last();
-    if last.is_some_and(|last| last.kind == Kind::Switch) {
-        // A branch ends the workflow.
+    if last.is_some_and(Step::ends) {
         return out;
+    }
+    if let Some(made) = last.filter(|last| last.function.name == GATHER)
+        && flow.refuses(REPEAT, &made.id).is_none()
+    {
+        out.push(suggest_repeat(made));
+        out.push(gap(s, &made.id));
     }
     if let Some(form) = last.filter(|last| last.function.name == FORM && parent.is_empty()) {
         out.push(suggestion(form));

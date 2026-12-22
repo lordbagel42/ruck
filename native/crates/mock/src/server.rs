@@ -1501,7 +1501,7 @@ fn push(list: &mut Value, item: Value) {
 
 /// Slack's lookup service for people and channels, which its own code calls Flannel.
 /// The groups of people that a message can mention.
-fn usergroups() -> Vec<Value> {
+pub fn usergroups() -> Vec<Value> {
     let group = |id: &str, handle: &str, name: &str, about: &str, users: &[&str]| {
         json!({
             "id": id, "team_id": "T0MOCK0001", "is_usergroup": true, "is_subteam": true,

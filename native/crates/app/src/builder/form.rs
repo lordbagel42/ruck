@@ -7,10 +7,10 @@ use rustc_hash::FxHashMap;
 use serde_json::{Map, Value, json};
 use taut_slack::body::{self, Body, Inline};
 
-use super::flow::{self, FORM, Function, Param, Step, Var, read_words, write_words};
+use super::flow::{self, FORM, Function, GATHER, Param, Step, Var, read_words, write_words};
 use super::{
     Frame, REQUIRED, Window, button, cancel, check, close, frame, fresh_id, heading, main_button,
-    missing, pick, question, quiet, save_step, show, titled, vars,
+    missing, pick, question, quiet, repeat, save_step, show, titled, vars,
 };
 use crate::cards::Load;
 use crate::composer::{self, draft};
@@ -172,6 +172,9 @@ pub fn begin(s: &mut State, function: &Rc<Function>, after: &str, back: Option<R
 
 /// Opens the window for a step of the workflow.
 pub fn edit(s: &mut State, step: &Step, tx: &mut Tx) {
+    if step.function.name == GATHER {
+        return repeat::edit_gather(s, step, tx);
+    }
     // The newer list says more about the settings than the step does.
     let mut step = step.clone();
     let known = s
@@ -563,8 +566,20 @@ pub fn choices(
     wrong: bool,
     set: impl Fn(&mut State, String, &mut Tx) + Clone + 'static,
 ) -> El {
+    choices_or(key, now, CHOOSE, list, wrong, set)
+}
+
+/// The same with other words in the empty field.
+pub fn choices_or(
+    key: String,
+    now: &str,
+    hint: &str,
+    list: Vec<(String, String)>,
+    wrong: bool,
+    set: impl Fn(&mut State, String, &mut Tx) + Clone + 'static,
+) -> El {
     let label = list.iter().find(|(value, _)| value == now);
-    let label = label.map_or(CHOOSE, |(_, label)| label).to_owned();
+    let label = label.map_or(hint, |(_, label)| label).to_owned();
     let (anchor, now) = (key.clone(), now.to_owned());
     let field = ui::select(&key, &label);
     let field = if wrong {

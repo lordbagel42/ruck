@@ -93,7 +93,7 @@ fn newest(s: &State) -> String {
 fn a_new_workflow_writes_a_message() {
     let mut window = window();
     // "Send a message to a channel", to the channel where somebody starts it.
-    window.click("library-0");
+    window.click("library-1");
     window.click("step-channel_id");
     settle(&mut window);
     window.press(Key::Enter);
@@ -129,7 +129,7 @@ fn message_in(window: &mut Window, branch: &str, words: &str) {
     let before = steps_in(&window.rt.state);
     window.click(&format!("add-step-{branch}"));
     settle(window);
-    window.click("library-0");
+    window.click("library-1");
     window.click("step-channel_id");
     settle(window);
     window.press(Key::Enter);
@@ -171,7 +171,7 @@ fn answer(window: &mut Window, boxes: &[usize], wanted: &str) {
 #[test]
 fn a_run_goes_into_the_branch_whose_rule_holds() {
     let mut window = window();
-    window.click("library-1");
+    window.click("library-2");
     settle(&mut window);
     window.write("Order");
     window.click("add-question");
@@ -242,7 +242,7 @@ fn a_run_goes_into_the_branch_whose_rule_holds() {
 
 /// Fills in the window for a form with one short question.
 fn form(window: &mut Window, title: &str) {
-    window.click("library-1");
+    window.click("library-2");
     settle(window);
     window.write(title);
     window.click("add-question");
@@ -289,12 +289,12 @@ fn a_second_form_follows_the_first() {
 #[test]
 fn a_changed_window_asks_before_it_closes() {
     let mut window = window();
-    window.click("library-1");
+    window.click("library-2");
     settle(&mut window);
     window.press(Key::Escape);
     assert!(window.rt.state.overlay.is_none(), "nothing was lost");
     window.click("add-steps");
-    window.click("library-1");
+    window.click("library-2");
     settle(&mut window);
     window.write("Order");
     window.press(Key::Escape);
@@ -341,4 +341,53 @@ fn a_file_brings_a_workflow_back() {
     assert_eq!(flow.title, "Say good morning");
     assert!(!flow.published);
     assert_eq!(flow.steps.len(), steps);
+}
+
+#[test]
+fn a_loop_runs_its_steps_for_each_item() {
+    let mut window = window();
+    window.write("object");
+    window.press(Key::Enter);
+    settle(&mut window);
+    window.click("gather-kind");
+    window.click("menu-0-2");
+    settle(&mut window);
+    window.write("Apples");
+    window.click("gather-add");
+    settle(&mut window);
+    window.write("Nuts");
+    window.click("builder-ok");
+    window.until("the collection is saved", |s| {
+        steps(s) == 1 && s.overlay.is_none()
+    });
+    // The loop takes the collection before it by itself.
+    window.click("suggest-repeat");
+    window.click("builder-ok");
+    window.until("the loop is saved", |s| {
+        steps(s) == 2 && s.overlay.is_none()
+    });
+    let holder = window.rt.state.builder.flow.as_ref().unwrap().steps[1].clone();
+    assert_eq!((holder.kind, holder.item.as_str()), (Kind::Loop, "string"));
+    window.click(&format!("add-step-{}", holder.id));
+    settle(&mut window);
+    window.write("to a channel");
+    window.press(Key::Enter);
+    settle(&mut window);
+    window.click("step-channel_id");
+    settle(&mut window);
+    window.press(Key::Enter);
+    window.run(|s, tx| crate::composer::focus_note(s, tx));
+    window.write("Buy ");
+    window.click("insert-variable");
+    settle(&mut window);
+    window.write("current");
+    window.press(Key::Enter);
+    window.click("builder-ok");
+    window.until("the step in the loop is saved", |s| {
+        let flow = s.builder.flow.as_ref().unwrap();
+        flow.steps[1].steps.len() == 1 && s.overlay.is_none()
+    });
+    publish(&mut window, "Shop");
+    start(&mut window);
+    window.until("it goes over all items", |s| newest(s) == "Buy Nuts");
 }

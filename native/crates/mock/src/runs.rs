@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::builder::{FORM, LOOP, SWITCH};
 use crate::canvas::Canvas;
+use crate::server::usergroups;
 use crate::world::{Audience, World, micros, now, ts};
 
 type Answer = Result<Value, &'static str>;
@@ -239,6 +240,19 @@ fn names(value: &Value) -> Vec<String> {
     all.iter().map(words).filter(|id| !id.is_empty()).collect()
 }
 
+/// The items of a collection, with the people of a user group in place of the group.
+fn members(items: &[String]) -> Vec<Value> {
+    let groups = usergroups();
+    let mut out = Vec::new();
+    for item in items {
+        match groups.iter().find(|group| group["id"] == item.as_str()) {
+            Some(group) => out.extend(group["users"].as_array().into_iter().flatten().cloned()),
+            None => out.push(json!(item)),
+        }
+    }
+    out
+}
+
 /// A line of the activity log, with the values that Slack's client draws in it.
 fn said(template: &str, values: &[(&str, &str, &str)]) -> Value {
     let values = values
@@ -444,8 +458,7 @@ impl World {
                 return Ok(Next::Quiet);
             }
             LOOP => {
-                let items = run.value(&step["loop_config"]["collection"][0]);
-                let items = items.as_array().cloned().unwrap_or_default();
+                let items = members(&names(&run.value(&step["loop_config"]["collection"][0])));
                 let inner = step["steps"].as_array().cloned().unwrap_or_default();
                 for item in items.iter().rev() {
                     for one in inner.iter().rev() {
@@ -684,14 +697,9 @@ impl World {
                 done("Updated an item in {list}", &[("list", "LIST", &list)])
             }
             "Fn012N" => {
-                let kinds = ["string_values", "user_ids", "channel_ids"];
-                let items = kinds
-                    .iter()
-                    .map(|name| input(name))
-                    .find(|value| value.is_array());
-                let items = items.unwrap_or_else(|| json!([]));
-                let count = names(&items).len().to_string();
-                gives.push(("collection", items));
+                let items = members(&names(&input("collection_order")));
+                let count = items.len().to_string();
+                gives.push(("collection", items.into()));
                 done(
                     "Made a collection with {count} items",
                     &[("count", "TEXT", &count)],

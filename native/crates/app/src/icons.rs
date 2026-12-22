@@ -235,6 +235,7 @@ pub enum Icon {
     History,
     /// An arrow back.
     Undo,
+    Repeat,
     /// A box with a light in it.
     Callout,
     Columns2,
@@ -696,6 +697,9 @@ impl Icon {
             }
             Self::Columns3 => {
                 "M4.500 3.500h11A1.500 1.500 0 0 1 17 5v10a1.500 1.500 0 0 1-1.500 1.500h-11A1.500 1.500 0 0 1 3 15V5a1.500 1.500 0 0 1 1.500-1.500zM7.700 3.500v13M12.300 3.500v13"
+            }
+            Self::Repeat => {
+                "M16.300 8A6.700 6.700 0 0 0 4.500 6.200M16.800 3.800V8.200h-4.400M3.700 12a6.700 6.700 0 0 0 11.800 1.800M3.200 16.200v-4.400h4.400"
             }
             Self::Undo => "M7.500 4L3.500 8l4 4M4 8h7.500a4.500 4.500 0 0 1 0 9H8",
             Self::History => {

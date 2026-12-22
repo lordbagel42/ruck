@@ -12,6 +12,7 @@ mod page;
 mod pick;
 mod publish;
 mod question;
+mod repeat;
 pub mod runs;
 mod schedule;
 mod start;
@@ -52,6 +53,10 @@ pub enum Window {
     Preview,
     Button,
     Branch,
+    /// What a loop goes over.
+    Repeat,
+    /// The items of a collection.
+    Gather,
     /// The settings of how the workflow starts.
     Start,
     /// The list of a field, over its window.
@@ -89,6 +94,7 @@ pub struct Ui {
     question: question::Ui,
     button: button::Ui,
     branch: branch::Ui,
+    repeat: repeat::Ui,
     start: start::Ui,
     pick: Option<pick::Pick>,
     finish: publish::Ui,
@@ -241,7 +247,7 @@ fn load_parts(s: &mut State) {
                 .collect();
         },
     );
-    for kind in ["builtins", "utilities"] {
+    for kind in ["builtins", "utilities", "installed_apps"] {
         let params = vec![("function_type", kind.to_owned())];
         s.ask("functions.list", params, |s, result, _| {
             let Ok(found) = result else { return };
@@ -500,6 +506,9 @@ fn leave(s: &mut State, then: Run, tx: &mut Tx) {
         Some(Overlay::Builder(Window::Question)) => question::now(s) != s.builder.question.first,
         Some(Overlay::Builder(Window::Button)) => button::now(s) != s.builder.button.first,
         Some(Overlay::Builder(Window::Branch)) => branch::now(s) != s.builder.first,
+        Some(Overlay::Builder(Window::Repeat | Window::Gather)) => {
+            repeat::now(s) != s.builder.first
+        }
         Some(Overlay::Builder(Window::Start)) => start::now(s) != s.builder.first,
         _ => false,
     };
@@ -524,6 +533,8 @@ pub fn window(s: &State, window: Window, cx: &mut rune::Cx<State>) -> El {
         Window::Preview => question::preview(s),
         Window::Button => button::view(s),
         Window::Branch => branch::view(s),
+        Window::Repeat => repeat::view(s),
+        Window::Gather => repeat::gather_view(s),
         Window::Start => start::view(s),
         Window::Pick => pick::view(s),
         Window::Finish => publish::finish_view(s),

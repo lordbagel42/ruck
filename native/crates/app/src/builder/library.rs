@@ -4,21 +4,40 @@ use std::rc::Rc;
 
 use rune::{Align, Color, Cursor, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
 
-use super::flow::Function;
-use super::{Window, branch, close, form, page, shade, show, start};
+use super::flow::{Function, GATHER, REPEAT};
+use super::{Window, branch, close, form, page, repeat, shade, show, start};
 use crate::icons::Icon;
 use crate::state::State;
 use crate::workflows::words;
 use crate::{theme, ui};
 
 /// The steps that people use most.
-const QUICK: [&str; 4] = ["send_message", "open_form", "case_step", "send_dm"];
+const QUICK: [&str; 5] = [REPEAT, "send_message", "open_form", "case_step", "send_dm"];
+
+/// Slack's groups of steps for a purpose, with the categories that they show.
+const COLLECTIONS: [(&str, &[&str]); 9] = [
+    ("Sales", &["Channels", "Messages"]),
+    ("Meetings", &["Canvas", "Channels", "Messages"]),
+    ("Customer support", &["Channels", "Messages"]),
+    ("Data management", &["Forms", "Lists"]),
+    ("Developer tools", &["Channels", "Lists", "Messages"]),
+    ("Project management", &["Canvas", "Forms", "Lists"]),
+    ("Document management", &["Canvas", "Lists"]),
+    ("Business operations", &["Channels", "Forms", "User Groups"]),
+    ("Communication", &["Channels", "Messages"]),
+];
+/// How many steps of a category a collection shows, and how many collections stand in a row.
+const FEW: usize = 3;
+const PURPLE: u32 = 0xbc_80_ce;
 
 #[derive(Default)]
 pub struct Ui {
     /// The step that the new one comes after. `None` chooses an event.
     after: Option<String>,
     category: Option<String>,
+    /// Whether all collections show, and which one is open.
+    all: bool,
+    collection: Option<usize>,
     query: TextEdit,
     at: usize,
 }
@@ -63,14 +82,27 @@ pub fn add(s: &mut State, name: &str, after: &str, tx: &mut Tx) {
 
 fn begin(s: &mut State, function: &Rc<Function>, back: Option<crate::overlay::Run>, tx: &mut Tx) {
     let after = s.builder.library.after.clone().unwrap_or_default();
-    if function.name == "case_step" {
-        branch::begin(s, &after, tx);
-    } else {
-        form::begin(s, function, &after, back, tx);
+    match &*function.name {
+        "case_step" => branch::begin(s, &after, tx),
+        REPEAT => repeat::begin(s, function, &after, back, tx),
+        GATHER => repeat::begin_gather(s, function, &after, back, tx),
+        _ => form::begin(s, function, &after, back, tx),
     }
 }
 
+/// Why the user cannot choose this one here.
+fn blocked(s: &State, entry: &Entry) -> Option<&'static str> {
+    let Entry::Step(function) = entry else {
+        return None;
+    };
+    let after = s.builder.library.after.as_deref()?;
+    s.builder.flow.as_ref()?.refuses(&function.name, after)
+}
+
 fn choose(s: &mut State, entry: &Entry, tx: &mut Tx) {
+    if blocked(s, entry).is_some() {
+        return;
+    }
     match entry {
         Entry::Event(at) => {
             if let Some(kind) = s.builder.starts.get(*at).cloned() {
@@ -81,24 +113,15 @@ fn choose(s: &mut State, entry: &Entry, tx: &mut Tx) {
     }
 }
 
-fn entry_words(s: &State, entry: &Entry) -> (String, String, Icon, String) {
+/// Its title, its description and its category.
+fn entry_words(s: &State, entry: &Entry) -> (String, String, String) {
     match entry {
         Entry::Event(at) => {
             let kind = &s.builder.starts[*at];
             let word = |key: &str| kind[key].as_str().unwrap_or_default().to_owned();
-            (
-                word("label"),
-                word("description"),
-                start::icon(kind),
-                String::new(),
-            )
+            (word("label"), word("description"), String::new())
         }
-        Entry::Step(one) => (
-            one.title.clone(),
-            one.about.clone(),
-            page::icon(&one.name, &one.category),
-            one.category.clone(),
-        ),
+        Entry::Step(one) => (one.title.clone(), one.about.clone(), one.category.clone()),
     }
 }
 
@@ -128,7 +151,7 @@ fn entries(s: &State) -> Vec<Entry> {
         return QUICK.iter().filter_map(named).collect();
     }
     if let Some(category) = &ui.category {
-        all.retain(|entry| entry_words(s, entry).3 == *category);
+        all.retain(|entry| entry_words(s, entry).2 == *category);
     }
     all.sort_by_cached_key(|entry| entry_words(s, entry).0);
     all
@@ -154,12 +177,16 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-fn category(label: &str, icon: Icon, here: bool) -> El {
-    let ink = if here {
+fn tab_ink(here: bool) -> Color {
+    if here {
         theme::on_color()
     } else {
         theme::body()
-    };
+    }
+}
+
+fn category(label: &str, sign: El, here: bool) -> El {
+    let ink = tab_ink(here);
     row()
         .key(format!("library-tab-{label}"))
         .role("tab")
@@ -175,7 +202,7 @@ fn category(label: &str, icon: Icon, here: bool) -> El {
         .center_y()
         .radius(6.0)
         .fill(if here { theme::accent() } else { theme::CLEAR })
-        .child(icon.el(18.0, ink))
+        .child(sign)
         .child(words(label, theme::BODY, ink))
 }
 
@@ -217,28 +244,49 @@ fn side(s: &State) -> El {
     if steps {
         let turn = |to: Option<String>| {
             move |s: &mut State, _: &mut Tx| {
-                s.builder.library.category = to.clone();
-                s.builder.library.query = TextEdit::default();
+                let ui = &mut s.builder.library;
+                *ui = Ui {
+                    after: ui.after.take(),
+                    category: to.clone(),
+                    ..Ui::default()
+                };
             }
         };
         tabs.push(
-            category("Discover", Icon::Map, ui.category.is_none())
-                .on_press(turn(None))
-                .mb(8.0),
+            category(
+                "Discover",
+                Icon::Map.el(18.0, tab_ink(ui.category.is_none())),
+                ui.category.is_none(),
+            )
+            .on_press(turn(None))
+            .mb(8.0),
         );
-        let mut names: Vec<&str> = Vec::new();
+        // Slack's own categories come first, and then the apps.
+        let mut groups: Vec<&Function> = Vec::new();
         for one in &s.builder.functions {
-            if !names.contains(&one.category.as_str()) {
-                names.push(&one.category);
+            if groups.iter().all(|known| known.category != one.category) {
+                groups.push(one);
             }
         }
-        names.sort_unstable();
-        tabs.extend(names.into_iter().map(|name| {
+        groups.sort_unstable_by_key(|one| (one.app.is_some(), one.category.as_str()));
+        let first_app = groups.iter().position(|one| one.app.is_some());
+        tabs.extend(groups.into_iter().enumerate().map(|(at, one)| {
+            let name = one.category.as_str();
             let here = ui.category.as_deref() == Some(name);
-            category(name, page::icon("", name), here).on_press(turn(Some(name.to_owned())))
+            let ink = tab_ink(here);
+            let sign = match &one.app {
+                Some(_) => page::sign(s, one, 18.0, ink),
+                None => page::icon("", name).el(18.0, ink),
+            };
+            let tab = category(name, sign, here).on_press(turn(Some(name.to_owned())));
+            if first_app == Some(at) {
+                tab.mt(8.0)
+            } else {
+                tab
+            }
         }));
     } else {
-        tabs.push(category("Slack", Icon::Slack, true));
+        tabs.push(category("Slack", Icon::Slack.el(18.0, tab_ink(true)), true));
     }
     col()
         .w(224.0)
@@ -263,15 +311,19 @@ fn side(s: &State) -> El {
 }
 
 fn line(s: &State, entry: &Entry, at: usize, here: bool) -> El {
-    let (title, about, icon, _) = entry_words(s, entry);
+    let (title, about, _) = entry_words(s, entry);
+    let sign = match entry {
+        Entry::Event(at) => start::icon(&s.builder.starts[*at]).el(20.0, theme::text()),
+        Entry::Step(one) => page::sign(s, one, 20.0, theme::text()),
+    };
+    let blocked = blocked(s, entry);
     let entry = entry.clone();
-    row()
+    let line = row()
         .key(format!("library-{at}"))
         .role("button")
         .label(title.clone())
         .focusable(true)
         .press_on_return()
-        .cursor(Cursor::Pointer)
         .w_full()
         .h(54.0)
         .pl(14.0)
@@ -281,9 +333,7 @@ fn line(s: &State, entry: &Entry, at: usize, here: bool) -> El {
         .radius(8.0)
         .border(1.0, theme::border())
         .fill(if here { theme::hover() } else { theme::CLEAR })
-        .hover_fill(theme::hover())
-        .on_press(move |s: &mut State, tx: &mut Tx| choose(s, &entry, tx))
-        .child(icon.el(20.0, theme::text()))
+        .child(sign)
         .child(
             col()
                 .grow(1.0)
@@ -291,14 +341,133 @@ fn line(s: &State, entry: &Entry, at: usize, here: bool) -> El {
                 .child(words(&title, theme::BODY_BOLD, theme::text()))
                 .child(words(&about, theme::LABEL, theme::muted())),
         )
-        .child(Icon::Plus.el(18.0, theme::text()))
+        .child(Icon::Plus.el(18.0, theme::text()));
+    match blocked {
+        Some(why) => line.disabled(true).opacity(0.5).help(why),
+        None => line
+            .cursor(Cursor::Pointer)
+            .hover_fill(theme::hover())
+            .on_press(move |s: &mut State, tx: &mut Tx| choose(s, &entry, tx)),
+    }
+}
+
+/// Two tiles with the icons of the categories, turned a little.
+fn tiles(names: &[&str]) -> El {
+    let tile = |name: &str, turn: f32| {
+        el().size(32.0, 32.0)
+            .radius(8.0)
+            .border(2.0, theme::bg())
+            .center()
+            .fill(theme::hex(PURPLE))
+            .rotate(turn)
+            .child(page::icon("", name).el(18.0, theme::WHITE))
+    };
+    let (first, second) = (names[0], names[1]);
+    // The edge of the second one covers a part of the first.
+    row()
+        .child(tile(first, -0.12))
+        .child(tile(second, 0.12).ml(-6.0))
+}
+
+/// The groups of steps for a purpose.
+fn collections(s: &State) -> El {
+    let ui = &s.builder.library;
+    let count = if ui.all { COLLECTIONS.len() } else { FEW };
+    let card = |(at, (name, categories)): (usize, &(&str, &[&str]))| {
+        col()
+            .key(format!("collection-{at}"))
+            .role("button")
+            .label((*name).to_owned())
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .grow(1.0)
+            .w(0.0)
+            .min_h(112.0)
+            .px(16.0)
+            .pt(4.0)
+            .gap(17.0)
+            .center()
+            .radius(12.0)
+            .border(2.0, theme::border())
+            .hover_fill(theme::hover())
+            .on_press(move |s: &mut State| s.builder.library.collection = Some(at))
+            .child(tiles(categories))
+            .child(
+                text(*name)
+                    .font(theme::LABEL_BOLD)
+                    .color(theme::body())
+                    .align(Align::Center)
+                    .w_full()
+                    .wrap(),
+            )
+    };
+    let cards: Vec<_> = COLLECTIONS.iter().take(count).enumerate().collect();
+    let rows = cards.chunks(FEW).map(|cards| {
+        row()
+            .w_full()
+            .gap(12.0)
+            .items_stretch()
+            .children(cards.iter().map(|one| card(*one)))
+    });
+    let more = (!ui.all).then(|| {
+        ui::link("library-more", "See more")
+            .font(theme::LABEL_BOLD)
+            .on_press(|s: &mut State| s.builder.library.all = true)
+    });
+    col()
+        .w_full()
+        .mb(33.0)
+        .child(group("Collections").child(col().grow(1.0)).children(more))
+        .child(col().w_full().gap(12.0).children(rows))
+}
+
+/// The name over a group of steps.
+fn group(name: &str) -> El {
+    row().w_full().center_y().mb(11.0).child(
+        text(name.to_owned())
+            .font(theme::LABEL_BOLD)
+            .color(theme::body()),
+    )
+}
+
+/// The first steps of each category of a collection.
+fn collection(s: &State, at: usize) -> Vec<El> {
+    let mut count = 0;
+    let groups = COLLECTIONS[at].1.iter().map(|category| {
+        let known = s.builder.functions.iter();
+        let mut known: Vec<_> = known.filter(|one| one.category == *category).collect();
+        known.sort_unstable_by(|a, b| a.title.cmp(&b.title));
+        let more = (known.len() > FEW).then(|| {
+            let to = (*category).to_owned();
+            ui::link(format!("library-all-{category}"), "See all")
+                .font(theme::LABEL_BOLD)
+                .on_press(move |s: &mut State| {
+                    let ui = &mut s.builder.library;
+                    (ui.collection, ui.category) = (None, Some(to.clone()));
+                })
+        });
+        let rows = known.into_iter().take(FEW).map(|one| {
+            count += 1;
+            line(s, &Entry::Step(one.clone()), count - 1, false)
+        });
+        let rows: Vec<_> = rows.collect();
+        col()
+            .w_full()
+            .mb(20.0)
+            .child(group(category).child(col().grow(1.0)).children(more))
+            .child(col().w_full().gap(9.0).children(rows))
+    });
+    groups.collect()
 }
 
 pub fn view(s: &State) -> El {
     let ui = &s.builder.library;
     let query = !ui.query.text.trim().is_empty();
     let found = entries(s);
+    let open = ui.collection.filter(|_| !query);
     let title = match (&ui.category, ui.after.is_some()) {
+        _ if let Some(at) = open => COLLECTIONS[at].0.to_owned(),
         _ if query => "Results".to_owned(),
         (_, false) => "Events in Slack".to_owned(),
         (Some(category), true) => category.clone(),
@@ -311,16 +480,22 @@ pub fn view(s: &State) -> El {
             el().size(36.0, 36.0)
                 .radius(8.0)
                 .center()
-                .fill(theme::hex(0xb8_6f_cf))
-                .child(page::icon("", category).el(20.0, theme::BLACK)),
+                .fill(theme::hex(PURPLE))
+                .child(match found.first() {
+                    Some(Entry::Step(one)) if one.app.is_some() => {
+                        page::sign(s, one, 24.0, theme::BLACK)
+                    }
+                    _ => page::icon("", category).el(20.0, theme::BLACK),
+                }),
         ),
         (None, true) => None,
     };
-    let quick = (ui.after.is_some() && ui.category.is_none() && !query).then(|| {
-        text("Quick steps")
-            .font(theme::LABEL_BOLD)
-            .color(theme::body())
-            .mb(11.0)
+    let discover = ui.after.is_some() && ui.category.is_none() && !query && open.is_none();
+    let quick = discover.then(|| {
+        col()
+            .w_full()
+            .child(collections(s))
+            .child(group("Quick steps"))
     });
     let nothing = found.is_empty().then(|| {
         let words = if query {
@@ -332,7 +507,18 @@ pub fn view(s: &State) -> El {
     });
     let at = ui.at.min(found.len().saturating_sub(1));
     let rows = found.iter().enumerate();
-    let rows = rows.map(|(row, entry)| line(s, entry, row, query && row == at));
+    let rows: Vec<_> = match open {
+        Some(open) => collection(s, open),
+        None => {
+            let rows = rows.map(|(row, entry)| line(s, entry, row, query && row == at));
+            vec![col().w_full().gap(9.0).children(rows)]
+        }
+    };
+    let back = open.map(|_| {
+        ui::icon_button("library-back", "Back", Icon::Left)
+            .ml(20.0)
+            .on_press(|s: &mut State| s.builder.library.collection = None)
+    });
     let main = col()
         .grow(1.0)
         .w(0.0)
@@ -342,7 +528,8 @@ pub fn view(s: &State) -> El {
                 .h(58.0)
                 .pr(20.0)
                 .center_y()
-                .justify_end()
+                .children(back)
+                .child(rune::spacer())
                 .child(ui::icon_button("dialog-close", "Close", Icon::Close).on_press(close)),
         )
         .child(
@@ -360,13 +547,19 @@ pub fn view(s: &State) -> El {
                 ),
         )
         .child(
-            ui::scroller("library-list").grow(1.0).child(
+            ui::scroller(if open.is_some() {
+                "library-group"
+            } else {
+                "library-list"
+            })
+            .grow(1.0)
+            .child(
                 col()
                     .w_full()
                     .px(48.0)
                     .pb(24.0)
                     .children(quick)
-                    .child(col().w_full().gap(9.0).children(rows))
+                    .children(rows)
                     .children(nothing),
             ),
         );

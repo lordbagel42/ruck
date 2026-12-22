@@ -11,6 +11,9 @@ pub const TYPES: &str = "slack#/types/";
 pub const FORM: &str = "open_form";
 pub const SWITCH: &str = "Fn0201";
 pub const CASE: &str = "Fn0202";
+/// Slack's names for the step that repeats others, and for the one that makes a collection.
+pub const REPEAT: &str = "loop_step";
+pub const GATHER: &str = "lookup_entities";
 /// Slack lets a workflow split into at most this many branches with a rule.
 pub const BRANCHES: usize = 15;
 
@@ -89,6 +92,16 @@ impl Param {
     }
 }
 
+/// Something that a step gives to the ones after it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Output {
+    pub name: String,
+    pub title: String,
+    pub kind: String,
+    /// The type of what is in it, where it is a list.
+    pub item: String,
+}
+
 /// Something that a step can do.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Function {
@@ -97,28 +110,44 @@ pub struct Function {
     pub title: String,
     pub about: String,
     pub category: String,
+    /// The name and the picture of the app that it belongs to. Slack's own have none.
+    pub app: Option<(String, Option<String>)>,
+    /// Whether a form can ask for its settings.
+    pub asks: bool,
     pub inputs: Vec<Param>,
-    /// The name, title and type of what it gives.
-    pub outputs: Vec<(String, String, String)>,
+    pub outputs: Vec<Output>,
 }
 
 impl Function {
     pub fn read(value: &Value) -> Option<Self> {
         let outputs = list(&value["output_parameters"]).filter(|one| one["is_hidden"] != true);
         let outputs = outputs.filter(|one| one["name"] != "fields" && one["type"] != "object");
+        let app = (value["type"] == "app").then(|| {
+            let icons = &value["app"]["icons"];
+            let sizes = ["image_72", "image_64", "image_48", "image_32"];
+            let picture = sizes.iter().find_map(|size| icons[size].as_str());
+            (word(&value["app"], "name"), picture.map(str::to_owned))
+        });
         Some(Self {
             id: value["id"].as_str()?.to_owned(),
             name: word(value, "callback_id"),
             title: word(value, "title"),
             about: word(value, "description"),
-            category: word(value, "category_label"),
+            category: match &app {
+                Some((name, _)) => name.clone(),
+                None => word(value, "category_label"),
+            },
+            asks: value["form_enabled"] == true,
+            app,
             inputs: list(&value["input_parameters"])
                 .filter_map(Param::read)
                 .collect(),
             outputs: outputs
-                .map(|one| {
-                    let kind = one["type"].as_str().unwrap_or_default();
-                    (word(one, "name"), word(one, "title"), kind.to_owned())
+                .map(|one| Output {
+                    name: word(one, "name"),
+                    title: word(one, "title"),
+                    kind: word(one, "type"),
+                    item: word(&one["items"], "type"),
                 })
                 .collect(),
         })
@@ -138,6 +167,8 @@ pub enum Kind {
     Switch,
     /// One branch, with its own steps.
     Case,
+    /// Runs the steps in it for each item of a collection.
+    Loop,
 }
 
 impl Kind {
@@ -146,6 +177,7 @@ impl Kind {
             Self::Step => "function",
             Self::Switch => "switch",
             Self::Case => "case",
+            Self::Loop => "loop",
         }
     }
 }
@@ -170,6 +202,9 @@ pub struct Step {
     pub color: String,
     /// `None` in a branch is the one for everything else.
     pub rule: Option<Rule>,
+    /// What a loop goes over, and the type of one item.
+    pub over: String,
+    pub item: String,
     pub steps: Vec<Step>,
 }
 
@@ -179,6 +214,7 @@ impl Step {
         let kind = match kind.unwrap_or_default() {
             "switch" => Kind::Switch,
             "case" => Kind::Case,
+            "loop" => Kind::Loop,
             _ => Kind::Step,
         };
         let mut function = Function::read(&value["function"]).unwrap_or_default();
@@ -198,6 +234,11 @@ impl Step {
                 operator: word(rule, "operator"),
                 value: rule["value"].clone(),
             }),
+            over: value["loop_config"]["collection"][0]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            item: word(&value["loop_config"], "item_type"),
             steps: list(&value["steps"]).filter_map(Self::read).collect(),
         })
     }
@@ -223,10 +264,18 @@ impl Step {
                 out["expression"] = json!({"version": 1, "root": {"statement": statement}});
             }
         }
-        if self.kind != Kind::Step {
+        if self.kind == Kind::Loop {
+            out["loop_config"] = json!({"parallel_execution": true, "collection": [self.over], "item_type": self.item});
+        }
+        if self.kind != Kind::Step && !(self.kind == Kind::Loop && self.steps.is_empty()) {
             out["steps"] = self.steps.iter().map(|step| step.write(copy)).collect();
         }
         out
+    }
+
+    /// Whether no step can come after it.
+    pub fn ends(&self) -> bool {
+        matches!(self.kind, Kind::Switch | Kind::Loop)
     }
 
     pub fn input(&self, name: &str) -> &Value {
@@ -272,6 +321,8 @@ impl Var {
             // Text takes everything.
             "" | "string" | "rich_text" | "expanded_rich_text" => true,
             "number" | "integer" => matches!(own, "number" | "integer"),
+            "collection" => self.kind == "array",
+            "member" => own == "user_id",
             _ => own == kind,
         }
     }
@@ -437,8 +488,8 @@ impl Flow {
         let at = steps.iter().position(|step| step.id == id)?;
         let name = |at: usize| steps[at].id.clone();
         if !up {
-            // Nothing goes under the branches, which end the workflow.
-            let next = steps.get(at + 1).filter(|next| next.kind != Kind::Switch)?;
+            // Nothing goes under branches or a loop, which end the workflow.
+            let next = steps.get(at + 1).filter(|next| !next.ends())?;
             return Some((name(at), next.id.clone()));
         }
         match at {
@@ -472,6 +523,51 @@ impl Flow {
     /// Whether a step moves when it goes after this one.
     pub fn moves(&self, id: &str, after: &str) -> bool {
         id != after && self.ahead(id).is_some_and(|ahead| ahead != after)
+    }
+
+    /// Whether a step is inside one of this kind, and how deep.
+    fn depth(&self, id: &str, kind: Kind) -> usize {
+        let mut depth = 0;
+        let mut at = id;
+        while let Some((_, parent)) = self.list_of(at).filter(|(_, parent)| !parent.is_empty()) {
+            depth += usize::from(self.step(parent).is_some_and(|step| step.kind == kind));
+            at = parent;
+        }
+        depth
+    }
+
+    /// Why a new step cannot come after this one, or first in this branch or loop. The rules are
+    /// the ones of Slack's client.
+    pub fn refuses(&self, name: &str, after: &str) -> Option<&'static str> {
+        if !["case_step", REPEAT].contains(&name) {
+            return None;
+        }
+        let holder = self
+            .step(after)
+            .filter(|step| !step.steps.is_empty() || step.kind != Kind::Step);
+        let beside = match holder {
+            Some(holder) => &holder.steps[..],
+            None if after.is_empty() => &self.steps[..],
+            None => self.beside(after).unwrap_or_default(),
+        };
+        let last = if holder.is_some() || after.is_empty() {
+            beside.is_empty()
+        } else {
+            beside.last().is_some_and(|last| last.id == after)
+        };
+        let inside = |kind| {
+            let here = holder.is_some_and(|holder| holder.kind == kind);
+            self.depth(after, kind) + usize::from(here)
+        };
+        if name == "case_step" {
+            let nested = inside(Kind::Case) > 1;
+            return (!last || nested).then_some("You can’t add a branch here");
+        }
+        if inside(Kind::Loop) > 0 || beside.iter().any(|step| step.kind == Kind::Loop) {
+            return Some("You can’t add more than one repeat step to a workflow");
+        }
+        (!last)
+            .then_some("A repeat step can only be added as the last step in a workflow or branch.")
     }
 
     /// The steps that ran before this one, or before one that comes after it.
@@ -578,14 +674,30 @@ fn step_vars(step: &Step) -> Vec<Var> {
             }
         })
         .collect();
-    out.extend(step.function.outputs.iter().map(|(name, title, kind)| Var {
-        id: format!("{{{{steps.{}.{name}}}}}", step.id),
-        title: title.clone(),
-        kind: short(kind).to_owned(),
-        item: String::new(),
-        from: step.id.clone(),
-        choices: Vec::new(),
+    out.extend(step.function.outputs.iter().map(|one| {
+        // The step that makes a collection says itself what is in it.
+        let item = match step.input("slack_type").as_str() {
+            Some(item) if step.function.name == GATHER => item,
+            _ => &one.item,
+        };
+        Var {
+            id: format!("{{{{steps.{}.{}}}}}", step.id, one.name),
+            title: one.title.clone(),
+            kind: short(&one.kind).to_owned(),
+            item: short(item).to_owned(),
+            from: step.id.clone(),
+            choices: Vec::new(),
+        }
     }));
+    if step.kind == Kind::Loop {
+        out.push(Var {
+            id: format!("{{{{steps.{}.item}}}}", step.id),
+            title: "Current item".to_owned(),
+            kind: short(&step.item).to_owned(),
+            from: step.id.clone(),
+            ..Var::default()
+        });
+    }
     out
 }
 
@@ -745,6 +857,42 @@ mod tests {
         let step = Step::read(&value).unwrap();
         assert_eq!(step.write(false), value);
         assert!(step.write(true)["id"].is_null());
+    }
+
+    #[test]
+    fn a_loop_and_a_branch_go_only_where_slack_takes_them() {
+        let mut repeat = step("loop", "loop", &json!([step("in", "function", &json!([]))]));
+        repeat["loop_config"] = json!({"parallel_execution": true, "collection": ["{{steps.a.x}}"], "item_type": "slack#/types/user_id"});
+        let inner = step("deep", "case", &json!([]));
+        let inner = step("switch2", "switch", &json!([inner]));
+        let yes = step(
+            "yes",
+            "case",
+            &json!([step("b", "function", &json!([])), inner]),
+        );
+        let no = step("no", "case", &json!([repeat.clone()]));
+        let steps = json!([
+            step("a", "function", &json!([])),
+            step("switch", "switch", &json!([yes, no]))
+        ]);
+        let flow = Flow::read(&json!({"id": "Wf1", "steps": steps})).unwrap();
+        let branch = |after| flow.refuses("case_step", after).is_none();
+        let repeats = |after| flow.refuses(REPEAT, after).is_none();
+        assert!(!branch("a") && !repeats("a"), "the branches come after it");
+        assert!(!branch("") && !repeats("b"));
+        assert!(repeats("deep") && !branch("deep"), "branches nest once");
+        assert!(!repeats("in") && branch("in"));
+        assert!(flow.refuses("send_message", "a").is_none());
+        // Its item has the type of the collection, and only inside of it.
+        let item = |id| {
+            flow.vars(None, id, false)
+                .into_iter()
+                .find(|var| var.title == "Current item")
+        };
+        assert_eq!(item("in").unwrap().kind, "user_id");
+        assert!(item("b").is_none());
+        let known = Step::read(&repeat).unwrap().write(false);
+        assert_eq!(known["loop_config"], repeat["loop_config"]);
     }
 
     #[test]

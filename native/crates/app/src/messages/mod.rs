@@ -218,9 +218,23 @@ fn step(s: &mut State, spot: &Spot, down: bool, tx: &mut Tx) -> bool {
     true
 }
 
-/// The arrows walk through the messages. After the newest one comes the message box.
+/// The arrows walk through the messages. After the newest one comes the message box. The Tab key
+/// goes to the links of the message that the arrows went to, and not through those of all.
 fn on_list_key(s: &mut State, spot: &Spot, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let mods = &event.mods;
+    let list = list::viewport_key(spot);
+    let on_list = tx.focused() == Some(&*list);
+    if event.key == rune::Key::Tab && !mods.ctrl && !mods.alt && !mods.cmd {
+        match (mods.shift, on_list) {
+            (true, false) => tx.focus(list, false),
+            (false, true) => match stepped(s) {
+                Some((_, ts)) => tx.focus_next_in(spot.key(ts), true),
+                None => crate::composer::focus_new(s, &spot.channel, spot.thread, tx),
+            },
+            _ => return false,
+        }
+        return true;
+    }
     if mods.cmd || mods.ctrl || mods.alt || mods.shift {
         return false;
     }
@@ -229,6 +243,10 @@ fn on_list_key(s: &mut State, spot: &Spot, event: &rune::KeyEvent, tx: &mut Tx) 
         rune::Key::Down => true,
         _ => return false,
     };
+    if !on_list {
+        // The list has the focus, and names the message for a screen reader.
+        tx.focus(list, false);
+    }
     if !step(s, spot, down, tx) && down {
         s.messages.hovered = None;
         s.messages.stepped = None;

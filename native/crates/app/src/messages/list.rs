@@ -115,6 +115,9 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
         .on_visible_rows_detail(move |s: &mut State, rows| visible(s, &seen, &rows));
     // A list that does not reach the newest message must not follow what loads at its end.
     let follow = !timeline.detached;
+    // The message that the arrow keys went to, for a screen reader.
+    let stepped = super::stepped(s).filter(|(channel, _)| *channel == spot.channel);
+    let stepped = stepped.map_or_else(String::new, |(_, ts)| spot.key(ts));
     let place = col().key(viewport_key(spot));
     let place = if spot.thread.is_some() {
         place.shrink()
@@ -124,6 +127,7 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
     place
         .role("list")
         .label("Messages")
+        .active_descendant(stepped)
         .focusable(true)
         .no_focus_ring()
         .on_key({

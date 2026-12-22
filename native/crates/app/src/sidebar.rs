@@ -584,6 +584,10 @@ fn conversations(s: &State) -> El {
     let (keys, rows, heights) = (list.clone(), list.clone(), list.clone());
     let (key_sections, row_sections) = (sections.clone(), sections.clone());
     let unread = list.clone();
+    let here = match &s.page {
+        Page::Channel(open) => format!("channel-{open}"),
+        _ => String::new(),
+    };
     let scroller = col()
         .key("channels-viewport")
         .w_full()
@@ -598,6 +602,10 @@ fn conversations(s: &State) -> El {
                 .key("channels")
                 .hover_group()
                 .role("list")
+                .label("Channels and direct messages")
+                // One stop for the Tab key. The arrow keys go from line to line.
+                .focus_group()
+                .focus_group_active(here)
                 .w_full()
                 .growth(GrowthSpec::default())
                 .virtual_rows(
@@ -921,6 +929,12 @@ pub fn section_head(s: &State, name: &str, mark: El, closed: bool) -> El {
         .role("button")
         .label(name.to_owned())
         .expanded(!closed)
+        // Rune tells this state to no screen reader on Linux.
+        .description(match closed {
+            true if cfg!(target_os = "linux") => "Collapsed",
+            false if cfg!(target_os = "linux") => "Expanded",
+            _ => "",
+        })
         .hover_group()
         .focusable(true)
         .press_on_return()
@@ -978,6 +992,9 @@ fn section(s: &State, section: &SidebarSection) -> El {
         .child(
             tool(s, "section-more", "Section options", Icon::More)
                 .size(24.0, 24.0)
+                // The menu key on the name does the same.
+                .tab_index(-1)
+                .focus_group_item(false)
                 .on_press({
                     let id = id.clone();
                     move |s: &mut State, tx: &mut Tx| {
@@ -990,6 +1007,8 @@ fn section(s: &State, section: &SidebarSection) -> El {
             "channels" => Some(
                 tool(s, "section-add", "Add channels", Icon::Plus)
                     .size(24.0, 24.0)
+                    .tab_index(-1)
+                    .focus_group_item(false)
                     .on_press(|s: &mut State, tx: &mut Tx| {
                         crate::sections::open_add(s, "section-add", tx);
                     }),
@@ -997,6 +1016,8 @@ fn section(s: &State, section: &SidebarSection) -> El {
             "direct_messages" => Some(
                 tool(s, "section-add", "New message", Icon::Plus)
                     .size(24.0, 24.0)
+                    .tab_index(-1)
+                    .focus_group_item(false)
                     .on_press(crate::compose::open),
             ),
             _ => None,
@@ -1140,10 +1161,17 @@ fn channel(s: &State, id: &Id, section: &str) -> El {
         });
         let tags = s.plugins.channel_tags(&channel);
         let spoken = match (unread, channel.mentions) {
-            (_, 1..) => format!("{name}, {} mentions", channel.mentions),
-            (true, _) => format!("{name}, unread"),
-            _ => name.clone(),
+            (_, 1..) => format!(", {}", ui::count(channel.mentions as usize, "mention")),
+            (true, _) => ", unread".to_owned(),
+            _ => String::new(),
         };
+        let kind = match (channel.kind, channel.user.is_some()) {
+            (ChannelKind::Im, true) if active => ", active",
+            (ChannelKind::Im, true) => ", away",
+            (ChannelKind::Private, _) => ", private channel",
+            _ => "",
+        };
+        let spoken = format!("{name}{kind}{spoken}");
         let (open, menu) = (id.clone(), id.clone());
         let blur = if selected { 0.0 } else { blur_of(s, id).name };
         let line = match reveal_by(s).as_str() {
@@ -1159,6 +1187,7 @@ fn channel(s: &State, id: &Id, section: &str) -> El {
                 .role("checkbox")
                 .checked(on)
                 .child(pick_box(s, on).mr(8.0)),
+            None if selected => line.pl(22.0).role("link").current(rune::Current::Page),
             None => line.pl(22.0).role("link"),
         };
         line.label(spoken)

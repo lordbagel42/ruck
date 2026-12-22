@@ -1267,12 +1267,17 @@ pub fn show_window(s: &mut State, tx: &mut Tx) {
             s.huddle.window = None;
             overlay::moved(s, false);
         });
-    s.huddle.window = Some(tx.open_shared_window(spec));
+    let window = tx.open_shared_window(spec);
+    window.set_always_on_top(true);
+    s.huddle.window = Some(window);
 }
 
 /// Makes the huddle's window large or small. Where the large one does not fit on the screen, it
-/// fills the screen.
-fn resize(large: bool, tx: &mut Tx) {
+/// fills the screen. Only the small one stays above the windows of other apps.
+fn resize(s: &State, large: bool, tx: &mut Tx) {
+    if let Some(window) = &s.huddle.window {
+        window.set_always_on_top(!large);
+    }
     let displays = rune::displays();
     let display = displays.iter().find(|one| one.primary).or(displays.first());
     let fits = display.is_none_or(|display| {

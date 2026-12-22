@@ -342,6 +342,7 @@ pub fn view(s: &State) -> El {
     };
     let tabs = row()
         .role("tablist")
+        .focus_group()
         .w_full()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
         .child(tab("invite-by-email", Icon::Mail, "Email", false))

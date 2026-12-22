@@ -663,6 +663,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .color(theme::text())
                 .autofocus()
                 .no_focus_ring()
+                .active_descendant(format!("switcher-{now}"))
                 .on_edit(|s: &mut State| &mut s.switcher.edit)
                 .grow(1.0)
                 .shrink()

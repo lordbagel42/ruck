@@ -245,8 +245,8 @@ fn head(s: &State, live: &Live, share: &Share, name: &str) -> El {
     };
     let slider = el()
         .key("huddle-zoom")
-        .role("slider")
-        .label("Zoom")
+        // The buttons beside it do the same.
+        .a11y_hidden()
         .size(40.0, 36.0)
         .items_center()
         .cursor(Cursor::Pointer)
@@ -367,7 +367,7 @@ pub fn small(s: &State, live: &Live, share: &Share, width: f32, height: f32) -> 
                         ),
                 ),
         )
-        .on_press(|_: &mut State, tx: &mut Tx| super::resize(true, tx))
+        .on_press(|s: &mut State, tx: &mut Tx| super::resize(s, true, tx))
 }
 
 /// The people beside the screen, from top to bottom.

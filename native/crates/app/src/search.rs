@@ -1254,7 +1254,6 @@ pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
     row()
         .key(format!("result-{channel}-{ts}"))
         .role("link")
-        .label(format!("{author} in {place}"))
         .hover_group()
         .focusable(true)
         .press_on_return()

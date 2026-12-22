@@ -190,7 +190,6 @@ impl Line<'_> {
         let line = col()
             .key(self.key)
             .role("link")
-            .label(format!("{}: {}", self.name, self.text))
             .hover_group()
             .focusable(true)
             .press_on_return()
@@ -293,6 +292,7 @@ pub fn tab(s: &State, key: &'static str, icon: Option<Icon>, label: &str, here: 
 pub fn tabs(s: &State, tabs: impl IntoIterator<Item = El>) -> El {
     row()
         .role("tablist")
+        .focus_group()
         .w_full()
         .h(37.0)
         .px(8.0)

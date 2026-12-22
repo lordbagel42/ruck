@@ -1593,7 +1593,8 @@ fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, tallest: f3
         .on_input_key(move |s: &mut State, event, tx: &mut Tx| on_key(s, &keyed, event, tx))
         .on_input_paste(move |s: &mut State, content, tx: &mut Tx| {
             on_paste(s, &pasted, content, tx)
-        });
+        })
+        .active_descendant(complete::chosen(s, spot).unwrap_or_default());
     let input = spelling::field(s, input, edit, move |s: &mut State| {
         // When the caret goes to the same box in the other card, this one must not take it
         // away again.

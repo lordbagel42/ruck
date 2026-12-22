@@ -1178,12 +1178,19 @@ pub fn input(
                 .wrap(),
         )
         .children(optional.then(|| text("(optional)").font(theme::BODY).color(theme::faint())));
+    let field = control(s, host, part, true);
     col()
+        .role("group")
+        .label(title.to_owned())
         .w_full()
         .gap(6.0)
         .pb(8.0)
         .child(label)
-        .child(control(s, host, part, true))
+        .child(if is_text(part.kind()) {
+            field.label(title.to_owned())
+        } else {
+            field
+        })
         .children(error.map(|error| quiet(error, theme::danger()).role("alert")))
         .children((!hint.is_empty()).then(|| quiet(hint, theme::muted())))
 }
@@ -1487,6 +1494,7 @@ pub fn list_view(s: &State, cx: &Cx<State>) -> El {
                 .autofocus()
                 .single_line()
                 .no_focus_ring()
+                .active_descendant(format!("app-choice-{}", list.at))
                 .color(theme::text())
                 .placeholder("Search", theme::faint())
                 .grow(1.0)

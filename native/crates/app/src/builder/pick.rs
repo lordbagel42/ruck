@@ -489,6 +489,7 @@ pub fn view(s: &State) -> El {
                 .autofocus()
                 .single_line()
                 .no_focus_ring()
+                .active_descendant(format!("builder-choice-{at}"))
                 .color(theme::text())
                 .placeholder("Search", theme::faint())
                 .grow(1.0)

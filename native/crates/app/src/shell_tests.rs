@@ -1,6 +1,6 @@
 //! Ways through the app that people use all day, with the keyboard and the mouse.
 
-use rune::{Key, Mods};
+use rune::{A11yAuditRule, Key, Mods};
 use taut_mock::{ME, Mock, Options};
 
 use crate::channel_tabs::{self, Tab};
@@ -994,4 +994,34 @@ fn a_pane_edge_stays_under_the_pointer() {
     window.frame();
     let [now, _, w, _] = edge(&window);
     assert!((now + w / 2.0 - (x - 120.0)).abs() <= 1.0);
+}
+
+/// Every view that a scene shows, for a screen reader. It takes minutes, so run it by name.
+#[test]
+#[ignore = "takes minutes"]
+fn every_control_and_picture_has_a_name() {
+    let mut nameless = Vec::new();
+    for (name, set) in crate::view::SCENES {
+        // It listens to a microphone until the user stops it.
+        if *name == "huddle-health-devices" {
+            continue;
+        }
+        let mut window = Window::new();
+        window.run(|s, tx| {
+            set(s);
+            if let Some(scene) = s.scene.take() {
+                scene(s, tx);
+            }
+        });
+        for _ in 0..8 {
+            window.rt.invalidate();
+            window.frame();
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+        let rules = [A11yAuditRule::UnnamedControl, A11yAuditRule::UnnamedImage];
+        let found = window.rt.a11y_audit().into_iter();
+        let found = found.filter(|issue| rules.contains(&issue.rule));
+        nameless.extend(found.map(|issue| format!("{name}: {} {:?}", issue.role, issue.key)));
+    }
+    assert!(nameless.is_empty(), "{}", nameless.join("\n"));
 }

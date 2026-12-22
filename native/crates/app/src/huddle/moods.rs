@@ -75,6 +75,7 @@ pub fn picker(s: &State, picker: El, low: bool, emoji: impl FnOnce() -> Vec<El>)
         .child(
             row()
                 .role("tablist")
+                .focus_group()
                 .label("Huddle reactions and effects menu")
                 .h_full()
                 .items_end()

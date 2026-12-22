@@ -647,6 +647,10 @@ pub fn view(s: &State, channel: &Channel) -> El {
     let here = self::here(s, &channel.id);
     row()
         .role("tablist")
+        .label("Tabs of this conversation")
+        .focus_group()
+        // One of them opens a menu, so an arrow must not press it.
+        .no_focus_follows()
         .w_full()
         .h(37.0)
         .px(16.0)

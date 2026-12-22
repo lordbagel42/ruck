@@ -586,6 +586,7 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
     let page = page.child(
         // The empty room below continues the text.
         el().key("canvas-end")
+            .a11y_hidden()
             .w_full()
             .h(160.0)
             .cursor(Cursor::Text)

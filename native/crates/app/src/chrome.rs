@@ -38,6 +38,8 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
     let (left, wide) = search_place(s, cx);
     row()
         .key("top-bar")
+        .role("banner")
+        .label("Top bar")
         .w_full()
         .h(TOP)
         .center_y()
@@ -212,7 +214,12 @@ pub fn rail(s: &State) -> El {
         // As in Slack, the results of a search belong to no tab.
         let here = s.tab == tab && s.page != Page::Search;
         let icon = icons[usize::from(here)];
-        let button = tab_button(s, key, label, icon, here);
+        let spoken = match (count, dot) {
+            (0, false) => label.to_owned(),
+            (0, true) => format!("{label}, unread"),
+            (count, _) => format!("{label}, {count} unread"),
+        };
+        let button = tab_button(s, key, label, icon, here).label(spoken);
         let mark = if count > 0 && !compact {
             Some(
                 el().size(16.0, 16.0)
@@ -228,6 +235,7 @@ pub fn rail(s: &State) -> El {
                         .font(theme::TINY_BOLD)
                         .color(chrome.on_badge),
                     )
+                    .a11y_hidden()
                     .pin(Some(35.0), Some(-4.0), None, None),
             )
         } else {
@@ -278,45 +286,12 @@ pub fn rail(s: &State) -> El {
         (0, true) => ", new messages in others".to_owned(),
         (count, _) => format!(", {} in others", ui::count(count as usize, "mention")),
     };
-    col()
-        .key("rail")
-        .role("navigation")
+    let tabs = col()
+        .role("tablist")
         .label("Tabs")
-        .w(RAIL - 1.0)
-        .mr(1.0)
-        .h_full()
-        .pt(8.0)
-        .pb(20.0)
+        .focus_group()
+        .no_focus_follows()
         .items_center()
-        .child(
-            el().key("switch-workspace")
-                .role("button")
-                .label(format!("{name}, switch workspaces{news}"))
-                .help(name.clone())
-                .help_side(Side::Right)
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .size(36.0, 36.0)
-                .mb(26.0)
-                .on_press(|s: &mut State| s.overlay = Some(Overlay::Switch))
-                .children(others.map(|(scale, down, shade)| {
-                    // The other workspaces look out from under the open one.
-                    let side = 36.0 * scale;
-                    let (left, top) = ((36.0 - side) / 2.0, 36.0 - side + down);
-                    el().size(side, side)
-                        .radius(6.0)
-                        .fill(chrome.plate(shade))
-                        .pin(Some(left), Some(top), None, None)
-                }))
-                .child(workspace_icon(s, &name, team.icon.as_deref(), 36.0).pin(
-                    Some(0.0),
-                    Some(0.0),
-                    None,
-                    None,
-                ))
-                .children(elsewhere),
-        )
         .child(tab(
             "tab-home",
             "Home",
@@ -358,7 +333,47 @@ pub fn rail(s: &State) -> El {
                 s.tab == Tab::Tools || menus::is_open(s, "tab-more"),
             )
             .on_press(open_more_menu),
+        );
+    col()
+        .key("rail")
+        .role("navigation")
+        .label("Tabs")
+        .w(RAIL - 1.0)
+        .mr(1.0)
+        .h_full()
+        .pt(8.0)
+        .pb(20.0)
+        .items_center()
+        .child(
+            el().key("switch-workspace")
+                .role("button")
+                .label(format!("{name}, switch workspaces{news}"))
+                .help(name.clone())
+                .help_side(Side::Right)
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .size(36.0, 36.0)
+                .mb(26.0)
+                .on_press(|s: &mut State| s.overlay = Some(Overlay::Switch))
+                .children(others.map(|(scale, down, shade)| {
+                    // The other workspaces look out from under the open one.
+                    let side = 36.0 * scale;
+                    let (left, top) = ((36.0 - side) / 2.0, 36.0 - side + down);
+                    el().size(side, side)
+                        .radius(6.0)
+                        .fill(chrome.plate(shade))
+                        .pin(Some(left), Some(top), None, None)
+                }))
+                .child(workspace_icon(s, &name, team.icon.as_deref(), 36.0).pin(
+                    Some(0.0),
+                    Some(0.0),
+                    None,
+                    None,
+                ))
+                .children(elsewhere),
         )
+        .child(tabs)
         .child(spacer())
         .child(
             el().key("create")
@@ -435,7 +450,7 @@ fn tab_button(s: &State, key: &'static str, label: &'static str, icon: Icon, her
 }
 
 pub fn workspace_icon(s: &State, name: &str, url: Option<&str>, size: f32) -> El {
-    let square = el().size(size, size).radius(size * 0.22);
+    let square = el().size(size, size).radius(size * 0.22).a11y_hidden();
     match url.and_then(|url| s.pictures.get(url)) {
         Some(image) => square.pixels_fit(image.pixels(), SurfaceFit::Fill),
         None => {

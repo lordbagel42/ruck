@@ -468,6 +468,7 @@ pub fn option(key: impl IntoMemoKey, label: &str, note: &str, on: bool, radio: b
         .key(key)
         .role(if radio { "radio" } else { "checkbox" })
         .label(plain(label))
+        .description(plain(note))
         .checked(on)
         .focusable(true)
         .press_on_return()

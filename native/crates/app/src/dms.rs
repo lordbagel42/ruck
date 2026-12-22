@@ -202,7 +202,6 @@ fn draw(s: &State, id: &Id) -> El {
         let line = row()
             .hover_group()
             .role("link")
-            .label(name.clone())
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)

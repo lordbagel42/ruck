@@ -288,7 +288,7 @@ fn card(s: &State, card: &Card, on_the_way: bool, wide: f32) -> El {
         let url = user.avatar_large.as_ref().or(user.avatar.as_ref())?;
         s.pictures.get(url)
     });
-    let photo = el().w_full().h(wide).fill(theme::surface());
+    let photo = el().w_full().h(wide).fill(theme::surface()).a11y_hidden();
     let photo = match image {
         Some(image) => photo.pixels_fit(image.pixels(), SurfaceFit::Fill),
         None => photo,

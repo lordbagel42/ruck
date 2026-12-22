@@ -92,6 +92,7 @@ pub fn view(s: &State, id: &Id) -> El {
     let count = ui.people.len().max(group.count as usize);
     let tabs = row()
         .role("tablist")
+        .focus_group()
         .w_full()
         .px(8.0)
         .gap(28.0)

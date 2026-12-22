@@ -655,6 +655,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let tabs = row()
         .role("tablist")
+        .focus_group()
         .w_full()
         .h(37.0)
         .px(16.0)
@@ -1308,7 +1309,11 @@ fn card(s: &State, id: &Id, wide: f32) -> El {
         )
     });
     let name = s.user_name(id).to_string();
-    let photo = el().w_full().h(wide - 2.0).fill(theme::raised());
+    let photo = el()
+        .w_full()
+        .h(wide - 2.0)
+        .fill(theme::raised())
+        .a11y_hidden();
     let photo = match url.and_then(|url| s.pictures.get(&url)) {
         Some(image) => photo.pixels_fit(image.pixels(), SurfaceFit::Fill),
         None => photo,

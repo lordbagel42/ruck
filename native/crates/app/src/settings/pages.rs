@@ -739,6 +739,7 @@ fn rail_tabs(s: &State, _: &mut Cx<State>) -> El {
                 .role("checkbox")
                 .label(*label)
                 .checked(on)
+                .disabled(!can_hide)
                 .w_full()
                 .h(28.0)
                 .gap(12.0)

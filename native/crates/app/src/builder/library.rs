@@ -303,6 +303,7 @@ fn side(s: &State) -> El {
         .child(
             col()
                 .role("tablist")
+                .focus_group()
                 .w_full()
                 .px(12.0)
                 .py(8.0)

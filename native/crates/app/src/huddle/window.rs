@@ -171,7 +171,7 @@ fn title(s: &State, live: &Live, large: bool) -> El {
     .size(26.0, 24.0)
     .hover_fill(chrome.plate(0.1))
     .child(if large { Icon::Shrink } else { Icon::Grow }.el(19.0, chrome.plate(0.75)))
-    .on_press(move |_: &mut State, tx: &mut Tx| super::resize(!large, tx));
+    .on_press(move |s: &mut State, tx: &mut Tx| super::resize(s, !large, tx));
     // The system draws its three buttons over the left side on macOS. Slack keeps both sides free
     // there, with the title in the middle.
     row()
@@ -484,7 +484,7 @@ pub fn face(s: &State, live: &Live, user: &Id, size: f32, radius: f32) -> El {
     el().size(size, size)
         .child(avatar)
         .children(spinner.map(|spinner| spinner.key("huddle-starts")))
-        .children(film.map(|film| whole(film).key("huddle-film")))
+        .children(film.map(|film| whole(film).key("huddle-film").a11y_hidden()))
 }
 
 pub fn tile(s: &State, live: &Live, face: &Face, size: f32, radius: f32) -> El {
@@ -970,6 +970,7 @@ fn thread(s: &State, live: &Live, cx: &mut Cx<State>) -> El {
             .map(|(plugin, label)| tab(Some(plugin.clone()), label));
         row()
             .role("tablist")
+            .focus_group()
             .grow(1.0)
             .h_full()
             .items_end()
@@ -1305,7 +1306,7 @@ fn toolbar(s: &State, live: &Live, large: bool, width: f32) -> El {
             if let Some(live) = &mut s.huddle.live {
                 live.shows_thread = true;
             }
-            super::resize(true, tx);
+            super::resize(s, true, tx);
         }
     });
     let more = tool(

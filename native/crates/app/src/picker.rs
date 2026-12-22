@@ -148,6 +148,7 @@ impl Spec {
                     .h(30.0)
                     .align_y(Align::Center)
                     .no_focus_ring()
+                    .active_descendant(self.row_key(picker.at))
                     .on_edit(move |s: &mut State| {
                         let picker = (self.of)(s);
                         picker.at = 0;

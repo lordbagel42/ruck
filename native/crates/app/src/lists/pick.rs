@@ -314,6 +314,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .label(hint)
                     .single_line()
                     .no_focus_ring()
+                    .active_descendant(format!("list-pick-{}", pick.active))
                     .placeholder(hint, theme::faint())
                     .color(theme::text())
                     .grow(1.0)
@@ -329,6 +330,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     )
     .child(
         ui::scroller("list-pick-rows")
+            .role("listbox")
             .py(6.0)
             .children(rows)
             .children(fresh)

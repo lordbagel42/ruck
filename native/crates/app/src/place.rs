@@ -134,6 +134,7 @@ pub fn view(s: &State, place: &Place, key: &'static str, hint: &str, of: Of) -> 
         .border(1.0, theme::input_edge())
         .focus_ring(2.0, -1.0, theme::link())
         .focus_ring_always()
+        .active_descendant(format!("place-{}", place.at))
         .on_edit_opt(move |s: &mut State| Some(&mut of(s).query))
         .on_input_change(move |s: &mut State, _: &mut Tx| {
             let place = of(s);
@@ -153,6 +154,7 @@ pub fn view(s: &State, place: &Place, key: &'static str, hint: &str, of: Of) -> 
             row()
                 .key(format!("place-{at}"))
                 .role("option")
+                .label(name.clone())
                 .a11y_selected(on)
                 .cursor(Cursor::Pointer)
                 .w_full()

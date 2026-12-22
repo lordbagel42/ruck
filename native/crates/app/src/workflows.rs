@@ -151,7 +151,7 @@ impl Workflow {
     }
 
     fn mark(&self, s: &State, size: f32) -> El {
-        let mark = el().size(size, size).radius(size / 3.0);
+        let mark = el().size(size, size).radius(size / 3.0).a11y_hidden();
         let picture = self.icon.as_deref().and_then(|url| s.pictures.get(url));
         match picture {
             Some(picture) => mark.pixels_fit(picture.pixels(), SurfaceFit::Fill),

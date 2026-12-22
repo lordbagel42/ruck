@@ -17,7 +17,8 @@ pub fn avatar(pictures: &Pictures, user: Option<&User>, size: f32) -> El {
     let square = el()
         .size(size, size)
         .radius(size * 0.22)
-        .fill(theme::raised());
+        .fill(theme::raised())
+        .a11y_hidden();
     let url = user.and_then(|user| {
         let large = user.avatar_large.as_deref().filter(|_| size > 48.0);
         large.or(user.avatar.as_deref())
@@ -800,6 +801,7 @@ pub fn page_header(title: &str) -> El {
 pub fn tabs(tabs: impl IntoIterator<Item = El>) -> El {
     row()
         .role("tablist")
+        .focus_group()
         .w_full()
         .h(36.0)
         .px(12.0)
@@ -969,12 +971,13 @@ pub fn loading(label: &str) -> El {
         }))
 }
 
-/// A square picture from an address.
+/// A square picture from an address. The name beside it says what it is.
 pub fn picture(pictures: &Pictures, url: &str, size: f32) -> El {
     let square = el()
         .size(size, size)
         .radius(size * 0.22)
-        .fill(theme::raised());
+        .fill(theme::raised())
+        .a11y_hidden();
     match pictures.get(url) {
         Some(image) => square.pixels_fit(image.pixels(), SurfaceFit::Fill),
         None => square,

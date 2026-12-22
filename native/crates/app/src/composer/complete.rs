@@ -571,6 +571,13 @@ fn trigger_place(s: &State, menu: &Menu, cx: &mut Cx<State>) -> Option<[f32; 4]>
     Some(trigger)
 }
 
+/// The key of the suggestion that Return takes, while the list of this message box is open.
+pub fn chosen(s: &State, spot: &Spot) -> Option<String> {
+    let menu = s.composer.complete.menu.as_ref()?;
+    let here = matches!(&menu.field, Field::Box(field) if field == spot);
+    (here && !menu.choices.is_empty()).then(|| format!("choice-{}", menu.active))
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
     let menu = s.composer.complete.menu.as_ref()?;
     if menu.choices.is_empty() {

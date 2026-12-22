@@ -473,8 +473,8 @@ pub fn open_more(s: &mut State, tx: &mut Tx) {
         )
         .into(),
         Row::Line,
-        Item::plain("Small window", |_, tx| super::resize(false, tx)).into(),
-        Item::plain("Large window", |_, tx| super::resize(true, tx)).into(),
+        Item::plain("Small window", |s, tx| super::resize(s, false, tx)).into(),
+        Item::plain("Large window", |s, tx| super::resize(s, true, tx)).into(),
         Row::Line,
         Item::plain("Huddle preferences", super::open_preferences).into(),
     ];

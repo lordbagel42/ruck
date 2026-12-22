@@ -100,6 +100,7 @@ pub fn behind(s: &State, id: &str) -> Option<El> {
     let picture = s.pictures.get_full(url).filter(|_| !url.is_empty())?;
     Some(
         el().key("huddle-theme")
+            .a11y_hidden()
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .pixels_fit(picture.pixels(), SurfaceFit::Fill),
     )

@@ -577,9 +577,6 @@ pub const SCENES: &[Scene] = &[
     ("preferences-messages", |s| {
         s.scene = Some(|s, _| settings::open(s, "Messages & media"));
     }),
-    ("preferences-language", |s| {
-        s.scene = Some(|s, _| settings::open(s, "Language & region"));
-    }),
     ("preferences-accessibility", |s| {
         s.scene = Some(|s, _| settings::open(s, "Accessibility"));
     }),
@@ -971,6 +968,7 @@ pub fn page(s: &State, cx: &mut Cx<State>) -> El {
     let page = col()
         .key("page")
         .role("main")
+        .label(s.page_name())
         .grow(1.0)
         .shrink()
         .h_full()

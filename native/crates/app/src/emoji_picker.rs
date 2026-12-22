@@ -618,6 +618,7 @@ fn tabs(ui: &Ui) -> El {
     row()
         .key("emoji-tabs")
         .role("tablist")
+        .focus_group()
         .w_full()
         .px(8.0)
         .child(tab(FREQUENTLY, Icon::Search))

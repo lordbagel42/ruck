@@ -27,6 +27,12 @@ impl World {
         self.pages.next
     }
 
+    fn tabs_changed(&mut self, channel: &str) {
+        let event = json!({"type": "channel_updated", "channel": channel, "updates": {
+            "properties": self.channels.get(channel).map(|state| state.info["properties"].clone())}});
+        self.emit(Audience::Channel(channel.into()), event);
+    }
+
     /// Answers a method that `server.rs` does not have.
     pub fn page(&mut self, me: &str, method: &str, params: &Params) -> Result<Value, &'static str> {
         let text = |key: &str| params.get(key).map_or("", String::as_str);
@@ -35,6 +41,27 @@ impl World {
             value.cloned().ok_or("invalid_arguments")
         };
         match method {
+            _ if method.starts_with("lists.") => self.list_call(me, method, params),
+            "conversations.addTab" => {
+                let data: Value =
+                    serde_json::from_str(&need("data")?).map_err(|_| "invalid_arguments")?;
+                let file = data["file_id"].as_str().ok_or("invalid_arguments")?;
+                let channel = need("channel_id")?;
+                let tabs = self.add_tab(&channel, &need("type")?, file);
+                self.tabs_changed(&channel);
+                Ok(json!({"tabz": tabs.ok_or("channel_not_found")?}))
+            }
+            "conversations.removeTab" => {
+                let (channel, id) = (need("channel_id")?, need("id")?);
+                let state = self.channels.get_mut(&channel).ok_or("channel_not_found")?;
+                for key in ["tabz", "tabs"] {
+                    if let Some(tabs) = state.info["properties"][key].as_array_mut() {
+                        tabs.retain(|tab| tab["id"] != id.as_str());
+                    }
+                }
+                self.tabs_changed(&channel);
+                Ok(json!({}))
+            }
             "pins.list" => {
                 let channel = self
                     .channels

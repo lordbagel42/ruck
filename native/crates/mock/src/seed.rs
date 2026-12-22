@@ -429,6 +429,7 @@ pub fn world(options: &Options, base: &str) -> World {
         {"channel_section_id": "S4", "name": "Direct Messages", "type": "direct_messages", "next_channel_section_id": null, "channel_ids_page": {"channel_ids": []}},
     ]);
     canvases(&mut world, options.now);
+    crate::lists::seed(&mut world, options.now);
     world.outbox.clear();
     keep(&mut world, options.now);
     world

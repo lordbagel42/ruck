@@ -2,9 +2,10 @@
 // No request reaches Slack's API and no cookie leaves this machine: only static files from the CDN
 // and the client's HTML page load from the network.
 //
-//   slack-client [--light] [--size WxH] [--css SELECTOR] [--steps FILE.mjs] [--log] OUT_DIR [SCENE...]
+//   slack-client [--light] [--size WxH] [--css SELECTOR] [--tree SELECTOR] [--steps FILE.mjs] [--log] OUT_DIR [SCENE...]
 //
 // Without a scene it takes all of them. --css prints the computed style and box of each match.
+// --tree prints what a match holds: the box, fill, border, corners and text of each element.
 // --steps runs the file's default function with the Playwright page.
 
 import { execSync } from 'node:child_process'
@@ -25,6 +26,7 @@ const {
     log: { type: 'boolean' },
     size: { type: 'string', default: '1280x800' },
     css: { type: 'string' },
+    tree: { type: 'string' },
     steps: { type: 'string' },
   },
 })
@@ -282,6 +284,7 @@ async function shoot([name, steps]) {
   console.log(file)
   if (opt.css)
     console.log(JSON.stringify(await page.evaluate(css, opt.css), null, 1))
+  if (opt.tree) console.log(await page.evaluate(tree, opt.tree))
   await page.close()
 }
 // Only what differs from a plain element of the same kind.
@@ -309,6 +312,43 @@ function css(selector) {
     plain.remove()
     return out
   })
+}
+function tree(selector) {
+  const lines = []
+  const walk = (e, depth) => {
+    const r = e.getBoundingClientRect(),
+      s = getComputedStyle(e),
+      looks = [],
+      text = [...e.childNodes]
+        .filter((n) => n.nodeType === 3)
+        .map((n) => n.textContent.trim())
+        .join(' ')
+        .trim()
+    if (s.display === 'none' || s.visibility === 'hidden') return
+    if (s.backgroundColor !== 'rgba(0, 0, 0, 0)')
+      looks.push(`fill ${s.backgroundColor}`)
+    if (parseFloat(s.borderTopWidth) || parseFloat(s.borderLeftWidth))
+      looks.push(
+        `border ${s.borderTopWidth} ${s.borderLeftWidth} ${s.borderTopColor}`
+      )
+    if (s.borderRadius !== '0px') looks.push(`radius ${s.borderRadius}`)
+    if (s.boxShadow !== 'none') looks.push(`shadow ${s.boxShadow}`)
+    if (text)
+      looks.push(
+        `"${text.slice(0, 40)}" ${s.fontSize}/${s.lineHeight} ${s.fontWeight} ${s.color}`
+      )
+    const box = [r.x, r.y, r.width, r.height].map((n) => +n.toFixed(1))
+    const name = String(e.className?.baseVal ?? e.className).split(' ')
+    // A part without a size can still have parts that show.
+    if (r.width && r.height && (looks.length || e.localName === 'svg'))
+      lines.push(
+        `${' '.repeat(depth)}${e.dataset?.qa ?? name[0] ?? e.localName} [${box}] ${looks.join('; ')}`
+      )
+    if (e.localName !== 'svg')
+      for (const child of e.children) walk(child, depth + 1)
+  }
+  for (const e of document.querySelectorAll(selector)) walk(e, 0)
+  return lines.join('\n')
 }
 await Promise.all(
   [...Array(4)].map(async () => {

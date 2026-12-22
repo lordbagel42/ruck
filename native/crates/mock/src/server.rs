@@ -249,7 +249,9 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             let world = state.lock();
             let mut out = json!({"channels": [], "ims": [], "mpims": [], "is_open": []});
             for id in world.channels.keys() {
-                if !world.channels[id].members.contains(me) {
+                if !world.channels[id].members.contains(me)
+                    || world.channels[id].info["is_list"] == true
+                {
                     continue;
                 }
                 let Some(info) = world.channel_info(me, id) else {
@@ -297,7 +299,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             let world = state.lock();
             let mut out = json!({"channels": [], "mpims": [], "ims": []});
             for (id, channel) in &world.channels {
-                if !channel.members.contains(me) {
+                if !channel.members.contains(me) || channel.info["is_list"] == true {
                     continue;
                 }
                 let (unread, mentions, newest) = world.unread(me, id);
@@ -440,6 +442,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                         "public_channel"
                     };
                     types.split(',').any(|wanted| wanted == kind)
+                        && channel.info["is_list"] != true
                         && (kind == "public_channel" || channel.members.contains(me))
                 })
                 .map(|(id, _)| id)
@@ -834,6 +837,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                         || types.split(',').any(|kind| match kind {
                             "all" => true,
                             "canvas" | "spaces" => canvas,
+                            "list" | "lists" => file["filetype"] == "list",
                             "images" => file["mimetype"]
                                 .as_str()
                                 .is_some_and(|m| m.starts_with("image/")),
@@ -864,6 +868,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             state.change(|world| {
                 world.file_info.remove(id).ok_or("file_not_found")?;
                 world.canvases.remove(id);
+                world.lists.remove(id);
                 world.files.remove(id);
                 for channel in world.channels.values_mut() {
                     if channel.info["properties"]["canvas"]["file_id"] == id.as_str() {
@@ -1007,6 +1012,7 @@ async fn edge(
             .iter()
             .filter(|(_, channel)| {
                 channel.info["is_channel"] == true
+                    && channel.info["is_list"] != true
                     && holds(&channel.info["name"])
                     && (channel.info["is_private"] != true || channel.members.contains(user))
             })

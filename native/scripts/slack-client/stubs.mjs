@@ -148,6 +148,11 @@ export default {
   'megaphone.notifications.list': () => ({ ok: true, notifications: {} }),
   'aiApps.list': () => ({ ok: true, apps: [] }),
   'functions.workflows.list': () => ({ ok: true, workflows: [] }),
+  'files.open': () => ({
+    ok: true,
+    viewers: [],
+    should_subscribe_and_ping: true,
+  }),
   'files.collections.list': () => ({ ok: true, collections: [] }),
 
   'client.init': () => ({
@@ -196,6 +201,7 @@ export default {
     misc: {},
     stats: {},
     features: {},
+    team_prefs: { toplevel_prefs: { allow_lists: 'full' } },
   }),
   'conversations.view': async (_, form) => {
     const h = await call('conversations.history', {

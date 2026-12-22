@@ -418,7 +418,7 @@ pub enum Event {
         id: u64,
         result: Result<Fetched, Error>,
     },
-    /// A socket event that only plugins use, as Slack sent it.
+    /// A socket event for lists, app dialogs and plugins, as Slack sent it.
     Other {
         kind: String,
         value: Value,
@@ -1002,17 +1002,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 }
             }
         }
-        Cmd::ChannelInfo(channel) => {
-            let params = [
-                ("channel", channel.as_str()),
-                ("include_num_members", "true"),
-            ];
-            if let Ok(info) = client.call("conversations.info", &params).await
-                && let Some(channel) = Channel::from_json(&info["channel"])
-            {
-                out.send(Event::Channel(Box::new(channel)));
-            }
-        }
+        Cmd::ChannelInfo(channel) => channel_info(client, channel, out).await,
         Cmd::Members(channel) => {
             let params = [("channel", channel.as_str()), ("limit", "200")];
             if let Ok(page) = client.call("conversations.members", &params).await {
@@ -1893,6 +1883,14 @@ async fn listen(
                     kind if kind.starts_with("channel_section") => {
                         tokio::spawn(refresh_sections(client.clone(), out.clone()));
                     }
+                    // The event names only a part of what changed.
+                    "channel_updated" => {
+                        let one = value["channel"].as_str().into_iter();
+                        let more = value["channels"].as_array().into_iter().flatten();
+                        for id in one.chain(more.filter_map(Value::as_str)) {
+                            tokio::spawn(channel_info(client.clone(), Id::new(id), out.clone()));
+                        }
+                    }
                     _ => {
                         if let Some(event) = live_event(&value) {
                             out.send(event);
@@ -1918,6 +1916,18 @@ async fn listen(
                 stream.send(text(json!({"type": "ping", "id": ping_id}))).await.map_err(network)?;
             }
         }
+    }
+}
+
+async fn channel_info(client: Client, channel: Id, out: Out) {
+    let params = [
+        ("channel", channel.as_str()),
+        ("include_num_members", "true"),
+    ];
+    if let Ok(info) = client.call("conversations.info", &params).await
+        && let Some(channel) = Channel::from_json(&info["channel"])
+    {
+        out.send(Event::Channel(Box::new(channel)));
     }
 }
 
@@ -2048,7 +2058,15 @@ pub fn live_event(value: &Value) -> Option<Event> {
             .collect(),
         ),
         // Only these. Others, such as `reconnect_url`, carry credentials.
-        "view_opened" | "view_updated" | "view_closed" => Event::Other {
+        "view_opened"
+        | "view_updated"
+        | "view_closed"
+        | "list_record_created"
+        | "list_record_updated"
+        | "list_record_removed"
+        | "list_records_archived"
+        | "list_cells_updated"
+        | "list_contents_merged" => Event::Other {
             kind: kind.to_owned(),
             value: value.clone(),
         },

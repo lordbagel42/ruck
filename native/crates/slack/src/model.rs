@@ -245,8 +245,10 @@ impl Channel {
             canvas: value["properties"]["canvas"]["file_id"]
                 .as_str()
                 .map(Id::new),
-            tabs: value["properties"]["tabs"]
+            // Newer channels have all of their tabs in `tabz`.
+            tabs: value["properties"]["tabz"]
                 .as_array()
+                .or(value["properties"]["tabs"].as_array())
                 .into_iter()
                 .flatten()
                 .filter_map(ChannelTab::from_json)

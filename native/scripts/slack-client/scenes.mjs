@@ -11,7 +11,71 @@ const menu = (item) => async (page) => {
   await page.click(`[role="menuitem"]:has-text("${item}")`)
 }
 const channel = (name) => click(`channel_sidebar_name_${name}`)
+const listTab = async (page) => {
+  await channel('ship')(page)
+  await page.click('[role="tab"]:has-text("Launch plan")')
+}
+const listView = (name) => async (page) => {
+  await listTab(page)
+  await page.click('button:has-text("All items")')
+  await page
+    .locator('.p-list_view_menu, .c-popover, .ReactModal__Content')
+    .getByText(name, { exact: true })
+    .click()
+}
+const listRow = '[data-qa="grid-field"]:has-text("Load test with")'
+const listCell =
+  (name, times = 1) =>
+  async (page) => {
+    await listTab(page)
+    await page
+      .locator(`[data-qa="grid-field"]:has-text("${name}")`)
+      .first()
+      .click({ clickCount: times })
+  }
 export default {
+  list: listTab,
+  'list-board': listView('Board'),
+  'list-groups': listView('By status'),
+  'list-views': async (page) => {
+    await listTab(page)
+    await page.click('button:has-text("All items")')
+  },
+  'list-select': async (page) => {
+    await listCell('In progress')(page)
+    await page.keyboard.press('Enter')
+  },
+  'list-people': async (page) => {
+    await listCell('In progress')(page)
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('Enter')
+  },
+  'list-text': listCell('Order stickers', 2),
+  'list-date': listCell('12/27/2026', 2),
+  'list-item': async (page) => {
+    await listTab(page)
+    await page.hover(listRow)
+    await page
+      .locator(listRow)
+      .locator('[data-qa="open_record_button"]')
+      .click()
+  },
+  'list-row-menu': async (page) => {
+    await listTab(page)
+    await page.hover(listRow)
+    await page
+      .locator('.p-row_container:has-text("Load test with") button')
+      .first()
+      .click()
+  },
+  'list-column-menu': async (page) => {
+    await listTab(page)
+    await page.locator('[data-qa="select"]').first().click()
+  },
+  'list-filters': async (page) => {
+    await listTab(page)
+    await page.click('button:has([data-qa="filters"])')
+  },
   main: () => {},
   hover: (page) => page.hover(message),
   'message-menu': async (page) => {

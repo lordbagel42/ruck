@@ -16,7 +16,9 @@ use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::state::{Page, State};
 use crate::ui::Look;
-use crate::{chrome, connect, create, invite, profile, search, settings, sidebar, theme, ui};
+use crate::{
+    chrome, connect, create, invite, org_chart, profile, search, settings, sidebar, theme, ui,
+};
 
 pub const ROW: f32 = 74.0;
 /// The narrowest picture of a person, and the text under it.
@@ -41,6 +43,7 @@ pub struct Ui {
     titles: Vec<String>,
     places: Vec<String>,
     pub connect: connect::Ui,
+    pub org: org_chart::Ui,
 }
 
 /// What Slack found for the tab of people or of channels, page by page.
@@ -97,7 +100,7 @@ impl Ui {
         match tab {
             Tab::People => Some(&mut self.people),
             Tab::Channels => Some(&mut self.channels),
-            Tab::Groups | Tab::External | Tab::Invitations => None,
+            Tab::Groups | Tab::OrgChart | Tab::External | Tab::Invitations => None,
         }
     }
 
@@ -105,7 +108,7 @@ impl Ui {
         match self.tab {
             Tab::People => Some(&self.people),
             Tab::Channels => Some(&self.channels),
-            Tab::Groups | Tab::External | Tab::Invitations => None,
+            Tab::Groups | Tab::OrgChart | Tab::External | Tab::Invitations => None,
         }
     }
 
@@ -121,6 +124,7 @@ enum Tab {
     #[default]
     Channels,
     Groups,
+    OrgChart,
     External,
     Invitations,
 }
@@ -347,6 +351,12 @@ pub fn open_groups(s: &mut State, tx: &mut Tx) {
     pick(s, Tab::Groups, tx);
 }
 
+/// Opens the chart around a person.
+pub fn open_org_chart(s: &mut State, user: &Id, tx: &mut Tx) {
+    s.directory.org.user = Some(user.clone());
+    pick(s, Tab::OrgChart, tx);
+}
+
 pub fn open_external(s: &mut State, tx: &mut Tx) {
     pick(s, Tab::External, tx);
 }
@@ -369,6 +379,7 @@ fn pick(s: &mut State, tab: Tab, tx: &mut Tx) {
     match tab {
         Tab::External => connect::load_orgs(s),
         Tab::Invitations => connect::load_invites(s),
+        Tab::OrgChart => org_chart::load(s),
         Tab::People | Tab::Channels => {
             // The filters offer the companies.
             connect::load_orgs(s);
@@ -649,6 +660,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(tab("find-people", "People", Icon::Person, Tab::People))
         .child(tab("find-channels", "Channels", Icon::Hash, Tab::Channels))
         .child(tab("find-groups", "User groups", Icon::People, Tab::Groups))
+        .children(
+            org_chart::is_on(s)
+                .then(|| tab("find-org", "Org Chart", Icon::OrgChart, Tab::OrgChart)),
+        )
         .child(tab(
             "find-external",
             "External",
@@ -669,14 +684,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(ui::page_title("Directories"))
         .child(tabs);
     let body = col().w_full().grow(1.0).min_h(0.0).px(16.0).pt(15.0);
-    if ui.tab == Tab::Invitations {
-        return page.child(connect::invitations(s, body));
+    match ui.tab {
+        Tab::Invitations => return page.child(connect::invitations(s, body)),
+        Tab::OrgChart => return page.child(org_chart::view(s, cx)),
+        _ => {}
     }
     let hint = match ui.tab {
         Tab::People => "Search for people",
         Tab::Channels => "Search for channels",
         Tab::Groups => "Search for user groups",
-        Tab::External | Tab::Invitations => {
+        Tab::OrgChart | Tab::External | Tab::Invitations => {
             "Search for people by their name, company, or email address"
         }
     };
@@ -685,7 +702,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Tab::People => (&ui.people, "Invite People", invite::open),
         Tab::Channels => (&ui.channels, "Create Channel", create::open),
         Tab::Groups => return page.child(group_list(s, body.child(field))),
-        Tab::External | Tab::Invitations => {
+        Tab::OrgChart | Tab::External | Tab::Invitations => {
             return page.child(connect::external(s, body.child(field)));
         }
     };
@@ -1230,8 +1247,8 @@ pub fn channel(s: &State, id: &Id, first: bool) -> El {
 
 // ---- people ----
 
-fn people_grid(s: &State, found: &Found, cx: &Cx<State>) -> El {
-    let (list, version) = (found.list.clone(), found.version);
+/// The width of the page.
+pub fn width(s: &State, cx: &Cx<State>) -> f32 {
     let left = if sidebar::is_docked(s) {
         sidebar::width(s)
     } else {
@@ -1242,7 +1259,12 @@ fn people_grid(s: &State, found: &Found, cx: &Cx<State>) -> El {
     } else {
         0.0
     };
-    let room = (cx.window_width() - chrome::RAIL - 6.0 - left - pane - 32.0).max(CARD);
+    cx.window_width() - chrome::RAIL - 6.0 - left - pane
+}
+
+fn people_grid(s: &State, found: &Found, cx: &Cx<State>) -> El {
+    let (list, version) = (found.list.clone(), found.version);
+    let room = (width(s, cx) - 32.0).max(CARD);
     let across = ((room + GAP) / (CARD + GAP)).floor().max(1.0);
     let wide = ((room + GAP) / across - GAP).floor();
     let across = across as usize;

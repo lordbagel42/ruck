@@ -522,7 +522,8 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 "sectionId": "Ps0HEADER", "type": "HEADER", "label": "", "order": 0,
                 "isHidden": false, "profileElements": [title, words, sound],
             });
-            Ok(json!({"result": {"data": {"user": {"id": id, "profileSections": [header]}}}}))
+            let sections = json!([header, crate::org::section(id)]);
+            Ok(json!({"result": {"data": {"user": {"id": id, "profileSections": sections}}}}))
         }
         "users.profile.setSections" => {
             if need("user")? != me || need("section")? != "Ps0HEADER" {

@@ -533,7 +533,8 @@ fn past_huddles(world: &mut World, now: u64) {
 /// The settings of a workspace that change what a client offers.
 fn prefs() -> Value {
     json!({"allow_video_clips": true, "allow_audio_clips": true, "allow_media_transcriptions": true,
-        "allow_native_gif_picker": true, "workflow_builder_enabled": true, "who_can_create_workflows": {"type": ["regular"]}})
+        "allow_native_gif_picker": true, "atlas_profiles_access": "everyone",
+        "atlas_org_charts_access": "everyone_except_guest_external", "workflow_builder_enabled": true, "who_can_create_workflows": {"type": ["regular"]}})
 }
 
 fn second(options: &Options, base: &str) -> World {

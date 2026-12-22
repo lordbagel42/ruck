@@ -97,6 +97,16 @@ pub const SCENES: &[Scene] = &[
     ("files", |s| {
         s.scene = Some(|s, tx| s.open_tab(Tab::Files, tx));
     }),
+    ("org-chart", |s| {
+        s.scene = Some(|s, tx| directory::open_org_chart(s, &"U0ME".into(), tx));
+    }),
+    ("org-chart-lead", |s| {
+        s.scene = Some(|s, tx| {
+            directory::open_org_chart(s, &"ULEO".into(), tx);
+            s.open_profile(&"ULEO".into(), tx);
+            tx.scroll_into_view("profile-org-chart");
+        });
+    }),
     ("channel-files", |s| {
         s.scene = Some(|s, tx| channel_tabs::show(s, channel_tabs::Tab::Files, tx));
     }),

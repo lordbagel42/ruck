@@ -8,6 +8,7 @@ use taut_slack::engine::Source;
 use taut_slack::model::File;
 use taut_slack::{Id, Ts};
 
+use super::people::People;
 use crate::composer::{clip, upload};
 use crate::icons::Icon;
 use crate::messages::{Spot, media};
@@ -103,8 +104,14 @@ pub fn load(s: &mut State, user: &Id) {
     s.ask("users.profile.getSections", params, move |s, result, _| {
         let Ok(answer) = result else { return };
         let sections = &answer["result"]["data"]["user"]["profileSections"];
-        let mut sections = sections.as_array().into_iter().flatten();
-        let Some(header) = sections.find(|section| section["type"] == "HEADER") else {
+        let sections = || sections.as_array().into_iter().flatten();
+        let find = |kind: &str| sections().find(|section| section["type"] == kind);
+        if let Some(people) = find("PEOPLE").and_then(People::from_json) {
+            s.profile.people.insert(id.clone(), people);
+        } else {
+            s.profile.people.remove(&id);
+        }
+        let Some(header) = find("HEADER") else {
             return;
         };
         let mut said = Said::from_json(header);

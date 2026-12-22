@@ -102,6 +102,8 @@ palette! {
     faint: hex(0x9a_9b_9e), hex(0x5e_5d_60);
     /// `content-hgl-1`.
     link: hex(0x2b_a5_ce), hex(0x12_64_a3);
+    /// `sk_highlight`: the card of a chosen person.
+    highlight: hex(0x1d_9b_d1), hex(0x12_64_a3);
     /// The row under the keyboard in menus and lists. The text on it is `on_color`.
     selected: hex(0x11_64_a3), hex(0x12_64_a3);
     /// The button of a huddle that runs, and the mark on its message.

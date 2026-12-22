@@ -4,6 +4,7 @@ mod card;
 mod edit;
 pub mod group;
 mod hide;
+mod people;
 pub mod said;
 mod status;
 
@@ -38,6 +39,8 @@ pub struct Ui {
     fields: Vec<Field>,
     /// How each person says their name.
     said: FxHashMap<Id, said::Said>,
+    /// The lead and the reports of each person.
+    people: FxHashMap<Id, people::People>,
     /// What each person wrote in them.
     values: FxHashMap<Id, Value>,
 }
@@ -235,6 +238,7 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
     } else {
         sections = sections
             .children(contact(&user))
+            .children(people::view(s, &user.id))
             .children(about(s, &user))
             .children(plugins(s, &user));
     }

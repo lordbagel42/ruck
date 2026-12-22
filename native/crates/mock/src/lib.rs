@@ -14,6 +14,7 @@ mod documents;
 mod huddles;
 mod list_history;
 mod lists;
+mod org;
 mod pages;
 mod requests;
 mod seed;

@@ -45,6 +45,7 @@ mod messages;
 mod mobile;
 mod notify;
 mod overlay;
+mod org_chart;
 mod own_theme;
 mod peek;
 mod persist;

@@ -861,3 +861,38 @@ fn an_invitation_names_channels_and_the_kind_of_guest() {
     window.run(|s, tx| crate::invite::scene(s, true, tx));
     window.until("the link", crate::invite::has_link);
 }
+
+#[test]
+fn the_org_chart_moves_to_another_person() {
+    let mut window = Window::new();
+    let has = |window: &Window, key: &str| {
+        let mut elements = window.rt.elements().into_iter();
+        elements.any(|it| !it.exiting && it.key.as_deref() == Some(key))
+    };
+    window.run(|s, tx| s.open_profile(&"ULEO".into(), tx));
+    wait_for_text(&mut window, "See 2 more direct reports");
+    window.run(|_, tx| tx.scroll_into_view("profile-org-chart"));
+    window.frame();
+    window.click("profile-org-chart");
+    // Ada is above Leo, Esmé is beside him, and Dmitri works for him.
+    let wait = |window: &mut Window, key: &str| {
+        let start = std::time::Instant::now();
+        while !has(window, key) {
+            assert!(start.elapsed().as_secs() < 20, "no {key}");
+            window.rt.invalidate();
+            window.frame();
+        }
+    };
+    for person in ["org-UADA", "org-UESME", "org-UDMITRI"] {
+        wait(&mut window, person);
+    }
+    // He is in no channel that this window has open.
+    wait_for_text(&mut window, "Jonas Berg");
+    assert!(!has(&window, "org-UQUINN"));
+    window.click("org-UESME");
+    wait(&mut window, "org-UQUINN");
+    assert_eq!(
+        window.rt.state.pane,
+        Some(crate::state::Pane::Profile("UESME".into()))
+    );
+}

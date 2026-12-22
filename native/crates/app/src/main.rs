@@ -3,6 +3,8 @@ use taut::Launch;
 fn main() {
     match Launch::from_args(std::env::args().skip(1)) {
         Ok(launch) => {
+            // For every window: the main one and the huddle.
+            rune::set_app_id("app.taut.native");
             taut::register();
             taut::app(launch).run();
         }

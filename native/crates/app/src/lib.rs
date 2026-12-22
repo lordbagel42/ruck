@@ -81,7 +81,6 @@ pub fn app(launch: Launch) -> App<State> {
     };
     App::new_with(spec, move || State::new(launch))
         .on_key_capture(keys::capture)
-        .app_id("app.taut.native")
         .on_focus(State::on_focus)
         .on_quit(|s, _| s.quit())
         .settle_ready(Duration::from_secs(20), |s| {

@@ -63,7 +63,7 @@ pub fn bar(s: &State) -> Option<El> {
                     .radius(8.0)
                     .fill(look.plate(0.25))
                     .hover_brightness(1.12)
-                    .child(Icon::External.el(18.0, look.on_window))
+                    .child(Icon::NewWindow.el(21.0, look.on_window))
                     .on_press(show_window),
             )
             .child(

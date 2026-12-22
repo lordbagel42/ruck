@@ -195,6 +195,8 @@ pub struct Store {
     typing: Vec<Typist>,
     /// Users that a view asked for and that are not loaded.
     wanted: RefCell<FxHashSet<Id>>,
+    /// Runs when something is wanted, because a window that rests does not ask on its own.
+    pub on_want: Option<Arc<dyn Fn() + Send + Sync>>,
     asked: FxHashSet<Id>,
     /// Grows when a name, picture or emoji changes, so that rows showing one redraw.
     pub names_version: u64,
@@ -228,8 +230,15 @@ impl Store {
 
     /// Asks once for a user or channel that is not loaded.
     pub fn want(&self, id: &str) {
-        if !id.is_empty() && !self.asked.contains(id) {
-            self.wanted.borrow_mut().insert(Id::new(id));
+        if id.is_empty() || self.asked.contains(id) {
+            return;
+        }
+        let mut wanted = self.wanted.borrow_mut();
+        wanted.insert(Id::new(id));
+        if wanted.len() == 1
+            && let Some(wake) = &self.on_want
+        {
+            wake();
         }
     }
 

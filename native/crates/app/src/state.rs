@@ -358,7 +358,13 @@ impl State {
         }
         changed |= messages::poll(self, now, tx);
         // Views name the users they miss while they draw, so this asks once per batch.
-        let wanted = self.store_mut().take_wanted();
+        let wanted = {
+            let mut store = self.store_mut();
+            if store.on_want.is_none() {
+                store.on_want.clone_from(&self.waker);
+            }
+            store.take_wanted()
+        };
         self.send(wanted);
         changed
     }

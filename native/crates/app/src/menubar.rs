@@ -8,7 +8,9 @@ use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::overlay::Overlay;
 use crate::state::State;
-use crate::{chrome, compose, create, desktop, help, invite, keys, settings, shortcuts, sidebar};
+use crate::{
+    chrome, compose, create, desktop, downloads, help, invite, keys, settings, shortcuts, sidebar,
+};
 use crate::{sign_in, simple, switcher};
 
 type Run = fn(&mut State, &mut Tx);
@@ -67,7 +69,14 @@ const MENUS: &[(&str, &[Line])] = &[
             }),
         ],
     ),
-    ("Window", &[Do("Minimize", "", |_, tx| tx.minimize())]),
+    (
+        "Window",
+        &[
+            Do("Minimize", "", |_, tx| tx.minimize()),
+            Gap,
+            Do("Downloads", "Shift+J", downloads::open),
+        ],
+    ),
     (
         "Help",
         &[

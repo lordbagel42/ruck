@@ -154,6 +154,7 @@ pub struct State {
     pub kept: Kept,
     pub desktop: crate::desktop::Ui,
     pub routes: crate::routes::Ui,
+    pub downloads: crate::downloads::Ui,
     pub notifier: Notifier,
     pub simple: crate::simple::Ui,
     pub peek: Option<crate::peek::Peek>,
@@ -253,7 +254,8 @@ impl State {
         let folder = launch.folder();
         let plugin_folder = folder.as_deref().and_then(persist::plugin_folder);
         let files = Files::new(folder);
-        let saved = files.settings();
+        let mut saved = files.settings();
+        crate::downloads::restore(&mut saved.app.downloads);
         let shared = Rc::new(Shared::new(Rc::default()));
         shared.storage.borrow_mut().data = files.storage();
         let pictures = Rc::new(Pictures::default());
@@ -295,6 +297,7 @@ impl State {
             kept: Kept::default(),
             desktop: Default::default(),
             routes: Default::default(),
+            downloads: Default::default(),
             notifier: Notifier::default(),
             simple: Default::default(),
             peek: None,
@@ -552,13 +555,6 @@ impl State {
             Event::Failed { what, .. } if *what == "load the workspace" => {}
             Event::Failed { what, error } => {
                 self.toast(format!("Could not {what}. {error}"), tx);
-            }
-            Event::Saved { path, open } => {
-                if *open && tx.open_path(path).is_ok() {
-                    // The other program shows it now.
-                } else {
-                    self.toast(format!("Saved to {}", path.display()), tx);
-                }
             }
             Event::SignedOut(reason) => {
                 self.signed_out(&reason.clone());

@@ -9,8 +9,8 @@ use taut_slack::{Id, Ts};
 use crate::state::State;
 use crate::ui::{self, Look};
 use crate::{
-    blocks, builder, chrome, composer, details, documents, emoji_add, emoji_picker, header, huddle,
-    lists, menus, messages, profile, settings, switcher, theme, times,
+    blocks, builder, chrome, composer, details, documents, downloads, emoji_add, emoji_picker,
+    header, huddle, lists, menus, messages, profile, settings, switcher, theme, times,
 };
 
 /// How many seconds a toast stays.
@@ -31,6 +31,8 @@ pub enum Overlay {
     Invite,
     /// Signs the user in on their phone.
     Mobile,
+    /// The files that came to this computer.
+    Downloads,
     /// Adds people to a channel.
     AddPeople,
     History,
@@ -315,8 +317,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
         );
         out.extend(suggestions);
     }
-    if !s.overlays.toasts.is_empty() {
-        out.push(toasts(s));
+    let cards = match s.overlays.in_huddle {
+        true => Vec::new(),
+        false => downloads::cards(s),
+    };
+    if !s.overlays.toasts.is_empty() || !cards.is_empty() {
+        out.push(toasts(s, cards));
     }
     out
 }
@@ -330,6 +336,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Switch => chrome::switch_menu(s),
         Overlay::Invite => crate::invite::view(s),
         Overlay::Mobile => crate::mobile::view(s),
+        Overlay::Downloads => crate::downloads::view(s),
         Overlay::AddPeople => crate::invite::people_view(s),
         Overlay::History => chrome::history_menu(s),
         Overlay::Details => details::view(s, cx),
@@ -390,7 +397,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
     }
 }
 
-fn toasts(s: &State) -> El {
+fn toasts(s: &State, cards: Vec<El>) -> El {
     let toasts = col().key("toasts").gap(8.0);
     // The toolbar of a huddle stays free, because its window is small.
     let toasts = if s.overlays.in_huddle {
@@ -399,41 +406,43 @@ fn toasts(s: &State) -> El {
     } else {
         toasts.pin(None, None, Some(24.0), Some(24.0)).items_end()
     };
-    toasts.children(s.overlays.toasts.iter().map(|toast| {
-        let id = toast.id;
-        let button = toast.button.clone().map(|(label, run)| {
-            ui::small_button("toast-button", label, Look::Plain).on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    s.overlays.toasts.retain(|toast| toast.id != id);
-                    run(s, tx);
-                },
-            )
-        });
-        ui::surface(row())
-            .key(format!("toast-{id}"))
-            .role("status")
-            .max_w(380.0)
-            .pl(14.0)
-            .pr(6.0)
-            .py(6.0)
-            .gap(8.0)
-            .center_y()
-            .child(
-                text(toast.text.clone())
-                    .font(theme::LABEL)
-                    .color(theme::text())
-                    .shrink()
-                    .wrap(),
-            )
-            .children(button)
-            .child(
-                ui::icon_button("toast-close", "Dismiss", crate::icons::Icon::Close).on_press(
-                    move |s: &mut State, _: &mut Tx| {
+    toasts
+        .children(cards)
+        .children(s.overlays.toasts.iter().map(|toast| {
+            let id = toast.id;
+            let button = toast.button.clone().map(|(label, run)| {
+                ui::small_button("toast-button", label, Look::Plain).on_press(
+                    move |s: &mut State, tx: &mut Tx| {
                         s.overlays.toasts.retain(|toast| toast.id != id);
+                        run(s, tx);
                     },
-                ),
-            )
-    }))
+                )
+            });
+            ui::surface(row())
+                .key(format!("toast-{id}"))
+                .role("status")
+                .max_w(380.0)
+                .pl(14.0)
+                .pr(6.0)
+                .py(6.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(toast.text.clone())
+                        .font(theme::LABEL)
+                        .color(theme::text())
+                        .shrink()
+                        .wrap(),
+                )
+                .children(button)
+                .child(
+                    ui::icon_button("toast-close", "Dismiss", crate::icons::Icon::Close).on_press(
+                        move |s: &mut State, _: &mut Tx| {
+                            s.overlays.toasts.retain(|toast| toast.id != id);
+                        },
+                    ),
+                )
+        }))
 }
 
 fn confirm_view(s: &State, confirm: &Confirm, cancel: &str, never: Option<&Never>) -> El {

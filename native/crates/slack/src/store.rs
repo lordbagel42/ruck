@@ -1941,7 +1941,6 @@ impl Store {
             | Event::Search { .. }
             | Event::View { .. }
             | Event::DmOpened(_)
-            | Event::Saved { .. }
             | Event::Canvas(_)
             | Event::CanvasFailed { .. }
             | Event::CanvasMade(_)

@@ -10,7 +10,7 @@ use super::{Spot, files, look, media, when};
 use crate::icons::Icon;
 use crate::overlay::Overlay;
 use crate::state::State;
-use crate::{theme, ui};
+use crate::{downloads, theme, ui};
 
 const MAX_ZOOM: f32 = 8.0;
 
@@ -141,7 +141,7 @@ impl Ui {
     }
 }
 
-fn on_key(s: &mut State, event: &KeyEvent, _: &mut Tx) -> bool {
+fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some((spot, ts, file)) = s.messages.viewer.video() {
         match &event.key {
             Key::Text(text) if text == " " => {
@@ -168,7 +168,7 @@ fn on_key(s: &mut State, event: &KeyEvent, _: &mut Tx) -> bool {
             "+" | "=" => ui.zoom_by(1.5, [0.0; 2]),
             "-" => ui.zoom_by(1.0 / 1.5, [0.0; 2]),
             "0" => ui.zoom_by(0.0, [0.0; 2]),
-            "s" => save(s),
+            "s" => save(s, tx),
             _ => return false,
         },
         _ => return false,
@@ -176,10 +176,10 @@ fn on_key(s: &mut State, event: &KeyEvent, _: &mut Tx) -> bool {
     true
 }
 
-fn save(s: &mut State) {
+fn save(s: &mut State, tx: &mut Tx) {
     let ui = &s.messages.viewer;
     if let Some(shot) = ui.shots.get(ui.at).cloned() {
-        files::save(s, &shot.url, &shot.name, false);
+        downloads::save(s, &shot.url, &shot.name, false, tx);
     }
 }
 
@@ -337,7 +337,7 @@ pub fn view(s: &State) -> El {
                         .truncate(),
                 ),
         )
-        .child(button("viewer-save", "Download", Icon::Download).on_press(|s: &mut State| save(s)))
+        .child(button("viewer-save", "Download", Icon::Download).on_press(save))
         .child(
             button("viewer-browser", "Open in browser", Icon::External)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&url, tx)),

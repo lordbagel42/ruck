@@ -105,6 +105,7 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.open_pane(closed, tx);
         }
         ('h', false) => s.overlay = Some(Overlay::History),
+        ('j', true) => crate::downloads::open(s, tx),
         ('n', true) => crate::menubar::new_canvas(s, tx),
         ('l', true) => directory::open(s, tx),
         ('k', true) => crate::compose::open(s, tx),

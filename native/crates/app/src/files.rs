@@ -13,7 +13,7 @@ use crate::menus::{self, Item, Row};
 use crate::messages::{self, when};
 use crate::overlay;
 use crate::state::{Page, Pane, State};
-use crate::{canvas, documents, file_sections, lists, search, sidebar, theme, ui};
+use crate::{canvas, documents, downloads, file_sections, lists, search, sidebar, theme, ui};
 
 /// How long the user must stop typing before Slack is asked.
 pub const PAUSE: f64 = 0.25;
@@ -681,8 +681,11 @@ fn draw(s: &State, entry: &Entry, detail: String) -> El {
     let local = is_canvas(file) || is_list(file) || file.url_private.is_empty();
     let load = (!local).then(|| {
         let (url, name) = (file.url_private.clone(), file.name.clone());
-        quiet(format!("file-save-{id}"), "Download", Icon::Download)
-            .on_press(move |s: &mut State| messages::files::save(s, &url, &name, false))
+        quiet(format!("file-save-{id}"), "Download", Icon::Download).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                downloads::save(s, &url, &name, false, tx);
+            },
+        )
     });
     let button = format!("file-more-{id}");
     row()
@@ -744,8 +747,7 @@ pub fn show(s: &mut State, file: &File, tx: &mut Tx) {
     } else if messages::source::fits(file) {
         messages::source::open(s, file, tx);
     } else {
-        s.toast(format!("Opening {}…", file.name), tx);
-        messages::files::save(s, &file.url_private, &file.name, true);
+        downloads::save(s, &file.url_private, &file.name, true, tx);
     }
 }
 
@@ -758,8 +760,8 @@ pub fn actions(file: &File) -> Vec<Row> {
     };
     let mut rows = vec![
         Item::plain("Open", move |s, tx| show(s, &opened, tx)).into(),
-        Item::plain("Download", move |s, _| {
-            messages::files::save(s, &saved.url_private, &saved.name, false);
+        Item::plain("Download", move |s, tx| {
+            downloads::save(s, &saved.url_private, &saved.name, false, tx);
         })
         .into(),
         Item::plain("Copy link", move |s, tx| {

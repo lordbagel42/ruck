@@ -33,6 +33,7 @@ Make things happen in a running `taut-mock` with `POST /mock/<action>` and JSON.
 | `event` | any socket event, sent as it is |
 | `fail` | `method`, `error`, `times`, `retry_after`: the next calls of a method fail |
 | `latency` | `ms`, for every call |
+| `trickle` | `rate`: files go out with this many bytes a second, 0 for all at once |
 | `disconnect` | none, drops every socket |
 | `requests` | none, returns the requests since the last call, without IDs, times and tokens. The first call starts the record |
 | `state` | none, returns the calls made, channels and users |
@@ -78,6 +79,7 @@ Look up Rune methods in `/tmp/src/rune/docs/api-index.md` before you guess, for 
 - An idle window draws nothing. `poll` returns true only when something visible changed.
 - `windows.rs` opens a channel, thread, canvas or list in a window of its own. All windows share one `State`. Before each turn of such a window, its `Views` (page, pane, overlay, lists of messages, menus) take the place of those of the main window, and go back after it. So a view needs no change, but what must differ by window belongs in `Views`. Work that needs the `Tx` of a window goes through `State::post`; `State::ask` does that for its answer. `State::in_window()` tells whether it is one of these windows.
 - `desktop.rs` holds what the app does with the desktop: the tray icon, what happens when the window closes, the second start that hands its links to the first, the start at sign-in and the claim of `slack://`. A start with `--data`, `--mock` or `--connect` counts as another app, so tests never meet a real Taut. `routes.rs` reads Slack's addresses, and every link in the app goes through `State::open_url`; use `State::browse` for what must open in the browser. `menubar.rs` has one table for the menu bar of a Mac and the "☰" menu elsewhere.
+- `downloads.rs` gets files for the user, also ones that the app makes (`downloads::write`). It has its own progress, pause and retry, and `Client::open_file` can start in the middle of a file.
 - The split card shows what `State::split` holds. A view that draws a conversation asks `State::is_split()`, `here()`, `tabs()` and `side_pane()`, not `page` and `pane`, and its keys differ by card. A menu beside a button uses `ui::beside`, because both cards can have the same key.
 - Never hold `store_mut()` while you call a plugin, and never hold any store borrow across a call that takes `&mut State`. Clone the `Arc` you need, drop the borrow, then call.
 - Read users with `store.user(id)`. A miss is recorded and loaded, and `names_version` grows when it lands.

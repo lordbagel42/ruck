@@ -725,6 +725,8 @@ pub fn open_account_menu(s: &mut State, tx: &mut Tx) {
     rows.push(Item::plain("Profile", move |s, tx| s.open_profile(&me, tx)).into());
     let settings = Item::plain("Preferences", |s, _| settings::open(s, ""));
     rows.push(settings.keys(keys::name(",")).into());
+    let downloads = Item::plain("Downloads", crate::downloads::open);
+    rows.push(downloads.keys(keys::name("Shift+J")).into());
     let domain = s.store().team.domain.clone();
     if !domain.is_empty() {
         let url = format!("https://{domain}.slack.com/account/settings");

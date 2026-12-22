@@ -14,7 +14,7 @@ use crate::menus::{self, Item, Row};
 use crate::messages::body;
 use crate::overlay::{self, Confirm, Overlay};
 use crate::state::{Page, Pane, State};
-use crate::{documents, file_sections, theme, ui};
+use crate::{documents, downloads, file_sections, theme, ui};
 
 /// The menu at the top right of a list.
 pub fn menu(s: &mut State, id: &Id, tx: &mut Tx) {
@@ -72,7 +72,7 @@ pub fn menu(s: &mut State, id: &Id, tx: &mut Tx) {
             ]
             .map(|(label, archived)| {
                 let list = list.clone();
-                Item::plain(label, move |s, _| download(s, &list, archived)).into()
+                Item::plain(label, move |s, tx| download(s, &list, archived, tx)).into()
             })
             .into()
         })
@@ -228,14 +228,14 @@ fn csv(s: &State, list: &List) -> String {
     out
 }
 
-fn download(s: &mut State, id: &Id, archived: bool) {
+fn download(s: &mut State, id: &Id, archived: bool, tx: &mut Tx) {
     let Some(open) = s.lists.lists.get(id) else {
         return;
     };
     let mut list = open.list.clone();
     list.records.retain(|record| !record.archived);
     if !archived {
-        return write(s, &list);
+        return write(s, &list, tx);
     }
     s.ask(
         "lists.records.list",
@@ -248,24 +248,21 @@ fn download(s: &mut State, id: &Id, archived: bool) {
                 };
                 old.set_records(&found["records"]);
                 list.records.append(&mut old.records);
-                write(s, &list);
+                write(s, &list, tx);
             }
             Err(error) => s.toast(format!("CSV download failed. {error}"), tx),
         },
     );
 }
 
-fn write(s: &mut State, list: &List) {
+fn write(s: &mut State, list: &List, tx: &mut Tx) {
     let name = if list.title.is_empty() {
         "Untitled list"
     } else {
         &list.title
     };
-    let cmd = Cmd::Write {
-        name: format!("{name}.csv"),
-        text: csv(s, list),
-    };
-    s.send(cmd);
+    let content = csv(s, list);
+    downloads::write(s, &format!("{name}.csv"), content, tx);
 }
 
 fn archived_of(id: &Id) -> Vec<(&'static str, String)> {
@@ -546,7 +543,7 @@ pub fn details_view(s: &State) -> El {
                                 .font(theme::BODY_BOLD)
                                 .color(theme::text()),
                         )
-                        .on_press(move |s: &mut State| download(s, &saved, false)),
+                        .on_press(move |s: &mut State, tx: &mut Tx| download(s, &saved, false, tx)),
                 ),
         ],
         Vec::new(),

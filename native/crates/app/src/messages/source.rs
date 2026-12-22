@@ -5,11 +5,11 @@ use std::sync::{Arc, OnceLock};
 use rune::{Align, El, Key, KeyEvent, ScrollSpec, Span, Tx, col, el, rich, row, text};
 use taut_slack::model::File;
 
-use super::{code, files, media};
+use super::{code, media};
 use crate::icons::Icon;
 use crate::overlay::Overlay;
 use crate::state::State;
-use crate::{menus, theme, ui};
+use crate::{downloads, menus, theme, ui};
 
 /// Longer files open in another app.
 const MAX: usize = 8 << 20;
@@ -155,8 +155,11 @@ pub fn view(s: &State) -> El {
             ),
         )
         .child(
-            ui::icon_button("source-save", "Download", Icon::Download)
-                .on_press(move |s: &mut State| files::save(s, &url, &name, false)),
+            ui::icon_button("source-save", "Download", Icon::Download).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    downloads::save(s, &url, &name, false, tx);
+                },
+            ),
         )
         .child(ui::icon_button("source-close", "Close", Icon::Close).on_press(close));
     let body = match source {

@@ -22,6 +22,7 @@ mod details;
 mod directory;
 mod dms;
 mod documents;
+mod downloads;
 mod drafts;
 mod emoji_add;
 mod emoji_picker;

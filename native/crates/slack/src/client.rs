@@ -174,6 +174,8 @@ pub const USER_AGENT: &str = concat!(
 
 /// How long one file may take to upload.
 const UPLOAD_LIMIT: Duration = Duration::from_secs(60 * 60);
+/// A large file over a slow line takes long.
+const FILE_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// How many bytes an upload sends between two reports.
 const PART: usize = 128 << 10;
 
@@ -520,8 +522,8 @@ impl Client {
         same_origin || slack
     }
 
-    /// Starts a download, with credentials only where the address is Slack's.
-    async fn get(&self, url: &str) -> Result<reqwest::Response, Error> {
+    /// Makes a request for a file, with credentials only where the address is Slack's.
+    fn get(&self, url: &str) -> Result<reqwest::RequestBuilder, Error> {
         let url = if url.starts_with('/') {
             format!("{}{url}", self.session.base_url)
         } else {
@@ -534,12 +536,22 @@ impl Client {
                 .bearer_auth(&self.session.token)
                 .header("Cookie", format!("d={}", self.session.cookie));
         }
+        Ok(request)
+    }
+
+    /// Starts the download of a file of any size at one of its bytes. A server that only knows
+    /// whole files answers with another status than 206, and starts at the first byte.
+    pub async fn open_file(&self, url: &str, from: u64) -> Result<reqwest::Response, Error> {
+        let mut request = self.get(url)?.timeout(FILE_LIMIT);
+        if from > 0 {
+            request = request.header("Range", format!("bytes={from}-"));
+        }
         Ok(request.send().await?.error_for_status()?)
     }
 
     /// Downloads a picture, up to `limit` bytes.
     pub async fn download(&self, url: &str, limit: usize) -> Result<Vec<u8>, Error> {
-        let mut response = self.get(url).await?;
+        let mut response = self.get(url)?.send().await?.error_for_status()?;
         let mut out = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             if out.len() + chunk.len() > limit {
@@ -553,7 +565,7 @@ impl Client {
     /// Downloads a file of any size to the disk.
     pub async fn download_into(&self, url: &str, file: &mut tokio::fs::File) -> Result<(), Error> {
         let disk = |error: std::io::Error| Error::File(format!("Cannot write the file: {error}"));
-        let mut response = self.get(url).await?;
+        let mut response = self.open_file(url, 0).await?;
         while let Some(chunk) = response.chunk().await? {
             file.write_all(&chunk).await.map_err(disk)?;
         }

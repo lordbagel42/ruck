@@ -68,6 +68,11 @@ pub struct Prefs {
     pub stays: bool,
     /// What opened Slack's links before Taut did, as the system wrote it.
     pub links_before: Option<String>,
+    /// Where files from Slack go, if the user chose a folder.
+    pub download_folder: Option<PathBuf>,
+    /// Taut asks for the place of each file.
+    pub download_asks: bool,
+    pub downloads: Vec<crate::downloads::Item>,
 }
 
 impl Default for Prefs {
@@ -98,6 +103,9 @@ impl Default for Prefs {
             windows: Vec::new(),
             stays: true,
             links_before: None,
+            download_folder: None,
+            download_asks: false,
+            downloads: Vec::new(),
         }
     }
 }

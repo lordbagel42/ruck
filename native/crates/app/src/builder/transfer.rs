@@ -5,7 +5,6 @@ use std::rc::Rc;
 
 use rune::{El, FileDialogOptions, Tx, text};
 use serde_json::{Value, json};
-use taut_slack::engine::Cmd;
 
 use super::{Frame, Window, cancel, close, frame, open, pick, show, titled};
 use crate::state::State;
@@ -54,10 +53,8 @@ pub fn export(s: &mut State, _: &mut Tx) {
         move |s, result, tx| match result {
             Ok(found) => {
                 let file = json!({"workflow": found["workflow"], "triggers": found["triggers"]});
-                s.send(Cmd::Write {
-                    name: format!("{}.json", flow.title),
-                    text: serde_json::to_string_pretty(&file).unwrap_or_default(),
-                });
+                let text = serde_json::to_string_pretty(&file).unwrap_or_default();
+                crate::downloads::write(s, &format!("{}.json", flow.title), text, tx);
             }
             Err(error) => s.toast(format!("Slack did not export the workflow: {error}"), tx),
         },

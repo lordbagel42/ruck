@@ -1,14 +1,13 @@
 //! Files and pictures in messages.
 
 use rune::{Cursor, El, Shape, SurfaceFit, Tx, canvas, col, el, rich, row, text};
-use taut_slack::engine::Cmd;
 use taut_slack::model::{Attachment, File, Message};
 use taut_slack::{Id, Ts, body};
 
 use super::{Spot, code, media, source, viewer};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{theme, ui};
+use crate::{downloads, theme, ui};
 
 /// The room a picture gets in a message.
 const MAX: [f32; 2] = [600.0, 235.0];
@@ -267,10 +266,8 @@ fn files_title(files: &[File], folded: bool) -> El {
                     .gap(4.0)
                     .child(Icon::Download.el(13.0, theme::time()))
                     .child(text("Download all").font(theme::LABEL).color(theme::time()))
-                    .on_press(move |s: &mut State| {
-                        for (url, name) in &all {
-                            save(s, url, name, false);
-                        }
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        downloads::save_all(s, &all, tx);
                     }),
             );
     }
@@ -394,7 +391,9 @@ pub fn actions(file: &File, large: Option<(Spot, Ts)>) -> El {
                 &format!("Download ({})", size(file.size)),
                 Icon::Download,
             )
-            .on_press(move |s: &mut State| save(s, &url, &name, false)),
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                downloads::save(s, &url, &name, false, tx);
+            }),
         );
     if file.is_snippet() {
         let shown = file.clone();
@@ -414,16 +413,7 @@ pub fn actions(file: &File, large: Option<(Spot, Ts)>) -> El {
     out
 }
 
-/// Downloads a file for the user, or to open it at once.
-pub fn save(s: &mut State, url: &str, name: &str, open: bool) {
-    s.send(Cmd::Save {
-        url: url.to_owned(),
-        name: name.to_owned(),
-        open,
-    });
-}
-
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     match bytes {
         0..1000 => format!("{bytes} bytes"),
         1000..1_000_000 => format!("{} kB", bytes.div_ceil(1000)),

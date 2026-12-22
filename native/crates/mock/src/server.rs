@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message as Frame, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, State as Shared};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -48,6 +48,8 @@ pub struct State {
     kick: watch::Sender<u64>,
     faults: Arc<Mutex<HashMap<String, Fault>>>,
     latency: Arc<AtomicU64>,
+    /// How many bytes of a file go out in a second. 0 is all at once.
+    trickle: Arc<AtomicU64>,
     calls: Arc<Mutex<HashMap<String, u64>>>,
     record: Arc<Mutex<Record>>,
     pub(crate) meetings: crate::chime::Meetings,
@@ -56,6 +58,10 @@ pub struct State {
 }
 
 impl State {
+    pub fn trickle(&self, rate: u64) {
+        self.trickle.store(rate, Ordering::Relaxed);
+    }
+
     pub fn new(world: Arc<Mutex<World>>, base: String, org: Option<Org>) -> Self {
         Self {
             world,
@@ -64,6 +70,7 @@ impl State {
             kick: watch::channel(0).0,
             faults: Arc::default(),
             latency: Arc::default(),
+            trickle: Arc::default(),
             calls: Arc::default(),
             record: Arc::default(),
             meetings: Default::default(),
@@ -2504,14 +2511,38 @@ async fn file(
     let kind = [(header::CONTENT_TYPE, mimetype(&name))];
     let total = bytes.len();
     let Some((from, to)) = part(&headers, total) else {
-        return (kind, bytes).into_response();
+        let length = [(header::CONTENT_LENGTH, total)];
+        return (kind, length, body(&state, bytes)).into_response();
     };
     if from >= total {
         return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
     }
     let range = [(header::CONTENT_RANGE, format!("bytes {from}-{to}/{total}"))];
     let bytes = bytes.slice(from..=to);
-    (StatusCode::PARTIAL_CONTENT, kind, range, bytes).into_response()
+    let length = [(header::CONTENT_LENGTH, bytes.len())];
+    let body = body(&state, bytes);
+    (StatusCode::PARTIAL_CONTENT, kind, range, length, body).into_response()
+}
+
+/// A file that goes out as slowly as `trickle` says.
+fn body(state: &State, bytes: Bytes) -> Body {
+    const STEPS: usize = 20;
+    let rate = state.trickle.load(Ordering::Relaxed) as usize;
+    if rate == 0 {
+        return bytes.into();
+    }
+    let step = (rate / STEPS).max(1);
+    Body::from_stream(futures_util::stream::unfold(
+        bytes,
+        move |mut rest| async move {
+            if rest.is_empty() {
+                return None;
+            }
+            sleep(Duration::from_secs(1) / STEPS as u32).await;
+            let part = rest.split_to(step.min(rest.len()));
+            Some((Ok::<_, std::convert::Infallible>(part), rest))
+        },
+    ))
 }
 
 /// One film that a search for `words` finds.
@@ -2719,6 +2750,11 @@ async fn control(
             state
                 .latency
                 .store(input["ms"].as_u64().unwrap_or(0), Ordering::Relaxed);
+            Ok(json!({}))
+        }
+        // How many bytes of a file go out in a second, so that a download takes its time.
+        "trickle" => {
+            state.trickle(input["rate"].as_u64().unwrap_or(0));
             Ok(json!({}))
         }
         "disconnect" => {

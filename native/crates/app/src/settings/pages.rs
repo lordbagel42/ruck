@@ -11,7 +11,7 @@ use crate::messages::when;
 use crate::sounds::{self, Sound};
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{desktop, simple, theme};
+use crate::{desktop, downloads, simple, theme};
 
 pub struct Page {
     pub title: &'static str,
@@ -1640,6 +1640,10 @@ const ADVANCED: &[Part] = &[
         "We’re always working to make Slack better, and we’d love your thoughts.",
     ),
     Part::Line,
+    Part::Head("Download location"),
+    Part::Gap(8.0),
+    Part::Own(download_options),
+    Part::Line,
     Part::Head("What Slack refused"),
     Part::Text(
         "~A report for the people who make Taut. It has the names of Slack’s methods, the error codes, how often and when. It has no messages, names, tokens or cookies.~",
@@ -1672,6 +1676,34 @@ fn desktop_options(s: &State, _: &mut Cx<State>) -> El {
         .children(login)
         .children(stays)
         .children(links)
+}
+
+fn download_options(s: &State, _: &mut Cx<State>) -> El {
+    let asks = s.prefs.download_asks;
+    let folder = text(downloads::folder(s).display().to_string())
+        .font(theme::BODY)
+        .color(theme::text())
+        .shrink()
+        .truncate();
+    col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            row().w_full().gap(12.0).center_y().child(folder).child(
+                ui::small_button("download-folder", "Change", Look::Plain)
+                    .on_press(downloads::change_folder),
+            ),
+        )
+        .child(
+            option(
+                "download-asks",
+                "Ask where to save each file",
+                "",
+                asks,
+                false,
+            )
+            .on_press(move |s: &mut State| s.prefs.download_asks = !asks),
+        )
 }
 
 /// The channels that a search leaves out.

@@ -395,6 +395,7 @@ impl State {
         self.tick_windows();
         crate::desktop::tick(self);
         changed |= crate::routes::tick(self, now, tx);
+        changed |= crate::downloads::tick(self, now, tx);
         self.save(now, tx);
         self.watch_presence();
         let version = (self.store().sidebar_version, self.look(), self.page.clone());
@@ -521,6 +522,7 @@ impl State {
     /// The app closes. Waits until everything is saved.
     pub fn quit(&mut self) {
         self.quits();
+        crate::downloads::quit(self);
         self.save_now();
         self.files.finish();
     }

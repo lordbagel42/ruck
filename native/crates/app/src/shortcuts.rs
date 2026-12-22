@@ -66,6 +66,7 @@ const GROUPS: &[(&str, &[Line])] = &[
             line("Decrease text size", "Cmd -"),
             line("Full screen", "F11"),
             line("Preferences", "Cmd ,"),
+            link("View all downloads", "Cmd Shift J", crate::downloads::open),
             line("Close or re-open right pane", "Cmd ."),
             line("Channel Info", "Shift Cmd I"),
             link("Browse channels", "Shift Cmd L", directory::open),

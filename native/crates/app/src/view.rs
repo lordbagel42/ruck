@@ -265,6 +265,9 @@ pub const SCENES: &[Scene] = &[
             crate::menus::pick(s, "File", tx);
         });
     }),
+    ("downloads", |s| {
+        s.scene = Some(crate::downloads::example);
+    }),
     ("more", |s| s.scene = Some(chrome::open_more_menu)),
     ("create", |s| s.scene = Some(chrome::open_create_menu)),
     ("invite", |s| s.scene = Some(crate::invite::open)),

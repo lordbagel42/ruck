@@ -17,7 +17,7 @@ use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::overlay::Overlay;
 use crate::state::State;
-use crate::{theme, ui};
+use crate::{downloads, theme, ui};
 
 /// How often the time and the bars follow the player.
 const STEP: Duration = Duration::from_millis(100);
@@ -322,7 +322,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         let file = playing.file.clone();
         s.messages.media.playing = None;
         s.toast(format!("Taut cannot play this file here. {why}"), tx);
-        files::save(s, &file.url_private, &file.name, true);
+        downloads::save(s, &file.url_private, &file.name, true, tx);
         changed = true;
     }
     changed
@@ -578,8 +578,11 @@ pub fn audio(s: &State, spot: &Spot, ts: Ts, file: &File, width: f32) -> El {
         .child(text(time).font(theme::LABEL).color(theme::time()))
         .child(speed(playing, &place, theme::time()))
         .child(
-            ui::icon_button(format!("save-{place}"), "Download", Icon::Download)
-                .on_press(move |s: &mut State| files::save(s, &url, &name, false)),
+            ui::icon_button(format!("save-{place}"), "Download", Icon::Download).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    downloads::save(s, &url, &name, false, tx);
+                },
+            ),
         );
     let mut out = col().w_full().gap(8.0).child(line);
     if let Some(words) = transcript(file, &place) {

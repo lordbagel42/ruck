@@ -204,6 +204,10 @@ impl State {
         self.windows.turn.is_some()
     }
 
+    pub fn has_window(&self, key: &str) -> bool {
+        self.windows.all.iter().any(|window| window.key == key)
+    }
+
     /// Whether something here can open in the split card or in a new window. As in Slack, that
     /// goes from the main window only.
     pub fn can_part(&self) -> bool {

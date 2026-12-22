@@ -282,17 +282,6 @@ pub enum Cmd {
         /// Loads this channel again after it.
         refresh: Option<Id>,
     },
-    /// Downloads a file to the user's downloads, or to a temporary place to open it.
-    Save {
-        url: String,
-        name: String,
-        open: bool,
-    },
-    /// Writes a file that the app made to the user's downloads.
-    Write {
-        name: String,
-        text: String,
-    },
     /// Any Web API method, for plugins and for views.
     Call {
         id: u64,
@@ -527,11 +516,6 @@ pub enum Event {
         from: Id,
     },
     HuddleInviteGone(Id),
-    /// A file is on the disk.
-    Saved {
-        path: PathBuf,
-        open: bool,
-    },
     Canvas(Box<Canvas>),
     CanvasFailed {
         canvas: Id,
@@ -569,7 +553,7 @@ pub struct Found {
     pub total: u32,
 }
 
-type Waker = Arc<dyn Fn() + Send + Sync>;
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// Sends events to the UI thread and wakes it.
 #[derive(Clone)]
@@ -1066,63 +1050,6 @@ async fn all_created(created: &mut tokio::sync::broadcast::Receiver<Id>, files: 
 /// Whether Slack refused because nothing had to change.
 fn already(error: &Error) -> bool {
     matches!(error, Error::Slack(code) if code.starts_with("already_") || code.starts_with("no_") || code.starts_with("not_"))
-}
-
-/// The user's folder for downloads.
-fn downloads() -> Option<PathBuf> {
-    std::env::var_os("XDG_DOWNLOAD_DIR")
-        .map(PathBuf::from)
-        .or_else(|| Some(std::env::home_dir()?.join("Downloads")))
-}
-
-fn disk(error: std::io::Error) -> Error {
-    Error::File(format!("Cannot write the file: {error}"))
-}
-
-/// Makes a file beside the ones that are already there.
-async fn new_file(
-    folder: &std::path::Path,
-    name: &str,
-) -> Result<(PathBuf, tokio::fs::File), Error> {
-    tokio::fs::create_dir_all(folder).await.map_err(disk)?;
-    // The name comes from another person, so it must not leave the folder.
-    let name = name.replace(['/', '\\', '\0'], "_");
-    let name = match name.trim_matches('.') {
-        "" => "file",
-        name => name,
-    };
-    let (stem, dot, extension) = match name.rsplit_once('.') {
-        Some((stem, extension)) => (stem, ".", extension),
-        None => (name, "", ""),
-    };
-    let mut count = 0;
-    loop {
-        let name = match count {
-            0 => name.to_owned(),
-            _ => format!("{stem} ({count}){dot}{extension}"),
-        };
-        let path = folder.join(name);
-        match tokio::fs::File::create_new(&path).await {
-            Ok(file) => return Ok((path, file)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => count += 1,
-            Err(error) => return Err(disk(error)),
-        }
-    }
-}
-
-async fn save(
-    client: &Client,
-    url: &str,
-    folder: &std::path::Path,
-    name: &str,
-) -> Result<PathBuf, Error> {
-    let (path, mut file) = new_file(folder, name).await?;
-    let result = client.download_into(url, &mut file).await;
-    if let Err(error) = result {
-        tokio::fs::remove_file(&path).await.ok();
-        return Err(error);
-    }
-    Ok(path)
 }
 
 async fn execute(client: Client, cmd: Cmd, out: Out) {
@@ -1705,38 +1632,6 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             if let Err(error) = client.call("chat.deleteAttachment", &params).await {
                 out.send(failed("remove the preview", error));
             }
-        }
-        Cmd::Save { url, name, open } => {
-            let folder = if open {
-                Some(std::env::temp_dir().join("taut"))
-            } else {
-                downloads()
-            };
-            let saved = match folder {
-                Some(folder) => save(&client, &url, &folder, &name).await,
-                None => Err(Error::Network("no folder for downloads".into())),
-            };
-            out.send(match saved {
-                Ok(path) => Event::Saved { path, open },
-                Err(error) => failed("download the file", error),
-            });
-        }
-        Cmd::Write { name, text } => {
-            let made = match downloads() {
-                Some(folder) => new_file(&folder, &name).await,
-                None => Err(Error::Network("no folder for downloads".into())),
-            };
-            let written = match made {
-                Ok((path, _)) => match tokio::fs::write(&path, text).await {
-                    Ok(()) => Ok(path),
-                    Err(error) => Err(disk(error)),
-                },
-                Err(error) => Err(error),
-            };
-            out.send(match written {
-                Ok(path) => Event::Saved { path, open: false },
-                Err(error) => failed("write the file", error),
-            });
         }
         Cmd::Join(channel) => {
             match client

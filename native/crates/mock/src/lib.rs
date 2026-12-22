@@ -214,6 +214,11 @@ impl Mock {
             .expect("the canvas has this section");
     }
 
+    /// Sends files with this many bytes in a second. 0 sends them at once.
+    pub fn trickle(&self, rate: u64) {
+        self.state.trickle(rate);
+    }
+
     /// What clients asked since the last call, without what differs between two runs. The first
     /// call starts the record.
     pub fn requests(&self) -> Vec<serde_json::Value> {

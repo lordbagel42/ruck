@@ -440,3 +440,39 @@ fn settings_reach_the_users_other_clients_and_come_back() {
     assert!(there.store.is_muted("C0012INFRAALERTS"));
     assert!(changed(&App::new(&mock, ME)));
 }
+
+#[test]
+fn the_last_choice_wins_where_an_earlier_one_is_slow() {
+    let mock = mock();
+    let general = Id::from("C0001GENERAL");
+    let mut here = App::new(&mock, ME);
+    let mut there = App::new(&mock, "UADA");
+    here.open(&general);
+    there.open(&general);
+    here.say(&general, "vote");
+    let id = general.clone();
+    here.until("the message is sent", move |app| {
+        app.last(&id).delivery == Delivery::Sent
+    });
+    let ts = here.last(&general).ts;
+    let voted = |app: &App| {
+        let message = app.store.message(&general, ts);
+        message.is_some_and(|message| message.reactions.iter().any(|one| one.name == "tada"))
+    };
+    let toggle = |app: &mut App| {
+        let cmd = app.store.toggle_reaction(&general, ts, "tada").unwrap();
+        app.engine.send(cmd);
+    };
+    toggle(&mut here);
+    there.until("the vote arrives", voted);
+    control(
+        &here,
+        &mock,
+        "fail",
+        serde_json::json!({"method": "reactions.remove", "retry_after": 1}),
+    );
+    toggle(&mut here);
+    toggle(&mut here);
+    there.until("the vote goes", |app| !voted(app));
+    there.until("the vote comes back", voted);
+}

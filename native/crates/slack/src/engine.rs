@@ -6,7 +6,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Map, Value, json};
 use tokio::sync::OnceCell;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -620,8 +620,8 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
     tokio::spawn(sender(client.clone(), send_rx, out.clone()));
     tokio::spawn(finder(client.clone(), find_rx, out.clone()));
     tokio::spawn(canvas_writer(client.clone(), canvas_rx, out.clone()));
-    let (pref_tx, pref_rx) = unbounded_channel();
-    tokio::spawn(in_order(client.clone(), pref_rx, out.clone()));
+    // The newest command for each thing that commands change.
+    let mut running: FxHashMap<String, tokio::task::JoinHandle<()>> = FxHashMap::default();
     let hurry = Arc::new(tokio::sync::Notify::new());
     tokio::spawn(boot(client.clone(), out.clone(), hurry.clone()));
     while let Some(cmd) = cmds.recv().await {
@@ -645,24 +645,61 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
             Cmd::EditCanvas { canvas, changes } => {
                 canvas_tx.send((canvas, changes)).ok();
             }
-            pref @ Cmd::Pref { .. } => {
-                pref_tx.send(pref).ok();
-            }
             Cmd::Reconnect => {
                 hurry.notify_waiters();
                 socket_tx.send(Signal::Reconnect).ok();
             }
             other => {
-                tokio::spawn(execute(client.clone(), other, out.clone()));
+                let target = other.target();
+                let work = execute(client.clone(), other, out.clone());
+                let Some(target) = target else {
+                    tokio::spawn(work);
+                    continue;
+                };
+                running.retain(|_, task| !task.is_finished());
+                let before = running.remove(&target);
+                let task = tokio::spawn(async move {
+                    if let Some(before) = before {
+                        before.await.ok();
+                    }
+                    work.await;
+                });
+                running.insert(target, task);
             }
         }
     }
 }
 
-/// Runs commands one after the other. The last change of a setting has to arrive last.
-async fn in_order(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
-    while let Some(cmd) = cmds.recv().await {
-        execute(client.clone(), cmd, out.clone()).await;
+impl Cmd {
+    /// What the command changes. Commands for the same thing run one after the other, because the
+    /// last choice of the user has to reach Slack last.
+    fn target(&self) -> Option<String> {
+        Some(match self {
+            Self::React { channel, ts, .. }
+            | Self::Pin { channel, ts, .. }
+            | Self::SaveForLater { channel, ts, .. }
+            | Self::Remind { channel, ts, .. }
+            | Self::RemoveAttachment { channel, ts, .. }
+            | Self::Delete { channel, ts } => format!("message {channel} {ts}"),
+            Self::Edit {
+                channel, before, ..
+            } => format!("message {channel} {}", before.ts),
+            Self::Follow { channel, root, .. } | Self::MarkThread { channel, root, .. } => {
+                format!("thread {channel} {root}")
+            }
+            Self::Mark { channel, .. } => format!("read {channel}"),
+            Self::Mute { channel, .. } | Self::Join(channel) | Self::Leave(channel) => {
+                format!("channel {channel}")
+            }
+            Self::Act { params, .. } => format!("channel {}", params.first()?.1),
+            Self::Move { .. } => "sections".to_owned(),
+            Self::Pref { .. } => "settings".to_owned(),
+            Self::SetStatus { .. } | Self::SetAway(_) => "status".to_owned(),
+            Self::SaveDraft(draft) | Self::DropDraft(draft) if !draft.id.is_empty() => {
+                format!("draft {}", draft.id)
+            }
+            _ => return None,
+        })
     }
 }
 

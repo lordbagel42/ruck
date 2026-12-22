@@ -216,6 +216,7 @@ impl State {
             plugin_folder,
             plugin_ui::options(shared.clone(), pictures.clone()),
         );
+        rune::marks::mark("plugins.done");
         Self {
             shared,
             engine: None,

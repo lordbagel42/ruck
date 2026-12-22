@@ -524,7 +524,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .children(huddle::bar(s)),
     );
     let root = root.children(sidebar::drawer(s));
-    over(s, root, cx)
+    let root = over(s, root, cx);
+    s.started.drawn(s);
+    root
 }
 
 /// Adds what lies over every part of the window.

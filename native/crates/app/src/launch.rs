@@ -108,6 +108,7 @@ impl Start {
         if !s.launch.times || self.full.get() {
             return;
         }
+        rune::marks::mark("view");
         let store = s.store();
         let full = match &s.page {
             Page::Channel(id) => store.timeline(id).is_some_and(|it| !it.messages.is_empty()),
@@ -118,6 +119,13 @@ impl Start {
             cx.wake_at_unix(cx.unix_ms());
         } else {
             self.empty.set(true);
+        }
+    }
+
+    /// Runs after each view.
+    pub fn drawn(&self, s: &State) {
+        if s.launch.times && !self.said {
+            rune::marks::mark("view.done");
         }
     }
 
@@ -135,6 +143,11 @@ impl Start {
             say(what, age);
             if what == "frame.first.presented" && !self.empty.get() {
                 full = age;
+            }
+        }
+        for (what, value) in rune::marks::metrics() {
+            if what.ends_with("_ns") {
+                println!("{what} {:.1} ms", value as f64 / 1e6);
             }
         }
         say("full", full);

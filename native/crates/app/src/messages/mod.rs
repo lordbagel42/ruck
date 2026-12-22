@@ -3,6 +3,7 @@
 mod apps;
 mod attachments;
 pub mod body;
+mod code;
 pub mod dates;
 pub mod files;
 mod list;
@@ -11,6 +12,7 @@ pub mod media;
 mod reactions;
 pub mod row;
 pub mod scenes;
+pub mod source;
 #[cfg(test)]
 mod speed;
 pub mod thread;
@@ -51,6 +53,7 @@ pub struct Ui {
     hover_held: bool,
     marked: Option<(Spot, Ts, f64)>,
     looks: RefCell<look::Cache>,
+    lexer: RefCell<rune_highlights::Highlighter>,
     rules: RefCell<Rc<look::Rules>>,
     /// Files that the reader folded away.
     folded: FxHashSet<Id>,
@@ -61,6 +64,7 @@ pub struct Ui {
     pictures_seen: u64,
     pub viewer: viewer::Ui,
     pub media: media::Ui,
+    pub source: source::Ui,
 }
 
 /// Where to scroll once the messages are there.
@@ -450,6 +454,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= hint.tick(now, tx);
     }
     changed |= media::poll(s, tx);
+    changed |= source::poll(s);
     let pictures = s.pictures.changes();
     if pictures != s.messages.pictures_seen {
         s.messages.pictures_seen = pictures;

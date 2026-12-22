@@ -68,6 +68,8 @@ pub enum Overlay {
     Viewer,
     /// The words of a recording.
     Words,
+    /// A text file over the window.
+    Source,
     /// A window that a plugin opened.
     Plugin {
         plugin: Rc<str>,
@@ -201,6 +203,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::ListField => lists::field_view(s),
         Overlay::Viewer => messages::viewer::view(s),
         Overlay::Words => messages::media::words(s),
+        Overlay::Source => messages::source::view(s),
         Overlay::Plugin { plugin, modal } => plugin_view(s, plugin, modal),
     }
 }

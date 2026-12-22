@@ -376,6 +376,8 @@ pub fn show(s: &mut State, file: &File, tx: &mut Tx) {
         lists::open_page(s, &file.id, tx);
     } else if file.url_private.is_empty() {
         s.open_url(&file.permalink, tx);
+    } else if messages::source::fits(file) {
+        messages::source::open(s, file, tx);
     } else {
         s.toast(format!("Opening {}…", file.name), tx);
         messages::files::save(s, &file.url_private, &file.name, true);

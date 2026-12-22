@@ -32,6 +32,12 @@ pub fn picture(s: &mut State, tx: &mut Tx) {
     }
 }
 
+pub fn text_file(s: &mut State, tx: &mut Tx) {
+    if let Some((_, message)) = find(s, |message| message.files.iter().any(|f| f.is_snippet())) {
+        super::source::open(s, &message.files[0], tx);
+    }
+}
+
 pub fn dates(s: &mut State, tx: &mut Tx) {
     let today = super::when::today();
     let first = |message: &Message| super::when::day(message.ts.secs()) == today;

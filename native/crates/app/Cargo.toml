@@ -12,6 +12,7 @@ tooling = ["rune/tooling"]
 
 [dependencies]
 rune.workspace = true
+rune-highlights.workspace = true
 rune-notify.workspace = true
 rune-psychoscript.workspace = true
 rustc-hash.workspace = true

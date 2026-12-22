@@ -143,6 +143,14 @@ palette! {
     selection: alpha(hex(0x2b_a5_ce), 0.35), alpha(hex(0x12_64_a3), 0.25);
     /// Inline code.
     code: hex(0xe8_91_2d), hex(0xc0_13_43);
+    /// The words of a snippet, from Slack's editor themes for the two modes.
+    code_keyword: hex(0x00_a7_aa), hex(0x77_00_88);
+    code_string: hex(0xe6_db_74), hex(0xaa_11_11);
+    code_constant: hex(0xf3_9b_35), hex(0x22_11_99);
+    code_number: hex(0xa0_6f_ca), hex(0x11_66_44);
+    code_name: hex(0x98_e3_42), hex(0x00_00_ff);
+    code_comment: hex(0x69_6d_70), hex(0xaa_55_00);
+    code_operator: hex(0xfc_43_84), hex(0x11_77_00);
     /// `sk_primary_foreground`: the text of messages.
     body: hex(0xd1_d2_d3), INK;
     /// `sk_foreground_max`: times and small print in messages.

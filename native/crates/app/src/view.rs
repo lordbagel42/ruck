@@ -176,6 +176,9 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     }),
     ("picture", |s| s.scene = Some(messages::scenes::picture)),
     ("edit", |s| s.scene = Some(messages::scenes::edit)),
+    ("text-file", |s| {
+        s.scene = Some(messages::scenes::text_file);
+    }),
     ("dates", |s| s.scene = Some(messages::scenes::dates)),
     ("compact", |s| {
         s.scene = Some(|s, _| {

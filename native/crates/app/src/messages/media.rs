@@ -167,7 +167,8 @@ fn fetch(s: &State, file: &File) -> Arc<Copy> {
     copy
 }
 
-fn network(s: &State) -> Option<(Client, tokio::runtime::Handle)> {
+/// What downloads need to run beside the window.
+pub fn network(s: &State) -> Option<(Client, tokio::runtime::Handle)> {
     let engine = s.engine.as_ref()?;
     Some((engine.client().clone(), engine.spawner()?))
 }

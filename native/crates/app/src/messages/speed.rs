@@ -55,9 +55,8 @@ fn scroll(window: &mut Window, what: &str, frames: usize, by: f32) {
     .print(what);
 }
 
-#[test]
-#[ignore = "a measurement, not a check"]
-fn speed() {
+/// A window with every message of `#general` loaded.
+fn loaded() -> (Window, Id) {
     let mut window = Window::with_messages(MESSAGES);
     let general = channel(&window, "general");
     let spot = Spot {
@@ -75,12 +74,30 @@ fn speed() {
     for _ in 0..200 {
         window.frame();
     }
+    (window, general)
+}
 
+#[test]
+#[ignore = "a measurement, not a check"]
+fn speed_of_scrolling() {
+    let (mut window, _) = loaded();
     scroll(&mut window, "scroll up, 40 pt a frame", 2000, 40.0);
     scroll(&mut window, "scroll back down", 2000, -40.0);
     scroll(&mut window, "fling up, 600 pt a frame", 1000, 600.0);
     scroll(&mut window, "fling down", 1000, -600.0);
 
+    Times::of(300, |at| {
+        let y = 200.0 + (at % 80) as f32 * 5.0;
+        window.rt.pointer_move(700.0, y);
+        window.rt.frame(1.0 / 120.0);
+    })
+    .print("move the pointer over messages");
+}
+
+#[test]
+#[ignore = "a measurement, not a check"]
+fn speed_of_switching() {
+    let (mut window, general) = loaded();
     let code = channel(&window, "code");
     for id in [&code, &general] {
         window.run(|s, tx| s.open_channel(id, tx));
@@ -92,21 +109,10 @@ fn speed() {
             window.frame();
         }
     }
-    Times::of(60, |at| {
+    Times::of(400, |at| {
         let id = if at % 2 == 0 { &code } else { &general };
         window.rt.update(|s, tx| s.open_channel(id, tx));
         window.rt.frame(1.0 / 120.0);
     })
     .print("switch between loaded channels");
-
-    for _ in 0..100 {
-        window.frame();
-    }
-    Times::of(300, |at| {
-        window
-            .rt
-            .pointer_move(700.0, 200.0 + (at % 80) as f32 * 5.0);
-        window.rt.frame(1.0 / 120.0);
-    })
-    .print("move the pointer over messages");
 }

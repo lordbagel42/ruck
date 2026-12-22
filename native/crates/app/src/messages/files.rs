@@ -1,11 +1,11 @@
 //! Files and pictures in messages.
 
-use rune::{Cursor, El, Shape, SurfaceFit, Tx, canvas, col, el, row, text};
+use rune::{Cursor, El, Shape, SurfaceFit, Tx, canvas, col, el, rich, row, text};
 use taut_slack::engine::Cmd;
 use taut_slack::model::{Attachment, File, Message};
 use taut_slack::{Id, Ts, body};
 
-use super::{Spot, media, viewer};
+use super::{Spot, code, media, source, viewer};
 use crate::icons::Icon;
 use crate::state::State;
 use crate::{theme, ui};
@@ -379,6 +379,13 @@ pub fn actions(file: &File, large: Option<(Spot, Ts)>) -> El {
             )
             .on_press(move |s: &mut State| save(s, &url, &name, false)),
         );
+    if file.is_snippet() {
+        let shown = file.clone();
+        out = out.child(
+            ui::icon_button(format!("open-{}", file.id), "Expand", Icon::Expand)
+                .on_press(move |s: &mut State, tx: &mut Tx| source::open(s, &shown, tx)),
+        );
+    }
     if let Some((spot, ts)) = large {
         let id = file.id.clone();
         out = out.child(
@@ -531,6 +538,8 @@ fn snippet(s: &State, file: &File) -> El {
     let total = file.preview.lines().count();
     let lines: Vec<&str> = file.preview.lines().take(shown).collect();
     let numbers: Vec<String> = (1..=lines.len()).map(|line| line.to_string()).collect();
+    let shown = lines.join("\n");
+    let spans = code::spans(&mut s.messages.lexer.borrow_mut(), &file.filetype, &shown);
     let code = row()
         .w_full()
         .items_start()
@@ -545,7 +554,7 @@ fn snippet(s: &State, file: &File) -> El {
                 .a11y_hidden(),
         )
         .child(
-            text(lines.join("\n"))
+            rich(shown, spans)
                 .font(theme::CODE)
                 .color(theme::text())
                 .grow(1.0)
@@ -567,8 +576,7 @@ fn snippet(s: &State, file: &File) -> El {
     let hidden = total - lines.len();
     let more = hidden as u32 + file.lines_more;
     if more > 0 {
-        let id = file.id.clone();
-        let (url, name) = (file.url_private.clone(), file.name.clone());
+        let (id, whole) = (file.id.clone(), file.clone());
         let label = if hidden > 0 {
             format!("Show {more} more lines")
         } else {
@@ -585,11 +593,11 @@ fn snippet(s: &State, file: &File) -> El {
                 .py(6.0)
                 .hover_fill(theme::surface())
                 .child(text(label).font(theme::LABEL).color(theme::link()))
-                .on_press(move |s: &mut State| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     if hidden > 0 {
                         s.messages.unfolded.insert(id.clone());
                     } else {
-                        save(s, &url, &name, true);
+                        source::open(s, &whole, tx);
                     }
                 }),
         );

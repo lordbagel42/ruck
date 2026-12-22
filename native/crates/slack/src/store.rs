@@ -256,9 +256,11 @@ pub struct Store {
     /// Messages that a search found, so that the user can act on them without their conversation.
     found: FxHashMap<(Id, Ts), Arc<Message>>,
     sections: Vec<Section>,
-    /// The conversations with new messages since the socket opened, and how many of these name the
+    /// The conversations with new messages since the socket opened, and which of these name the
     /// user, while the counts are on their way.
-    uncounted: Option<FxHashMap<Id, u32>>,
+    uncounted: Option<FxHashMap<Id, Vec<Ts>>>,
+    /// The newest message that the counts include, where the socket did not bring it yet.
+    counted: FxHashMap<Id, Ts>,
     muted: FxHashSet<Id>,
     /// The channels that tell the user about every message.
     channel_prefs: ChannelPrefs,
@@ -1843,11 +1845,15 @@ impl Store {
                     && channel.latest > count.latest
                 {
                     if channel.last_read <= count.last_read {
+                        let new = new.iter().filter(|ts| **ts > count.latest).count();
                         channel.last_read = count.last_read;
-                        channel.mentions = count.mention_count + new;
+                        channel.mentions = count.mention_count + new as u32;
                         channel.has_unreads |= count.has_unreads;
                     }
                     continue;
+                }
+                if count.latest > channel.latest {
+                    self.counted.insert(count.id, count.latest);
                 }
                 channel.last_read = count.last_read;
                 channel.latest = channel.latest.max(count.latest);
@@ -1978,12 +1984,15 @@ impl Store {
                 state.last_read = state.last_read.max(message.ts);
                 state.has_unreads = false;
                 state.mentions = 0;
-            } else if !message.is_system() {
+            } else if !message.is_system()
+                && self.counted.get(channel).is_none_or(|ts| message.ts > *ts)
+            {
                 state.has_unreads = true;
                 state.mentions += u32::from(mentions);
             }
             if let Some(uncounted) = &mut self.uncounted {
-                *uncounted.entry(channel.clone()).or_default() += u32::from(mentions && !mine);
+                let new = uncounted.entry(channel.clone()).or_default();
+                new.extend((mentions && !mine).then_some(message.ts));
             }
             self.sidebar_version += 1;
         } else if !shows && !mine {

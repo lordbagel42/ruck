@@ -252,6 +252,19 @@ fn counts_that_are_late_keep_newer_mentions() {
         store.apply(count(latest, counted), Instant::now());
         assert_eq!(mentions(&store), all);
     }
+    // The counts have the first of two new messages.
+    store.apply(Event::Connected { first: false }, Instant::now());
+    live(&mut store, &message("5.0", "U2", "<@UME> look"));
+    live(&mut store, &message("6.0", "U2", "<@UME> look"));
+    store.apply(count("5.0", 4), Instant::now());
+    assert_eq!(mentions(&store), 5);
+    // The counts have a message that the socket brings only later.
+    store.apply(Event::Connected { first: false }, Instant::now());
+    store.apply(count("7.0", 6), Instant::now());
+    live(&mut store, &message("7.0", "U2", "<@UME> look"));
+    assert_eq!(mentions(&store), 6);
+    live(&mut store, &message("8.0", "U2", "<@UME> look"));
+    assert_eq!(mentions(&store), 7);
     // Without a message since the socket opened, Slack is right.
     store.apply(Event::Connected { first: false }, Instant::now());
     store.apply(count("3.0", 0), Instant::now());

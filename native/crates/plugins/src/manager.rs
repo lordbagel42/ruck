@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use rune::{El, Tx, Waker};
 use rune_psychoscript::{
-    Data, ErrorKind, HostCtx, JsError, JsFn, Record, Script, ScriptError, ScriptOptions, Sources,
-    Val,
+    Compiled, Data, ErrorKind, HostCtx, JsError, JsFn, Record, Script, ScriptError, ScriptOptions,
+    Sources, Val,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -92,6 +92,8 @@ pub struct Plugin {
     pub meta: Meta,
     pub enabled: bool,
     sources: Sources,
+    /// What `sources` compiled to, for the next start.
+    compiled: Option<Compiled>,
     /// Whether `meta` came from the plugin.
     read: bool,
     script: Option<Script>,
@@ -102,6 +104,27 @@ pub struct Plugin {
 }
 
 impl Plugin {
+    fn new(id: Rc<str>, origin: Origin, sources: Sources) -> Self {
+        let meta = Meta {
+            name: id.to_string(),
+            ..Meta::default()
+        };
+        Self {
+            id,
+            origin,
+            meta,
+            enabled: false,
+            sources,
+            compiled: None,
+            read: false,
+            script: None,
+            registry: Rc::default(),
+            error: RefCell::default(),
+            trouble: RefCell::default(),
+            strikes: Cell::new(0),
+        }
+    }
+
     fn owner(&self, shared: &Rc<Shared>) -> Owner {
         Owner {
             id: self.id.clone(),
@@ -351,9 +374,17 @@ impl Plugins {
         };
         for (id, source) in bundled {
             let sources = Sources::new().with("init.tsx", *source);
-            let plugin = plugins.build(Rc::from(*id), Origin::Bundled, sources);
-            plugins.list.push(plugin);
+            plugins
+                .list
+                .push(Plugin::new(Rc::from(*id), Origin::Bundled, sources));
         }
+        // A bundled plugin that is off costs nothing until someone looks at the settings.
+        let on = |plugin: &Plugin| {
+            let choice = plugins.settings.enabled.get(&*plugin.id).copied();
+            choice.unwrap_or_else(|| on_by_default(&plugin.sources))
+        };
+        let wanted: Vec<bool> = plugins.list.iter().map(on).collect();
+        plugins.boot_all(|at, _| wanted[at]);
         plugins.load_folder();
         plugins
     }
@@ -386,38 +417,43 @@ impl Plugins {
         });
     }
 
-    fn build(&self, id: Rc<str>, origin: Origin, sources: Sources) -> Plugin {
-        let mut plugin = Plugin {
-            id,
-            origin,
-            meta: Meta::default(),
-            enabled: false,
-            sources,
-            read: false,
-            script: None,
-            registry: Rc::default(),
-            error: RefCell::default(),
-            trouble: RefCell::default(),
-            strikes: Cell::new(0),
-        };
-        let bundled = plugin.origin == Origin::Bundled;
-        let choice = self.settings.enabled.get(&*plugin.id).copied();
-        // A bundled plugin that is off costs nothing until someone looks at the settings.
-        if bundled && !choice.unwrap_or_else(|| on_by_default(&plugin.sources)) {
-            plugin.meta.name = plugin.id.to_string();
-        } else {
-            self.boot(&mut plugin);
-        }
-        plugin
-    }
-
     /// Reads the names, descriptions and options of the plugins that never ran.
     pub fn read_all(&mut self) {
+        self.boot_all(|_, plugin| !plugin.read);
+    }
+
+    /// Starts some of the plugins. They compile on all cores at once.
+    fn boot_all(&mut self, wanted: impl Fn(usize, &Plugin) -> bool) {
         let mut list = std::mem::take(&mut self.list);
-        for plugin in &mut list {
-            if !plugin.read {
-                self.boot(plugin);
+        let mut chosen: Vec<&mut Plugin> = list
+            .iter_mut()
+            .enumerate()
+            .filter(|(at, plugin)| wanted(*at, plugin))
+            .map(|(_, plugin)| plugin)
+            .collect();
+        let mut work: Vec<(&Sources, &mut Option<Compiled>)> = chosen
+            .iter_mut()
+            .filter(|plugin| plugin.compiled.is_none())
+            .map(|plugin| (&plugin.sources, &mut plugin.compiled))
+            .collect();
+        // A plugin that does not compile says so when it starts.
+        let compile = |work: &mut [(&Sources, &mut Option<Compiled>)]| {
+            for (sources, compiled) in work {
+                **compiled = sources.compile().ok();
             }
+        };
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        let share = work.len().div_ceil(cores).max(1);
+        std::thread::scope(|scope| {
+            let mut shares = work.chunks_mut(share);
+            let own = shares.next();
+            for part in shares {
+                scope.spawn(move || compile(part));
+            }
+            own.map(compile)
+        });
+        for plugin in chosen {
+            self.boot(plugin);
         }
         self.list = list;
     }
@@ -429,13 +465,7 @@ impl Plugins {
             return;
         }
         self.hack_club = hack_club;
-        let mut list = std::mem::take(&mut self.list);
-        for plugin in &mut list {
-            if plugin.meta.hack_club_only && plugin.enabled {
-                self.boot(plugin);
-            }
-        }
-        self.list = list;
+        self.boot_all(|_, plugin| plugin.meta.hack_club_only && plugin.enabled);
     }
 
     /// Starts the plugin's VM, reads what it says about itself and runs it if it is on.
@@ -474,7 +504,11 @@ impl Plugins {
                     Ok(())
                 })
         };
-        let script = Script::with_options(&plugin.id, plugin.sources.clone(), options);
+        let sources = plugin.sources.clone();
+        let script = match &plugin.compiled {
+            Some(compiled) => Script::with_compiled(&plugin.id, sources, compiled.clone(), options),
+            None => Script::with_options(&plugin.id, sources, options),
+        };
         if let Some((meta, enabled)) = found.take() {
             plugin.meta = meta;
             plugin.enabled = enabled;
@@ -558,15 +592,15 @@ impl Plugins {
         });
         for (id, path, sources) in found {
             let known = self.list.iter().position(|plugin| *plugin.id == *id);
+            if known.is_some_and(|at| self.list[at].sources == sources) {
+                continue;
+            }
+            let mut plugin = Plugin::new(Rc::from(id), Origin::User(path), sources);
+            self.boot(&mut plugin);
             // A user's plugin replaces a bundled one with the same name.
-            if let Some(at) = known {
-                if self.list[at].sources == sources {
-                    continue;
-                }
-                self.list[at] = self.build(Rc::from(id), Origin::User(path), sources);
-            } else {
-                let plugin = self.build(Rc::from(id), Origin::User(path), sources);
-                self.list.push(plugin);
+            match known {
+                Some(at) => self.list[at] = plugin,
+                None => self.list.push(plugin),
             }
         }
         self.shared.refresh();

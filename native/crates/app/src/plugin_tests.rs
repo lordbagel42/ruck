@@ -1059,6 +1059,7 @@ fn private_channels_get_names_from_flaron() {
         };
         Ok(json!({"status": 200, "body": body.to_string()}))
     };
+    test.run();
     let asked = test.answer(flaron);
     assert_eq!(asked.len(), 2, "{asked:?}");
     assert_eq!(&*test.rt.state.channel_name("C0HIDDEN01"), "hidden-lair");
@@ -1177,4 +1178,103 @@ fn owl_mode_never_speaks_as_the_user() {
     let refused = test.plugins().before_send(&thread, files, "look");
     assert_eq!(refused, Outcome::Cancel);
     assert_eq!(write(&test, "<@UADA> hi"), Outcome::Cancel);
+}
+
+/// Prints what plugins cost: `cargo test --profile fast -p taut -- --ignored plugins_are_quick --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn plugins_are_quick() {
+    let time = |count: u32, mut work: Box<dyn FnMut(u32)>| {
+        let start = Instant::now();
+        (0..count).for_each(&mut *work);
+        start.elapsed() / count
+    };
+    let shared = || std::rc::Rc::new(taut_plugins::Shared::new(std::rc::Rc::default()));
+    let load = |ids: &[&str], all: bool| {
+        let settings = taut_plugins::Settings {
+            enabled: ids.iter().map(|id| ((*id).to_owned(), true)).collect(),
+            ..Default::default()
+        };
+        let list: Vec<_> = plugin_ui::BUNDLED
+            .iter()
+            .filter(|(id, _)| all || ids.contains(id))
+            .copied()
+            .collect();
+        time(
+            10,
+            Box::new(move |_| {
+                let shared = shared();
+                let options = plugin_ui::options(shared.clone(), std::rc::Rc::default());
+                Plugins::new(shared, settings.clone(), &list, None, options);
+            }),
+        )
+    };
+    let every: Vec<&str> = plugin_ui::BUNDLED.iter().map(|(id, _)| *id).collect();
+    println!("start, defaults: {:?}", load(&[], true));
+    println!("start, all {} on: {:?}", every.len(), load(&every, true));
+    for id in &every {
+        println!("  {id}: {:?}", load(&[id], false));
+    }
+
+    let on = |id: &&str| *id != "RestrictedChannelWarning";
+    let all: Vec<_> = every
+        .iter()
+        .filter(|id| on(id))
+        .map(|id| (*id, json!({})))
+        .collect();
+    let test = std::rc::Rc::new(Test::new(&all));
+    let text = "a *message* with <https://example.com?utm_source=x|a link> for <@UADA>";
+    let sent = std::rc::Rc::new(message(json!({"text": text, "reactions": [
+        {"name": "wave", "count": 3, "users": ["UADA", "UBOB", "UCAT"]}
+    ]})));
+    let hook = |name: &str, run: fn(&Test, &Message)| {
+        let (test, sent) = (test.clone(), sent.clone());
+        let each = time(5000, Box::new(move |_| run(&test, &sent)));
+        println!("{name}: {each:?}");
+    };
+    println!("each hook with all plugins on:");
+    hook("decorate", |test, it| {
+        test.plugins().decorate(&id("CGEN"), it);
+    });
+    hook("message_text", |test, it| {
+        test.plugins().message_text(&id("CGEN"), it);
+    });
+    hook("text rules", |test, it| {
+        for rule in test.plugins().text_rules() {
+            rule.apply(&it.text);
+        }
+    });
+    hook("message_footer", |test, it| {
+        test.plugins().message_footer::<State>(&id("CGEN"), it);
+    });
+    hook("reaction_extra", |test, it| {
+        test.plugins().reaction_extra::<State>(&it.reactions[0]);
+    });
+    hook("message buttons", |test, it| {
+        test.entries(Place::MessageAction, Target::Message(&id("CGEN"), it));
+    });
+    hook("member_name", |test, _| {
+        test.plugins().member_name(&test.user("UADA"));
+    });
+    hook("channel_name", |test, _| {
+        test.plugins().channel_name(&test.channel("CGEN"));
+    });
+    hook("channel_blur", |test, _| {
+        test.plugins().channel_blur(&test.channel("CGEN"));
+    });
+    hook("channel_tags", |test, _| {
+        test.plugins().channel_tags(&test.channel("CGEN"));
+    });
+    hook("channel_count", |test, _| {
+        test.plugins().channel_count(&test.channel("CGEN"));
+    });
+    hook("allow_notification", |test, it| {
+        test.plugins().allow_notification(&id("CGEN"), it);
+    });
+    hook("before_send", |test, _| {
+        test.sent("hello there");
+    });
+    hook("allow_typing", |test, _| {
+        test.plugins().allow_typing(&open("CGEN"));
+    });
 }

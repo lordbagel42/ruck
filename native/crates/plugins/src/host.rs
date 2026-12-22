@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use rune::TextEdit;
+use rune_psychoscript::psychoscript::{self, CompiledModule};
 use rune_psychoscript::{
     Completer, Data, DirectArgs, Host, HostCtx, JsError, JsFn, JsResult, JsVal, Record, Val,
 };
@@ -332,6 +333,13 @@ pub struct Storage {
     pub dirty: bool,
 }
 
+thread_local! {
+    /// The `taut` module. Every plugin's VM runs it, so it compiles once.
+    static API: Result<CompiledModule, String> = psychoscript::Runtime::make()
+        .compile_module(include_str!("api.js"), "taut.js")
+        .map_err(|error| error.message.to_string());
+}
+
 /// Binds the `taut` module into a new VM.
 pub fn bind(
     host: &mut Host<'_>,
@@ -385,9 +393,10 @@ pub fn bind(
     ctx.obj_set_str(native, "request", request);
 
     let failed = |ctx: &mut HostCtx<'_>, error: Val| JsError::runtime(ctx.format_val(error));
-    let api = ctx
-        .eval_module(include_str!("api.js"), "taut.js")
-        .map_err(|error| failed(ctx, error))?;
+    let api = API.with(|api| {
+        let api = api.as_ref().map_err(JsError::runtime)?;
+        ctx.eval_compiled(api).map_err(|error| failed(ctx, error))
+    })?;
     let create = ctx
         .obj_get_str(api, "create")
         .ok_or_else(|| JsError::missing("taut.js has no create()"))?;

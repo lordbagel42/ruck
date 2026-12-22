@@ -74,6 +74,7 @@ mod simple;
 mod sounds;
 #[cfg(test)]
 mod speed;
+mod spelling;
 #[cfg(test)]
 mod split_tests;
 mod state;
@@ -141,6 +142,7 @@ pub fn app(launch: Launch) -> App<State> {
         .on_open_url(desktop::on_link)
         .on_placement(State::on_placement)
         .on_key_capture(keys::capture)
+        .on_field_menu(spelling::open_menu)
         .on_focus(State::on_focus)
         .on_quit(|s, _| s.quit())
         .turn_scope_with_key(windows::enter, windows::leave)

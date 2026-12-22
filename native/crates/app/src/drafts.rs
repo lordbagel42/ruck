@@ -387,8 +387,10 @@ pub fn edit_view(s: &State) -> El {
         .px(12.0)
         .py(8.0)
         .radius(8.0)
-        .border(1.0, theme::input_edge())
-        .on_edit_opt(|s: &mut State| s.drafts.editing.as_mut().map(|(_, edit)| edit));
+        .border(1.0, theme::input_edge());
+    let field = crate::spelling::field(s, field, edit, |s| {
+        s.drafts.editing.as_mut().map(|(_, edit)| edit)
+    });
     ui::modal(
         "scheduled",
         "Edit scheduled message",

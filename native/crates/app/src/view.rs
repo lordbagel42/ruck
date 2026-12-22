@@ -606,6 +606,9 @@ pub const SCENES: &[Scene] = &[
     ("preferences-privacy", |s| {
         s.scene = Some(|s, _| settings::open(s, "Privacy & visibility"));
     }),
+    ("preferences-language", |s| {
+        s.scene = Some(|s, _| settings::open(s, "Language & region"));
+    }),
     ("preferences-advanced", |s| {
         s.scene = Some(|s, _| settings::open(s, "Advanced"));
     }),

@@ -238,6 +238,7 @@ pub struct Ui {
     pub target: Option<Target>,
     /// Where the menu opens, in window points.
     at: [f32; 2],
+    over: bool,
     /// The button that opened it, where there is one.
     anchor: Option<(String, Side, Align)>,
     gap: f32,
@@ -434,6 +435,12 @@ fn refresh(s: &mut State) {
 /// Puts the menu that just opened beside the button with this key.
 pub fn beside(s: &mut State, key: impl Into<String>, side: Side, align: Align) {
     s.menus.anchor = Some((key.into(), side, align));
+}
+
+/// Puts the open menu over its point where it has no room below, so that it does not hide what
+/// it is about.
+pub fn over(s: &mut State) {
+    s.menus.over = true;
 }
 
 /// Gives the menu that just opened another width.
@@ -639,7 +646,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             // Near the end of the window, the menu goes up as far as it needs.
             let rows = open.levels.first().map_or(&[][..], |level| &level.rows);
             let most = cx.window_size().1 - height(rows) - 12.0;
-            let top = open.at[1].min(most.max(8.0));
+            let top = match open.over {
+                true if open.at[1] > most => (open.at[1] - height(rows) - 28.0).max(8.0),
+                _ => open.at[1].min(most.max(8.0)),
+            };
             menu.anchored_rect_fit([open.at[0], top, 1.0, 1.0], Side::Bottom, Align::Start, 2.0)
         }
     };

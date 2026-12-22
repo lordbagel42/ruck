@@ -34,7 +34,9 @@ use crate::icons::Icon;
 use crate::menus::{self, Item};
 use crate::overlay::{self, Confirm, Never, Overlay};
 use crate::state::{Page, Pane, State};
-use crate::{blocks, emoji_picker, huddle, messages, sections, settings, theme, times, ui};
+use crate::{
+    blocks, emoji_picker, huddle, messages, sections, settings, spelling, theme, times, ui,
+};
 
 pub use complete::view as suggestions;
 use upload::Attached;
@@ -1485,7 +1487,6 @@ pub fn rich_input(s: &State, edit: &TextEdit) -> El {
         .no_focus_ring()
         .caret(theme::text(), theme::selection())
         .return_inserts_newline(true)
-        .spellcheck(s.prefs.spellcheck)
 }
 
 /// Whether both cards show this box. They then share its text and its caret.
@@ -1534,18 +1535,18 @@ fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, tallest: f3
         .px(13.0)
         .pt(9.0)
         .pb(8.0)
-        .on_edit_opt(move |s: &mut State| {
-            // When the caret goes to the same box in the other card, this one must not take it
-            // away again.
-            let theirs = bound.split != s.in_split && is_in_both(s, &bound);
-            (!theirs).then(|| s.composer.text_mut(&bound))
-        })
         .on_input_change(move |s: &mut State, tx: &mut Tx| typed(s, &typed_at, tx))
         .on_input_selection(move |s: &mut State, tx: &mut Tx| changed(s, &moved_at, tx))
         .on_input_key(move |s: &mut State, event, tx: &mut Tx| on_key(s, &keyed, event, tx))
         .on_input_paste(move |s: &mut State, content, tx: &mut Tx| {
             on_paste(s, &pasted, content, tx)
         });
+    let input = spelling::field(s, input, edit, move |s: &mut State| {
+        // When the caret goes to the same box in the other card, this one must not take it
+        // away again.
+        let theirs = bound.split != s.in_split && is_in_both(s, &bound);
+        (!theirs).then(|| s.composer.text_mut(&bound))
+    });
     col()
         .key(format!("{}-scroll", key(spot)))
         .w_full()

@@ -544,9 +544,9 @@ pub fn line(
     hint: &str,
     edit: &TextEdit,
     wrong: bool,
-    of: impl for<'a> Fn(&'a mut State) -> Option<&'a mut TextEdit> + 'static,
+    of: impl for<'a> Fn(&'a mut State) -> Option<&'a mut TextEdit> + Clone + 'static,
 ) -> El {
-    composer::rich_input(s, edit)
+    let input = composer::rich_input(s, edit)
         .single_line()
         .key(key.to_owned())
         .label(label.to_owned())
@@ -565,8 +565,8 @@ pub fn line(
             },
         )
         .focus_ring(2.0, -1.0, theme::link())
-        .focus_ring_always()
-        .on_edit_opt(of)
+        .focus_ring_always();
+    crate::spelling::field(s, input, edit, of)
 }
 
 fn text_field(s: &State, path: &str, param: &Param, hint: &str, wrong: bool) -> El {

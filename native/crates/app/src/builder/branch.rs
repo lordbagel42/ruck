@@ -488,8 +488,8 @@ fn name_field(s: &State) -> El {
         .w_full()
         .h(38.0)
         .px(12.0)
-        .align_y(Align::Center)
-        .on_edit_opt(|s: &mut State| Some(&mut s.builder.branch.name));
+        .align_y(Align::Center);
+    let input = crate::spelling::field(s, input, &ui.name, |s| Some(&mut s.builder.branch.name));
     let emoji = ui::icon_button("branch-emoji", "Emoji", Icon::Smile).on_press(
         |s: &mut State, tx: &mut Tx| {
             let then = |s: &mut State, name: String, tx: &mut Tx| {

@@ -1099,6 +1099,7 @@ const LANGUAGE: &[Part] = &[
         default: true,
         indent: false,
     }),
+    Part::Own(crate::spelling::languages),
 ];
 
 const ZONES: &[(&str, &str)] = &[

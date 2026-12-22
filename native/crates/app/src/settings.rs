@@ -236,6 +236,9 @@ fn open_page(s: &mut State, title: &'static str) {
     if title == "Connected accounts" {
         accounts::load(s);
     }
+    if title == "Language & region" {
+        crate::spelling::ask(s);
+    }
     if title == "Advanced" {
         crate::desktop::ask(s);
     }

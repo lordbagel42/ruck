@@ -148,6 +148,7 @@ impl State {
     /// Opens what the command line asks for, or the workspace that was open last.
     pub fn start(&mut self) {
         self.kept.settings = self.settings_now();
+        crate::spelling::start(self);
         if let Some(options) = self.launch.mock.take() {
             self.open_test_workspace(&options);
             if self.launch.second {

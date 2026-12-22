@@ -42,6 +42,10 @@ pub struct Prefs {
     /// The name of a font in the preferences. Empty for Lato.
     pub font: String,
     pub spellcheck: bool,
+    /// The dictionaries for it. Without any, those of the system's languages.
+    pub languages: Vec<String>,
+    /// What the user added to the dictionary.
+    pub words: Vec<String>,
     /// The size of everything, as one of `simple::ZOOMS`.
     pub zoom: i8,
     /// Slack's simplified layout.
@@ -91,6 +95,8 @@ impl Default for Prefs {
             sidebar_theme: String::new(),
             font: String::new(),
             spellcheck: true,
+            languages: Vec::new(),
+            words: Vec::new(),
             zoom: 0,
             simple: false,
             simple_hover: false,

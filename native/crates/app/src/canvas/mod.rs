@@ -30,7 +30,7 @@ use crate::menus::{self, Row};
 use crate::messages::{self, body};
 use crate::overlay::{self, Confirm};
 use crate::state::{Page, Pane, State};
-use crate::{documents, file_sections, theme, ui};
+use crate::{documents, file_sections, spelling, theme, ui};
 
 pub use comments::look_at;
 use doc::{Cell, Doc, Item, Part};
@@ -924,7 +924,6 @@ fn field(s: &State, spot: &Spot, edit: &TextEdit, font: TextStyle, editable: boo
         })
         .collect();
     let field = text_input(edit, font)
-        .spellcheck(s.prefs.spellcheck)
         .key(spot.key())
         .no_focus_ring()
         .caret(theme::text(), theme::selection())
@@ -939,7 +938,6 @@ fn field(s: &State, spot: &Spot, edit: &TextEdit, font: TextStyle, editable: boo
         .pill_style(move |id| composer::pill_style(id, &me))
         .pill_inline_image(move |id| pictures.get(id).cloned())
         .return_inserts_newline(true)
-        .on_edit_opt(move |s: &mut State| s.canvas.edit_mut(&bound))
         .on_input_selection(move |s: &mut State, tx: &mut Tx| {
             if s.canvas.last.as_ref() != Some(&moved) {
                 s.canvas.last = Some(moved.clone());
@@ -954,6 +952,9 @@ fn field(s: &State, spot: &Spot, edit: &TextEdit, font: TextStyle, editable: boo
         .on_input_press(move |s: &mut State, press: &InputPress, _: &mut Tx| {
             range::pressed(s, &pressed, press)
         });
+    let field = spelling::field(s, field, edit, move |s: &mut State| {
+        s.canvas.edit_mut(&bound)
+    });
     let field = match range::shade(s, spot) {
         Some(range) => field.text_highlight(
             TextHighlight::new(range, theme::selection())

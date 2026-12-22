@@ -910,10 +910,15 @@ fn field(s: &State, edit: &Edit, rich: bool) -> El {
             .caret(theme::text(), theme::selection())
             .return_inserts_newline(true)
     };
+    let input = input.key(Edit::key(number)).color(theme::body());
+    let input = if rich {
+        crate::spelling::field(s, input, &edit.text, |s| {
+            s.lists.edit.as_mut().map(|edit| &mut edit.text)
+        })
+    } else {
+        input.on_edit_opt(|s: &mut State| s.lists.edit.as_mut().map(|edit| &mut edit.text))
+    };
     input
-        .key(Edit::key(number))
-        .color(theme::body())
-        .on_edit_opt(|s: &mut State| s.lists.edit.as_mut().map(|edit| &mut edit.text))
         .on_input_key(table::edit_key)
         .on_focus_lost(move |s: &mut State, tx: &mut Tx| {
             if s.lists

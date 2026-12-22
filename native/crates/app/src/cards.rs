@@ -2,14 +2,16 @@
 
 use std::sync::Arc;
 
-use rune::{El, col};
-use serde_json::Value;
-use taut_slack::Id;
+use rune::{Align, Cursor, El, Tx, col, el, row, text};
+use rustc_hash::FxHashMap;
+use serde_json::{Value, json};
 use taut_slack::model::Message;
+use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
+use crate::messages::body;
 use crate::state::State;
-use crate::{search, ui};
+use crate::{search, theme, ui};
 
 /// What a list waits for.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -84,4 +86,258 @@ pub fn view(s: &State, list: &List, icon: Icon, title: &str, detail: &str) -> El
             .iter()
             .map(|card| search::card(s, &card.channel, "", &card.message)),
     )
+}
+
+/// A line of a list that takes the sidebar's place: what it is, who said what, and when.
+pub struct Line<'a> {
+    pub key: String,
+    /// What happened and where, such as "Mention in #general".
+    pub head: Vec<El>,
+    pub user: Option<&'a Id>,
+    /// A mark on the picture, such as the emoji of a reaction.
+    pub mark: Option<El>,
+    pub name: String,
+    pub text: String,
+    pub when: Ts,
+    pub unread: bool,
+    pub selected: bool,
+}
+
+impl Line<'_> {
+    pub fn view(self, s: &State) -> El {
+        let chrome = s.prefs.chrome();
+        let ink = if self.unread {
+            chrome.strong
+        } else {
+            chrome.text
+        };
+        let user = self.user.and_then(|user| s.store().user(user).cloned());
+        let photo = el()
+            .size(36.0, 36.0)
+            .child(ui::avatar(&s.pictures, user.as_deref(), 36.0))
+            .children(self.mark.map(|mark| {
+                el().size(20.0, 20.0)
+                    .center()
+                    .radius(6.0)
+                    .fill(chrome.sidebar)
+                    .child(mark)
+                    .pin(None, None, Some(-5.0), Some(-5.0))
+            }));
+        let head = row()
+            .w_full()
+            .h(20.0)
+            .gap(6.0)
+            .center_y()
+            .child(
+                row()
+                    .grow(1.0)
+                    .shrink()
+                    .gap(5.0)
+                    .center_y()
+                    .children(self.head),
+            )
+            .child(
+                text(ui::when(self.when))
+                    .font(theme::LABEL)
+                    .color(chrome.text),
+            )
+            .children(
+                self.unread
+                    .then(|| el().size(8.0, 8.0).radius(4.0).fill(chrome.badge)),
+            );
+        let line = col()
+            .key(self.key)
+            .role("link")
+            .label(format!("{}: {}", self.name, self.text))
+            .hover_group()
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .w_full()
+            .px(16.0)
+            .py(12.0)
+            .gap(6.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], chrome.edge())
+            .child(head)
+            .child(
+                row().w_full().gap(8.0).items_start().child(photo).child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .child(
+                            text(self.name)
+                                .font(theme::NAME)
+                                .color(chrome.strong)
+                                .shrink()
+                                .truncate(),
+                        )
+                        .child(
+                            text(self.text)
+                                .font(theme::BODY)
+                                .color(ink)
+                                .wrap()
+                                .max_lines(2),
+                        ),
+                ),
+            );
+        if self.selected {
+            line.fill(chrome.edge())
+        } else {
+            line.hover_fill(chrome.hover())
+        }
+    }
+}
+
+/// A quiet part of the first line.
+pub fn quiet(s: &State, label: impl Into<String>) -> El {
+    text(label.into())
+        .font(theme::LABEL)
+        .color(s.prefs.chrome().text)
+        .shrink()
+        .truncate()
+}
+
+/// Tabs over a list in the sidebar's place.
+pub fn tab(s: &State, key: &'static str, label: &str, here: bool) -> El {
+    let chrome = s.prefs.chrome();
+    let color = if here { chrome.strong } else { chrome.text };
+    row()
+        .key(key)
+        .role("tab")
+        .label(label)
+        .focus_selected(here)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(36.0)
+        .px(8.0)
+        .center_y()
+        .hover_fill(chrome.hover())
+        .child(text(label).font(theme::LABEL_BOLD).color(color))
+        .children(here.then(|| {
+            el().h(2.0)
+                .fill(chrome.badge)
+                .pin(Some(0.0), None, Some(0.0), Some(0.0))
+        }))
+}
+
+pub fn tabs(s: &State, tabs: impl IntoIterator<Item = El>) -> El {
+    row()
+        .role("tablist")
+        .w_full()
+        .h(37.0)
+        .px(8.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], s.prefs.chrome().edge())
+        .children(tabs)
+}
+
+/// What a list in the sidebar's place shows without lines.
+pub fn notice(s: &State, load: &Load, icon: Icon, title: &str, detail: &str) -> El {
+    let chrome = s.prefs.chrome();
+    let (title, detail) = match load {
+        Load::Never | Load::Now => {
+            let bar = |width: f32| el().w_frac(width).h(10.0).radius(5.0).fill(chrome.edge());
+            return col()
+                .key("loading")
+                .role("status")
+                .label("Loading")
+                .w_full()
+                .px(16.0)
+                .py(16.0)
+                .gap(28.0)
+                .children([0.7, 0.5, 0.8, 0.6].map(|width| {
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(el().size(36.0, 36.0).radius(8.0).fill(chrome.edge()))
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .py(4.0)
+                                .gap(10.0)
+                                .child(bar(0.3))
+                                .child(bar(width)),
+                        )
+                }));
+        }
+        Load::Failed(error) => ("This did not load", error.as_str()),
+        Load::Done => (title, detail),
+    };
+    col()
+        .w_full()
+        .items_center()
+        .gap(6.0)
+        .px(32.0)
+        .py(64.0)
+        .child(icon.el(36.0, chrome.text).mb(8.0))
+        .child(text(title).font(theme::NAME).color(chrome.strong))
+        .child(
+            text(detail)
+                .font(theme::LABEL)
+                .color(chrome.text)
+                .align(Align::Center)
+                .wrap(),
+        )
+}
+
+pub type Found = FxHashMap<(Id, Ts), Arc<Message>>;
+
+/// Loads messages by where they are.
+pub fn fetch(
+    s: &mut State,
+    wanted: &[(Id, Ts)],
+    then: impl FnOnce(&mut State, Found, &mut Tx) + 'static,
+) {
+    let mut by: FxHashMap<&Id, Vec<String>> = FxHashMap::default();
+    for (channel, ts) in wanted {
+        by.entry(channel).or_default().push(ts.to_string());
+    }
+    let ids: Vec<Value> = by
+        .into_iter()
+        .map(|(channel, stamps)| json!({"channel": channel.as_str(), "timestamps": stamps}))
+        .collect();
+    let params = vec![
+        ("message_ids", Value::Array(ids).to_string()),
+        ("org_wide_aware", "true".into()),
+    ];
+    s.ask("messages.list", params, |s, result, tx| {
+        let mut out = Found::default();
+        if let Ok(found) = result {
+            for (channel, list) in found["messages"].as_object().into_iter().flatten() {
+                let channel = Id::new(channel);
+                // Slack nests the list one level deeper for some workspaces.
+                let list = if list.is_array() {
+                    list
+                } else {
+                    &list["messages"]
+                };
+                for message in list.as_array().into_iter().flatten() {
+                    if let Some(message) = Message::from_json(message) {
+                        out.insert((channel.clone(), message.ts), Arc::new(message));
+                    }
+                }
+            }
+        }
+        then(s, out, tx);
+    });
+}
+
+/// The text of a message on one line.
+pub fn words(s: &State, message: &Message) -> String {
+    let words = body::plain(s, &message.body).replace('\n', " ");
+    match message.files.first() {
+        Some(file) if words.trim().is_empty() => format!("Shared a file: {}", file.label()),
+        _ => words,
+    }
+}
+
+/// `#general`, or the names of the people in a direct message.
+pub fn place(s: &State, channel: &Id) -> String {
+    let direct = s.store().channel(channel).is_some_and(|one| one.is_dm());
+    let name = s.channel_name(channel);
+    if direct {
+        format!("a message with {name}")
+    } else {
+        format!("#{name}")
+    }
 }

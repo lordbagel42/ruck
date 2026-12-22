@@ -5,6 +5,7 @@
 
 pub mod art;
 mod canvas;
+mod pages;
 mod seed;
 mod server;
 mod world;

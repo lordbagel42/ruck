@@ -65,6 +65,7 @@ pub struct World {
     pub subscriptions: BTreeMap<(String, String, u64), Subscription>,
     /// `(user, channel, message)` that somebody keeps for later.
     pub saved: BTreeSet<(String, String, u64)>,
+    pub pages: crate::pages::Pages,
     pub files: HashMap<String, Content>,
     pub file_info: HashMap<String, Value>,
     pub canvases: BTreeMap<String, Canvas>,
@@ -99,7 +100,7 @@ impl World {
         self.last_ts
     }
 
-    fn emit(&mut self, audience: Audience, event: Value) {
+    pub fn emit(&mut self, audience: Audience, event: Value) {
         self.outbox.push(Broadcast { audience, event });
     }
 
@@ -133,6 +134,20 @@ impl World {
 
     /// Stores a message and updates its thread, without an event. The seed uses this directly.
     pub fn insert(&mut self, channel: &str, mut message: Value) -> Result<(), &'static str> {
+        let message_ts = message["ts"].as_str().map(str::to_owned);
+        let author = message["user"].clone();
+        for file in list_mut(&mut message, "files") {
+            let Some(info) = file["id"]
+                .as_str()
+                .and_then(|id| self.file_info.get_mut(id))
+            else {
+                continue;
+            };
+            let at = message_ts.as_deref().and_then(micros).unwrap_or(0);
+            info["created"] = json!(at / 1_000_000);
+            info["user"] = author.clone();
+            info["channels"] = json!([channel]);
+        }
         for (index, attachment) in list_mut(&mut message, "attachments").enumerate() {
             attachment["id"] = json!(index + 1);
         }

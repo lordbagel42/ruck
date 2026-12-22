@@ -4,7 +4,10 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune::{Cursor, Cx, El, GrowthSpec, PointerPress, ScrollSpec, Tx, col, el, memo, row, text};
+use rune::{
+    Cursor, Cx, El, GrowthSpec, PointerPress, ScrollSpec, TextEdit, Tx, col, el, memo, row, text,
+    text_input,
+};
 use taut_slack::Id;
 use taut_slack::model::{Channel, ChannelKind};
 use taut_slack::store::SidebarSection;
@@ -324,6 +327,42 @@ pub fn title(s: &State, label: &str) -> El {
         .color(s.prefs.chrome().strong)
         .shrink()
         .truncate()
+}
+
+/// A field that searches the list under it.
+pub fn search(
+    s: &State,
+    edit: &TextEdit,
+    key: &'static str,
+    hint: &str,
+    of: fn(&mut State) -> &mut TextEdit,
+) -> El {
+    let chrome = s.prefs.chrome();
+    row()
+        .w_full()
+        .h(28.0)
+        .pl(9.0)
+        .gap(2.0)
+        .center_y()
+        .radius(6.0)
+        .fill(theme::alpha(theme::hex(0), 0.25))
+        .border(1.0, theme::alpha(chrome.strong, 0.3))
+        .focus_within_ring(2.0, 0.0, theme::link())
+        .child(Icon::Search.el(16.0, chrome.text))
+        .child(
+            text_input(edit, theme::LABEL)
+                .key(key)
+                .label(hint)
+                .single_line()
+                .placeholder(hint, chrome.text)
+                .color(chrome.strong)
+                .grow(1.0)
+                .shrink()
+                .h(26.0)
+                .px(6.0)
+                .align_y(rune::Align::Center)
+                .on_edit(of),
+        )
 }
 
 fn top(s: &State) -> El {

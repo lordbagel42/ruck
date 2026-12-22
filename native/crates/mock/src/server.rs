@@ -830,6 +830,10 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                         .as_str()
                         .is_some_and(|title| title.to_lowercase().contains(&query))
                         && (text("user").is_empty() || file["user"] == text("user"))
+                        && (text("channel").is_empty()
+                            || file["channels"].as_array().is_some_and(|channels| {
+                                channels.iter().any(|channel| channel == text("channel"))
+                            }))
                 })
                 .collect();
             files.sort_by_key(|file| {
@@ -915,7 +919,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 Ok(json!({"files": files}))
             })
         }
-        _ => Err("unknown_method"),
+        _ => state.change(|world| world.page(me, method, params)),
     }
 }
 

@@ -1,28 +1,305 @@
-//! Not built yet.
+//! The Activity tab: mentions, replies in threads and reactions.
 
-use rune::{El, col};
+use std::sync::Arc;
 
+use rune::{El, Tx, col, row};
+use serde_json::Value;
+use taut_slack::model::Message;
+use taut_slack::{Id, Ts};
+
+use crate::cards::{self, Line, Load};
 use crate::icons::Icon;
-use crate::state::State;
+use crate::messages::body;
+use crate::state::{Page, State};
 use crate::{sidebar, ui};
 
 #[derive(Default)]
-pub struct Ui {}
+pub struct Ui {
+    load: Load,
+    items: Vec<Item>,
+    show: Show,
+    unread_only: bool,
+    open: Option<String>,
+}
 
-impl Ui {
-    pub fn is_unread(&self) -> bool {
-        false
+struct Item {
+    key: String,
+    /// When it happened, which is later than the message for a reaction.
+    at: Ts,
+    what: What,
+    channel: Id,
+    ts: Ts,
+    thread: Option<Ts>,
+    unread: bool,
+    message: Option<Arc<Message>>,
+}
+
+enum What {
+    Mention,
+    Everyone,
+    Thread { unread: u64 },
+    Reaction { user: Id, name: String },
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Show {
+    #[default]
+    All,
+    Mentions,
+    Threads,
+    Reactions,
+}
+
+const TYPES: &str =
+    "thread_v2,thread_reply,message_reaction,at_user,at_user_group,at_channel,at_everyone,keyword";
+
+impl Item {
+    fn from_json(value: &Value) -> Option<Self> {
+        let item = &value["item"];
+        let entry = &item["bundle_info"]["payload"]["thread_entry"];
+        let ts = |value: &Value| Ts::parse(value.as_str()?);
+        let kind = item["type"].as_str()?;
+        let what = match kind {
+            "at_user" | "at_user_group" | "keyword" => What::Mention,
+            "at_channel" | "at_everyone" => What::Everyone,
+            "thread_v2" | "thread_reply" => What::Thread {
+                unread: entry["unread_msg_count"].as_u64().unwrap_or(0),
+            },
+            "message_reaction" => What::Reaction {
+                user: Id::new(item["reaction"]["user"].as_str()?),
+                name: item["reaction"]["name"].as_str()?.to_owned(),
+            },
+            _ => What::Other,
+        };
+        let message = &item["message"];
+        let channel = message["channel"]
+            .as_str()
+            .or(entry["channel_id"].as_str())?;
+        let at = ts(&value["feed_ts"])?;
+        Some(Self {
+            key: value["key"]
+                .as_str()
+                .map_or_else(|| format!("{kind}-{channel}-{at}"), str::to_owned),
+            at,
+            what,
+            channel: Id::new(channel),
+            ts: ts(&message["ts"]).or_else(|| ts(&entry["latest_ts"]))?,
+            thread: ts(&message["thread_ts"]).or_else(|| ts(&entry["thread_ts"])),
+            unread: value["is_unread"] == true,
+            message: None,
+        })
+    }
+
+    fn shows(&self, show: Show) -> bool {
+        match show {
+            Show::All => true,
+            Show::Mentions => matches!(self.what, What::Mention | What::Everyone),
+            Show::Threads => matches!(self.what, What::Thread { .. }),
+            Show::Reactions => matches!(self.what, What::Reaction { .. }),
+        }
     }
 }
 
-pub fn open(_: &mut State) {}
+impl Ui {
+    pub fn is_unread(&self) -> bool {
+        self.items.iter().any(|item| item.unread)
+    }
+}
+
+/// Loads the newest activity. The start of the app calls this too, for the dot on the tab.
+pub fn open(s: &mut State) {
+    if s.activity.load != Load::Done {
+        s.activity.load = Load::Now;
+    }
+    let params = vec![
+        ("types", TYPES.to_owned()),
+        ("mode", "chrono_reads_and_unreads".into()),
+        ("limit", "50".into()),
+    ];
+    s.ask("activity.feed", params, |s, result, _| {
+        let found = match result {
+            Ok(found) => found,
+            Err(error) => {
+                s.activity.load = Load::Failed(error);
+                return;
+            }
+        };
+        let items = found["items"].as_array().into_iter().flatten();
+        let mut items: Vec<Item> = items.filter_map(Item::from_json).collect();
+        for item in &mut items {
+            item.message = s.store().message(&item.channel, item.ts).cloned();
+        }
+        let missing: Vec<(Id, Ts)> = items
+            .iter()
+            .filter(|item| item.message.is_none())
+            .map(|item| (item.channel.clone(), item.ts))
+            .collect();
+        s.activity.items = items;
+        if missing.is_empty() {
+            s.activity.load = Load::Done;
+            return;
+        }
+        cards::fetch(s, &missing, |s, found, _| {
+            for item in &mut s.activity.items {
+                if item.message.is_none() {
+                    let place = (item.channel.clone(), item.ts);
+                    item.message = found.get(&place).cloned();
+                }
+            }
+            s.activity.load = Load::Done;
+        });
+    });
+}
+
+fn read(s: &mut State, key: &str) {
+    if let Some(item) = s.activity.items.iter_mut().find(|item| item.key == key)
+        && item.unread
+    {
+        item.unread = false;
+        let params = vec![
+            ("key", item.key.clone()),
+            ("feed_ts", item.at.to_string()),
+            ("channel", item.channel.to_string()),
+            ("ts", item.ts.to_string()),
+        ];
+        s.ask("activity.markRead", params, |_, _, _| {});
+    }
+}
+
+fn read_all(s: &mut State, _: &mut Tx) {
+    for item in &mut s.activity.items {
+        item.unread = false;
+    }
+    s.ask("activity.markAllRead", Vec::new(), |s, result, tx| {
+        if let Err(error) = result {
+            s.toast(format!("Could not mark all as read. {error}"), tx);
+        }
+    });
+}
 
 pub fn view(s: &State) -> El {
-    col()
-        .child(sidebar::title(s, "Soon").padding(16.0))
-        .child(ui::notice(
-            Icon::Clock,
-            "Not ready yet",
-            "This list comes in the next build.",
-        ))
+    let ui = &s.activity;
+    let header = row()
+        .w_full()
+        .h(50.0)
+        .pl(16.0)
+        .pr(10.0)
+        .gap(8.0)
+        .center_y()
+        .child(sidebar::title(s, "Activity"))
+        .child(rune::spacer())
+        .child(
+            ui::switch(s, "activity-unreads", "Unreads", ui.unread_only)
+                .on_press(|s: &mut State| s.activity.unread_only = !s.activity.unread_only),
+        )
+        .child(
+            sidebar::tool(s, "activity-read", "Mark all as read", Icon::CheckBox)
+                .on_press(read_all),
+        );
+    let tab = |key: &'static str, label: &str, show: Show| {
+        cards::tab(s, key, label, ui.show == show)
+            .on_press(move |s: &mut State| s.activity.show = show)
+    };
+    let tabs = cards::tabs(
+        s,
+        [
+            tab("activity-all", "All", Show::All),
+            tab("activity-mentions", "Mentions", Show::Mentions),
+            tab("activity-threads", "Threads", Show::Threads),
+            tab("activity-reactions", "Reactions", Show::Reactions),
+        ],
+    );
+    let shown: Vec<&Item> = ui
+        .items
+        .iter()
+        .filter(|item| item.shows(ui.show) && (item.unread || !ui.unread_only))
+        .collect();
+    let page = col().w_full().h_full().min_h(0.0).child(header).child(tabs);
+    if shown.is_empty() || ui.load != Load::Done {
+        let (title, detail) = if ui.unread_only {
+            ("You are all caught up", "New activity shows here.")
+        } else {
+            (
+                "Nothing here yet",
+                "Mentions, replies in threads and reactions to your messages show here.",
+            )
+        };
+        return page.child(cards::notice(s, &ui.load, Icon::Bell, title, detail));
+    }
+    page.child(
+        ui::scroller("activity-list")
+            .grow(1.0)
+            .children(shown.into_iter().map(|item| line(s, item))),
+    )
+}
+
+fn line(s: &State, item: &Item) -> El {
+    let place = cards::place(s, &item.channel);
+    let message = item.message.as_deref();
+    let icon = |icon: Icon| icon.el(14.0, s.prefs.chrome().text);
+    let mut user = message.and_then(|message| message.user.clone());
+    let mut name = message.map_or_else(|| "…".to_owned(), |message| ui::author(s, message));
+    let mut text = message.map_or_else(
+        || "This message is not available".to_owned(),
+        |message| cards::words(s, message),
+    );
+    let mut mark = None;
+    let head = match &item.what {
+        What::Mention => vec![
+            icon(Icon::Mention),
+            cards::quiet(s, format!("Mention in {place}")),
+        ],
+        What::Everyone => vec![
+            icon(Icon::Megaphone),
+            cards::quiet(s, format!("Notified everyone in {place}")),
+        ],
+        What::Thread { unread } => {
+            let mut head = vec![
+                icon(Icon::Thread),
+                cards::quiet(s, format!("Thread in {place}")),
+            ];
+            if *unread > 1 {
+                head.push(cards::quiet(s, format!("{unread} new replies")));
+            }
+            head
+        }
+        What::Reaction {
+            user: who,
+            name: emoji,
+        } => {
+            mark = Some(body::emoji(s, emoji, 14.0));
+            text = format!("Reacted to “{text}”");
+            name = s.user_name(who).to_string();
+            user = Some(who.clone());
+            vec![
+                icon(Icon::Smile),
+                cards::quiet(s, format!("Reaction in {place}")),
+            ]
+        }
+        What::Other => vec![icon(Icon::Bell), cards::quiet(s, place)],
+    };
+    let here = matches!(&s.page, Page::Channel(open) if *open == item.channel);
+    let key = item.key.clone();
+    let (channel, ts, thread) = (item.channel.clone(), item.ts, item.thread);
+    Line {
+        key: format!("activity-{}", item.key),
+        head,
+        user: user.as_ref(),
+        mark,
+        name,
+        text,
+        when: item.at,
+        unread: item.unread,
+        selected: here && s.activity.open.as_ref() == Some(&item.key),
+    }
+    .view(s)
+    .on_press(move |s: &mut State, tx: &mut Tx| {
+        s.activity.open = Some(key.clone());
+        read(s, &key);
+        match thread.filter(|root| *root != ts) {
+            Some(root) => s.open_reply(&channel, root, ts, tx),
+            None => s.open_message(&channel, ts, tx),
+        }
+    })
 }

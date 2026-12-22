@@ -63,7 +63,7 @@ impl Default for Prefs {
             notification_sound: true,
             sidebar_hidden: false,
             sidebar_width: 288.0,
-            list_width: 387.0,
+            list_width: 457.0,
             pane_width: 400.0,
             sidebar_show: Show::All,
             unreads_page: false,

@@ -430,6 +430,7 @@ pub fn world(options: &Options, base: &str) -> World {
     ]);
     canvases(&mut world, options.now);
     world.outbox.clear();
+    keep(&mut world, options.now);
     world
 }
 
@@ -774,6 +775,64 @@ fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
         json!({"user": "UMINA", "text": "<!here> the docs sprint starts in 10 minutes in <#C0013EVENTS>. <@U0ME> you are on the list :sparkles:",
         "reactions": [{"name": "wave::skin-tone-4", "count": 2, "users": ["UPRIYA", "UQUINN"]}]}),
     );
+}
+
+/// What the user keeps: links on a channel, saved messages and pins.
+fn keep(world: &mut World, now: u64) {
+    let named = |world: &World, name: &str| {
+        let found = world
+            .channels
+            .iter()
+            .find(|(_, channel)| channel.info["name"] == name);
+        found.map(|(id, _)| id.clone()).unwrap_or_default()
+    };
+    let ship = named(world, "ship");
+    let link = |id: &str, title: &str, link: &str, emoji: &str| json!({"id": id, "channel_id": ship, "title": title, "link": link, "emoji": emoji, "type": "link"});
+    let links = vec![
+        link(
+            "Bk00001",
+            "Roadmap",
+            "https://example.com/roadmap",
+            ":world_map:",
+        ),
+        link("Bk00002", "Status page", "https://example.com/status", ""),
+    ];
+    world.pages.bookmarks.insert(ship.clone(), links);
+    // One for each list of the Later page, and one that is due.
+    let states = [
+        ("in_progress", 0),
+        ("in_progress", 45),
+        ("completed", 0),
+        ("archived", 0),
+    ];
+    let mut names = ["general", "code", "hardware", "infra"].into_iter();
+    for (state, due) in states {
+        let id = named(world, names.next().unwrap_or("general"));
+        let Some((at, _)) = world.channels[&id]
+            .messages
+            .iter()
+            .rev()
+            .filter(|(_, message)| message["subtype"].is_null() && message["user"] != ME)
+            .nth(2)
+        else {
+            continue;
+        };
+        let at = *at;
+        world.saved.insert((ME.into(), id.clone(), at));
+        let seconds = |micros: u64| (micros / 1_000_000) as i64;
+        let due = if due == 0 {
+            0
+        } else {
+            seconds(now + due * MINUTE)
+        };
+        let entry = (state.to_owned(), due, seconds(at));
+        world.pages.later.insert((id, at), entry);
+    }
+    let first = world.channels[&ship].messages.keys().nth_back(6).copied();
+    if let Some(at) = first {
+        world.pin(&ship, at, "UADA", true).ok();
+    }
+    world.outbox.clear();
 }
 
 fn merge(into: &mut Value, from: Value) {

@@ -10,7 +10,7 @@ use crate::messages::body;
 use crate::state::{Page, State};
 use crate::{sidebar, theme, ui};
 
-const ROW: f32 = 68.0;
+const ROW: f32 = 74.0;
 
 #[derive(Default)]
 pub struct Ui {
@@ -41,25 +41,17 @@ pub fn view(s: &State) -> El {
     let unread = s.dms.unread_only;
     let header = row()
         .w_full()
-        .h(49.0)
+        .h(50.0)
         .pl(16.0)
         .pr(12.0)
         .gap(8.0)
         .center_y()
-        .child(
-            text("Direct messages")
-                .role("heading")
-                .font(theme::TITLE)
-                .color(s.prefs.chrome().strong)
-                .grow(1.0)
-                .shrink()
-                .truncate(),
-        )
+        .child(sidebar::title(s, "Direct messages").grow(1.0))
         .child(
             ui::switch(
                 s,
                 "unread-dms",
-                if s.prefs.sidebar_width < 300.0 {
+                if s.prefs.list_width < 340.0 {
                     ""
                 } else {
                     "Unreads"
@@ -73,18 +65,13 @@ pub fn view(s: &State) -> El {
         .child(
             sidebar::tool(s, "new-dm", "New message", Icon::Compose).on_press(crate::compose::open),
         );
-    let field = ui::field(&s.dms.find, "find-dm", "Find a DM", "Find a DM")
-        .h(32.0)
-        .py(4.0)
-        .border(1.0, s.prefs.chrome().edge())
-        .fill(s.prefs.chrome().hover())
-        .on_edit(|s: &mut State| &mut s.dms.find);
+    let field = sidebar::search(s, &s.dms.find, "find-dm", "Find a DM", |s| &mut s.dms.find);
     let page = col()
         .w_full()
         .h_full()
         .min_h(0.0)
         .child(header)
-        .child(row().w_full().px(12.0).pb(8.0).child(field));
+        .child(row().w_full().px(16.0).pt(10.0).pb(12.0).child(field));
     if list.is_empty() {
         let (title, detail) = if unread {
             ("You have read everything", "New direct messages show here.")
@@ -168,16 +155,15 @@ fn draw(s: &State, id: &Id) -> El {
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
-            .h(ROW - 4.0)
-            .mx(8.0)
-            .my(2.0)
-            .px(8.0)
-            .gap(10.0)
-            .center_y()
-            .radius(8.0)
+            .h(ROW)
+            .px(16.0)
+            .pt(15.0)
+            .gap(8.0)
+            .items_start()
+            .border_sides([0.0, 0.0, 1.0, 0.0], s.prefs.chrome().edge())
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_channel(&open, tx));
         let line = if selected {
-            line.fill(s.prefs.chrome().selected)
+            line.fill(s.prefs.chrome().edge())
         } else {
             line.hover_fill(s.prefs.chrome().hover())
         };
@@ -205,28 +191,24 @@ fn draw(s: &State, id: &Id) -> El {
                         )
                         .children((!channel.latest.is_zero()).then(|| {
                             text(ui::when(channel.latest))
-                                .font(theme::SMALL)
+                                .font(theme::LABEL)
                                 .color(s.prefs.chrome().text)
-                        })),
+                        }))
+                        .children((channel.mentions > 0).then(|| ui::badge(s, channel.mentions))),
                 )
                 .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(
-                            text(preview.unwrap_or_default())
-                                .font(theme::LABEL)
-                                .color(if unread {
-                                    s.prefs.chrome().strong
-                                } else {
-                                    s.prefs.chrome().text
-                                })
-                                .grow(1.0)
-                                .shrink()
-                                .truncate(),
-                        )
-                        .children((channel.mentions > 0).then(|| ui::badge(s, channel.mentions))),
+                    row().w_full().gap(8.0).center_y().child(
+                        text(preview.unwrap_or_default())
+                            .font(theme::LABEL)
+                            .color(if unread {
+                                s.prefs.chrome().strong
+                            } else {
+                                s.prefs.chrome().text
+                            })
+                            .grow(1.0)
+                            .shrink()
+                            .truncate(),
+                    ),
                 ),
         )
     })

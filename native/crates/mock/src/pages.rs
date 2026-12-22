@@ -1,0 +1,406 @@
+//! What the pages around the conversations load: activity, saved messages, drafts, links and the
+//! sections of the sidebar.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use serde_json::{Value, json};
+
+use crate::world::{Audience, Channel, World, micros, now, ts};
+
+type Params = HashMap<String, String>;
+
+#[derive(Default)]
+pub struct Pages {
+    /// The state and the reminder of saved messages: `(state, date_due, date_created)`.
+    pub later: BTreeMap<(String, u64), (String, i64, i64)>,
+    pub bookmarks: BTreeMap<String, Vec<Value>>,
+    pub drafts: Vec<Value>,
+    pub scheduled: Vec<Value>,
+    /// Activity that the user has read one by one, by key.
+    pub seen: BTreeSet<String>,
+    next: u32,
+}
+
+impl World {
+    fn number(&mut self) -> u32 {
+        self.pages.next += 1;
+        self.pages.next
+    }
+
+    /// Answers a method that `server.rs` does not have.
+    pub fn page(&mut self, me: &str, method: &str, params: &Params) -> Result<Value, &'static str> {
+        let text = |key: &str| params.get(key).map_or("", String::as_str);
+        let need = |key: &str| {
+            let value = params.get(key).filter(|value| !value.is_empty());
+            value.cloned().ok_or("invalid_arguments")
+        };
+        match method {
+            "pins.list" => {
+                let channel = self
+                    .channels
+                    .get(&need("channel")?)
+                    .ok_or("channel_not_found")?;
+                let pinned = channel.messages.values().filter(|message| {
+                    message["pinned_to"]
+                        .as_array()
+                        .is_some_and(|channels| !channels.is_empty())
+                });
+                let items: Vec<_> = pinned
+                    .rev()
+                    .map(|message| json!({"type": "message", "message": message}))
+                    .collect();
+                Ok(json!({"items": items}))
+            }
+            "bookmarks.list" => {
+                let list = self.pages.bookmarks.get(&need("channel_id")?);
+                Ok(json!({"bookmarks": list.cloned().unwrap_or_default()}))
+            }
+            "bookmarks.add" => {
+                let channel = need("channel_id")?;
+                let id = format!("Bk{:05}", self.number());
+                let bookmark = json!({"id": id, "channel_id": channel, "title": need("title")?, "link": need("link")?, "emoji": text("emoji"), "type": "link"});
+                let list = self.pages.bookmarks.entry(channel).or_default();
+                list.push(bookmark.clone());
+                Ok(json!({"bookmark": bookmark}))
+            }
+            "bookmarks.remove" => {
+                let id = need("bookmark_id")?;
+                let list = self.pages.bookmarks.entry(need("channel_id")?).or_default();
+                list.retain(|bookmark| bookmark["id"] != id);
+                Ok(json!({}))
+            }
+            "conversations.create" => {
+                let name = need("name")?;
+                if self
+                    .channels
+                    .values()
+                    .any(|channel| channel.info["name"] == name)
+                {
+                    return Err("name_taken");
+                }
+                let good =
+                    |c: char| c.is_alphanumeric() && !c.is_uppercase() || matches!(c, '-' | '_');
+                if !name.chars().all(good) {
+                    return Err("invalid_name_specials");
+                }
+                let id = format!("CNEW{:05}", self.number());
+                let private = text("is_private") == "true";
+                let info = json!({"id": id, "name": name, "is_channel": true, "is_private": private, "is_archived": false,
+                    "created": now() / 1_000_000, "creator": me, "topic": {"value": ""}, "purpose": {"value": ""}});
+                self.channels.insert(
+                    id.clone(),
+                    Channel {
+                        info,
+                        members: [me.to_owned()].into(),
+                        messages: BTreeMap::new(),
+                    },
+                );
+                Ok(json!({"channel": self.channel_info(me, &id)}))
+            }
+            "conversations.setTopic" | "conversations.setPurpose" => {
+                let id = need("channel")?;
+                let (key, kind) = if method == "conversations.setTopic" {
+                    ("topic", "channel_topic")
+                } else {
+                    ("purpose", "channel_purpose")
+                };
+                let value = text(key).to_owned();
+                let channel = self.channels.get_mut(&id).ok_or("channel_not_found")?;
+                channel.info[key] = json!({"value": value});
+                let word = if key == "topic" {
+                    "topic"
+                } else {
+                    "description"
+                };
+                self.post(&id, json!({"subtype": kind, "user": me, "text": format!("set the channel {word}: {value}")}))?;
+                Ok(json!({}))
+            }
+            "conversations.rename" => {
+                let channel = self
+                    .channels
+                    .get_mut(&need("channel")?)
+                    .ok_or("channel_not_found")?;
+                channel.info["name"] = json!(need("name")?);
+                Ok(json!({}))
+            }
+            "conversations.archive" | "conversations.unarchive" => {
+                let id = need("channel")?;
+                let archived = method == "conversations.archive";
+                let channel = self.channels.get_mut(&id).ok_or("channel_not_found")?;
+                channel.info["is_archived"] = json!(archived);
+                let kind = if archived {
+                    "channel_archive"
+                } else {
+                    "channel_unarchive"
+                };
+                self.emit(
+                    Audience::Channel(id.clone()),
+                    json!({"type": kind, "channel": id, "user": me}),
+                );
+                Ok(json!({}))
+            }
+            "conversations.invite" => {
+                let id = need("channel")?;
+                for user in need("users")?.split(',') {
+                    let channel = self.channels.get_mut(&id).ok_or("channel_not_found")?;
+                    if channel.members.insert(user.to_owned()) {
+                        self.post(&id, json!({"subtype": "channel_join", "user": user, "inviter": me, "text": format!("<@{user}> has joined the channel")}))?;
+                    }
+                }
+                Ok(json!({"channel": self.channel_info(me, &id)}))
+            }
+            "conversations.kick" => {
+                let id = need("channel")?;
+                let channel = self.channels.get_mut(&id).ok_or("channel_not_found")?;
+                channel.members.remove(&need("user")?);
+                Ok(json!({}))
+            }
+            "users.channelSections.create" => {
+                let id = format!("SNEW{:05}", self.number());
+                let section = json!({"channel_section_id": id, "name": need("name")?, "emoji": text("emoji").trim_matches(':'), "type": "standard",
+                    "channel_ids_page": {"channel_ids": [], "count": 0}});
+                if let Some(sections) = self.sections.as_array_mut() {
+                    sections.insert(1.min(sections.len()), section);
+                }
+                Ok(json!({"channel_section_id": id}))
+            }
+            "users.channelSections.set" => {
+                let id = need("channel_section_id")?;
+                let sections = self.sections.as_array_mut().ok_or("not_allowed")?;
+                let at = sections
+                    .iter()
+                    .position(|section| section["channel_section_id"] == id)
+                    .ok_or("channel_section_not_found")?;
+                let mut section = sections[at].clone();
+                for key in ["name", "emoji"] {
+                    if let Some(value) = params.get(key) {
+                        section[key] = json!(value.trim_matches(':'));
+                    }
+                }
+                if let Some(next) = params.get("next_channel_section_id") {
+                    sections.remove(at);
+                    let to = sections
+                        .iter()
+                        .position(|section| section["channel_section_id"] == *next)
+                        .unwrap_or(sections.len());
+                    sections.insert(to, section);
+                } else {
+                    sections[at] = section;
+                }
+                Ok(json!({"channel_section_id": id}))
+            }
+            "users.channelSections.delete" => {
+                let id = need("channel_section_id")?;
+                if let Some(sections) = self.sections.as_array_mut() {
+                    sections.retain(|section| section["channel_section_id"] != id);
+                }
+                Ok(json!({}))
+            }
+            "messages.list" => {
+                let wanted: Value =
+                    serde_json::from_str(&need("message_ids")?).map_err(|_| "invalid_arguments")?;
+                let mut out = serde_json::Map::new();
+                for one in wanted.as_array().into_iter().flatten() {
+                    let id = one["channel"].as_str().unwrap_or_default();
+                    let Some(channel) = self.channels.get(id) else {
+                        continue;
+                    };
+                    let stamps = one["timestamps"].as_array().into_iter().flatten();
+                    let found = stamps
+                        .filter_map(|stamp| channel.messages.get(&micros(stamp.as_str()?)?))
+                        .map(|message| self.personal(me, id, message));
+                    out.insert(id.to_owned(), found.collect());
+                }
+                Ok(json!({"messages": out}))
+            }
+            "activity.feed" => Ok(self.activity(me, params)),
+            "activity.markRead" | "activity.markAllRead" | "activity.mark" => {
+                if method == "activity.markRead" {
+                    self.pages.seen.insert(need("key")?);
+                } else {
+                    let all = self.activity(me, &Params::new());
+                    let items = all["items"].as_array().into_iter().flatten();
+                    let keys = items.filter_map(|item| Some(item["key"].as_str()?.to_owned()));
+                    self.pages.seen.extend(keys.collect::<Vec<_>>());
+                }
+                Ok(json!({}))
+            }
+            "saved.list" => {
+                let filter = match text("filter") {
+                    "" | "saved" => "in_progress",
+                    other => other,
+                }
+                .to_owned();
+                let mut items = Vec::new();
+                let mut counts = [0; 3];
+                for (user, channel, at) in &self.saved {
+                    if user != me {
+                        continue;
+                    }
+                    let (state, due, created) = self
+                        .pages
+                        .later
+                        .get(&(channel.clone(), *at))
+                        .cloned()
+                        .unwrap_or(("in_progress".into(), 0, (*at / 1_000_000) as i64));
+                    match state.as_str() {
+                        "archived" => counts[1] += 1,
+                        "completed" => counts[2] += 1,
+                        _ => counts[0] += 1,
+                    }
+                    if state == filter {
+                        items.push(json!({"item_id": channel, "item_type": "message", "ts": ts(*at), "date_created": created, "date_due": due,
+                            "date_completed": 0, "is_archived": state == "archived", "state": state}));
+                    }
+                }
+                items.sort_by_key(|item| std::cmp::Reverse(item["ts"].as_str().map(str::to_owned)));
+                Ok(
+                    json!({"saved_items": items, "counts": {"uncompleted_count": counts[0], "archived_count": counts[1], "completed_count": counts[2]}}),
+                )
+            }
+            "saved.update" => {
+                let key = (
+                    need("item_id")?,
+                    micros(&need("ts")?).ok_or("invalid_arguments")?,
+                );
+                let created = (now() / 1_000_000) as i64;
+                let entry =
+                    self.pages
+                        .later
+                        .entry(key)
+                        .or_insert(("in_progress".into(), 0, created));
+                if let Some(due) = params.get("date_due") {
+                    entry.1 = due.parse().map_err(|_| "invalid_arguments")?;
+                }
+                match text("mark") {
+                    "" => {}
+                    "completed" => entry.0 = "completed".into(),
+                    "archived" => entry.0 = "archived".into(),
+                    "uncompleted" | "unarchived" => entry.0 = "in_progress".into(),
+                    _ => return Err("invalid_arguments"),
+                }
+                Ok(json!({}))
+            }
+            "saved.clearCompleted" => {
+                let done: Vec<_> = self
+                    .pages
+                    .later
+                    .iter()
+                    .filter(|(_, (state, ..))| state == "completed")
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                for (channel, at) in done {
+                    self.saved.remove(&(me.to_owned(), channel.clone(), at));
+                    self.pages.later.remove(&(channel, at));
+                }
+                Ok(json!({}))
+            }
+            "drafts.list" => Ok(json!({"drafts": self.pages.drafts, "has_more": false})),
+            "drafts.create" => {
+                let id = format!("Dr{:05}", self.number());
+                let json = |key: &str| serde_json::from_str::<Value>(text(key)).unwrap_or_default();
+                let draft = json!({"id": id, "client_msg_id": text("client_msg_id"), "blocks": json("blocks"), "destinations": json("destinations"),
+                    "date_created": now() / 1_000_000, "last_updated_ts": ts(now()), "date_scheduled": text("date_scheduled").parse::<i64>().unwrap_or(0),
+                    "file_ids": [], "is_deleted": false, "is_sent": false});
+                self.pages.drafts.push(draft.clone());
+                Ok(json!({"draft": draft}))
+            }
+            "drafts.delete" => {
+                let id = need("draft_id")?;
+                self.pages.drafts.retain(|draft| draft["id"] != id);
+                Ok(json!({}))
+            }
+            _ => Err("unknown_method"),
+        }
+    }
+
+    fn activity(&self, me: &str, params: &Params) -> Value {
+        let unread_only = params
+            .get("mode")
+            .is_some_and(|mode| mode.ends_with("unreads") && !mode.contains("reads_and"));
+        let types = params.get("types").map_or("", String::as_str);
+        let mention = format!("<@{me}>");
+        let mut out: Vec<(u64, Value)> = Vec::new();
+        for (id, channel) in &self.channels {
+            if !channel.members.contains(me) {
+                continue;
+            }
+            let read = self.last_read(me, id);
+            for (at, message) in &channel.messages {
+                let text = message["text"].as_str().unwrap_or_default();
+                let mine = message["user"] == me;
+                let place = json!({"ts": ts(*at), "channel": id, "thread_ts": message["thread_ts"], "author_user_id": message["user"]});
+                if !mine && !self.is_dm(id) {
+                    let kind = if text.contains(&mention) {
+                        "at_user"
+                    } else if text.contains("<!here>") || text.contains("<!channel>") {
+                        "at_channel"
+                    } else {
+                        ""
+                    };
+                    if !kind.is_empty() {
+                        let item = json!({"key": format!("{kind}-{id}-{at}"), "feed_ts": ts(*at), "is_unread": *at > read, "item": {"type": kind, "message": place}});
+                        out.push((*at, item));
+                    }
+                }
+                if mine {
+                    for (nth, reaction) in message["reactions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                    {
+                        let users = reaction["users"].as_array().into_iter().flatten();
+                        let Some(user) = users.filter_map(Value::as_str).find(|user| *user != me)
+                        else {
+                            continue;
+                        };
+                        let when = at + 60_000_000 * (nth as u64 + 1);
+                        let name = &reaction["name"];
+                        out.push((when, json!({"key": format!("reaction-{id}-{at}-{name}"), "feed_ts": ts(when), "is_unread": when > read,
+                            "item": {"type": "message_reaction", "message": place, "reaction": {"user": user, "name": name}}})));
+                    }
+                }
+            }
+        }
+        for ((user, id, root), subscription) in &self.subscriptions {
+            let Some(channel) = self.channels.get(id).filter(|_| user == me) else {
+                continue;
+            };
+            let root_ts = ts(*root);
+            let replies = channel
+                .messages
+                .range(root + 1..)
+                .filter(|(_, message)| message["thread_ts"] == root_ts && message["user"] != me);
+            let Some((latest, _)) = replies.clone().next_back() else {
+                continue;
+            };
+            let unread = replies
+                .filter(|(at, _)| **at > subscription.last_read)
+                .count();
+            out.push((*latest, json!({"key": format!("thread-{id}-{root}"), "feed_ts": ts(*latest), "is_unread": unread > 0,
+                "item": {"type": "thread_v2", "bundle_info": {"payload": {"thread_entry": {"channel_id": id, "thread_ts": root_ts, "latest_ts": ts(*latest), "unread_msg_count": unread}}}}})));
+        }
+        out.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        let items: Vec<Value> = out
+            .into_iter()
+            .map(|(_, mut item)| {
+                if self
+                    .pages
+                    .seen
+                    .contains(item["key"].as_str().unwrap_or_default())
+                {
+                    item["is_unread"] = json!(false);
+                }
+                item
+            })
+            .filter(|item| !unread_only || item["is_unread"] == true)
+            .filter(|item| {
+                let kind = item["item"]["type"].as_str().unwrap_or_default();
+                types.is_empty() || types.split(',').any(|one| one == kind)
+            })
+            .take(50)
+            .collect();
+        json!({"items": items, "response_metadata": {"next_cursor": ""}})
+    }
+}

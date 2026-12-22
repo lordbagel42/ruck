@@ -168,6 +168,7 @@ impl State {
                 self.link.error = None;
                 self.remember();
                 self.first_page(tx);
+                crate::activity::open(self);
             }
             Event::Connected { .. } => {
                 self.link.lost_at = None;

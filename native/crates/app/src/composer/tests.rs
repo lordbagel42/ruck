@@ -256,6 +256,27 @@ fn up_edits_the_last_own_message() {
 }
 
 #[test]
+fn slash_commands_and_shortcuts_act_on_the_conversation() {
+    let mut window = window();
+    let here = window.rt.state.here().unwrap();
+    // A shortcut leaves no words behind.
+    window.write("/mute");
+    window.press(Key::Tab);
+    assert!(window.rt.state.store().is_muted(&here));
+    assert_eq!(typed(&window), "");
+
+    window.write("/open code");
+    window.press(Key::Enter);
+    assert_eq!(*window.rt.state.here().unwrap(), *"C0004CODE");
+    assert!(!window.rt.state.composer.has_draft(&here));
+
+    window.write("/topic");
+    window.press(Key::Enter);
+    let open = &window.rt.state.overlay;
+    assert!(matches!(open, Some(crate::overlay::Overlay::Details)));
+}
+
+#[test]
 fn a_poll_counts_the_votes() {
     let mut window = window();
     window.write("/poll \"Pizza?\" \"Yes\" \"No\"");

@@ -8,11 +8,11 @@ use rune::{Align, Cx, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, row, text}
 use rustc_hash::FxHashMap;
 use taut_slack::body::{Broadcast, Inline, Style};
 use taut_slack::engine::Cmd;
-use taut_slack::model::AppAction;
+use taut_slack::model::{AppAction, Command};
 use taut_slack::store::rank;
 use taut_slack::{Id, emoji};
 
-use super::{Spot, draft};
+use super::{Spot, actions, draft};
 use crate::icons::Icon;
 use crate::messages::body;
 use crate::state::State;
@@ -34,10 +34,12 @@ enum Kind {
 enum Choice {
     /// A mention, channel or emoji, which becomes a pill.
     Item(Inline),
-    /// A slash command, with its slash.
-    Command(String),
+    /// A slash command.
+    Command(Command),
     /// A shortcut of an app, which runs at once.
     Action(AppAction),
+    /// A shortcut of Slack's own.
+    Own(actions::Shortcut),
 }
 
 /// People who matter more here, with a higher number for those who matter most.
@@ -129,6 +131,8 @@ struct Menu {
     query: String,
     choices: Vec<Choice>,
     active: usize,
+    /// The user went to the active row with a key or the pointer.
+    chosen: bool,
     near: Near,
     place: Cell<Option<Place>>,
     /// The names that the choices came from. Newer ones may give better choices.
@@ -251,6 +255,7 @@ pub fn update(s: &mut State, field: &Field, tx: &mut Tx) {
         query,
         choices,
         active: 0,
+        chosen: false,
         near,
         place,
         version,
@@ -293,7 +298,8 @@ pub fn tick(s: &mut State, now: f64) -> bool {
     // The choice the user is on must not move to someone else.
     let active = menu.choices.get(menu.active).cloned();
     let kept = active.and_then(|active| choices.iter().position(|choice| *choice == active));
-    menu.active = kept.filter(|_| menu.active > 0).unwrap_or(0);
+    menu.active = kept.filter(|_| menu.chosen).unwrap_or(0);
+    menu.chosen &= menu.active > 0;
     menu.choices = choices;
     true
 }
@@ -406,25 +412,30 @@ fn find(
             names.iter().map(item).collect()
         }
         Kind::Commands => {
-            let commands = store.commands.iter();
-            let mut found: Vec<&str> = commands
-                .map(|command| command.name.as_str())
-                .filter(|name| name[1..].starts_with(&query))
-                .collect();
-            found.sort_unstable();
-            let found = found
-                .into_iter()
-                .map(|name| Choice::Command(name.to_owned()));
+            // Commands first, then the best matches.
+            let mut found: Vec<(bool, u8, String, Choice)> = Vec::new();
+            for command in actions::commands(s, &query) {
+                let name = command.name.clone();
+                found.push((false, 0, name, Choice::Command(command)));
+            }
             // A thread has no place for them in Slack either.
             let in_thread = matches!(field, Field::Box(spot) if spot.thread.is_some());
             let actions = store.app_actions.iter();
-            let actions = actions.filter(|action| {
-                let name = format!("{}\n{}", action.name, action.app_name).to_lowercase();
-                !action.on_message && !in_thread && rank(&name, &query).is_some()
-            });
-            found
-                .chain(actions.map(|action| Choice::Action(action.clone())))
-                .collect()
+            let actions = actions.filter(|action| !action.on_message && !in_thread);
+            for action in actions {
+                let name = action.name.to_lowercase();
+                let names = format!("{name}\n{}", action.app_name.to_lowercase());
+                if let Some(rank) = rank(&names, &query) {
+                    found.push((true, rank, name, Choice::Action(action.clone())));
+                }
+            }
+            if let Field::Box(spot) = field {
+                for (rank, own) in actions::shortcuts(s, spot, &query) {
+                    found.push((true, rank, own.label.to_lowercase(), Choice::Own(own)));
+                }
+            }
+            found.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+            found.into_iter().map(|(.., choice)| choice).collect()
         }
     }
 }
@@ -444,11 +455,16 @@ pub fn on_key(s: &mut State, field: &Field, event: &KeyEvent, tx: &mut Tx) -> bo
     }
     let count = menu.choices.len();
     match &event.key {
+        // The first one only takes the row that Enter would take anyway.
+        Key::Down if !menu.chosen => menu.chosen = true,
         Key::Down => menu.active = (menu.active + 1) % count,
-        Key::Up => menu.active = (menu.active + count - 1) % count,
+        Key::Up => {
+            menu.active = (menu.active + count - 1) % count;
+            menu.chosen = true;
+        }
         Key::Tab | Key::Enter => {
             // A complete command runs. A list that Enter would change goes first.
-            let whole = matches!(&menu.choices[menu.active], Choice::Command(name) if name[1..] == menu.query);
+            let whole = matches!(&menu.choices[menu.active], Choice::Command(command) if command.name[1..] == menu.query);
             if whole && event.key == Key::Enter {
                 ui.close();
                 return false;
@@ -468,7 +484,7 @@ pub fn on_key(s: &mut State, field: &Field, event: &KeyEvent, tx: &mut Tx) -> bo
             let whole = match choice {
                 Choice::Item(item) => draft::pill(s, &item)
                     .is_some_and(|(_, label)| label[1..].eq_ignore_ascii_case(&query)),
-                Choice::Command(_) | Choice::Action(_) => false,
+                _ => false,
             };
             if whole {
                 accept(s, 0, tx);
@@ -491,18 +507,23 @@ fn accept(s: &mut State, at: usize, tx: &mut Tx) {
     let Some(choice) = menu.choices.get(at) else {
         return;
     };
-    if let Choice::Action(action) = choice {
+    if let Choice::Action(_) | Choice::Own(_) = choice {
         if let Some(edit) = menu.field.text_mut(s) {
             let end = edit.focus.max(menu.from);
             edit.set_selection(menu.from, end);
             edit.insert("");
         }
         menu.field.changed(s, tx);
-        return blocks::run_action(s, action, None, tx);
+        match (choice, &menu.field) {
+            (Choice::Action(action), _) => blocks::run_action(s, action, None, tx),
+            (Choice::Own(own), Field::Box(spot)) => own.run(s, spot, tx),
+            _ => {}
+        }
+        return;
     }
     let pill = match choice {
         Choice::Item(item) => draft::pill(s, item),
-        Choice::Command(_) | Choice::Action(_) => None,
+        _ => None,
     };
     menu.field.changes(s);
     let Some(edit) = menu.field.text_mut(s) else {
@@ -513,9 +534,9 @@ fn accept(s: &mut State, at: usize, tx: &mut Tx) {
     edit.undo_group(|edit| {
         match (choice, pill) {
             (_, Some((id, label))) => edit.replace_with_pill(menu.from..end, id, &label),
-            (Choice::Command(name), _) => {
+            (Choice::Command(command), _) => {
                 edit.set_selection(0, end);
-                edit.insert(name);
+                edit.insert(&command.name);
             }
             _ => {}
         }
@@ -554,7 +575,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
         return None;
     }
     let height = |choice: Option<&Choice>| match choice {
-        Some(Choice::Command(_) | Choice::Action(_)) => 60.0,
+        Some(Choice::Command(_) | Choice::Action(_) | Choice::Own(_)) => 60.0,
         _ => 32.0,
     };
     let rows = col()
@@ -592,8 +613,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
         // It moves to the left in a narrow place, and ends with the box.
         list.anchored_flip_align(false)
             .anchored_margin(20.0)
-            .min_w(420.0)
-            .max_w(556.0)
+            .min_w(if menu.kind == Kind::Commands {
+                501.0
+            } else {
+                420.0
+            })
+            .max_w(if menu.kind == Kind::Commands {
+                501.0
+            } else {
+                556.0
+            })
             .max_h(tall)
             .min_h(0.0)
             .child(ui::scroller("complete-list").child(col().w_full().py(8.0).child(rows))),
@@ -602,17 +631,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
 
 fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
     let active = at == menu.active;
+    let chosen = active && menu.chosen;
+    let [ink, faint] = if chosen {
+        [theme::white(1.0); 2]
+    } else {
+        [theme::text(), theme::muted()]
+    };
     let store = s.store();
-    let name = |label: String| text(label).font(theme::BODY_BOLD).color(theme::text());
+    let name = |label: String| text(label).font(theme::BODY_BOLD).color(ink);
     let soft = |label: String| {
-        let label = text(label).font(theme::BODY).color(theme::muted());
+        let label = text(label).font(theme::BODY).color(faint);
         label.shrink().truncate()
     };
-    let icon = |icon: Icon| {
-        el().size(20.0, 20.0)
-            .center()
-            .child(icon.el(18.0, theme::muted()))
-    };
+    let icon = |icon: Icon| el().size(20.0, 20.0).center().child(icon.el(18.0, faint));
     let mut side = None;
     let line = row()
         .key(format!("choice-{at}"))
@@ -624,40 +655,50 @@ fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
         .px(16.0)
         .gap(8.0)
         .center_y();
-    let two = |line: El, mark: Icon, title: Vec<El>, owner: &str, about: &str| {
-        let owner = if owner.is_empty() { "Slack" } else { owner };
-        let mut words = owner.to_owned();
+    let two = |line: El, title: String, kind: &str, app: &str, about: &str| {
+        // An app has the picture of its bot. Only a few conversations are with bots.
+        let bot = store.channels().find_map(|channel| {
+            let user = store.user(channel.user.as_ref()?)?;
+            (!app.is_empty() && user.is_bot && user.real_name == app).then_some(&**user)
+        });
+        let mark = match bot {
+            Some(bot) => ui::avatar(&s.pictures, Some(bot), 20.0),
+            None if app.is_empty() => icon(Icon::Slack),
+            None => icon(Icon::Apps),
+        };
+        let owner = if app.is_empty() {
+            "Slack".to_owned()
+        } else {
+            format!("{kind} · {app}")
+        };
+        let mut words = owner.clone();
         if !about.is_empty() {
             words.push_str(" · ");
             words.push_str(about);
         }
-        line.h(60.0).child(icon(mark).mb(20.0)).child(
-            col()
-                .shrink()
-                .child(row().w_full().gap(4.0).children(title))
-                .child(
-                    rune::rich(words, vec![rune::Span::new(0, owner.len()).weight(700.0)])
-                        .font(theme::LABEL)
-                        .color(theme::muted())
-                        .shrink()
-                        .truncate(),
-                ),
+        line.h(60.0).child(mark.mb(20.0)).child(
+            col().shrink().child(name(title).w_full().truncate()).child(
+                rune::rich(words, vec![rune::Span::new(0, owner.len()).weight(700.0)])
+                    .font(theme::LABEL)
+                    .color(faint)
+                    .shrink()
+                    .truncate(),
+            ),
         )
     };
     let line = match choice {
         Choice::Action(action) => two(
             line,
-            Icon::Apps,
-            vec![name(action.name.clone())],
+            action.name.clone(),
+            "Shortcut",
             &action.app_name,
             &action.description,
         ),
+        Choice::Own(own) => two(line, own.label.to_owned(), "", "", ""),
         Choice::Command(command) => {
-            let known = store.commands.iter().find(|known| known.name == *command);
-            let known = known.cloned().unwrap_or_default();
-            let mut title = vec![name(command.clone())];
-            title.extend((!known.usage.is_empty()).then(|| soft(known.usage)));
-            two(line, Icon::Slash, title, &known.app, &known.description)
+            let title = format!("{} {}", command.name, command.usage);
+            let title = title.trim_end().to_owned();
+            two(line, title, "Command", &command.app, &command.description)
         }
         Choice::Item(item) => match item {
             Inline::User(id, _) => {
@@ -724,9 +765,14 @@ fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
                 let query = menu.query.to_lowercase();
                 // The letters that the user typed stand out.
                 let typed = code.find(&query).map(|from| {
+                    let [ink, wash] = if chosen {
+                        [theme::hex(0x0b_4c_8c), theme::hex(0xf2_c7_44)]
+                    } else {
+                        [theme::orange(), theme::mention_wash()]
+                    };
                     rune::Span::new(from, from + query.len())
-                        .color(theme::orange())
-                        .bg(theme::mention_wash(), 0.0)
+                        .color(ink)
+                        .bg(wash, 0.0)
                 });
                 line.child(
                     el().size(22.0, 22.0)
@@ -736,7 +782,7 @@ fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
                 .child(
                     rune::rich(code, typed.into_iter().collect())
                         .font(theme::BODY)
-                        .color(theme::text())
+                        .color(ink)
                         .shrink()
                         .truncate(),
                 )
@@ -746,8 +792,8 @@ fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
     };
     let line = line
         .child(el().grow(1.0).min_w(16.0))
-        .children(side.map(|side| text(side).font(theme::LABEL).color(theme::muted())))
-        .children(active.then(|| {
+        .children(side.map(|side| text(side).font(theme::LABEL).color(faint)))
+        .children((active && !chosen).then(|| {
             text("Enter")
                 .font(theme::LABEL)
                 .color(theme::text())
@@ -756,7 +802,9 @@ fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
                 .radius(4.0)
                 .fill(theme::bg())
         }));
-    let line = if active {
+    let line = if chosen {
+        line.fill(theme::accent())
+    } else if active {
         line.fill(theme::surface())
     } else {
         line
@@ -764,6 +812,7 @@ fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
     line.on_pointer_move(move |s: &mut State, _| {
         if let Some(menu) = &mut s.composer.complete.menu {
             menu.active = at;
+            menu.chosen = true;
         }
     })
     .on_press(move |s: &mut State, tx: &mut Tx| accept(s, at, tx))

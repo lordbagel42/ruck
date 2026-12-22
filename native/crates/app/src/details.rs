@@ -42,7 +42,7 @@ pub enum Tab {
 
 /// A text of the channel that the user can change.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Field {
+pub enum Field {
     Topic,
     Purpose,
     Name,
@@ -89,6 +89,19 @@ pub fn open_here(s: &mut State, tab: Tab, tx: &mut Tx) {
     if let Some(channel) = s.here() {
         open(s, &channel, tab, tx);
     }
+}
+
+/// Opens the field for a text of the channel that the window shows.
+pub fn edit(s: &mut State, field: Field, tx: &mut Tx) {
+    let now = {
+        let store = s.store();
+        let channel = store.channel(&s.details.channel);
+        channel.map(|channel| field.of(channel).to_owned())
+    };
+    s.details.edit = TextEdit::default();
+    s.details.edit.insert(&now.unwrap_or_default());
+    s.details.editing = Some(field);
+    tx.focus_when_shown("details-field", false);
 }
 
 fn save(s: &mut State, _: &mut Tx) {
@@ -310,7 +323,7 @@ fn editable(s: &State, channel: &Channel, field: Field) -> El {
                     .child(ui::button("save", "Save", Look::Primary).on_press(save)),
             );
     }
-    let text_now = value.to_owned();
+
     let (shown, color) = if value.is_empty() {
         (format!("Add a {}", label.to_lowercase()), theme::muted())
     } else {
@@ -330,10 +343,7 @@ fn editable(s: &State, channel: &Channel, field: Field) -> El {
         .items_start()
         .hover_fill(theme::hover())
         .on_press(move |s: &mut State, tx: &mut Tx| {
-            s.details.edit = TextEdit::default();
-            s.details.edit.insert(&text_now);
-            s.details.editing = Some(field);
-            tx.focus_when_shown("details-field", false);
+            edit(s, field, tx);
         })
         .child(
             col()
@@ -450,6 +460,19 @@ fn confirm_leave(s: &mut State, id: &Id) {
                 s.send(Cmd::Leave(id.clone()));
             }),
         },
+    );
+}
+
+/// Asks first, and archives the channel.
+pub fn archive(s: &mut State, channel: &Id) {
+    let title = format!("Archive {}?", ui::place_name(s, channel));
+    confirm_act(
+        s,
+        title,
+        "Nobody can send messages there after this. The messages stay in search.",
+        "Archive channel",
+        ("archive the channel", "conversations.archive"),
+        channel,
     );
 }
 
@@ -936,17 +959,8 @@ fn settings(s: &State, channel: &Channel) -> El {
         ));
     }
     ends.push(
-        danger("archive", "Archive channel for everyone").on_press(move |s: &mut State| {
-            let title = format!("Archive {}?", ui::place_name(s, &archive));
-            confirm_act(
-                s,
-                title,
-                "Nobody can send messages there after this. The messages stay in search.",
-                "Archive channel",
-                ("archive the channel", "conversations.archive"),
-                &archive,
-            );
-        }),
+        danger("archive", "Archive channel for everyone")
+            .on_press(move |s: &mut State| self::archive(s, &archive)),
     );
     page.child(card(ends))
 }

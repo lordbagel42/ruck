@@ -1,5 +1,6 @@
 //! The message box.
 
+mod actions;
 pub mod clip;
 pub mod complete;
 pub mod draft;
@@ -981,7 +982,9 @@ fn run(s: &mut State, spot: &Spot, name: String, rest: Body, tx: &mut Tx) {
     let known = {
         let store = s.store();
         // Slack answers for itself until the list is here.
-        store.commands.is_empty() || store.commands.iter().any(|command| command.name == name)
+        store.commands.is_empty()
+            || actions::is_known(s, &name)
+            || store.commands.iter().any(|command| command.name == name)
     };
     match name.as_str() {
         "/me" if spot.thread.is_none() && !rest.is_empty() => {}
@@ -1013,6 +1016,9 @@ fn run(s: &mut State, spot: &Spot, name: String, rest: Body, tx: &mut Tx) {
         return;
     }
     clear(s, spot);
+    if actions::run_command(s, spot, &name, &rest, tx) {
+        return;
+    }
     let token = blocks::command_token(s, tx);
     s.send(Cmd::Run {
         channel: spot.channel.clone(),

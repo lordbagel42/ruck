@@ -78,6 +78,13 @@ pub fn tick(s: &mut State, now: f64) {
     }
 }
 
+/// Shows the GIFs for these words.
+pub fn find(s: &mut State, words: &str) {
+    s.gifs.find = TextEdit::default();
+    s.gifs.find.insert(words);
+    search(s);
+}
+
 /// Asks for the words in the field, or for the popular GIFs without words.
 fn search(s: &mut State) {
     let words = s.gifs.find.text.trim().to_owned();

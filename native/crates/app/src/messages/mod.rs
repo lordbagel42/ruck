@@ -255,6 +255,24 @@ fn timeline<'a>(store: &'a Store, spot: &Spot) -> Option<&'a Timeline> {
     }
 }
 
+/// Folds or unfolds the files of every message that is loaded there.
+pub fn fold_all(s: &mut State, spot: &Spot, folded: bool) {
+    let (ids, shows) = {
+        let store = s.store();
+        let messages = timeline(&store, spot).map(|timeline| &timeline.messages[..]);
+        let first = |message: &Arc<Message>| message.files.first().map(|file| file.id.clone());
+        let ids = messages.unwrap_or_default().iter().filter_map(first);
+        (Vec::from_iter(ids), store.prefs.show_files)
+    };
+    for id in ids {
+        if folded == shows {
+            s.messages.folded.insert(id);
+        } else {
+            s.messages.folded.remove(&id);
+        }
+    }
+}
+
 /// Whether the messages around a time are loaded.
 fn covers(timeline: &Timeline, ts: Ts) -> bool {
     let (Some(first), Some(last)) = (timeline.messages.first(), timeline.messages.last()) else {

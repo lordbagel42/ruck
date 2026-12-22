@@ -45,7 +45,9 @@ fn ask<R>(window: &mut Window, run: impl FnOnce(&State) -> R) -> R {
 }
 
 fn until(window: &mut Window, what: &str, holds: impl Fn(&State) -> bool) {
-    for _ in 0..600 {
+    // As long as `Window::until` waits.
+    let start = std::time::Instant::now();
+    while start.elapsed().as_secs() < 20 {
         if ask(window, &holds) {
             return;
         }

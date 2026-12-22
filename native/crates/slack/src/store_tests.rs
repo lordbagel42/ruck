@@ -324,6 +324,40 @@ fn a_late_report_of_a_setting_keeps_the_newest_choice() {
 }
 
 #[test]
+fn a_late_report_of_the_sections_keeps_what_the_user_moved() {
+    let mut store = store();
+    let (one, two) = (Id::from("C1"), Id::from("C2"));
+    let report = |channels: &[&str]| {
+        Event::Sections(vec![Section {
+            id: "making".into(),
+            kind: "standard".into(),
+            channels: channels.iter().map(|id| Id::from(*id)).collect(),
+            ..Section::default()
+        }])
+    };
+    let now = Instant::now();
+    store.apply(report(&[]), now);
+    for channel in [&one, &two] {
+        store.set_section(channel, Some("making".into()));
+    }
+    // Slack takes the moves one after the other, in any order.
+    for channels in [&[][..], &["C2"], &["C2", "C1"]] {
+        store.apply(report(channels), now);
+        let held = [&one, &two].map(|id| store.section_id(id));
+        assert_eq!(held, [Some("making"); 2], "after {channels:?}");
+    }
+    // Another client of the user takes one out.
+    store.apply(report(&["C2"]), now);
+    assert_eq!(store.section_id(&one), None);
+
+    // Slack refuses this one.
+    store.set_section(&two, None);
+    store.apply(Event::Unmoved(two.clone()), now);
+    store.apply(report(&["C2"]), now);
+    assert_eq!(store.section_id(&two), Some("making"));
+}
+
+#[test]
 fn unread_state_follows_messages_and_marks() {
     let mut store = store();
     live(&mut store, &message("5.0", "U2", "hello"));

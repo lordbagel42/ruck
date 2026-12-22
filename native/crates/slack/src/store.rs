@@ -187,6 +187,8 @@ impl Timeline {
 
 /// How long Slack can take to report a changed setting.
 const REPORT_LIMIT: Duration = Duration::from_secs(5);
+/// The name in [`Chosen`] for the section that holds a conversation.
+const SECTION: &str = "section";
 
 /// The settings that the user changed and that Slack did not report yet. Slack reports each
 /// change, so the report of an older one must not put its value back.
@@ -983,6 +985,8 @@ impl Store {
         for (channel, name) in keys.into_iter().filter(|(id, name)| reports(id, name)) {
             let reported = if name == "muted" {
                 self.muted.contains(&channel).into()
+            } else if name == SECTION {
+                self.section_id(&channel).into()
             } else if channel.is_empty() {
                 self.settings[&name].clone()
             } else {
@@ -993,6 +997,8 @@ impl Store {
             };
             if name == "muted" {
                 self.keep_muted(&channel, value == true);
+            } else if name == SECTION {
+                self.put_in_section(&channel, value.as_str());
             } else if channel.is_empty() {
                 self.put_pref(name, value);
             } else {
@@ -1040,18 +1046,23 @@ impl Store {
             let kind = self.sections.iter().find(|section| section.id == *to);
             kind.is_some_and(|section| matches!(section.kind.as_str(), "standard" | "stars"))
         });
-        for section in &mut self.sections {
-            section.channels.retain(|id| id != channel);
-            if to.as_ref() == Some(&section.id) {
-                section.channels.push(channel.clone());
-            }
-        }
+        self.chosen.add(channel, SECTION, to.clone().into());
+        self.put_in_section(channel, to.as_deref());
         self.order_version += 1;
         self.sidebar_version += 1;
         Cmd::Move {
             channel: channel.clone(),
             from,
             to,
+        }
+    }
+
+    fn put_in_section(&mut self, channel: &Id, to: Option<&str>) {
+        for section in &mut self.sections {
+            section.channels.retain(|id| id != channel);
+            if to == Some(&section.id) {
+                section.channels.push(channel.clone());
+            }
         }
     }
 
@@ -1580,8 +1591,12 @@ impl Store {
             }
             Event::Sections(sections) => {
                 self.sections = sections;
+                self.keep_chosen(now, |_, name| name == SECTION);
                 self.order_version += 1;
                 self.sidebar_version += 1;
+            }
+            Event::Unmoved(channel) => {
+                self.chosen.0.remove(&(channel, SECTION.to_owned()));
             }
             Event::Muted(muted) => {
                 self.muted = muted.into_iter().collect();

@@ -348,6 +348,8 @@ pub enum Event {
     Channels(Vec<Channel>),
     ChannelGone(Id),
     Sections(Vec<Section>),
+    /// Slack did not move this conversation to another section.
+    Unmoved(Id),
     Muted(Vec<Id>),
     Counts(Vec<Count>),
     Members {
@@ -1349,6 +1351,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             let method = "users.channelSections.channels.bulkUpdate";
             if let Err(error) = client.call(method, &params).await {
                 out.send(failed("move the channel", error));
+                out.send(Event::Unmoved(channel));
                 refresh_sections(client, out).await;
             }
         }

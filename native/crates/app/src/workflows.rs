@@ -74,7 +74,7 @@ pub struct Ui {
     waiting: FxHashSet<String>,
     find: Find,
     tab: Tab,
-    recent: Vec<Rc<Workflow>>,
+    recent: Option<Vec<Rc<Workflow>>>,
     mine: Vec<Rc<Workflow>>,
     mine_load: Load,
     /// The window that adds one to a channel.
@@ -449,7 +449,7 @@ pub fn open(s: &mut State, tx: &mut Tx) {
         |s, result, _| {
             // Without them the page still has the list.
             if let Ok(found) = result {
-                s.workflows.recent = read_all(&found["recently_run_triggers"]);
+                s.workflows.recent = Some(read_all(&found["recently_run_triggers"]));
             }
         },
     );
@@ -954,7 +954,7 @@ pub fn add_view(s: &State) -> El {
         "Try another word.",
     );
     let list = match empty {
-        Some(notice) => notice,
+        Some(notice) => retry(notice, &ui.pick.load, |s| s.workflows.pick.asked = None),
         None => col().role("listbox").w_full().children(rows),
     };
     let field = ui::search_field(
@@ -1101,6 +1101,11 @@ pub fn scene(s: &mut State, tx: &mut Tx) {
     });
 }
 
+pub fn scene_mine(s: &mut State, tx: &mut Tx) {
+    open(s, tx);
+    s.workflows.tab = Tab::Mine;
+}
+
 // ---- the "Tools" pages ----
 
 /// The list in the sidebar.
@@ -1139,6 +1144,16 @@ fn title(label: &str, button: El) -> El {
         .child(button)
 }
 
+/// Adds a button to the notice of a list that did not load.
+fn retry(notice: El, load: &Load, again: fn(&mut State)) -> El {
+    let failed = matches!(load, Load::Failed(_));
+    notice.children(failed.then(|| {
+        ui::button("retry", "Try again", Look::Plain)
+            .mt(12.0)
+            .on_press(move |s: &mut State, _: &mut Tx| again(s))
+    }))
+}
+
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let ui = &s.workflows;
     let tab = |key: &'static str, label: &str, tab: Tab| {
@@ -1174,6 +1189,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             let notice = ui
                 .mine_load
                 .view(mine.is_empty(), Icon::Bolt, empty.0, empty.1);
+            let notice = notice.map(|notice| retry(notice, &ui.mine_load, load_mine));
             vec![el().h(20.0), notice.unwrap_or_else(|| list(&mine))]
         }
         Tab::All => {
@@ -1183,19 +1199,25 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                 "No workflows found.",
                 "Try another word, or build a new one.",
             );
+            let notice = notice
+                .map(|notice| retry(notice, &ui.find.load, |s| s.workflows.find.asked = None));
             let all = notice.unwrap_or_else(|| list(&ui.find.list));
             if !query.is_empty() {
                 vec![heading("Results"), all]
-            } else if ui.recent.is_empty() {
-                let none = "You haven’t run any workflows recently. Try searching.";
-                vec![heading(none), all]
             } else {
-                vec![
-                    heading("Recent workflows"),
-                    list(&ui.recent),
-                    heading("All workflows"),
-                    all,
-                ]
+                match ui.recent.as_deref() {
+                    None => vec![heading("All workflows"), all],
+                    Some([]) => {
+                        let none = "You haven’t run any workflows recently. Try searching.";
+                        vec![heading(none), all]
+                    }
+                    Some(recent) => vec![
+                        heading("Recent workflows"),
+                        list(recent),
+                        heading("All workflows"),
+                        all,
+                    ],
+                }
             }
         }
     };

@@ -112,6 +112,7 @@ pub const SCENES: &[Scene] = &[
     ("workflows", |s| {
         s.scene = Some(workflows::open);
     }),
+    ("workflows-mine", |s| s.scene = Some(workflows::scene_mine)),
     ("apps", |s| {
         s.scene = Some(|s, tx| {
             workflows::open(s, tx);

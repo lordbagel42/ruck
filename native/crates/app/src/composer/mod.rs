@@ -613,14 +613,7 @@ fn toggle(s: &mut State, spot: &Spot, format: Format, tx: &mut Tx) {
         Format::Mark(mark) => edit.toggle_mark(mark),
         Format::Line(line) => edit.toggle_block(line),
         Format::Rule => {
-            edit.undo_group(|edit| {
-                if edit.active_block() != Line::Paragraph || !edit.text[line_of(edit)].is_empty() {
-                    edit.insert("\n");
-                }
-                edit.set_block(Line::Rule);
-                edit.insert("\n");
-                edit.set_block(Line::Paragraph);
-            });
+            rules::divider(edit);
             edited(s, spot, tx);
         }
         Format::Link => return link::open(s, spot, tx),

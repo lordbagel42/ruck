@@ -5,7 +5,6 @@ use taut_slack::Id;
 use taut_slack::engine::Cmd;
 
 use crate::icons::Icon;
-use crate::overlay::Overlay;
 use crate::state::{Page, State};
 use crate::theme;
 use crate::ui::{self, Look};

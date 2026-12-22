@@ -351,3 +351,26 @@ fn text_without_a_place_goes_to_the_box() {
     window.press(Key::Text("r".into()));
     assert_eq!(typed(&window), "ar");
 }
+
+#[test]
+fn three_dashes_draw_a_line() {
+    let mut window = window();
+    window.write("above");
+    window.press_with(Key::Enter, rune::Mods::SHIFT);
+    window.write("--- below");
+    window.press(Key::Enter);
+    window.until("the message is sent with its line", |s| {
+        let channel = s.shared.open.borrow().channel.clone().unwrap();
+        let store = s.store();
+        let last = store.timeline(&channel).unwrap().messages.last().unwrap();
+        last.delivery == Delivery::Sent
+            && matches!(
+                &last.body[..],
+                [
+                    body::Block::Text(_),
+                    body::Block::Divider,
+                    body::Block::Text(_)
+                ]
+            )
+    });
+}

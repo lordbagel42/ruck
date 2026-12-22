@@ -83,6 +83,25 @@ pub fn symbols(edit: &mut TextEdit) {
     }
     let caret = edit.focus;
     let text = &edit.text[..caret];
+    // Dashes and arrows change when the space after them comes.
+    if let Some(words) = text.strip_suffix(' ') {
+        let sign = match words.as_bytes() {
+            [.., b'-', b'>'] => "→",
+            [.., b'<', b'-'] => "←",
+            [.., b'-', b'-'] => "—",
+            _ => return,
+        };
+        let before = words[..words.len() - 2].chars().next_back();
+        if before.is_none_or(|c| c.is_whitespace() || c == '<') {
+            edit.break_history_group();
+            edit.undo_group(|edit| {
+                edit.set_selection(caret - 3, caret);
+                edit.insert(sign);
+                edit.insert(" ");
+            });
+        }
+        return;
+    }
     let opens = |quote: char| {
         let before = text
             .strip_suffix(quote)
@@ -90,10 +109,6 @@ pub fn symbols(edit: &mut TextEdit) {
         before.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '“' | '‘'))
     };
     let (length, sign) = match text.as_bytes() {
-        [.., b'-', b'-', b'-'] => return,
-        [.., b'-', b'>'] => (2, "→"),
-        [.., b'<', b'-'] => (2, "←"),
-        [.., b'-', b'-'] => (2, "—"),
         [.., b'.', b'.', b'.'] => (3, "…"),
         [.., b'"'] => (1, if opens('"') { "“" } else { "”" }),
         [.., b'\''] => (1, if opens('\'') { "‘" } else { "’" }),
@@ -118,6 +133,14 @@ pub fn format(edit: &mut TextEdit, markdown: bool) {
     let start = edit.text[..caret].rfind('\n').map_or(0, |at| at + 1);
     let typed = &edit.text[start..caret];
     if edit.active_block() == Line::Paragraph {
+        if typed == "--- " {
+            edit.break_history_group();
+            edit.undo_group(|edit| {
+                cut(edit, start..caret);
+                divider(edit);
+            });
+            return;
+        }
         let line = match typed {
             "> " => Some(Line::Quote),
             "- " | "* " | "• " => Some(Line::Bullet(0)),
@@ -135,6 +158,22 @@ pub fn format(edit: &mut TextEdit, markdown: bool) {
         }
     }
     close(edit, markdown);
+}
+
+/// Puts a line across the message at the caret, and the caret under it.
+pub fn divider(edit: &mut TextEdit) {
+    edit.undo_group(|edit| {
+        let line = super::line_of(edit);
+        if edit.active_block() != Line::Paragraph || !edit.text[line].is_empty() {
+            edit.insert("\n");
+            edit.set_block(Line::Paragraph);
+        }
+        let at = edit.focus;
+        edit.insert("\n");
+        edit.set_caret(at);
+        edit.set_block(Line::Rule);
+        edit.set_caret(at + 1);
+    });
 }
 
 /// Makes a link of the web address that a space or a new line ended just now.
@@ -367,7 +406,8 @@ mod tests {
             }
             edit.text.clone()
         };
-        assert_eq!(signs("\"it's\" -> a--b..."), "“it’s” → a—b…");
+        assert_eq!(signs("\"it's\" -> a--b..."), "“it’s” → a--b…");
+        assert_eq!(signs("a -- b --> c <- d ->"), "a — b --> c ← d ->");
         let face = |text: &str| {
             let mut edit = draft::blank();
             edit.insert(text);

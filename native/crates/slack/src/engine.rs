@@ -275,6 +275,11 @@ pub enum Event {
         id: u64,
         result: Result<Fetched, Error>,
     },
+    /// A socket event that only plugins use, as Slack sent it.
+    Other {
+        kind: String,
+        value: Value,
+    },
 }
 
 /// One page of search results.
@@ -579,13 +584,20 @@ fn sections(value: &Value) -> Vec<Section> {
 
 // ---- requests ----
 
+/// Metadata names the person behind a message that an app posted for them.
+const WITH_METADATA: (&str, &str) = ("include_all_metadata", "true");
+
 async fn execute(client: Client, cmd: Cmd, out: Out) {
     let failed = |what: &'static str, error: Error| Event::Failed { what, error };
     match cmd {
         Cmd::History { channel, before } => {
             let limit = PAGE.to_string();
             let latest = before.map(|ts| ts.to_string());
-            let mut params = vec![("channel", channel.as_str()), ("limit", limit.as_str())];
+            let mut params = vec![
+                ("channel", channel.as_str()),
+                ("limit", limit.as_str()),
+                WITH_METADATA,
+            ];
             if let Some(latest) = &latest {
                 params.push(("latest", latest));
             }
@@ -612,11 +624,13 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 ("limit", &limit),
                 ("latest", &at),
                 ("inclusive", "true"),
+                WITH_METADATA,
             ];
             let newer = [
                 ("channel", channel.as_str()),
                 ("limit", &limit),
                 ("oldest", &at),
+                WITH_METADATA,
             ];
             let (older, newer) = tokio::join!(
                 client.call("conversations.history", &older),
@@ -648,6 +662,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                     ("channel", channel.as_str()),
                     ("ts", ts.as_str()),
                     ("limit", "200"),
+                    WITH_METADATA,
                 ];
                 if !cursor.is_empty() {
                     params.push(("cursor", cursor.as_str()));
@@ -996,7 +1011,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 .iter()
                 .map(|(key, value)| (key.as_str(), value.as_str()))
                 .collect();
-            let result = client.call(&method, &params).await;
+            let result = client.call_for_plugin(&method, &params).await;
             out.send(Event::Called { id, result });
         }
         Cmd::Fetch { id, fetch } => {
@@ -1328,6 +1343,11 @@ pub fn live_event(value: &Value) -> Option<Event> {
             ))
             .collect(),
         ),
+        // Only these. Others, such as `reconnect_url`, carry credentials.
+        "view_opened" | "view_updated" | "view_closed" => Event::Other {
+            kind: kind.to_owned(),
+            value: value.clone(),
+        },
         _ => return None,
     })
 }

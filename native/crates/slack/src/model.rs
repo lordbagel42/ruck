@@ -135,10 +135,39 @@ pub struct Channel {
     /// Only some members can post.
     pub is_read_only: bool,
     pub is_thread_only: bool,
+    /// Who may post and who may reply, where Slack limits it.
+    #[serde(default)]
+    pub posting: Option<Limit>,
+    #[serde(default)]
+    pub replying: Option<Limit>,
     pub last_read: Ts,
     pub latest: Ts,
     pub has_unreads: bool,
     pub mentions: u32,
+}
+
+/// The people a channel's managers let post.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Limit {
+    /// `admin`, `org_admin`, `owner` or `regular`.
+    pub roles: Vec<String>,
+    pub users: Vec<Id>,
+}
+
+impl Limit {
+    fn from_json(value: &Value) -> Option<Self> {
+        value.is_object().then(|| {
+            let roles = decode_each(value["role"].clone());
+            Self {
+                roles: if roles.is_empty() {
+                    decode_each(value["type"].clone())
+                } else {
+                    roles
+                },
+                users: decode_each(value["user"].clone()),
+            }
+        })
+    }
 }
 
 impl Channel {
@@ -182,6 +211,8 @@ impl Channel {
             is_open: value["is_open"].as_bool().unwrap_or(true),
             is_read_only: flag("is_read_only"),
             is_thread_only: flag("is_thread_only"),
+            posting: Limit::from_json(&value["properties"]["posting_restricted_to"]),
+            replying: Limit::from_json(&value["properties"]["threads_restricted_to"]),
             last_read: ts(&value["last_read"]),
             latest: ts(&value["latest"]).max(ts(&value["latest"]["ts"])),
             has_unreads: value["unread_count_display"].as_u64().unwrap_or(0) > 0,
@@ -299,6 +330,8 @@ pub struct Attachment {
     pub title: Option<String>,
     pub title_link: Option<String>,
     pub from_url: Option<String>,
+    /// The address of a music player that the link offers.
+    pub player: Option<String>,
     pub body: Body,
     pub fields: Vec<(String, Body)>,
     pub image: Option<body::Picture>,
@@ -336,6 +369,10 @@ impl Attachment {
             title: some("title"),
             title_link: some("title_link"),
             from_url: some("from_url").or_else(|| some("original_url")),
+            player: some("audio_html").and_then(|html| {
+                let (_, source) = html.split_once("src=\"")?;
+                Some(body::unescape(source.split('"').next()?))
+            }),
             body: content,
             fields: value["fields"]
                 .as_array()
@@ -403,6 +440,8 @@ pub struct Message {
     /// Only the reader can see it.
     pub ephemeral: bool,
     pub client_msg_id: Option<String>,
+    /// What the app that posted attached for programs, as JSON.
+    pub metadata: Option<String>,
     pub delivery: Delivery,
     /// Grows on every change, so a cache keyed by it never goes stale. Not from Slack.
     #[serde(skip)]
@@ -437,6 +476,7 @@ impl Message {
                     | "assistant_app_thread"
                     | "huddle_thread"
                     | "tombstone"
+                    | "slackbot_response"
             )
         })
     }
@@ -465,6 +505,9 @@ impl Message {
             user: some("user").map(Id::from),
             bot_id: some("bot_id").map(Id::from),
             app_id: some("app_id"),
+            metadata: value["metadata"]
+                .is_object()
+                .then(|| value["metadata"].to_string()),
             app_name: value["bot_profile"]["name"].as_str().map(str::to_owned),
             username: some("username"),
             icon_url: ["image_72", "image_64", "image_48", "image_36"]

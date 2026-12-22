@@ -71,10 +71,15 @@ pub const USER_AGENT: &str = concat!("Taut/", env!("CARGO_PKG_VERSION"));
 
 /// How often one call is retried after Slack rate-limits it.
 const MAX_RETRIES: u32 = 4;
+const MAX_REDIRECTS: u32 = 5;
+/// The most that a plugin may fetch at once.
+const MAX_FETCH: usize = 32 << 20;
 
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
+    /// Follows no redirects. For plugins.
+    plain: reqwest::Client,
     session: Arc<Session>,
 }
 
@@ -82,7 +87,8 @@ impl Client {
     pub fn new(mut session: Session) -> Result<Self, Error> {
         session.base_url = session.base_url.trim_end_matches('/').to_owned();
         Ok(Self {
-            http: http()?,
+            http: http().build()?,
+            plain: http().redirect(reqwest::redirect::Policy::none()).build()?,
             session: Arc::new(session),
         })
     }
@@ -161,6 +167,56 @@ impl Client {
         Err(Error::Slack(code.to_owned()))
     }
 
+    /// Calls a method for a plugin. What comes back never holds a credential.
+    pub async fn call_for_plugin(
+        &self,
+        method: &str,
+        params: &[(&str, &str)],
+    ) -> Result<Value, Error> {
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '_';
+        // These open sessions or hand out tokens.
+        let closed = [
+            "auth.",
+            "rtm.",
+            "apps.connections.",
+            "oauth.",
+            "openid.",
+            "signin.",
+        ];
+        if method.is_empty()
+            || !method.chars().all(plain)
+            || closed.iter().any(|prefix| method.starts_with(prefix))
+            || params.iter().any(|(key, _)| *key == "token")
+        {
+            return Err(Error::Slack("not_allowed_for_plugins".into()));
+        }
+        let mut result = self.call(method, params).await;
+        match &mut result {
+            Ok(value) => self.redact(value),
+            Err(Error::Slack(text) | Error::Network(text)) => self.redact_text(text),
+        }
+        result
+    }
+
+    fn redact(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => self.redact_text(text),
+            Value::Array(items) => items.iter_mut().for_each(|item| self.redact(item)),
+            Value::Object(fields) => fields.values_mut().for_each(|item| self.redact(item)),
+            _ => {}
+        }
+    }
+
+    fn redact_text(&self, text: &mut String) {
+        let session = &self.session;
+        let secret = |part: &str| !part.is_empty() && text.contains(part);
+        // Slack's own kinds of token, wherever an answer got one from.
+        let kinds = ["xoxc-", "xoxd-", "xoxe-", "xoxe.", "xoxs-"];
+        if secret(&session.token) || secret(&session.cookie) || kinds.into_iter().any(secret) {
+            *text = "[hidden by Taut]".to_owned();
+        }
+    }
+
     /// Whether a URL belongs to Slack, so that credentials may go with the request.
     fn owns(&self, url: &reqwest::Url) -> bool {
         let base = reqwest::Url::parse(&self.session.base_url).ok();
@@ -176,7 +232,7 @@ impl Client {
         } else {
             url.to_owned()
         };
-        let url = reqwest::Url::parse(&url).map_err(|error| Error::Network(error.to_string()))?;
+        let url = parse_url(&url)?;
         let mut request = self.http.get(url.clone());
         if self.owns(&url) {
             request = request
@@ -238,18 +294,54 @@ impl Client {
             .method
             .parse::<reqwest::Method>()
             .map_err(|_| Error::Network("unknown HTTP method".into()))?;
-        let mut builder = self.http.request(method, &request.url);
-        for (name, value) in &request.headers {
-            builder = builder.header(name, value);
+        let mut url = parse_url(&request.url)?;
+        for hop in 0..=MAX_REDIRECTS {
+            // A declared host must not pass the request on to one that is not.
+            let known = url
+                .host_str()
+                .is_some_and(|host| request.hosts.iter().any(|ok| ok.eq_ignore_ascii_case(host)));
+            if !known {
+                return Err(Error::Network(format!("{url} is not a declared host")));
+            }
+            let mut builder = self.plain.request(method.clone(), url.clone());
+            for (name, value) in &request.headers {
+                builder = builder.header(name, value);
+            }
+            if let Some(body) = &request.body {
+                builder = builder.body(body.clone());
+            }
+            let mut response = builder.send().await?;
+            let status = response.status().as_u16();
+            let next = response
+                .headers()
+                .get("Location")
+                .filter(|_| response.status().is_redirection())
+                .and_then(|next| next.to_str().ok());
+            if let Some(next) = next
+                && matches!(method.as_str(), "GET" | "HEAD")
+                && hop < MAX_REDIRECTS
+            {
+                url = url
+                    .join(next)
+                    .map_err(|error| Error::Network(error.to_string()))?;
+                continue;
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await? {
+                if body.len() + chunk.len() > MAX_FETCH {
+                    return Err(Error::Network("the answer is too large".into()));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            let body = String::from_utf8_lossy(&body).into_owned();
+            return Ok(Fetched { status, body });
         }
-        if let Some(body) = request.body {
-            builder = builder.body(body);
-        }
-        let response = builder.send().await?;
-        let status = response.status().as_u16();
-        let body = response.text().await?;
-        Ok(Fetched { status, body })
+        Err(Error::Network("too many redirects".into()))
     }
+}
+
+fn parse_url(url: &str) -> Result<reqwest::Url, Error> {
+    reqwest::Url::parse(url).map_err(|error| Error::Network(error.to_string()))
 }
 
 #[derive(Clone, Debug)]
@@ -258,6 +350,8 @@ pub struct Fetch {
     pub method: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    /// The only hosts it may reach, also after a redirect.
+    pub hosts: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -266,13 +360,12 @@ pub struct Fetched {
     pub body: String,
 }
 
-fn http() -> Result<reqwest::Client, Error> {
-    Ok(reqwest::Client::builder()
+fn http() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
         .pool_idle_timeout(Duration::from_secs(90))
-        .build()?)
 }
 
 /// The origin of a workspace that the user named: `example`, `example.slack.com` or a whole
@@ -341,6 +434,7 @@ pub async fn sign_in(workspace: &str, cookie: &str) -> Result<Session, Error> {
     let base_url = origin(workspace)?;
     let cookie = encode_cookie(cookie);
     let page = http()?
+        .build()?
         .get(&base_url)
         .header("Cookie", format!("d={cookie}"))
         .send()

@@ -941,7 +941,8 @@ impl Store {
             | Event::DmOpened(_)
             | Event::Failed { .. }
             | Event::Called { .. }
-            | Event::Fetched { .. } => {}
+            | Event::Fetched { .. }
+            | Event::Other { .. } => {}
         }
     }
 

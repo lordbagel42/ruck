@@ -94,6 +94,7 @@ fn control(app: &App, mock: &Mock, action: &str, body: serde_json::Value) {
         method: "POST".into(),
         headers: Vec::new(),
         body: Some(body.to_string()),
+        hosts: vec!["127.0.0.1".into()],
     };
     let client = app.engine.client().clone();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -102,6 +103,67 @@ fn control(app: &App, mock: &Mock, action: &str, body: serde_json::Value) {
     });
     let answer = rx.recv_timeout(LIMIT).unwrap().unwrap();
     assert_eq!(answer.status, 200, "{}", answer.body);
+}
+
+/// Waits for something that a plugin asked for.
+fn wait<T: Send + 'static>(
+    app: &App,
+    work: impl Future<Output = Result<T, taut_slack::client::Error>> + Send + 'static,
+) -> Result<T, taut_slack::client::Error> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.engine.spawner().unwrap().spawn(async move {
+        tx.send(work.await).ok();
+    });
+    rx.recv_timeout(LIMIT).unwrap()
+}
+
+#[test]
+fn a_plugin_never_sees_a_credential() {
+    let mock = mock();
+    let app = App::new(&mock, ME);
+    let token = Mock::token(ME);
+    let call = |method: &'static str, params: Vec<(&'static str, String)>| {
+        let client = app.engine.client().clone();
+        wait(&app, async move {
+            let params: Vec<_> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            client.call_for_plugin(method, &params).await
+        })
+    };
+    let general = || ("channel", "C0001GENERAL".to_owned());
+    let echo = call(
+        "chat.postMessage",
+        vec![general(), ("text", format!("my token is {token}"))],
+    );
+    assert!(!echo.unwrap().to_string().contains(&token));
+    let history = call("conversations.history", vec![general()]).unwrap();
+    let history = history.to_string();
+    assert!(history.contains("[hidden by Taut]") && !history.contains(&token));
+
+    for method in ["auth.test", "rtm.connect", "", "../api/auth.test", "a?b"] {
+        assert!(call(method, Vec::new()).is_err(), "{method}");
+    }
+    let other = ("token", "xoxp-1".to_owned());
+    assert!(call("conversations.history", vec![general(), other]).is_err());
+}
+
+#[test]
+fn a_plugin_fetch_reaches_only_its_hosts() {
+    let mock = mock();
+    let app = App::new(&mock, ME);
+    let fetch = |hosts: &[&str]| {
+        let client = app.engine.client().clone();
+        let request = taut_slack::client::Fetch {
+            url: format!("{}/mock/state", mock.url()),
+            method: "POST".into(),
+            headers: Vec::new(),
+            body: None,
+            hosts: hosts.iter().map(|host| (*host).into()).collect(),
+        };
+        wait(&app, async move { client.fetch(request).await })
+    };
+    assert_eq!(fetch(&["127.0.0.1"]).unwrap().status, 200);
+    assert!(fetch(&["example.com"]).is_err());
+    assert!(fetch(&[]).is_err());
 }
 
 #[test]

@@ -119,7 +119,7 @@ pub struct State {
 
     pub tab: Tab,
     /// The page that each other tab showed last.
-    pub tab_pages: FxHashMap<Tab, Page>,
+    pub tab_pages: FxHashMap<Tab, (Page, Option<Pane>)>,
     pub page: Page,
     pub pane: Option<Pane>,
     /// What the split card shows, after what it showed before. Empty while it is closed.
@@ -889,7 +889,8 @@ impl State {
         } else if self.prefs.simple {
             self.pane = None;
         } else if of_home && self.tab != Tab::Home {
-            self.tab_pages.insert(self.tab, self.page.clone());
+            let left = (self.page.clone(), self.pane.take());
+            self.tab_pages.insert(self.tab, left);
             self.tab = Tab::Home;
         }
         if page != self.page {
@@ -943,12 +944,17 @@ impl State {
         if left == tab || self.prefs.simple {
             return false;
         }
+        // A thread belongs to the tab that it was opened in.
+        let pane = self.pane.take();
         // The results of a search have no list beside them.
         if self.page != Page::Search {
-            self.tab_pages.insert(left, self.page.clone());
+            self.tab_pages.insert(left, (self.page.clone(), pane));
         }
         let page = match self.tab_pages.remove(&tab) {
-            Some(page) => page,
+            Some((page, pane)) => {
+                self.pane = pane;
+                page
+            }
             // Nothing is picked yet in the list.
             None if matches!(tab, Tab::Dms | Tab::Activity | Tab::Later) => Page::Blank,
             None => return false,

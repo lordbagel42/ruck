@@ -1375,23 +1375,44 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             }
         }
         Cmd::Previews => {
-            // The list is useful without the texts, so a failure needs no message.
-            let params = [
-                ("count", "250"),
-                ("include_closed", "true"),
-                ("include_channel", "true"),
-                ("exclude_bots", "true"),
-                ("priority_mode", "priority"),
-            ];
-            if let Ok(found) = client.call("client.dms", &params).await {
-                let all = ["ims", "mpims"]
-                    .iter()
-                    .filter_map(|kind| found[*kind].as_array());
-                let previews = all.flatten().filter_map(|dm| {
-                    let message = Message::from_json(&dm["message"])?;
-                    Some((Id::new(dm["id"].as_str()?), Arc::new(message)))
-                });
-                out.send(Event::Previews(previews.collect()));
+            let mut marker = String::new();
+            // Slack sends 50 at a time. More than a few pages of old conversations help nobody.
+            for _ in 0..5 {
+                let params = [
+                    ("count", "250"),
+                    ("include_closed", "true"),
+                    ("include_channel", "true"),
+                    ("exclude_bots", "true"),
+                    ("priority_mode", "priority"),
+                    ("cursor", marker.as_str()),
+                ];
+                let last = params.len() - usize::from(marker.is_empty());
+                // The list is useful without the texts, so a failure needs no message.
+                let Ok(found) = client.call("client.dms", &params[..last]).await else {
+                    return;
+                };
+                let (mut channels, mut previews) = (Vec::new(), Vec::new());
+                for dm in found["dms"].as_array().into_iter().flatten() {
+                    if let Some(mut channel) = Channel::from_json(&dm["channel"]) {
+                        channel.is_member = true;
+                        channel.unsaid.is_member = false;
+                        let latest = dm["latest"].as_str().and_then(Ts::parse);
+                        channel.latest = latest.unwrap_or(channel.latest);
+                        channels.push(channel);
+                    }
+                    if let (Some(id), Some(message)) =
+                        (dm["id"].as_str(), Message::from_json(&dm["message"]))
+                    {
+                        previews.push((Id::new(id), Arc::new(message)));
+                    }
+                }
+                out.send(Event::Channels(channels));
+                out.send(Event::Previews(previews));
+                let next = found["response_metadata"]["next_cursor"].as_str();
+                match next.filter(|next| !next.is_empty()) {
+                    Some(next) => marker = next.to_owned(),
+                    None => return,
+                }
             }
         }
         Cmd::FindUsers { query } => {

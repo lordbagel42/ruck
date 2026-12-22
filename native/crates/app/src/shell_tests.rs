@@ -925,6 +925,25 @@ fn an_app_is_no_person_to_talk_with() {
 }
 
 #[test]
+fn a_thread_stays_in_the_tab_where_it_was_opened() {
+    use crate::state::Tab;
+    let mut window = Window::new();
+    window.loaded();
+    window.run(|s, tx| s.open_thread(&"C0001GENERAL".into(), taut_slack::Ts(1), tx));
+    assert!(window.rt.state.side_pane().is_some());
+    window.run(|s, tx| s.open_tab(Tab::Dms, tx));
+    assert!(window.rt.state.side_pane().is_none());
+    // Each row says what the last message was, also in conversations that nobody opened.
+    window.until("the last messages", |s| {
+        let store = s.store();
+        let direct: Vec<_> = store.channels().filter(|channel| channel.is_dm()).collect();
+        direct.len() > 1 && direct.iter().all(|it| store.newest(&it.id).is_some())
+    });
+    window.run(|s, tx| s.open_tab(Tab::Home, tx));
+    assert!(window.rt.state.side_pane().is_some());
+}
+
+#[test]
 fn the_org_chart_moves_to_another_person() {
     let mut window = Window::new();
     let has = |window: &Window, key: &str| {

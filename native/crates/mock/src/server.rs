@@ -513,23 +513,30 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         }
         "client.dms" => {
             let world = state.lock();
-            let mut out = json!({"ims": [], "mpims": []});
+            // Slack has another form of this answer without `priority_mode`.
+            let mut dms = Vec::new();
             for (id, channel) in &world.channels {
-                let kind = match (&channel.info["is_im"], &channel.info["is_mpim"]) {
-                    (Value::Bool(true), _) => "ims",
-                    (_, Value::Bool(true)) => "mpims",
-                    _ => continue,
-                };
+                if channel.info["is_im"] != true && channel.info["is_mpim"] != true {
+                    continue;
+                }
                 let newest = channel.messages.values().next_back();
-                if let (true, Some(message), Some(list)) = (
-                    channel.members.contains(me),
-                    newest,
-                    out[kind].as_array_mut(),
-                ) {
-                    list.push(json!({"id": id, "message": message, "latest": message["ts"]}));
+                if let (true, Some(message)) = (channel.members.contains(me), newest) {
+                    let latest = message["ts"].clone();
+                    let info = world.channel_info(me, id);
+                    dms.push(
+                        json!({"id": id, "message": message, "latest": latest, "channel": info}),
+                    );
                 }
             }
-            Ok(out)
+            dms.sort_by(|a, b| b["latest"].as_str().cmp(&a["latest"].as_str()));
+            let from: usize = text("cursor").parse().unwrap_or(0);
+            let next = from + 50;
+            let marker = (next < dms.len()).then(|| next.to_string());
+            let page: Vec<Value> = dms.into_iter().skip(from).take(50).collect();
+            Ok(json!({
+                "ims": [], "mpims": [], "dms": page,
+                "response_metadata": {"next_cursor": marker.unwrap_or_default()},
+            }))
         }
         "users.channelSections.list" => {
             let world = state.lock();

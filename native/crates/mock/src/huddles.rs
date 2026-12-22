@@ -153,7 +153,8 @@ impl World {
             "media_backend_type": "free_willy", "media_server": "", "display_id": "",
             "external_unique_id": id, "huddle_link": link, "channels": [channel],
             "created_by": me, "date_start": started, "date_end": 0, "has_ended": false,
-            "background_id": "GARDEN_OFFICE", "canvas_background": "GARDEN_OFFICE",
+            // Slack chooses a gradient until somebody chooses a theme.
+            "background_id": "GRADIENT_03", "canvas_background": "GRADIENT_03",
             "attached_file_ids": [], "knocks": {}, "locale": "en-US",
             "participants": [], "participant_history": [], "participants_events": {},
             "participants_camera_on": [], "participants_camera_off": [],
@@ -411,6 +412,9 @@ impl World {
             }
             "huddles.listBackgrounds" => {
                 let places = [
+                    ("Gradients", "Gradient 01"),
+                    ("Gradients", "Gradient 02"),
+                    ("Gradients", "Gradient 03"),
                     ("Calm places", "Garden office"),
                     ("Calm places", "Night sky"),
                     ("Calm places", "Quiet harbour"),
@@ -418,11 +422,17 @@ impl World {
                     ("Far away", "Red desert"),
                     ("Far away", "Ice field"),
                 ];
-                let list = places.iter().enumerate().map(|(at, (category, name))| {
-                    let picture = format!("{base}/public/scene/theme-{at}.png");
-                    json!({"id": name.to_uppercase().replace(' ', "_"), "name": name, "artist": null,
+                let categories = ["Gradients", "Calm places", "Far away"];
+                let list = places.iter().map(|(category, name)| {
+                    let id = name.to_uppercase().replace(' ', "_");
+                    let kind = match *category {
+                        "Gradients" => "gradient",
+                        _ => "scene",
+                    };
+                    let picture = format!("{base}/public/{kind}/{id}.png");
+                    json!({"id": id, "name": name, "artist": null,
                         "category_id": category, "category_name": category,
-                        "category_order": i32::from(*category != "Calm places"),
+                        "category_order": categories.iter().position(|known| known == category),
                         "url": picture, "preview_url": picture})
                 });
                 return Ok(json!({"backgrounds": list.collect::<Vec<_>>()}));

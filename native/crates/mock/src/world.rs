@@ -128,6 +128,10 @@ impl World {
         message["type"] = json!("message");
         message["ts"] = json!(ts(at));
         message["team"] = self.team["id"].clone();
+        if let Some(room) = message.get_mut("room") {
+            room["thread_root_ts"] = json!(ts(at));
+            room["canvas_thread_ts"] = json!(ts(at));
+        }
         self.insert(channel, message.clone())?;
         let mut event = message.clone();
         event["channel"] = json!(channel);

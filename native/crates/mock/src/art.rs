@@ -93,6 +93,28 @@ pub fn scene(seed: &str, width: u32, height: u32) -> Vec<u8> {
     })
 }
 
+/// Two soft lights on a dark ground, which is what a huddle has behind it at first.
+pub fn gradient(seed: &str, width: u32, height: u32) -> Vec<u8> {
+    let number = seed
+        .bytes()
+        .last()
+        .map_or(0, |last| last.wrapping_sub(b'0') % 10);
+    let hue = 0.03 + f32::from(number) * 0.1;
+    let ground = hsl(hue, 0.45, 0.16);
+    let lights = [
+        (0.1, 0.0, hsl(hue - 0.12, 0.45, 0.36)),
+        (0.95, 1.0, hsl(hue + 0.1, 0.45, 0.34)),
+    ];
+    png(width, height, |x, y| {
+        let (u, v) = (x as f32 / width as f32, y as f32 / height as f32);
+        let color = lights.iter().fold(ground, |color, (x, y, light)| {
+            let near = (1.0 - (u - x).hypot(v - y)).max(0.0);
+            mix(color, *light, near * near * (3.0 - 2.0 * near))
+        });
+        [color[0], color[1], color[2], 1.0]
+    })
+}
+
 /// A custom emoji: a face with two eyes on a transparent ground.
 pub fn emoji(name: &str) -> Vec<u8> {
     let mut rng = Rng(hash(name));

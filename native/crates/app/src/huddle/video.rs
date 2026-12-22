@@ -487,6 +487,7 @@ fn share_screen(s: &mut State, screen: Option<String>, tx: &mut Tx) {
             if let Some(live) = &mut s.huddle.live {
                 let call = Some((call, events));
                 live.videos.screen = Some(Own { place, call });
+                super::drawing::offer(live);
             }
         }
         Err(error) => s.toast(format!("Could not share your screen. {error}"), tx),

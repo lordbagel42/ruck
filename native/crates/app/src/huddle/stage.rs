@@ -1,13 +1,11 @@
 //! A shared screen, large, with the people beside it.
 
-use std::sync::Arc;
-
 use rune::{Cursor, Drag, El, Phase, SurfaceFit, Tx, WheelEvent, col, el, row, spacer, text};
 use taut_slack::Id;
 
-use super::Live;
-use super::video::{Place, Share};
+use super::video::Share;
 use super::window::{self, Face};
+use super::{Live, drawing};
 use crate::icons::Icon;
 use crate::state::State;
 use crate::{theme, ui};
@@ -119,7 +117,15 @@ pub fn set_full(s: &mut State, full: bool, tx: &mut Tx) {
 }
 
 /// The video in its own shape, in the middle of a place.
-fn picture(live: &Live, place: &Arc<Place>, [wide, high]: [f32; 2], radius: f32) -> El {
+fn picture(
+    s: &State,
+    live: &Live,
+    share: &Share,
+    [wide, high]: [f32; 2],
+    radius: f32,
+    draws: bool,
+) -> El {
+    let place = share.place;
     // The words stay until the video covers them.
     let waits = (!place.is_live()).then(|| {
         text("Waiting for the screen…")
@@ -143,6 +149,13 @@ fn picture(live: &Live, place: &Arc<Place>, [wide, high]: [f32; 2], radius: f32)
         .el(w, h, live.videos.scale.get(), SurfaceFit::Fill)
         .radius(radius)
         .clip_rounded(radius);
+    let ink = drawing::view(s, live, share.stream, [w, h]);
+    let ink = if draws {
+        drawing::paper(ink)
+    } else {
+        ink.inert()
+    };
+    let film = film.child(ink.pin(Some(0.0), Some(0.0), None, None));
     area.clip_soft(0.0).child(film.pin(
         Some((wide - w) / 2.0 + look.pan[0]),
         Some((high - h) / 2.0 + look.pan[1]),
@@ -162,7 +175,8 @@ pub fn view(s: &State, live: &Live, share: &Share, width: f32, height: f32) -> E
     };
     let near = live.look.near > 0.0;
     let name = share.name(s);
-    let screen = picture(live, share.place, place, 0.0)
+    let draws = drawing::is_on(live, share.stream);
+    let screen = picture(s, live, share, place, 0.0, draws)
         .key("huddle-screen")
         .role("img")
         .label(format!("The screen of {name}"))
@@ -281,7 +295,8 @@ fn head(s: &State, live: &Live, share: &Share, name: &str) -> El {
         .child(tool("huddle-zoom-out", "Zoom out", Icon::Minus).on_press(step(1.0 / 1.5)))
         .child(slider)
         .child(tool("huddle-zoom-in", "Zoom in", Icon::Plus).on_press(step(1.5)))
-        .child(el().w(1.0).h(18.0).mx(3.0).fill(theme::border()));
+        .child(el().w(1.0).h(18.0).mx(3.0).fill(theme::border()))
+        .child(drawing::button(live, share.stream));
     if share.stream.is_none() {
         line = line.child(
             ui::small_button("huddle-stop", "Stop sharing", ui::Look::Danger)
@@ -331,7 +346,7 @@ pub fn small(s: &State, live: &Live, share: &Share, width: f32, height: f32) -> 
         .hover_group()
         .mx(8.0)
         .size(place[0], place[1])
-        .child(picture(live, share.place, place, 4.0))
+        .child(picture(s, live, share, place, 4.0, false))
         .child(face.pin(Some(8.0), None, None, Some(8.0)))
         .child(
             el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

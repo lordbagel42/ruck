@@ -172,8 +172,12 @@ const STICKER: &str = "stickyEmoji";
 pub struct Peer {
     #[prost(message, optional, tag = "1")]
     pub reaction: Option<Reaction>,
+    #[prost(message, optional, tag = "2")]
+    pub draw: Option<Draw>,
     #[prost(string, tag = "4")]
     pub from: String,
+    #[prost(message, optional, tag = "5")]
+    pub allows: Option<Allows>,
     /// Asks somebody to mute.
     #[prost(message, optional, tag = "10")]
     pub mute: Option<Whom>,
@@ -184,9 +188,112 @@ pub struct Peer {
     pub query: Option<PeerName>,
     #[prost(message, optional, tag = "13")]
     pub gone: Option<PeerName>,
+    /// What the sender shares.
+    #[prost(message, optional, tag = "15")]
+    pub share: Option<Shared>,
     /// Somebody was removed.
     #[prost(message, optional, tag = "18")]
     pub kick: Option<Kicked>,
+}
+
+/// One step of a line on a shared screen. Places are parts of its width and height.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Draw {
+    #[prost(enumeration = "DrawKind", tag = "1")]
+    pub kind: i32,
+    #[prost(message, optional, tag = "2")]
+    pub curve: Option<Curve>,
+    #[prost(int32, tag = "3")]
+    pub hue: i32,
+    /// The attendee who shares the screen.
+    #[prost(string, tag = "4")]
+    pub on: String,
+    #[prost(double, tag = "5")]
+    pub x: f64,
+    #[prost(double, tag = "6")]
+    pub y: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+pub enum DrawKind {
+    Unknown = 0,
+    /// One more curve.
+    New = 1,
+    /// Another form of the last curve.
+    Edit = 2,
+    /// The pen leaves the screen.
+    End = 3,
+    Hue = 4,
+    /// The pen moves and does not draw.
+    Position = 5,
+}
+
+/// A cubic Bézier curve.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Curve {
+    #[prost(message, optional, tag = "1")]
+    pub a: Option<Spot>,
+    #[prost(message, optional, tag = "2")]
+    pub b: Option<Spot>,
+    #[prost(message, optional, tag = "3")]
+    pub c: Option<Spot>,
+    #[prost(message, optional, tag = "4")]
+    pub d: Option<Spot>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Spot {
+    #[prost(double, tag = "1")]
+    pub x: f64,
+    #[prost(double, tag = "2")]
+    pub y: f64,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Allows {
+    /// Whether the others can draw on the sender's screen.
+    #[prost(bool, tag = "1")]
+    pub drawing: bool,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Shared {
+    /// For example `desktop:screen`.
+    #[prost(string, tag = "1")]
+    pub kind: String,
+    #[prost(string, tag = "2")]
+    pub on: String,
+}
+
+impl Draw {
+    pub fn of(kind: DrawKind) -> Self {
+        Self {
+            kind: kind as i32,
+            ..Self::default()
+        }
+    }
+
+    pub fn pen([x, y]: [f64; 2]) -> Self {
+        Self {
+            x,
+            y,
+            ..Self::of(DrawKind::Position)
+        }
+    }
+
+    pub fn curve(points: [[f64; 2]; 4]) -> Self {
+        let [a, b, c, d] = points.map(|[x, y]| Some(Spot { x, y }));
+        Self {
+            curve: Some(Curve { a, b, c, d }),
+            ..Self::of(DrawKind::New)
+        }
+    }
+
+    pub fn points(&self) -> Option<[[f64; 2]; 4]> {
+        let Curve { a, b, c, d } = self.curve.clone()?;
+        // A corner at 0, 0 is empty, and the format can leave it out.
+        Some([a, b, c, d].map(|spot| spot.map_or([0.0; 2], |spot| [spot.x, spot.y])))
+    }
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -320,6 +427,34 @@ impl Peer {
                 emoji: emoji.into(),
                 kind: kind as i32,
                 ..Reaction::default()
+            }),
+            from: from.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn draws(from: &str, draw: Draw) -> Self {
+        Self {
+            draw: Some(draw),
+            from: from.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn lets_draw(from: &str, drawing: bool) -> Self {
+        Self {
+            allows: Some(Allows { drawing }),
+            from: from.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Says that the sender shares a screen from a desktop app.
+    pub fn shares(from: &str) -> Self {
+        Self {
+            share: Some(Shared {
+                kind: "desktop:screen".into(),
+                on: from.into(),
             }),
             from: from.into(),
             ..Self::default()

@@ -190,6 +190,17 @@ palette! {
 /// The send button.
 pub const SEND: Color = hex(0x00_7a_5a);
 pub const SEND_HOVER: Color = hex(0x14_85_67);
+/// A colour from its hue in degrees, and its saturation, lightness and opacity from 0 to 1.
+pub fn hsl(hue: f32, saturation: f32, lightness: f32, seen: f32) -> Color {
+    let reach = saturation * lightness.min(1.0 - lightness);
+    let part = |n: f32| {
+        let k = (n + hue / 30.0) % 12.0;
+        lightness - reach * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
+    };
+    let byte = |n: f32| (part(n) * 255.0).round() as u32;
+    alpha(hex(byte(0.0) << 16 | byte(8.0) << 8 | byte(4.0)), seen)
+}
+
 pub const WHITE: Color = hex(0xff_ff_ff);
 pub const BLACK: Color = hex(0x1d_1c_1d);
 /// Behind a mark on a picture.

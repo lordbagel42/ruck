@@ -206,6 +206,9 @@ pub enum Icon {
     Shrink,
     Up,
     MessageFilled,
+    /// They point to the top and the bottom left corner.
+    Pencil,
+    Pen,
     Screen,
     VideoOff,
     /// A page in front of another one, with an arrow out of it.
@@ -595,6 +598,12 @@ impl Icon {
             }
             Self::Signal => {
                 "M2 14.500h2V17H2zM6.500 11.500h2V17h-2zM11 8h2v9h-2zM15.500 3.500h2V17h-2z"
+            }
+            Self::Pen => {
+                "M2.500 17.500l1.400-5.300 9.300-9.300a1.900 1.900 0 0 1 2.700 0l1.200 1.200a1.900 1.900 0 0 1 0 2.700L7.800 16.100zM7.800 16.100L6.300 13.700 3.900 12.200M10.900 5.200l3.900 3.900"
+            }
+            Self::Pencil => {
+                "M2.500 2.500l1.400 5.300 9.300 9.300a1.900 1.900 0 0 0 2.700 0l1.200-1.200a1.900 1.900 0 0 0 0-2.700L7.800 3.900zM7.800 3.900L6.300 6.300 3.900 7.800M10.900 14.800l3.900-3.900"
             }
             Self::Screen => {
                 "M3.500 3.500h13a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1zM10 13.500v3M6 17h8"

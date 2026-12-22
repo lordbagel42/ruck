@@ -5,6 +5,7 @@
 //! `video.rs` holds the cameras and screens, `stage.rs` draws a shared screen, and `scenery.rs`
 //! chooses what shows behind the user.
 
+mod drawing;
 mod health;
 pub mod moods;
 mod panels;
@@ -165,6 +166,7 @@ pub struct Live {
     pub audio_only: bool,
     had_camera: bool,
     pub look: stage::Look,
+    pub drawing: drawing::Drawing,
     repeat_at: f64,
     status_at: f64,
     /// Whether Taut wrote the status that others see.
@@ -357,6 +359,7 @@ fn go_in(s: &mut State, channel: &Id, tx: &mut Tx) {
         audio_only: false,
         had_camera: false,
         look: stage::Look::default(),
+        drawing: drawing::Drawing::default(),
         repeat_at: 0.0,
         status_at: f64::INFINITY,
         wrote_status: false,
@@ -767,6 +770,11 @@ fn tick_at_home(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     live.spoke.retain(|_, at| now - *at < SPEAKS);
     live.reactions.retain(|reaction| reaction.until > now);
     changed |= speakers != live.spoke.len() || reactions != live.reactions.len();
+    let (drawn, due) = live.drawing.tick(now);
+    changed |= drawn;
+    if let Some(due) = due {
+        tx.wake_at(due);
+    }
     let renews = live.status_at <= now;
     if live.link == Link::Good {
         if live.repeat_at <= now {
@@ -859,6 +867,8 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
                 s.shared.store.borrow().want(&person.user);
             }
             live.people = list;
+            drawing::left(live);
+            drawing::offer(live);
         }
         Heard::Levels(levels) => {
             let mut changed = false;
@@ -896,7 +906,7 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
             ) else {
                 return false;
             };
-            return told(s, &from, &peer, now);
+            return told(s, &from, &message.attendee, &peer, now);
         }
         Heard::Microphone(works) => live.microphone = works,
         Heard::Videos(videos) => video::came(s, videos),
@@ -907,11 +917,19 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
 }
 
 /// Another person sent something over the call.
-fn told(s: &mut State, from: &Id, peer: &Peer, now: f64) -> bool {
+fn told(s: &mut State, from: &Id, attendee: &str, peer: &Peer, now: f64) -> bool {
     let me = s.store().me.clone();
     let Some(live) = &mut s.huddle.live else {
         return false;
     };
+    if let Some(draw) = &peer.draw {
+        live.drawing.take(attendee, from, draw, now);
+        return true;
+    }
+    if let Some(allows) = &peer.allows {
+        live.drawing.allow(attendee, allows.drawing);
+        return true;
+    }
     if let Some(reaction) = &peer.reaction
         && reaction.kind == ReactionKind::Effect as i32
     {

@@ -225,6 +225,24 @@ impl State {
             let film = film.clone();
             guest.screen =
                 film.and_then(|film| taut_huddle::share(&guest.credentials, film, |_| {}).ok());
+            if guest.screen.is_some() {
+                // The same as from Slack's desktop app: what the guest shares, and that the others
+                // can draw on it.
+                let text =
+                    |tag: u8, text: &str| [&[tag, text.len() as u8], text.as_bytes()].concat();
+                let own = &guest.credentials.attendee;
+                let shared = [text(0x0a, "desktop:screen"), text(0x12, own)].concat();
+                for data in [
+                    [&[0x7a, shared.len() as u8], &shared[..]].concat(),
+                    vec![0x2a, 2, 0x08, 1],
+                ] {
+                    guest.call.send(Command::Send {
+                        topic: "data-channel".into(),
+                        data,
+                        lifetime_ms: 0,
+                    });
+                }
+            }
         }
     }
 

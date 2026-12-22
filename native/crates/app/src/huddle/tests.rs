@@ -3,7 +3,7 @@
 use serde_json::json;
 use taut_huddle::Voice;
 use taut_slack::Id;
-use taut_slack::huddles::{MOMENTS, Peer, STAYS, Whom};
+use taut_slack::huddles::{Draw, DrawKind, MOMENTS, Peer, STAYS, Whom};
 
 use super::video::Place;
 use super::{Link, WINDOW, stage};
@@ -575,4 +575,79 @@ fn a_huddle_ends_with_its_workspace() {
     assert!(window.rt.state.huddle.live.is_some());
     window.run(|s, tx| s.forget_workspace(&home, tx));
     window.until("the huddle ends", |s| s.huddle.live.is_none());
+}
+
+#[test]
+fn a_line_on_a_shared_screen_goes_to_everyone_and_fades() {
+    let mut window = inside();
+    turn(&mut window);
+    come(&window, "UADA", Voice::Silence, false);
+    window.until("ada is here", |s| count(s) == 2);
+    film(&window, "UADA", true, true);
+    let has_size = |s: &State| {
+        let live = s.huddle.live.as_ref().unwrap();
+        let share = stage::active(live, &live.me);
+        share.is_some_and(|share| share.place.size().is_some())
+    };
+    window.until("a picture of the screen", has_size);
+    window.until("ada lets others draw", |s| {
+        let live = s.huddle.live.as_ref().unwrap();
+        let stream = live.videos.shares(&live.me)[0].stream;
+        super::drawing::can(live, stream)
+    });
+    let drawing = |s: &State| {
+        let live = s.huddle.live.as_ref().unwrap();
+        live.drawing.shown()
+    };
+
+    // Without the pencil, a press makes the screen large.
+    window.click("huddle-draw");
+    let rect = {
+        let all = window.rt.elements().into_iter();
+        let mut papers = all.filter(|one| one.key.as_deref() == Some("huddle-paper"));
+        papers.next().expect("the paper").rect
+    };
+    let [left, top, width, height] = rect;
+    window.rt.pointer_move(left + 1.0, top + 1.0);
+    window
+        .rt
+        .pointer_down(left + width * 0.25, top + height * 0.5);
+    for step in 1..=20 {
+        let x = left + width * (0.25 + 0.025 * step as f32);
+        window.rt.pointer_move(x, top + height * 0.5);
+        window.frame();
+        window.frame();
+    }
+    window
+        .rt
+        .pointer_up(left + width * 0.75, top + height * 0.5);
+    window.frame();
+    let shown = drawing(&window.rt.state);
+    assert_eq!(shown.len(), 1);
+    let (user, from, to) = shown[0].clone();
+    assert_eq!(&*user, "U0ME");
+    let near = |at: [f64; 2], x: f64| (at[0] - x).abs() < 0.01 && (at[1] - 0.5).abs() < 0.01;
+    assert!(near(from, 0.25) && near(to, 0.75), "{from:?} to {to:?}");
+
+    // Ada draws on her own screen, and then her line goes too.
+    let on = {
+        let live = window.rt.state.huddle.live.as_ref().unwrap();
+        let ada = live.people.iter().find(|one| &*one.user == "UADA");
+        ada.unwrap().attendees[0].clone()
+    };
+    let mock = window.rt.state.mock.as_ref().unwrap();
+    for draw in [
+        Draw::curve([[0.1, 0.1], [0.2, 0.1], [0.3, 0.1], [0.4, 0.1]]),
+        Draw::of(DrawKind::End),
+    ] {
+        let draw = Draw {
+            on: on.clone(),
+            ..draw
+        };
+        mock.tell("UADA", MOMENTS, &Peer::draws("", draw).write());
+    }
+    window.until("ada's line", |s| {
+        drawing(s).iter().any(|(user, ..)| &**user == "UADA")
+    });
+    window.until("nothing is left", |s| drawing(s).is_empty());
 }

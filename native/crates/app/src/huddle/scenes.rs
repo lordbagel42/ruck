@@ -4,6 +4,7 @@
 use rune::Tx;
 use taut_huddle::Voice;
 use taut_slack::Id;
+use taut_slack::huddles::{Draw, DrawKind, MOMENTS, Peer};
 
 use super::health::{self, Section};
 use super::{Link, Panel, RAISED_HAND, moods, panels, react, set_sticker, video};
@@ -110,6 +111,41 @@ pub fn cameras(s: &mut State, tx: &mut Tx) {
 pub fn share(s: &mut State, tx: &mut Tx) {
     pose(s, tx, |s, _| {
         film(s, &[("UADA", true), ("UADA", false), ("UWREN", false)]);
+    });
+}
+
+/// Ada shares her screen, and Wren draws on it. The user can draw too.
+pub fn draw(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, _| {
+        film(s, &[("UADA", true)]);
+        let live = s.huddle.live.as_ref();
+        let person = live.and_then(|live| live.people.iter().find(|one| &*one.user == "UADA"));
+        let on = person.map_or_else(String::new, |person| person.attendees[0].clone());
+        let Some(mock) = &s.mock else { return };
+        let hue = Draw {
+            hue: 200,
+            ..Draw::of(DrawKind::Hue)
+        };
+        let waves = (0..6).map(|n| {
+            let (from, up) = (0.3 + 0.05 * f64::from(n), f64::from(n % 2) * 0.2);
+            let (top, low) = (0.4 + up, 0.6 - up);
+            Draw::curve([
+                [from, low],
+                [from, top],
+                [from + 0.05, low],
+                [from + 0.05, top],
+            ])
+        });
+        for draw in std::iter::once(hue).chain(waves) {
+            let draw = Draw {
+                on: on.clone(),
+                ..draw
+            };
+            mock.tell("UWREN", MOMENTS, &Peer::draws("", draw).write());
+        }
+        if let Some(live) = &mut s.huddle.live {
+            live.drawing.on = true;
+        }
     });
 }
 

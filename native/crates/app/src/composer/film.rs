@@ -1,17 +1,17 @@
-//! Video clips: the window that records the camera or a screen, and shows the result.
+//! Video clips: the window that records the camera, a screen or both, and shows the result.
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
 use rune::{
     Align, Color, Cx, Drag, El, FileDialogOptions, Key, KeyEvent, Phase, Player, PlayerState, Side,
     SurfaceFit, Tx, col, el, row, spacer, text,
 };
-use taut_huddle::Filming;
 use taut_huddle::audio::Voice;
 use taut_huddle::clip::{Clip, Recorder};
+use taut_huddle::{Filming, Mixer};
 use taut_slack::engine::Source;
 
 use super::{Spot, upload};
@@ -32,6 +32,8 @@ const STEP: f64 = 0.1;
 /// The window, and the place of the picture in it.
 const SIZE: [f32; 2] = [600.0, 640.0];
 const PICTURE: [f32; 2] = [525.0, 296.0];
+/// A shared screen goes from edge to edge.
+const WIDE: [f32; 2] = [598.0, 336.0];
 const BAND: f32 = 72.0;
 
 #[derive(Default)]
@@ -41,16 +43,32 @@ pub struct Ui {
 
 struct Session {
     spot: Spot,
-    /// Records a screen, not the camera.
+    /// The user wants the camera in it.
+    camera: bool,
+    /// The user wants a screen in it. The system can still ask which one.
     screen: bool,
+    /// Whether the pictures show a screen now.
+    shows: Arc<AtomicBool>,
     muted: bool,
     place: Arc<Place>,
+    mixer: Mixer,
     stage: Stage,
     news: mpsc::Receiver<Filming>,
-    /// The window knows that there are pictures.
-    seen: bool,
+    /// What the window knows: whether there are pictures, and whether they show a screen.
+    seen: [bool; 2],
     /// Why there are no pictures.
     problem: Option<String>,
+}
+
+impl Session {
+    fn shows_screen(&self) -> bool {
+        self.shows.load(Ordering::Relaxed)
+    }
+
+    /// Whether the recorder runs, and did not end.
+    fn is_open(&self) -> bool {
+        !matches!(self.stage, Stage::Dark | Stage::Review(_))
+    }
 }
 
 enum Stage {
@@ -97,7 +115,8 @@ impl Still {
 }
 
 pub fn open(s: &mut State, spot: &Spot, tx: &mut Tx) {
-    look(s, spot.clone(), false, false);
+    huddle::look_for_devices(s);
+    look(s, spot.clone(), true, false);
     tx.instant();
     overlay::push(s, Overlay::Film);
     tx.focus_when_shown("film-record", false);
@@ -113,11 +132,12 @@ pub fn open_here(s: &mut State, tx: &mut Tx) {
     }
 }
 
-/// Shows the camera or a screen, and forgets what was recorded.
-fn look(s: &mut State, spot: Spot, screen: bool, muted: bool) {
+/// Forgets what was recorded, and shows the camera, or waits for a screen.
+fn look(s: &mut State, spot: Spot, camera: bool, muted: bool) {
     // Two films cannot always use one camera.
     s.composer.film.session = None;
-    let (place, film) = huddle::own_film(s, screen);
+    let shows = Arc::<AtomicBool>::default();
+    let (place, mixer, film) = huddle::own_film(s, shows.clone());
     let (sender, news) = mpsc::channel();
     let waker = s.waker.clone();
     let recorder = Recorder::film(film, move |event| {
@@ -126,38 +146,102 @@ fn look(s: &mut State, spot: Spot, screen: bool, muted: bool) {
             waker();
         }
     });
+    let film = camera.then(|| huddle::own_camera(s));
+    let recorder = recorder.and_then(|recorder| mixer.set_camera(film).map(|()| recorder));
     let problem = recorder.as_ref().err().map(ToString::to_string);
     let stage = recorder.map_or(Stage::Dark, Stage::Ready);
     s.composer.film.session = Some(Session {
         spot,
-        screen,
+        camera,
+        screen: false,
+        shows,
         muted,
         place,
+        mixer,
         stage,
-        seen: false,
+        seen: [false; 2],
         news,
         problem,
     });
 }
 
-/// Goes back to the start with the camera, or with a screen.
-fn again(s: &mut State, screen: bool, tx: &mut Tx) {
+/// Goes back to the start with the same camera and the same screen.
+fn again(s: &mut State, tx: &mut Tx) {
     if let Some(old) = s.composer.film.session.take() {
-        look(s, old.spot, screen, old.muted);
+        let (screen, camera) = (old.screen, old.camera || !old.screen);
+        look(s, old.spot, camera, old.muted);
+        if screen {
+            share(s, tx);
+        }
         tx.focus_when_shown("film-record", false);
         tx.wake_at(tx.clock() + STEP);
     }
 }
 
+/// Turns the camera on or off before it records.
 fn toggle_camera(s: &mut State, tx: &mut Tx) {
+    let film = huddle::own_camera(s);
     let Some(session) = &mut s.composer.film.session else {
         return;
     };
-    if matches!(session.stage, Stage::Dark) || session.screen {
-        return again(s, false, tx);
+    let on = !session.camera || matches!(session.stage, Stage::Dark);
+    if matches!(session.stage, Stage::Dark) {
+        let spot = session.spot.clone();
+        let muted = session.muted;
+        look(s, spot, true, muted);
+        return tx.wake_at(tx.clock() + STEP);
     }
-    session.stage = Stage::Dark;
-    session.problem = None;
+    session.camera = on;
+    match session.mixer.set_camera(on.then_some(film)) {
+        Ok(()) if !on && !session.screen => session.stage = Stage::Dark,
+        Ok(()) => {}
+        Err(error) => session.problem = Some(error.to_string()),
+    }
+    tx.wake_at(tx.clock() + STEP);
+}
+
+/// Shares a screen or stops that, also while it records.
+fn toggle_screen(s: &mut State, tx: &mut Tx) {
+    let Some(session) = &mut s.composer.film.session else {
+        return;
+    };
+    if !session.screen {
+        let screens = huddle::known_screens(s);
+        if screens.len() < 2 {
+            return share(s, tx);
+        }
+        let rows = screens.into_iter().map(|screen| {
+            let share = move |s: &mut State, tx: &mut Tx| share_one(s, Some(screen.id.clone()), tx);
+            Item::new(screen.name, Icon::Screen, share).into()
+        });
+        menus::show(s, rows.collect(), [0.0; 2], tx);
+        return menus::beside(s, "film-screen", Side::Top, Align::End);
+    }
+    session.screen = false;
+    let _ = session.mixer.set_screen(None);
+    if !session.camera && matches!(session.stage, Stage::Ready(_)) {
+        session.stage = Stage::Dark;
+    }
+    tx.wake_at(tx.clock() + STEP);
+}
+
+fn share(s: &mut State, tx: &mut Tx) {
+    share_one(s, None, tx);
+}
+
+fn share_one(s: &mut State, id: Option<String>, tx: &mut Tx) {
+    let dark = |session: &Session| matches!(session.stage, Stage::Dark);
+    if let Some(session) = s.composer.film.session.as_ref().filter(|it| dark(it)) {
+        let (spot, muted) = (session.spot.clone(), session.muted);
+        look(s, spot, false, muted);
+    }
+    if let Some(session) = &mut s.composer.film.session {
+        match session.mixer.set_screen(Some(huddle::own_screen(id))) {
+            Ok(()) => session.screen = true,
+            Err(error) => s.toast(format!("Could not share your screen. {error}"), tx),
+        }
+    }
+    tx.wake_at(tx.clock() + STEP);
 }
 
 fn toggle_sound(s: &mut State) {
@@ -175,20 +259,25 @@ fn settings(s: &mut State, tx: &mut Tx) {
         let id = camera.id.clone();
         let item = Item::plain(camera.name, move |s, tx| {
             s.prefs.camera = Some(id.clone());
-            again(s, false, tx);
+            if let Some(session) = &mut s.composer.film.session {
+                // The new camera starts as if the old one was off.
+                session.camera = false;
+                toggle_camera(s, tx);
+            }
         });
         Row::from(item.checked(on))
     });
-    let place = s.composer.film.session.as_ref();
-    let place = place.filter(|session| !session.screen && !matches!(session.stage, Stage::Dark));
-    let place = place.map(|session| session.place.clone());
-    let scenery = Item::plain("Video background", move |s, tx| {
-        huddle::scenery::open_with(s, place.clone(), tx);
-    });
     let rows = [Row::Heading("Camera".to_owned())].into_iter().chain(rows);
-    let rows = rows.chain([Row::Line, scenery.into()]);
     menus::show(s, rows.collect(), [0.0; 2], tx);
     menus::beside(s, "film-settings", Side::Bottom, Align::Start);
+}
+
+/// Chooses what shows behind the user.
+fn effects(s: &mut State, tx: &mut Tx) {
+    let session = s.composer.film.session.as_ref();
+    let place = session.filter(|it| it.camera && !it.screen && it.is_open());
+    let place = place.map(|session| session.place.clone());
+    huddle::scenery::open_with(s, place, tx);
 }
 
 fn record(s: &mut State, tx: &mut Tx) {
@@ -216,6 +305,7 @@ fn stop(s: &mut State, tx: &mut Tx) {
     };
     match std::mem::replace(&mut session.stage, Stage::Dark) {
         Stage::Runs(recorder) => {
+            session.muted = recorder.muted();
             let clip = recorder.finish();
             match review(clip) {
                 Ok(review) => session.stage = Stage::Review(review),
@@ -226,9 +316,9 @@ fn stop(s: &mut State, tx: &mut Tx) {
             tx.wake_at(tx.clock() + STEP);
         }
         // Nothing was recorded.
-        Stage::Count(..) => {
-            let screen = session.screen;
-            again(s, screen, tx);
+        Stage::Count(recorder, ..) => {
+            session.stage = Stage::Ready(recorder);
+            tx.focus_when_shown("film-record", false);
         }
         other => session.stage = other,
     }
@@ -401,22 +491,50 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             Filming::Failed(why) => session.problem = Some(why),
         }
     }
-    let runs = matches!(session.stage, Stage::Runs(_));
-    if session.problem.is_some() || ended && !runs {
+    let runs = match &session.stage {
+        Stage::Runs(recorder) => {
+            session.problem = session.problem.take().or_else(|| recorder.problem());
+            !recorder.length().is_zero()
+        }
+        _ => false,
+    };
+    if runs && (ended || session.problem.is_some()) {
+        // The clip so far stays.
+        let problem = session.problem.take();
+        stop(s, tx);
+        if let Some(problem) = problem {
+            s.toast(format!("The recording stopped. {problem}"), tx);
+        }
+        return true;
+    }
+    if session.problem.is_some() || ended {
         if !matches!(session.stage, Stage::Review(_)) {
             session.stage = Stage::Dark;
         }
         return true;
     }
-    match &mut session.stage {
-        Stage::Dark => return false,
-        // The place shows new pictures by itself, after the first one.
-        Stage::Ready(_) if session.place.size().is_some() => {
-            return !std::mem::replace(&mut session.seen, true);
+    if session.screen && session.is_open() && !session.mixer.shares() {
+        // The user stopped it outside of this window, or did not choose a screen.
+        session.screen = false;
+        if !session.camera && matches!(session.stage, Stage::Ready(_)) {
+            session.stage = Stage::Dark;
         }
+        if let Some(problem) = session.mixer.take_problem() {
+            s.toast(format!("Could not share your screen. {problem}"), tx);
+        }
+        tx.wake_at(now + STEP);
+        return true;
+    }
+    let seen = [session.place.size().is_some(), session.shows_screen()];
+    let changed = std::mem::replace(&mut session.seen, seen) != seen;
+    match &mut session.stage {
+        Stage::Dark => return changed,
+        // The place shows new pictures by itself.
         Stage::Ready(_) => {
-            tx.wake_at(now + STEP);
-            return false;
+            if seen != [true, session.screen] {
+                tx.wake_at(now + STEP);
+            }
+            return changed;
         }
         Stage::Count(_, until, left) if now < *until => *left = (*until - now).ceil() as u32,
         Stage::Count(..) => {
@@ -430,17 +548,12 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
         Stage::Runs(recorder) => {
-            if let Some(problem) = recorder.problem() {
-                session.problem = Some(problem);
-                session.stage = Stage::Dark;
-                return true;
-            }
-            if ended || recorder.length().as_secs_f64() >= LIMIT {
+            if recorder.length().as_secs_f64() >= LIMIT {
                 stop(s, tx);
                 return true;
             }
             if recorder.paused() {
-                return false;
+                return changed;
             }
         }
         Stage::Review(review) => {
@@ -508,18 +621,16 @@ fn shroud() -> El {
 }
 
 fn picture(s: &State, session: &Session, scale: f32) -> El {
-    let [width, height] = PICTURE;
+    // The last picture of a finished clip can show a screen too.
+    let wide = session.shows_screen() && session.is_open();
+    let ([width, height], radius) = if wide { (WIDE, 0.0) } else { (PICTURE, 8.0) };
     let frame = el()
         .size(width, height)
-        .radius(8.0)
-        .clip_rounded(8.0)
+        .radius(radius)
+        .clip_rounded(radius)
         .fill(Color::BLACK);
     let film = |fit| session.place.el(width, height, scale, fit);
-    let fit = if session.screen {
-        SurfaceFit::Fit
-    } else {
-        SurfaceFit::Fill
-    };
+    let fit = SurfaceFit::Fill;
     let white = |words: String, font| text(words).font(font).color(theme::WHITE);
     match &session.stage {
         Stage::Dark => {
@@ -542,7 +653,7 @@ fn picture(s: &State, session: &Session, scale: f32) -> El {
         }
         Stage::Ready(_) => {
             let waits = session.place.size().is_none().then(|| {
-                let words = if session.screen {
+                let words = if session.screen && !session.camera {
                     "Choose what to share…"
                 } else {
                     "Starting the camera…"
@@ -582,7 +693,7 @@ fn picture(s: &State, session: &Session, scale: f32) -> El {
 
 /// The buttons over the picture before it records.
 fn tools(session: &Session) -> El {
-    let dark = matches!(session.stage, Stage::Dark) || session.screen;
+    let dark = matches!(session.stage, Stage::Dark) || !session.camera;
     let (camera, action) = if dark {
         (Icon::VideoOff, "Turn camera on")
     } else {
@@ -598,6 +709,7 @@ fn tools(session: &Session) -> El {
         .gap(8.0)
         .child(over("film-camera", camera, action).on_press(toggle_camera))
         .child(over("film-sound", sound, change).on_press(toggle_sound))
+        .child(over("film-effects", Icon::Sparkles, "Video background").on_press(effects))
         .child(over("film-settings", Icon::Gear, "Settings").on_press(settings))
 }
 
@@ -631,6 +743,14 @@ fn foot(session: &Session) -> El {
         };
         ui::button(key, label, Look::Danger)
     };
+    let screen = || {
+        let (icon, label) = if session.screen {
+            (Icon::ScreenOff, "Stop Sharing")
+        } else {
+            (Icon::Screen, "Share Screen")
+        };
+        flat("film-screen", icon, label).on_press(toggle_screen)
+    };
     match &session.stage {
         Stage::Dark | Stage::Ready(_) => {
             let ready = matches!(session.stage, Stage::Ready(_)) && session.place.size().is_some();
@@ -643,19 +763,10 @@ fn foot(session: &Session) -> El {
                     .opacity(0.6)
                     .disabled(true)
             };
-            let screen = session.screen;
-            let share = if screen {
-                "Stop Sharing"
-            } else {
-                "Share Screen"
-            };
             edged(foot)
                 .child(flat("film-upload", Icon::CloudUp, "Upload Video").on_press(choose))
                 .child(spacer())
-                .child(
-                    flat("film-screen", Icon::Screen, share)
-                        .on_press(move |s: &mut State, tx: &mut Tx| again(s, !screen, tx)),
-                )
+                .child(screen())
                 .child(record)
         }
         Stage::Count(..) => edged(foot).justify_end().child(red("Stop").on_press(stop)),
@@ -669,6 +780,8 @@ fn foot(session: &Session) -> El {
             foot.child(bar(now / LIMIT))
                 .child(clock(now, LIMIT))
                 .child(spacer())
+                .child(screen())
+                .child(el().size(1.0, 36.0).fill(theme::border()))
                 .child(flat("film-pause", icon, label).on_press(pause))
                 .child(red("Stop").on_press(stop))
         }
@@ -711,7 +824,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let starts = matches!(session.stage, Stage::Dark | Stage::Ready(_));
     let paused = matches!(&session.stage, Stage::Runs(recorder) if recorder.paused());
     let over = paused || matches!(session.stage, Stage::Review(_));
-    let screen = session.screen;
     let head = row()
         .w_full()
         .h(BAND)
@@ -730,10 +842,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .color(theme::text())
         }))
         .child(spacer())
-        .children(over.then(|| {
-            flat("film-again", Icon::Retry, "Start Over")
-                .on_press(move |s: &mut State, tx: &mut Tx| again(s, screen, tx))
-        }))
+        .children(over.then(|| flat("film-again", Icon::Retry, "Start Over").on_press(again)))
         .child(
             ui::icon_button("dialog-close", "Close", Icon::Close)
                 .size(36.0, 36.0)
@@ -766,7 +875,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 #[cfg(test)]
 pub fn ready(s: &State) -> bool {
     let session = s.composer.film.session.as_ref();
-    session.is_some_and(|session| session.seen)
+    session.is_some_and(|session| session.seen[0])
+}
+
+#[cfg(test)]
+pub fn shows_screen(s: &State) -> bool {
+    let session = s.composer.film.session.as_ref();
+    session.is_some_and(Session::shows_screen)
 }
 
 #[cfg(test)]

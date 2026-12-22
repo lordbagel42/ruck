@@ -44,7 +44,7 @@ impl Source for Capture {
         match &self.0.input {
             Input::Camera(id) => camera(id.as_deref(), &self.0, feed),
             Input::Screen(id) => screen(id.as_deref(), &self.0, feed),
-            Input::Fake(_) => Err("a made-up picture needs no device".into()),
+            Input::Fake(_) | Input::Mix(_) => Err("a made-up picture needs no device".into()),
         }
     }
 }

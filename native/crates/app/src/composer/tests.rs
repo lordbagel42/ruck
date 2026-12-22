@@ -321,6 +321,13 @@ fn a_video_clip_is_paused_looked_at_and_sent() {
     assert!(still < 0.2, "it went on for {still} s");
     window.press(Key::Text(" ".into()));
     window.until("it goes on", |s| length(s) > paused + 0.5);
+    // A screen comes and goes without a break.
+    let before = length(&window.rt.state);
+    window.click("film-screen");
+    window.until("the screen shows", super::film::shows_screen);
+    window.click("film-screen");
+    window.until("the camera is back", |s| !super::film::shows_screen(s));
+    assert!(length(&window.rt.state) >= before);
     window.click("film-stop");
     window.click("film-done");
     window.press(Key::Enter);

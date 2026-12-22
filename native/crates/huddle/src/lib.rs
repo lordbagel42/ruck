@@ -16,6 +16,7 @@ mod fake;
 mod film;
 #[cfg(target_os = "linux")]
 mod linux;
+mod mix;
 mod mp4;
 mod picture;
 mod pixels;
@@ -29,6 +30,7 @@ pub use audio::{Device, Devices, Fake, Voice};
 pub use effect::{Backdrop, Scenery};
 pub use fake::Scene;
 pub use film::{Film, Input, cameras, screens};
+pub use mix::Mixer;
 pub use picture::{Picture, Pool, Show};
 use std::time::Duration;
 use tokio::sync::mpsc;

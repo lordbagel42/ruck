@@ -10,8 +10,8 @@ use rune::native_surface::{
 };
 use rune::{Align, El, LiveRev, NativeSurface, Side, SurfaceFit, Tx, Waker, el};
 use taut_huddle::{
-    Call, Command, Device, End, Event, Film, Filming, Input, Picture, Pool, Scene, Show, Video,
-    Watch,
+    Call, Command, Device, End, Event, Film, Filming, Input, Mixer, Picture, Pool, Scene, Show,
+    Video, Watch,
 };
 use taut_slack::{Id, huddles};
 
@@ -333,32 +333,59 @@ pub fn cameras() -> Vec<Device> {
 }
 
 fn camera(s: &State, id: Option<String>, place: &Arc<Place>) -> Film {
+    camera_film(s, id, Some(place.clone()))
+}
+
+fn camera_film(s: &State, id: Option<String>, preview: Option<Arc<dyn Show>>) -> Film {
     let input = match pretends() {
         true => Input::Fake(FACE),
         false => Input::Camera(id),
     };
-    let mut film = Film::new(input, Some(place.clone()));
+    let mut film = Film::new(input, preview);
     film.scenery = scenery::current(s);
     film
 }
 
-fn share(id: Option<String>, place: &Arc<Place>) -> Film {
+fn share(id: Option<String>, preview: Option<Arc<dyn Show>>) -> Film {
     let input = match pretends() {
         true => Input::Fake(Scene::Screen),
         false => Input::Screen(id),
     };
-    Film::new(input, Some(place.clone()))
+    Film::new(input, preview)
 }
 
-/// A film of the camera or of a screen for a clip, and the place that shows it.
-pub fn own_film(s: &State, screen: bool) -> (Arc<Place>, Film) {
+/// The place and the film of a clip. The mixer decides what it shows, and `shows` tells whether a
+/// screen is in it.
+pub fn own_film(s: &State, shows: Arc<AtomicBool>) -> (Arc<Place>, Mixer, Film) {
     let place = Place::new(s.waker.clone(), &Arc::default());
-    place.mirror(!screen);
-    let film = match screen {
-        true => share(None, &place),
-        false => camera(s, s.prefs.camera.clone(), &place),
-    };
-    (place, film)
+    place.mirror(true);
+    let seen = place.clone();
+    let mixer = Mixer::new(move |screen| {
+        shows.store(screen, Relaxed);
+        // The user looks in a mirror, but must read the screen.
+        seen.mirror(!screen);
+        seen.wake();
+    });
+    let mut film = Film::new(Input::Mix(mixer.clone()), Some(place.clone()));
+    // A screen has small letters.
+    film.kbps = 2000;
+    (place, mixer, film)
+}
+
+/// The chosen camera for the mixer of a clip.
+pub fn own_camera(s: &State) -> Film {
+    camera_film(s, s.prefs.camera.clone(), None)
+}
+
+/// A screen for the mixer of a clip.
+pub fn own_screen(id: Option<String>) -> Film {
+    share(id, None)
+}
+
+/// The screens to choose from. There are none where the system asks the user.
+pub fn known_screens(s: &State) -> Vec<Device> {
+    let known = s.huddle.devices.lock();
+    known.map_or_else(|_| Vec::new(), |known| known.screens.clone())
 }
 
 pub fn toggle_camera(s: &mut State, tx: &mut Tx) {
@@ -442,15 +469,14 @@ pub fn use_camera(s: &mut State, id: Option<String>, tx: &mut Tx) {
 }
 
 pub fn toggle_screen(s: &mut State, tx: &mut Tx) {
+    // The call of the share ends with it.
     let Some(live) = &mut s.huddle.live else {
         return;
     };
-    // The call of the share ends with it.
     if live.videos.screen.take().is_some() {
         return;
     }
-    let known = s.huddle.devices.lock();
-    let screens = known.map_or_else(|_| Vec::new(), |known| known.screens.clone());
+    let screens = known_screens(s);
     if pretends() || screens.len() < 2 {
         return share_screen(s, None, tx);
     }
@@ -472,7 +498,7 @@ fn share_screen(s: &mut State, screen: Option<String>, tx: &mut Tx) {
         return s.toast("The huddle is not connected yet".to_owned(), tx);
     };
     let place = Place::new(s.waker.clone(), &live.videos.hidden);
-    let film = share(screen, &place);
+    let film = share(screen, Some(place.clone()));
     let (sender, events) = mpsc::channel();
     let waker = s.waker.clone();
     let call = taut_huddle::share(&credentials, film, move |event| {

@@ -14,6 +14,7 @@ use crate::{
     codec::{self, Encoder, Error, Goal},
     effect::{Backdrop, Effect, Scenery},
     fake::Scene,
+    mix::Mixer,
     picture::{Frame, Pool, Show, fit},
 };
 
@@ -27,6 +28,8 @@ pub enum Input {
     Screen(Option<String>),
     /// A made-up picture that moves, for tests and for machines without a camera.
     Fake(Scene),
+    /// A camera and a screen in one picture.
+    Mix(Mixer),
 }
 
 /// A video to send.
@@ -59,6 +62,20 @@ impl Film {
 
     pub fn is_screen(&self) -> bool {
         matches!(self.input, Input::Screen(_) | Input::Fake(Scene::Screen))
+    }
+
+    /// Starts the pictures on a thread of their own. They stop once the feed closes.
+    pub(crate) fn roll(&self) -> std::io::Result<Arc<Feed>> {
+        let feed = Arc::new(Feed::default());
+        let source = open(self);
+        let slot = feed.clone();
+        std::thread::Builder::new()
+            .name("huddle-camera".into())
+            .spawn(move || {
+                let end = source.run(&slot);
+                slot.change(|slot| slot.ended = Some(end));
+            })?;
+        Ok(feed)
     }
 
     /// The size on the network of a picture of this size.
@@ -112,6 +129,21 @@ impl Feed {
         self.news.notify_all();
     }
 
+    /// Nobody wants more pictures.
+    pub fn close(&self) {
+        self.change(|slot| slot.closed = true);
+    }
+
+    /// The newest picture if nobody took it yet, and the end. It gets a spare frame back.
+    pub fn take(&self, spare: &mut Vec<Frame>) -> (Option<Frame>, Option<Result<(), Error>>) {
+        let mut slot = self.slot();
+        let new = slot.frame.take();
+        if new.is_some() {
+            slot.spare.extend(spare.pop());
+        }
+        (new, slot.ended.take())
+    }
+
     pub fn wanted(&self) -> bool {
         !self.slot().closed
     }
@@ -162,22 +194,14 @@ pub struct Studio {
 
 impl Drop for Studio {
     fn drop(&mut self) {
-        self.feed.change(|slot| slot.closed = true);
+        self.feed.close();
     }
 }
 
 impl Studio {
     pub fn new(film: Film, news: impl Fn(News) + Send + 'static) -> std::io::Result<Self> {
-        let feed = Arc::new(Feed::default());
+        let feed = film.roll()?;
         let studio = Self { feed: feed.clone() };
-        let source = open(&film);
-        let slot = feed.clone();
-        std::thread::Builder::new()
-            .name("huddle-camera".into())
-            .spawn(move || {
-                let end = source.run(&slot);
-                slot.change(|slot| slot.ended = Some(end));
-            })?;
         std::thread::Builder::new()
             .name("huddle-encode".into())
             .spawn(move || {
@@ -210,6 +234,7 @@ impl Studio {
 fn open(film: &Film) -> Box<dyn Source> {
     match &film.input {
         Input::Fake(scene) => Box::new(scene.source(film.most, film.fps)),
+        Input::Mix(mixer) => Box::new(mixer.clone()),
         #[cfg(target_os = "linux")]
         Input::Camera(_) | Input::Screen(_) => Box::new(crate::linux::Capture(film.clone())),
         #[cfg(not(target_os = "linux"))]
@@ -266,11 +291,39 @@ struct Desk {
     small: Frame,
     pool: Pool,
     spare: [Frame; 2],
+    dresser: Dresser,
+}
+
+/// Puts the chosen picture or a blur behind the person.
+#[derive(Default)]
+pub(crate) struct Dresser {
+    pub scenery: Scenery,
     effect: Option<Effect>,
+}
+
+impl Dresser {
+    pub fn dress(&mut self, frame: &mut Frame) -> Result<(), Error> {
+        let backdrop = self.scenery.get();
+        if matches!(backdrop, Backdrop::Real) {
+            self.effect = None;
+            return Ok(());
+        }
+        let effect = match &mut self.effect {
+            Some(effect) => effect,
+            none => none.insert(Effect::new()?),
+        };
+        effect.apply(frame, &backdrop)
+    }
 }
 
 impl Desk {
     fn new(film: Film) -> Self {
+        // A screen stays as it is, and a mixer already changed its camera.
+        let camera = matches!(film.input, Input::Camera(_) | Input::Fake(Scene::Person(_)));
+        let scenery = match camera {
+            true => film.scenery.clone(),
+            false => Scenery::default(),
+        };
         Self {
             film,
             encoder: None,
@@ -281,22 +334,11 @@ impl Desk {
             small: Frame::default(),
             pool: Pool::default(),
             spare: Default::default(),
-            effect: None,
+            dresser: Dresser {
+                scenery,
+                effect: None,
+            },
         }
-    }
-
-    /// Puts the chosen picture or a blur behind the person.
-    fn set_scene(&mut self, frame: &mut Frame) -> Result<(), Error> {
-        let backdrop = self.film.scenery.get();
-        if self.film.is_screen() || matches!(backdrop, Backdrop::Real) {
-            self.effect = None;
-            return Ok(());
-        }
-        let effect = match &mut self.effect {
-            Some(effect) => effect,
-            none => none.insert(Effect::new()?),
-        };
-        effect.apply(frame, &backdrop)
     }
 
     fn run(mut self, feed: &Feed, news: &dyn Fn(News)) -> Result<(), Error> {
@@ -328,7 +370,7 @@ impl Desk {
             drop(slot);
             if fresh
                 && let Some(frame) = &mut last
-                && let Err(error) = self.set_scene(frame)
+                && let Err(error) = self.dresser.dress(frame)
             {
                 // Nobody may see what the user hides.
                 news(News::Ended(Err(error)));
@@ -413,17 +455,33 @@ impl Desk {
 }
 
 fn shrink(resizer: &mut Resizer, from: &Frame, to: &mut Frame) -> Result<(), Error> {
+    cut(resizer, from, [0, 0, from.width, from.height], to)
+}
+
+/// Makes a part of a picture as large as another picture. All numbers are even.
+pub(crate) fn cut(
+    resizer: &mut Resizer,
+    from: &Frame,
+    part: [usize; 4],
+    to: &mut Frame,
+) -> Result<(), Error> {
+    if part[2..] == [to.width, to.height] && part[2..] == [from.width, from.height] {
+        for (to, from) in to.data.iter_mut().zip(&from.data) {
+            to.copy_from_slice(from);
+        }
+        return Ok(());
+    }
     let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(
         fast_image_resize::FilterType::Bilinear,
     ));
-    let sides = |frame: &Frame, at: usize| {
-        let part = if at == 0 { 1 } else { 2 };
-        ((frame.width / part) as u32, (frame.height / part) as u32)
-    };
     for at in 0..3 {
-        let (width, height) = sides(from, at);
+        let half = if at == 0 { 1 } else { 2 };
+        let [left, top, width, height] = part.map(|side| (side / half) as f64);
+        let options = options.clone().crop(left, top, width, height);
+        let sides = |frame: &Frame| ((frame.width / half) as u32, (frame.height / half) as u32);
+        let (width, height) = sides(from);
         let source = ImageRef::new(width, height, &from.data[at], PixelType::U8)?;
-        let (width, height) = sides(to, at);
+        let (width, height) = sides(to);
         let mut target = Image::from_slice_u8(width, height, &mut to.data[at], PixelType::U8)?;
         resizer.resize(&source, &mut target, &options)?;
     }

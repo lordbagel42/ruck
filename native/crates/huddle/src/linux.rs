@@ -84,7 +84,7 @@ impl Source for Capture {
                 let formats = wire.best_formats(node, &self.0);
                 wire.film(node.id, formats, &self.0, feed)
             }
-            Input::Fake(_) => Ok(()),
+            Input::Fake(_) | Input::Mix(_) => Ok(()),
         }
     }
 }

@@ -19,7 +19,7 @@ mod themes;
 mod video;
 mod window;
 
-pub use video::{Place, own_film};
+pub use video::{Place, known_screens, own_camera, own_film, own_screen};
 pub use window::TOOLBAR;
 
 use std::cell::RefCell;

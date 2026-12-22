@@ -133,7 +133,7 @@ pub fn vip_mark(s: &State, id: &Id, color: rune::Color, under: rune::Color) -> O
                     .radius(3.0)
                     .center()
                     .fill(color)
-                    .child(Icon::VipLetters.el(17.0, under)),
+                    .child(Icon::VipLetters.el(19.0, under)),
             ),
     )
 }

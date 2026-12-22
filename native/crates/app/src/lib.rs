@@ -135,6 +135,12 @@ pub fn app(launch: Launch) -> App<State> {
     if let Some(frame) = frame {
         app = app.window_placement(frame.into());
     }
+    // Slack's stylesheet turns off the smoothing of macOS, which makes light text on a dark
+    // background look bolder.
+    #[cfg(target_os = "macos")]
+    {
+        app = app.font_smoothing(rune::FontSmoothing::Off);
+    }
     if hidden {
         app = app.windowless();
     }

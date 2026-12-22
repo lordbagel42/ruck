@@ -202,7 +202,7 @@ impl World {
                         self.workflow_says(one, &channel, line)?;
                     }
                     None => {
-                        self.start_made(me, id, &channel)?;
+                        self.start_made(me, id, &channel, text("client_token"))?;
                     }
                 }
                 self.workflows.ran.insert(id.into(), now() / 1_000_000);
@@ -318,10 +318,16 @@ impl World {
     }
 
     /// The user sent a form.
-    pub fn workflow_submit(&mut self, me: &str, view: &Value, values: &Value) -> Option<Answer> {
+    pub fn workflow_submit(
+        &mut self,
+        me: &str,
+        view: &Value,
+        values: &Value,
+        token: &str,
+    ) -> Option<Answer> {
         let name = view["callback_id"].as_str()?;
         if name.starts_with("run:") {
-            let answer = self.resume(me, name, values)?;
+            let answer = self.resume(me, name, values, token)?;
             return Some(answer.map(|_| json!({"response_action": "clear"})));
         }
         let one = Workflow::by_trigger(name)?;

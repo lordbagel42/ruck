@@ -301,7 +301,12 @@ impl World {
                 self.apps.views.remove(text("view_id"));
                 Ok(json!({}))
             }
-            "views.submit" => self.app_submit(me, text("view_id"), &parsed("state")["values"]),
+            "views.submit" => self.app_submit(
+                me,
+                text("client_token"),
+                text("view_id"),
+                &parsed("state")["values"],
+            ),
             "blocks.suggestions" => Ok(json!({"options": choices(&["One", "Two"])})),
             "blocks.actions" => {
                 let (container, actions) = (parsed("container"), parsed("actions"));
@@ -340,13 +345,13 @@ impl World {
         }
     }
 
-    fn app_submit(&mut self, me: &str, id: &str, values: &Value) -> Answer {
+    fn app_submit(&mut self, me: &str, token: &str, id: &str, values: &Value) -> Answer {
         let view = self.apps.views.get(id).ok_or("not_found")?;
         if view["app_id"] == OWL {
             return self.owl_submit(&view.clone(), values);
         }
         let view = view.clone();
-        if let Some(answer) = self.workflow_submit(me, &view, values) {
+        if let Some(answer) = self.workflow_submit(me, &view, values, token) {
             return answer;
         }
         if view["callback_id"] != "deploy" {
@@ -440,7 +445,9 @@ impl World {
                 json!({"type": "message", "subtype": "message_changed", "hidden": true, "channel": channel, "message": message}),
             );
             let chosen = json!({"action": action["action_id"]});
-            return self.resume(me, run, &chosen).unwrap_or(Err("expired"));
+            return self
+                .resume(me, run, &chosen, token)
+                .unwrap_or(Err("expired"));
         }
         let message = self.channels.get(channel).ok_or("channel_not_found")?;
         let message = message.messages.get(&at).ok_or("message_not_found")?;

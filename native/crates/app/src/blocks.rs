@@ -451,6 +451,15 @@ fn show(s: &mut State, view: View, over: Option<&str>, mine: bool, tx: &mut Tx) 
     if !mine || !window || s.blocks.open.contains(&id) {
         return;
     }
+    // The next form of a workflow can come before the answer about the one that the user sent.
+    let sent = |id: &String| s.blocks.busy.contains(id);
+    if over.is_none() && s.blocks.open.last().is_some_and(sent) {
+        for id in std::mem::take(&mut s.blocks.open) {
+            forget(s, &id);
+        }
+        s.blocks.open.push(id);
+        return;
+    }
     // A window from an old action must not cover the one that the user works in.
     let top = s.blocks.open.last().map(String::as_str);
     if top.is_some() && top != over {
@@ -508,6 +517,17 @@ fn close(s: &mut State, tx: &mut Tx) {
     } else {
         close_top(s, tx);
     }
+}
+
+/// The key of the first control that the user fills in, in the window on top.
+#[cfg(test)]
+pub fn first_control(s: &State) -> Option<String> {
+    let view = s.blocks.known.get(s.blocks.open.last()?)?;
+    let owner = Owner::new(Host::View(view));
+    view.body.iter().find_map(|block| match block {
+        Block::Input { control, .. } => Some(owner.key(control)),
+        _ => None,
+    })
 }
 
 fn submit(s: &mut State, tx: &mut Tx) {

@@ -44,6 +44,8 @@ struct Run {
     log: usize,
     /// The step that it waits for.
     at: Value,
+    /// The token of what the user did last. The client opens a window only for its own token.
+    token: String,
 }
 
 fn known() -> &'static Value {
@@ -323,14 +325,26 @@ impl Run {
         if rule.is_null() {
             return true;
         }
-        let left = words(&self.value(&rule["target"])).to_lowercase();
-        let right = words(&self.value(&rule["value"])).to_lowercase();
+        let (left, right) = (self.value(&rule["target"]), self.value(&rule["value"]));
+        let operator = rule["operator"].as_str().unwrap_or_default();
+        // An answer with more than one choice. No answer is an empty list.
+        if operator.contains("_OF") || operator == "CONTAINS_ONLY" {
+            let all = |value: &Value| value.as_array().cloned().unwrap_or_default();
+            let (left, right) = (all(&left), all(&right));
+            let any = right.iter().any(|one| left.contains(one));
+            return match operator {
+                "CONTAINS_ANY_OF" => any,
+                "DOES_NOT_CONTAIN_ANY_OF" => !any,
+                "CONTAINS_ALL_OF" => right.iter().all(|one| left.contains(one)),
+                _ => !left.is_empty() && left.iter().all(|one| right.contains(one)),
+            };
+        }
+        let (left, right) = (words(&left).to_lowercase(), words(&right).to_lowercase());
         let numbers = (left.parse::<f64>().ok(), right.parse::<f64>().ok());
         let order = match numbers {
             (Some(left), Some(right)) => left.partial_cmp(&right),
             _ => Some(left.cmp(&right)),
         };
-        let operator = rule["operator"].as_str().unwrap_or_default();
         match operator.trim_start_matches("RICH_TEXT_") {
             "EQUALS" => order.is_some_and(|order| order.is_eq()),
             "NOT_EQUALS" => order.is_some_and(|order| order.is_ne()),
@@ -340,8 +354,8 @@ impl Run {
             "IS_NOT_EMPTY_OR_NULL" => !left.is_empty(),
             "GREATER_THAN" => order.is_some_and(|order| order.is_gt()),
             "LESS_THAN" => order.is_some_and(|order| order.is_lt()),
-            "GREATER_THAN_OR_EQUALS" => order.is_some_and(|order| order.is_ge()),
-            "LESS_THAN_OR_EQUALS" => order.is_some_and(|order| order.is_le()),
+            "GREATER_THAN_OR_EQUAL" => order.is_some_and(|order| order.is_ge()),
+            "LESS_THAN_OR_EQUAL" => order.is_some_and(|order| order.is_le()),
             _ => false,
         }
     }
@@ -717,7 +731,7 @@ impl World {
     // ---- running ----
 
     /// Starts a workflow that the user made.
-    pub fn start_made(&mut self, me: &str, id: &str, channel: &str) -> Answer {
+    pub fn start_made(&mut self, me: &str, id: &str, channel: &str, token: &str) -> Answer {
         let trigger = self.made_trigger(id).ok_or("trigger_not_found")?;
         let workflow = &trigger["workflow_details"];
         if workflow["is_published"] != true {
@@ -747,6 +761,7 @@ impl World {
             steps: steps.into(),
             log,
             at: Value::Null,
+            token: token.to_owned(),
         };
         self.go_on(run)
     }
@@ -773,8 +788,9 @@ impl World {
                     let form = json!({"type": "modal", "app_id": "AWORKFLOW", "bot_id": "BWORKFLOW", "callback_id": key,
                         "title": plain(step["inputs"]["title"]["value"].as_str().unwrap_or("Form")), "submit": plain("Submit"), "close": plain("Cancel"),
                         "notify_on_close": true, "blocks": blocks});
-                    let me = self.workflows.builder.waiting[&key].me.clone();
-                    self.open_view(&me, "", form);
+                    let run = &self.workflows.builder.waiting[&key];
+                    let (me, token) = (run.me.clone(), run.token.clone());
+                    self.open_view(&me, &token, form);
                     return Ok(json!({}));
                 }
                 known @ ("Fn0102" | "Fn010M" | "Fn010P" | "Fn010F") => {
@@ -848,8 +864,9 @@ impl World {
     }
 
     /// The user sent the form of a run, or pressed a button that it waits for.
-    pub fn resume(&mut self, me: &str, key: &str, values: &Value) -> Option<Answer> {
+    pub fn resume(&mut self, me: &str, key: &str, values: &Value, token: &str) -> Option<Answer> {
         let mut run = self.workflows.builder.waiting.remove(key)?;
+        token.clone_into(&mut run.token);
         let id = run.at["id"].as_str().unwrap_or_default().to_owned();
         let answers = values.as_object().into_iter().flatten();
         for (name, value) in answers {

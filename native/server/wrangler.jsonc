@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "taut-native",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-15",
+  "routes": [{ "pattern": "tn.raygen.dev", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  // Secrets: DATABASE_URL, ADMIN_KEY.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "taut-native" }],
+  "ratelimits": [
+    {
+      "name": "LIMIT",
+      "namespace_id": "4801",
+      "simple": { "limit": 60, "period": 60 }
+    }
+  ]
+}

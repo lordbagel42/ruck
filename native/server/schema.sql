@@ -1,0 +1,35 @@
+-- One run of the app.
+create table if not exists sessions (
+  id uuid primary key,
+  app text not null,
+  version text not null,
+  platform text not null,
+  first_seen timestamptz not null default now(),
+  last_seen timestamptz not null default now()
+);
+
+-- What happened in it. `data` is the rest of the entry, see `crates/slack/src/trace.rs`.
+create table if not exists entries (
+  session uuid not null references sessions on delete cascade,
+  seq bigint not null,
+  at timestamptz not null,
+  kind text not null,
+  data jsonb not null,
+  primary key (session, seq)
+);
+create index if not exists entries_at on entries (at);
+create index if not exists entries_kind_at on entries (kind, at);
+
+-- Bug reports. Their entries are in `entries`, by session and time.
+create table if not exists reports (
+  id uuid primary key,
+  session uuid not null references sessions,
+  received timestamptz not null default now(),
+  description text not null,
+  page jsonb not null,
+  element jsonb,
+  screenshot boolean not null,
+  since timestamptz not null,
+  until timestamptz not null,
+  cut boolean not null
+);

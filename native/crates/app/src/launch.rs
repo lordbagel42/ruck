@@ -26,6 +26,7 @@ usage: taut [--mock [--enterprise] | --connect URL [--user ID]] [--quiet] [--mes
   --data DIR      keep settings, workspaces and plugins in this folder
   --hidden        start behind the icon in the notification area
   --times         print how long the start takes. scripts/measure reads it
+  --version       print the version
   LINK            open a slack:// link, or the https:// address of a channel or message";
 
 #[derive(Clone, Debug, Default)]
@@ -93,6 +94,7 @@ impl Launch {
                 "--times" => launch.times = true,
                 "--hidden" => launch.hidden = !rune::is_headless(),
                 "--data" => launch.data = Some(value()?.into()),
+                "--version" => return Err(crate::update::version()),
                 "--help" | "-h" => return Err(HELP.to_owned()),
                 _ => {}
             }

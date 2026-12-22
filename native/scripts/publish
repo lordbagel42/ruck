@@ -1,0 +1,32 @@
+#!/bin/bash
+# Gives a build of scripts/package to every Taut of its system, which then updates itself.
+#
+#   TAUT_UPDATE_KEY=... scripts/publish PLATFORM ARCHIVE
+#
+# PLATFORM is linux-x86_64, macos-aarch64 or macos-x86_64, and ARCHIVE is the .tar.gz for it. On
+# macOS, scripts/package must have found Taut's certificate, else users lose their permissions.
+# Needs what scripts/update needs, pnpm, and access to Cloudflare (CLOUDFLARE_API_KEY and
+# CLOUDFLARE_EMAIL, or CLOUDFLARE_API_TOKEN).
+set -euo pipefail
+[ $# = 2 ] && [ -f "$2" ] || { sed -n '2,9s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+platform=$1 archive=$2
+here=$(cd "$(dirname "$0")" && pwd)
+export CLOUDFLARE_ACCOUNT_ID=2fa4104b17af8808577f12883fa657b1
+server=https://tn.raygen.dev
+name=$(basename "$archive")
+offer=$(mktemp)
+trap 'rm -f "$offer"' EXIT
+
+put() { pnpm dlx wrangler@4 r2 object put "taut-native/$1" --remote --file "$2" --content-type "$3"; }
+
+"$here/update" sign "$platform" "$archive" "$server/builds/$name" >"$offer"
+# An app takes only a build with a higher number, so an older one would reach nobody.
+now=$(curl -fsS "$server/update/$platform" | jq -r '.build // 0')
+[ "$(jq .build "$offer")" -gt "${now:-0}" ] || { echo "build $now is out already" >&2; exit 1; }
+
+put "builds/$name" "$archive" application/gzip
+# The apps hear about it only when everybody can load it.
+sum=$(curl -fsS "$server/builds/$name" | openssl dgst -sha256 -r | cut -d' ' -f1)
+[ "$sum" = "$(jq -r .sha256 "$offer")" ] || { echo "$server/builds/$name is not this archive" >&2; exit 1; }
+put "latest/$platform.json" "$offer" application/json
+curl -fsS "$server/update/$platform"

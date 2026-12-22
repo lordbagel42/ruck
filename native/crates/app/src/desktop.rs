@@ -110,6 +110,15 @@ pub fn leave(s: &mut State, tx: &mut Tx) {
     tx.quit();
 }
 
+/// Ends Taut and starts it again, which puts a new build in place.
+pub fn restart(s: &mut State, tx: &mut Tx) {
+    if s.prefs.links_borrowed.is_some() {
+        return give_links_back(s, restart);
+    }
+    s.quit();
+    tx.relaunch();
+}
+
 /// Brings the main window back. The token of the click that asks for it lets the window take the
 /// focus on Wayland.
 pub fn show(s: &State, token: Option<&str>, tx: &mut Tx) {

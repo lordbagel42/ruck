@@ -153,6 +153,8 @@ pub struct State {
     dm_window: Option<String>,
     pub kept: Kept,
     pub desktop: crate::desktop::Ui,
+    /// A newer build runs at the next start.
+    pub update_ready: bool,
     pub routes: crate::routes::Ui,
     pub spelling: crate::spelling::Ui,
     pub downloads: crate::downloads::Ui,
@@ -298,6 +300,7 @@ impl State {
             dm_window: None,
             kept: Kept::default(),
             desktop: Default::default(),
+            update_ready: false,
             routes: Default::default(),
             spelling: Default::default(),
             downloads: Default::default(),

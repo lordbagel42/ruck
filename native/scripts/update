@@ -1,0 +1,39 @@
+#!/bin/bash
+# The keys of Taut's own updates. Needs openssl 3, jq and base64.
+#
+#   scripts/update keys FILE
+#       makes a new pair. The public half goes to update.pub, which is part of the app. The private
+#       half goes to FILE as one line. It must never be in the repository. An app with the old
+#       public half does not take builds that the new pair signs.
+#
+#   TAUT_UPDATE_KEY=... scripts/update sign PLATFORM ARCHIVE URL
+#       prints what the server answers for this archive of scripts/package. PLATFORM is
+#       linux-x86_64, macos-aarch64 or macos-x86_64. The archive has its version and build in its
+#       name, as taut_0.1.0+202612221530_amd64.tar.gz.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")/.." && pwd)
+
+case ${1:-} in
+keys)
+	[ $# = 2 ] && [ ! -e "$2" ] || { echo "name a new file for the private half" >&2; exit 1; }
+	openssl genpkey -algorithm ed25519 -outform DER | base64 | tr -d '\n' >"$2"
+	base64 -d <"$2" | openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64 >"$here/update.pub"
+	chmod 644 "$here/update.pub"
+	;;
+sign)
+	[ $# = 4 ] || { sed -n '10,13s/^# *//p' "$0" >&2; exit 1; }
+	platform=$2 archive=$3 url=$4
+	[[ $(basename "$archive") =~ ^taut_([^+]+)\+([0-9]+)_ ]] || { echo "no build in the name of $archive" >&2; exit 1; }
+	version=${BASH_REMATCH[1]} build=${BASH_REMATCH[2]}
+	sha256=$(openssl dgst -sha256 -r "$archive" | cut -d' ' -f1)
+	# openssl reads the text to sign from a file only. The key comes through a pipe.
+	text=$(mktemp)
+	trap 'rm -f "$text"' EXIT
+	printf '%s\n%s\n%s\n%s' "$platform" "$version" "$build" "$sha256" >"$text"
+	signature=$(openssl pkeyutl -sign -rawin -keyform DER -inkey <(base64 -d <<<"${TAUT_UPDATE_KEY:?}") -in "$text" | base64 | tr -d '\n')
+	jq -n --arg version "$version" --argjson build "$build" --arg url "$url" --argjson size "$(wc -c <"$archive")" \
+		--arg sha256 "$sha256" --arg signature "$signature" '{$version, $build, $url, $size, $sha256, $signature}'
+	;;
+*) sed -n '2,13s/^# \{0,1\}//p' "$0" ;;
+esac

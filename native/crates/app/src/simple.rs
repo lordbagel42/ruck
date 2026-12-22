@@ -191,6 +191,7 @@ fn top(s: &State) -> El {
                 .on_press(|s: &mut State| s.overlay = Some(Overlay::History)),
         )
         .child(chrome::search_field(s).ml(2.0).mr(2.0))
+        .children(crate::update::button(s))
         .child(
             el().key("me")
                 .role("button")

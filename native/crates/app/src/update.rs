@@ -1,0 +1,613 @@
+//! Keeps Taut up to date: asks the server for a newer build, loads it in the background and puts
+//! it in the place of this one at the next start.
+//!
+//! Only a build that `scripts/package` made knows its number and updates itself. A new build waits
+//! in a folder beside the app, so that it takes the place of the old one with a rename. Until then,
+//! nothing touches the old one.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
+use ring::{digest, signature};
+use rune::{AppHandle, El, Tx, text};
+use serde::Deserialize;
+use taut_slack::trace::{self, What};
+
+use crate::launch::Launch;
+use crate::state::State;
+use crate::{desktop, theme};
+
+/// The UTC time of the build, such as 202612221530.
+const BUILD: Option<&str> = option_env!("TAUT_BUILD");
+const SERVER: &str = match option_env!("TAUT_UPDATE_SERVER") {
+    Some(server) => server,
+    None => "https://tn.raygen.dev/update",
+};
+/// `scripts/update` made it. The other half signs each build.
+const KEY: &str = include_str!("../../../update.pub");
+
+/// The start has more urgent work.
+const FIRST: Duration = Duration::from_secs(10);
+const HOUR: Duration = Duration::from_secs(3600);
+const DAY: Duration = Duration::from_secs(24 * 3600);
+/// How long the server may say nothing.
+const SILENCE: Duration = Duration::from_secs(30);
+
+type Outcome<T> = Result<T, Fault>;
+
+/// Why there is no update. Only the word goes to the log, because the rest can name a folder.
+#[derive(Debug)]
+struct Fault(&'static str, String);
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.0, self.1)
+    }
+}
+
+impl Fault {
+    fn tell(&self) {
+        trace::note(What::Error {
+            source: "update",
+            place: self.0.to_owned(),
+        });
+    }
+}
+
+/// Gives an error its word.
+fn fault<E: fmt::Display>(word: &'static str) -> impl Fn(E) -> Fault + Copy {
+    move |error| Fault(word, error.to_string())
+}
+
+fn measure(name: &'static str, value: f64) {
+    trace::note(What::Measure { name, value });
+}
+
+pub fn version() -> String {
+    match BUILD {
+        Some(build) => format!("taut {} (build {build})", env!("CARGO_PKG_VERSION")),
+        None => format!("taut {}", env!("CARGO_PKG_VERSION")),
+    }
+}
+
+fn build() -> Option<u64> {
+    BUILD?.parse().ok()
+}
+
+/// What the server says about the newest build.
+#[derive(Deserialize)]
+struct Offer {
+    version: String,
+    build: u64,
+    url: String,
+    size: u64,
+    sha256: String,
+    signature: String,
+}
+
+impl Offer {
+    fn check(&self, platform: &str, key: &[u8]) -> Outcome<()> {
+        let (version, build) = (&self.version, self.build);
+        let said = format!("{platform}\n{version}\n{build}\n{}", self.sha256);
+        let signature = BASE64_STANDARD.decode(&self.signature);
+        let signature = signature.map_err(fault("signature"))?;
+        signature::UnparsedPublicKey::new(&signature::ED25519, key)
+            .verify(said.as_bytes(), &signature)
+            .map_err(fault("signature"))
+    }
+}
+
+/// Where this app is.
+struct Place {
+    /// What an update replaces: the bundle on a Mac, else the program.
+    app: PathBuf,
+}
+
+impl Place {
+    fn of(exe: &Path) -> Option<Self> {
+        if cfg!(target_os = "macos") {
+            let bundle = exe.ancestors().nth(3)?;
+            let app = bundle.extension()? == "app";
+            return app.then(|| Self { app: bundle.into() });
+        }
+        // The package manager brings the updates of a package.
+        let packaged = exe.starts_with("/usr") && !exe.starts_with("/usr/local");
+        let updates = cfg!(target_os = "linux") && !packaged;
+        updates.then(|| Self { app: exe.into() })
+    }
+
+    /// The new build is here when it is complete.
+    fn ready(&self) -> PathBuf {
+        self.app.with_file_name(".taut-update")
+    }
+
+    /// A download, which may be cut.
+    fn part(&self) -> PathBuf {
+        self.app.with_file_name(".taut-update.part")
+    }
+
+    /// What is left of the last update.
+    fn old(&self) -> PathBuf {
+        self.app.with_file_name(".taut-update.old")
+    }
+
+    /// The program in an unpacked archive.
+    fn program(folder: &Path) -> PathBuf {
+        folder.join(if cfg!(target_os = "macos") {
+            "Taut.app/Contents/MacOS/taut"
+        } else {
+            "bin/taut"
+        })
+    }
+
+    /// Puts a build that waits in the place of this one. Returns whether it did.
+    fn apply(&self, now: u64) -> io::Result<bool> {
+        let ready = self.ready();
+        let Ok(build) = fs::read_to_string(ready.join("build")) else {
+            return Ok(false);
+        };
+        if build.parse::<u64>().is_ok_and(|build| build <= now) {
+            fs::remove_dir_all(&ready)?;
+            return Ok(false);
+        }
+        // Only one of two starts at the same time gets the folder.
+        let from = self.old();
+        fs::remove_dir_all(&from).ok();
+        fs::rename(&ready, &from)?;
+        self.swap(&from)?;
+        Ok(true)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn swap(&self, from: &Path) -> io::Result<()> {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        let new = from.join("Taut.app");
+        renameat_with(CWD, new, CWD, &self.app, RenameFlags::EXCHANGE)?;
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn swap(&self, from: &Path) -> io::Result<()> {
+        // The menu entry and the icons beside it stay. The user may have changed them.
+        fs::rename(Self::program(from), &self.app)
+    }
+}
+
+/// Runs at the start, when no other Taut runs. If a new build waits, this process becomes it. Under
+/// a Taut that runs, the program must not change: Linux then no longer knows how to start it again.
+pub fn apply(launch: &Launch) {
+    let Some(now) = build().filter(|_| launch.is_own()) else {
+        return;
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    match Place::of(&exe).map(|place| place.apply(now)) {
+        Some(Ok(true)) => {}
+        Some(Err(error)) => {
+            Fault("install", String::new()).tell();
+            return eprintln!("taut: cannot install the update: {error}");
+        }
+        _ => return,
+    }
+    // Rune starts Taut again with the same words. They must not hide the window or open a link
+    // for a second time.
+    let again = std::env::var_os("RUNE_RELAUNCH_AFTER").is_some();
+    let args = std::env::args_os().skip(1);
+    let args = args.filter(|arg| !(again && is_for_one_start(arg)));
+    rune::release_instance();
+    // It returns only when it fails. The old build then runs one more time.
+    #[cfg(unix)]
+    let error = std::os::unix::process::CommandExt::exec(Command::new(&exe).args(args));
+    #[cfg(not(unix))]
+    let error = Command::new(&exe).args(args).status();
+    Fault("restart", String::new()).tell();
+    eprintln!("taut: cannot start the update: {error:?}");
+}
+
+fn is_for_one_start(arg: &OsString) -> bool {
+    let arg = arg.to_string_lossy();
+    arg == "--hidden" || arg.starts_with("slack:") || arg.starts_with("https:")
+}
+
+// ---- looking for a build ----
+
+struct Updater {
+    place: Place,
+    server: String,
+    platform: String,
+    key: Vec<u8>,
+    http: reqwest::Client,
+}
+
+impl Updater {
+    async fn find(&self, now: u64) -> Outcome<Option<Offer>> {
+        let url = format!("{}/{}", self.server, self.platform);
+        let answer = self.http.get(url).timeout(SILENCE).send().await;
+        let answer = answer.and_then(reqwest::Response::error_for_status);
+        let answer = answer.map_err(fault("answer"))?;
+        if answer.status() == reqwest::StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        let answer = answer.bytes().await.map_err(fault("answer"))?;
+        let offer: Offer = serde_json::from_slice(&answer).map_err(fault("answer"))?;
+        Ok((offer.build > now).then_some(offer))
+    }
+
+    /// Loads a build and leaves it ready for the next start.
+    async fn load(&self, offer: &Offer) -> Outcome<()> {
+        offer.check(&self.platform, &self.key)?;
+        let part = self.place.part();
+        fs::remove_dir_all(&part).ok();
+        let done = self.fill(offer, &part).await;
+        if done.is_err() {
+            fs::remove_dir_all(&part).ok();
+        }
+        done
+    }
+
+    async fn fill(&self, offer: &Offer, part: &Path) -> Outcome<()> {
+        let disk = fault::<io::Error>("disk");
+        fs::create_dir(part).map_err(disk)?;
+        let archive = part.join("archive");
+        let mut file = File::create_new(&archive).map_err(disk)?;
+        self.download(offer, &mut file).await?;
+        drop(file);
+        let packed = File::open(&archive).map_err(disk)?;
+        let packed = flate2::read::GzDecoder::new(io::BufReader::new(packed));
+        tar::Archive::new(packed).unpack(part).map_err(disk)?;
+        fs::remove_file(&archive).map_err(disk)?;
+        // It may need a library or a system that this computer does not have.
+        let said = first_line(&Place::program(part)).map_err(fault("start"))?;
+        if !said.ends_with(&format!("(build {})", offer.build)) {
+            return Err(Fault("start", format!("it says {said:?}")));
+        }
+        fs::write(part.join("build"), offer.build.to_string()).map_err(disk)?;
+        // After a loss of power, the folder must not have its last name without its files.
+        File::open(Place::program(part))
+            .and_then(|file| file.sync_all())
+            .map_err(disk)?;
+        let ready = self.place.ready();
+        fs::remove_dir_all(&ready).ok();
+        fs::rename(part, ready).map_err(disk)
+    }
+
+    async fn download(&self, offer: &Offer, file: &mut File) -> Outcome<()> {
+        let net = fault::<reqwest::Error>("network");
+        let start = Instant::now();
+        let answer = self.http.get(&offer.url).send().await.map_err(net)?;
+        let mut answer = answer.error_for_status().map_err(net)?;
+        let mut sum = digest::Context::new(&digest::SHA256);
+        let mut size = 0;
+        while let Some(chunk) = answer.chunk().await.map_err(net)? {
+            size += chunk.len() as u64;
+            if size > offer.size {
+                return Err(Fault("too_long", format!("more than {}", offer.size)));
+            }
+            sum.update(&chunk);
+            file.write_all(&chunk).map_err(fault("disk"))?;
+        }
+        if size != offer.size {
+            return Err(Fault("cut", format!("{size} of {}", offer.size)));
+        }
+        let sum: String = sum
+            .finish()
+            .as_ref()
+            .iter()
+            .fold(String::new(), |all, byte| all + &format!("{byte:02x}"));
+        if sum != offer.sha256.to_lowercase() {
+            return Err(Fault("damaged", format!("its hash is {sum}")));
+        }
+        measure("update_size", size as f64);
+        measure("update_ms", start.elapsed().as_secs_f64() * 1e3);
+        Ok(())
+    }
+
+    /// Looks each hour for as long as Taut runs.
+    async fn run(&self, mut now: u64, ready: impl Fn()) {
+        for left in [self.place.part(), self.place.old()] {
+            fs::remove_dir_all(left).ok();
+        }
+        let mut pause = HOUR;
+        tokio::time::sleep(FIRST).await;
+        loop {
+            match self.find(now).await {
+                Ok(None) => pause = HOUR,
+                Err(error) => {
+                    error.tell();
+                    eprintln!("taut: no answer about updates: {error}");
+                }
+                Ok(Some(offer)) => match self.load(&offer).await {
+                    Ok(()) => {
+                        now = offer.build;
+                        pause = HOUR;
+                        ready();
+                    }
+                    Err(error) => {
+                        error.tell();
+                        eprintln!("taut: update {} does not load: {error}", offer.build);
+                        // A build that never fits must not cost its size each hour.
+                        pause = (pause * 2).min(DAY);
+                    }
+                },
+            }
+            tokio::time::sleep(pause).await;
+        }
+    }
+}
+
+/// What a program says about its version.
+fn first_line(program: &Path) -> io::Result<String> {
+    let mut child = Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let end = Instant::now() + Duration::from_secs(20);
+    while child.try_wait()?.is_none() {
+        if Instant::now() > end {
+            child.kill()?;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let said = child.wait_with_output()?.stdout;
+    let said = String::from_utf8_lossy(&said);
+    Ok(said.lines().next().unwrap_or_default().to_owned())
+}
+
+pub fn start(app: Arc<OnceLock<AppHandle<State>>>) {
+    let place = std::env::current_exe().ok().and_then(|exe| Place::of(&exe));
+    let (Some(now), Some(place)) = (build(), place) else {
+        return;
+    };
+    let run = move || {
+        let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        let http = reqwest::Client::builder()
+            .user_agent(format!(
+                "Taut/{} ({now}; {platform})",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .connect_timeout(SILENCE)
+            .read_timeout(SILENCE)
+            .build();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        let (Ok(http), Ok(runtime), Ok(key)) = (http, runtime, BASE64_STANDARD.decode(KEY.trim()))
+        else {
+            return;
+        };
+        let server = std::env::var("TAUT_UPDATE_SERVER").unwrap_or_else(|_| SERVER.to_owned());
+        let updater = Updater {
+            place,
+            server,
+            platform,
+            key,
+            http,
+        };
+        runtime.block_on(updater.run(now, || {
+            if let Some(app) = app.get() {
+                app.update(|s, _| s.update_ready = true);
+            }
+        }));
+    };
+    let thread = std::thread::Builder::new().name("update".to_owned());
+    thread.spawn(run).ok();
+}
+
+// ---- the button ----
+
+pub fn button(s: &State) -> Option<El> {
+    let chrome = s.prefs.chrome();
+    s.update_ready.then(|| {
+        text("Update ready, restart")
+            .key("update")
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .cursor(rune::Cursor::Pointer)
+            .font(theme::LABEL_BOLD)
+            .color(chrome.on_window)
+            .h(28.0)
+            .px(8.0)
+            .radius(6.0)
+            .align_y(rune::Align::Center)
+            .hover_fill(chrome.plate(0.1))
+            .press_fill(chrome.plate(0.2))
+            .on_press(|s: &mut State, tx: &mut Tx| desktop::restart(s, tx))
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
+
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    const OLD: u64 = 202612010000;
+    const NEW: u64 = 202612020000;
+
+    fn program(build: u64) -> String {
+        format!("#!/bin/sh\necho 'taut 0.1.0 (build {build})'\n")
+    }
+
+    fn archive(build: u64) -> Vec<u8> {
+        let packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut packed = tar::Builder::new(packed);
+        let program = program(build);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(program.len() as u64);
+        header.set_mode(0o755);
+        let path = Place::program(Path::new(""));
+        packed
+            .append_data(&mut header, path, program.as_bytes())
+            .unwrap();
+        packed.into_inner().unwrap().finish().unwrap()
+    }
+
+    /// An installed old build, and a server that has an archive.
+    struct Bench {
+        folder: PathBuf,
+        updater: Updater,
+        offer: Offer,
+        program: PathBuf,
+    }
+
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            fs::set_permissions(&self.folder, fs::Permissions::from_mode(0o755)).ok();
+            fs::remove_dir_all(&self.folder).ok();
+        }
+    }
+
+    /// The server says that the archive has `length` bytes.
+    fn bench(name: &str, served: Vec<u8>, length: usize) -> Bench {
+        let folder =
+            std::env::temp_dir().join(format!("taut-update-{}-{name}", std::process::id()));
+        fs::remove_dir_all(&folder).ok();
+        let (app, program_path) = if cfg!(target_os = "macos") {
+            let app = folder.join("Taut.app");
+            (app, Place::program(&folder))
+        } else {
+            (folder.join("taut"), folder.join("taut"))
+        };
+        fs::create_dir_all(program_path.parent().unwrap()).unwrap();
+        fs::write(&program_path, program(OLD)).unwrap();
+        fs::set_permissions(&program_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let body = served.clone();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.read(&mut [0; 4096]);
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+                stream.write_all(head.as_bytes()).ok();
+                stream.write_all(&body).ok();
+            }
+        });
+
+        let pair = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(pair.as_ref()).unwrap();
+        let good = archive(NEW);
+        let sha256 = digest::digest(&digest::SHA256, &good);
+        let sha256: Vec<String> = sha256
+            .as_ref()
+            .iter()
+            .map(|it| format!("{it:02x}"))
+            .collect();
+        let sha256 = sha256.concat();
+        let said = format!("here\n0.1.0\n{NEW}\n{sha256}");
+        Bench {
+            updater: Updater {
+                place: Place { app },
+                server: String::new(),
+                platform: "here".to_owned(),
+                key: pair.public_key().as_ref().to_vec(),
+                http: reqwest::Client::new(),
+            },
+            offer: Offer {
+                version: "0.1.0".to_owned(),
+                build: NEW,
+                url: format!("http://{address}/"),
+                size: good.len() as u64,
+                sha256,
+                signature: BASE64_STANDARD.encode(pair.sign(said.as_bytes())),
+            },
+            folder,
+            program: program_path,
+        }
+    }
+
+    impl Bench {
+        fn load(&self) -> Outcome<()> {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            runtime.unwrap().block_on(self.updater.load(&self.offer))
+        }
+
+        /// The update fails with this reason, and the old build is still whole at the next start.
+        fn stays_old(&self, word: &str) {
+            let error = self.load().unwrap_err();
+            assert_eq!(error.0, word, "{error}");
+            assert!(!self.updater.place.apply(OLD).unwrap());
+            assert_eq!(fs::read_to_string(&self.program).unwrap(), program(OLD));
+            let left = fs::read_dir(&self.folder).unwrap().count();
+            assert_eq!(left, 1, "nothing else stays in the folder");
+        }
+    }
+
+    fn whole(name: &str) -> Bench {
+        let good = archive(NEW);
+        let length = good.len();
+        bench(name, good, length)
+    }
+
+    #[test]
+    fn a_new_build_takes_the_place_at_the_next_start() {
+        let bench = whole("good");
+        bench.load().unwrap();
+        assert_eq!(fs::read_to_string(&bench.program).unwrap(), program(OLD));
+        assert!(bench.updater.place.apply(OLD).unwrap());
+        assert_eq!(fs::read_to_string(&bench.program).unwrap(), program(NEW));
+        assert!(!bench.updater.place.apply(NEW).unwrap());
+    }
+
+    #[test]
+    fn a_build_that_the_user_already_has_is_dropped() {
+        let bench = whole("known");
+        bench.load().unwrap();
+        assert!(!bench.updater.place.apply(NEW).unwrap());
+        assert!(!bench.updater.place.ready().exists());
+        assert_eq!(fs::read_to_string(&bench.program).unwrap(), program(OLD));
+    }
+
+    #[test]
+    fn a_bad_download_leaves_the_old_build() {
+        let good = archive(NEW);
+        let length = good.len();
+        let mut damaged = good.clone();
+        damaged[length / 2] ^= 1;
+        let half = good[..length / 2].to_vec();
+        let long = [good, vec![0]].concat();
+        bench("cut", half.clone(), length).stays_old("network");
+        bench("short", half, length / 2).stays_old("cut");
+        bench("long", long, length + 1).stays_old("too_long");
+        bench("damaged", damaged, length).stays_old("damaged");
+    }
+
+    #[test]
+    fn only_the_owner_of_the_key_can_offer_a_build() {
+        let mut later = whole("later");
+        later.offer.build += 1;
+        later.stays_old("signature");
+        let mut other = whole("other");
+        other.offer.sha256 = "0".repeat(64);
+        other.stays_old("signature");
+        let mut elsewhere = whole("elsewhere");
+        elsewhere.updater.platform = "there".to_owned();
+        elsewhere.stays_old("signature");
+    }
+
+    #[test]
+    fn a_folder_that_cannot_change_keeps_the_old_build() {
+        let bench = whole("fixed");
+        fs::set_permissions(&bench.folder, fs::Permissions::from_mode(0o555)).unwrap();
+        bench.stays_old("disk");
+    }
+}

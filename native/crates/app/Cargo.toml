@@ -11,6 +11,11 @@ publish.workspace = true
 tooling = ["rune/tooling"]
 
 [dependencies]
+base64 = "0.22"
+flate2 = "1"
+reqwest.workspace = true
+ring = "0.17"
+tar = { version = "0.4", default-features = false }
 iana-time-zone = "0.1"
 material-colors = { version = "0.5.0", default-features = false, features = ["std"] }
 qrcodegen = "1.8.0"
@@ -29,7 +34,7 @@ tokio.workspace = true
 tzdb = "0.7.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-rustix = { version = "1.1", features = ["process"] }
+rustix = { version = "1.1", features = ["fs", "process"] }
 
 # It compiles the bundled plugins when the app is built.
 [build-dependencies]

@@ -10,6 +10,7 @@ fn main() {
             if !taut::claim(&launch) {
                 return;
             }
+            taut::apply_update(&launch);
             taut::register();
             taut::app(launch).run();
         }

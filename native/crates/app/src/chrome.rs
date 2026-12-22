@@ -12,7 +12,7 @@ use crate::overlay::{self, Confirm, Overlay};
 use crate::state::{Page, State, Tab};
 use crate::{
     builder, directory, invite, keys, menubar, notify, settings, sidebar, sign_in, switcher, theme,
-    ui, workflows,
+    ui, update, workflows,
 };
 use taut_plugins::{Entry, Place, Target};
 
@@ -67,6 +67,7 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
         )
         .child(row().w(wide).child(field))
         .child(spacer())
+        .children(update::button(s))
         .children(plugin_buttons(s))
         .child(crate::feedback::button(s))
         .child(

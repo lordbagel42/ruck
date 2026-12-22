@@ -88,6 +88,7 @@ mod theme;
 mod times;
 mod ui;
 mod unreads;
+mod update;
 mod view;
 #[cfg(test)]
 mod window_tests;
@@ -98,6 +99,7 @@ pub use desktop::claim;
 pub use launch::Launch;
 pub use notify::register;
 pub use state::State;
+pub use update::apply as apply_update;
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -120,6 +122,7 @@ pub fn app(launch: Launch) -> App<State> {
     };
     let first_copy = launch.first_copy();
     let (hidden, frame) = (launch.hidden, launch.frame());
+    let updates = launch.is_own() && !rune::is_headless();
     let reach = Arc::new(OnceLock::new());
     let given = reach.clone();
     let mut app = App::new_with(spec, move || {
@@ -137,6 +140,9 @@ pub fn app(launch: Launch) -> App<State> {
     app = menubar::native(app);
     // A test that has no window needs no way back to it either.
     reach.set(app.handle()).ok();
+    if updates {
+        update::start(reach);
+    }
     app.keep_running()
         .release_gpu_when_closed()
         .on_close_request(desktop::close)

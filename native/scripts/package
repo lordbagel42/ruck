@@ -7,8 +7,8 @@
 #   sudo apt install ./taut_VERSION_ARCH.deb
 #   tar -xzf taut_VERSION_ARCH.tar.gz -C ~/.local      # bin and share, when ~/.local/bin is in PATH
 #
-# On macOS: a .dmg with Taut.app, for the processor of this Mac. Needs nasm. No Apple developer
-# signs it, so macOS blocks a downloaded copy until this:
+# On macOS: a .dmg and a .tar.gz with Taut.app, for the processor of this Mac. Needs nasm. No Apple
+# developer signs it, so macOS blocks a downloaded copy until this:
 #
 #   xattr -dr com.apple.quarantine /Applications/Taut.app
 #
@@ -18,7 +18,9 @@
 # TAUT_MAC_P12_B64 and TAUT_MAC_P12_PASSWORD of the person who releases Taut. On a Mac satellite,
 # give both as files to `mac_sidecar signing`.
 #
-# STAMP sets the build number where the Git history is missing, as on a Mac satellite.
+# STAMP sets the build number, which is the UTC time of the build. An app from this script looks for
+# a newer one on its own (update.rs), except the .deb. The .tar.gz of each system is what
+# `scripts/publish` offers to it.
 #
 # slack:// links stay with Slack's own app until the user gives them to Taut. On macOS, Info.plist
 # does not name the scheme, because macOS then gives the links to the app that ran last. The helper
@@ -28,12 +30,13 @@ set -e
 cd "$(dirname "$0")/.."
 # The oldest macOS that Rune runs on.
 export MACOSX_DEPLOYMENT_TARGET=13.0
+# A later build replaces an earlier one.
+stamp=${STAMP:-$(date -u +%Y%m%d%H%M)}
+export TAUT_BUILD=$stamp
 cargo build --release -p taut
 
 id=app.taut.native # As in crates/app/src/main.rs, so that the desktop finds the icon of the window.
 number=$(cargo pkgid -p taut | sed 's/.*[#@]//')
-# The time of the commit makes a later build replace an earlier one.
-stamp=${STAMP:-$(TZ=UTC0 git log -1 --format=%cd --date=format-local:%Y%m%d%H%M)}
 version=$number+$stamp
 out=${CARGO_TARGET_DIR:-target}/package
 rm -rf "$out"
@@ -103,6 +106,7 @@ if [ "$(uname)" = Darwin ]; then
 	fi
 	codesign --force --timestamp=none --sign "$sign" "$app/Resources/links"
 	codesign --force --timestamp=none --sign "$sign" "$root/Taut.app"
+	COPYFILE_DISABLE=1 tar -czf "$out/taut_${version}_$(uname -m).tar.gz" -C "$root" Taut.app
 	ln -s /Applications "$root/Applications"
 	hdiutil create -quiet -volname Taut -srcfolder "$root" "$out/taut_${version}_$(uname -m).dmg"
 	rm "$root/Applications"

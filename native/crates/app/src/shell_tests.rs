@@ -1034,10 +1034,8 @@ fn what_changes_shows_at_once() {
     window.rt.frame(1.0);
     let toolbar = |window: &Window| {
         let elements = window.rt.elements().into_iter();
-        let mut found = elements.filter(|e| e.role == "toolbar");
-        found
-            .find_map(|e| e.key)
-            .filter(|key| key.contains("tools"))
+        let mut keys = elements.filter_map(|element| element.key);
+        keys.find(|key| key.ends_with("tools"))
     };
     for y in [400.0, 500.0] {
         window.rt.pointer_move(700.0, y);

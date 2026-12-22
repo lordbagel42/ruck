@@ -74,10 +74,10 @@ pub enum What {
     Page(Page),
     /// Taut itself failed.
     Error {
-        /// `panic` or `plugin`.
+        /// `panic`, `plugin` or `update`.
         source: &'static str,
-        /// The place in Taut's code, such as `crates/app/src/view.rs:12:5`, or the ID of the
-        /// plugin. Never the message, which can quote what somebody wrote.
+        /// The place in Taut's code, such as `crates/app/src/view.rs:12:5`, the ID of the
+        /// plugin, or what went wrong with an update. Never the message, which can quote what somebody wrote.
         place: String,
     },
     /// A number, such as the time that a frame took.

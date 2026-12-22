@@ -11,7 +11,7 @@ use crate::state::State;
 use crate::theme;
 use crate::ui::{self, Look};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Address {
     id: String,
     email: String,
@@ -27,7 +27,12 @@ fn read(value: &Value) -> Option<Address> {
 
 /// Asks Slack which addresses there are. It says `no_emailtoken` where there is none.
 pub fn load(s: &mut State) {
-    s.ask("users.emailtoken.get", Vec::new(), |s, answer, _| {
+    let before = s.settings.addresses.clone();
+    s.ask("users.emailtoken.get", Vec::new(), move |s, answer, _| {
+        // The user made or deleted one in the meantime, which this answer does not know.
+        if s.settings.addresses != before {
+            return;
+        }
         let list = answer.ok().and_then(|answer| {
             let list = answer["email_forwarding_addresses"].as_array()?;
             Some(list.iter().filter_map(read).collect())

@@ -104,6 +104,13 @@ impl Section {
     }
 }
 
+/// The ID of the section with this name.
+#[cfg(test)]
+pub fn id(s: &State, name: &str) -> String {
+    let section = ui(s).all.iter().find(|section| section.name == name);
+    section.expect("a section").id.clone()
+}
+
 /// Loads the sections, and what they hold.
 pub fn load(s: &mut State) {
     if ui(s).load != Load::Done {
@@ -349,8 +356,8 @@ fn delete(s: &mut State, id: &str) {
     let ask = overlay::Confirm {
         title: "Delete sidebar section?".into(),
         text: format!("Are you sure you want to delete {name}?"),
-        ok: "Delete".into(),
-        danger: true,
+        ok: "Confirm".into(),
+        danger: false,
         run: Rc::new(move |s, _| {
             ui_mut(s).all.retain(|section| section.id != id);
             let params = vec![("collection", id.clone())];
@@ -360,7 +367,7 @@ fn delete(s: &mut State, id: &str) {
     overlay::confirm(s, ask);
 }
 
-fn toggle(s: &mut State, id: &str) {
+pub fn toggle(s: &mut State, id: &str) {
     let mut all = ui_mut(s).all.iter_mut();
     let Some(section) = all.find(|section| section.id == id) else {
         return;

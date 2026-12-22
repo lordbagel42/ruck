@@ -566,5 +566,31 @@
   {"method":"users.emailtoken.get","params":{}},
   {"method":"users.prefs.set","params":{"name":"messages_theme","value":"dense"}},
   {"method":"conversations.bulkReacjiTriggers","params":{"channel_ids":"<channel>"}}
+]},
+{"act": "star-file", "requests": [
+  {"method":"files.favorites.add","params":{"collection_id":"Fs00","file_id":"<file>"}}
+]},
+{"act": "unstar-file", "requests": [
+  {"method":"files.favorites.remove","params":{"collection_id":"Fs00","file_id":"<file>"}}
+]},
+{"act": "file-section", "requests": [
+  {"method":"files.collections.create","params":{"name":"Papers"}},
+  {"method":"files.favorites.add","params":{"collection_id":"<section>","file_id":"<file>"}}
+]},
+{"act": "rename-file-section", "requests": [
+  {"method":"files.collections.update","params":{"collection":"<section>","emoji":"","name":"Drawings"}}
+]},
+{"act": "sort-file-section", "requests": [
+  {"method":"files.collections.update","params":{"collection":"<section>","sort":"alpha"}}
+]},
+{"act": "close-file-section", "requests": [
+
+]},
+{"act": "delete-file-section", "requests": [
+  {"method":"files.collections.delete","params":{"collection":"<section>"}}
+]},
+{"act": "org-chart", "requests": [
+  {"method":"users.prefs.set","params":{"name":"browsers_seen_initial_people_education","value":"true"}},
+  {"method":"users.profile.relationships.getOrgChart","params":{"user":"<user>"}}
 ]}
 ]

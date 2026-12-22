@@ -83,6 +83,12 @@ fn plain_text(text: &str) -> String {
     if let Some(ms) = text.strip_prefix("web-").filter(|ms| digits(ms)) {
         return format!("web-{}", plain_text(ms));
     }
+    if text
+        .strip_prefix("Fs")
+        .is_some_and(|id| id.len() > 2 && digits(id))
+    {
+        return "<section>".to_owned();
+    }
     let hex = |part: &str| part.bytes().all(|c| c.is_ascii_hexdigit());
     let parts: Vec<_> = text.split('-').collect();
     if parts.iter().map(|part| part.len()).eq([8, 4, 4, 4, 12]) && parts.iter().all(|p| hex(p)) {

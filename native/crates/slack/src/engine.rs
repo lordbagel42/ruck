@@ -724,6 +724,12 @@ impl Cmd {
             Self::Move { .. } => "sections".to_owned(),
             Self::Pref { .. } => "settings".to_owned(),
             Self::SetStatus { .. } | Self::SetAway(_) => "status".to_owned(),
+            Self::Call { method, .. }
+                if method.starts_with("files.collections.")
+                    || method.starts_with("files.favorites.") =>
+            {
+                "file sections".to_owned()
+            }
             Self::SaveDraft(draft) | Self::DropDraft(draft) if !draft.id.is_empty() => {
                 format!("draft {}", draft.id)
             }

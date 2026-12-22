@@ -62,6 +62,22 @@ const settings = (tab) => async (page) => {
       .click()
 }
 
+// The sections of the Files sidebar.
+const line = (page, text) => page.getByText(text, { exact: true }).first()
+const files = async (page) => {
+  await page.click(qa('tab_rail_files_button'))
+  await page.waitForTimeout(3500)
+}
+const star = (text) => async (page) => {
+  await page.locator(qa('star-file-button')).first().click()
+  await item(page, text)
+}
+const section = (name, text, then) => async (page) => {
+  await line(page, name).click({ button: 'right' })
+  await item(page, text)
+  await then?.(page)
+}
+
 export default [
   ['open-channel', channel('ship')],
   ['open-dm', channel('ada-okafor')],
@@ -350,6 +366,55 @@ export default [
       await page.waitForTimeout(800)
       await page.locator('[role="tab"]:has-text("Messages & media")').click()
       await page.locator('label:has-text("Compact")').first().click()
+    },
+  ],
+  ['star-file', star('Starred'), files],
+  ['unstar-file', star('Remove from'), files],
+  [
+    'file-section',
+    async (page) => {
+      await star('Create section')(page)
+      await page.waitForTimeout(500)
+      await page.keyboard.type('Papers')
+      await button(page, 'Save')
+    },
+    files,
+  ],
+  [
+    'rename-file-section',
+    section('Papers', 'Rename', async (page) => {
+      await page.waitForTimeout(500)
+      await page.keyboard.press('Control+a')
+      await page.keyboard.type('Drawings')
+      await button(page, 'Save')
+    }),
+    files,
+  ],
+  [
+    'sort-file-section',
+    async (page) => {
+      await line(page, 'Drawings').click({ button: 'right' })
+      await page.locator('[role="menuitem"]:has-text("Sort")').hover()
+      await item(page, 'A-Z')
+    },
+    files,
+  ],
+  [
+    'close-file-section',
+    (page) => line(page, 'Drawings').click(),
+    files,
+  ],
+  [
+    'delete-file-section',
+    section('Drawings', 'Delete', (page) => button(page, 'Confirm')),
+    files,
+  ],
+  [
+    'org-chart',
+    (page) => page.getByText('Org Chart').first().click(),
+    async (page) => {
+      await page.keyboard.press('Control+Shift+E')
+      await page.waitForTimeout(1500)
     },
   ],
 ]

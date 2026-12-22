@@ -14,10 +14,14 @@ use taut_slack::engine::{Cmd, Source};
 use crate::menus::{self, Target};
 use crate::state::{Page, State, Tab};
 use crate::testing::Window;
-use crate::{composer, details, directory, later, notify, profile, search, settings};
+use crate::{
+    composer, details, directory, file_sections, later, notify, profile, search, settings,
+};
 
 const SLACK: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/requests/slack.json");
 const GENERAL: &str = "C0001GENERAL";
+/// The first file of the Files page, "Launch plan".
+const LIST: &str = "F00000281LIST";
 
 /// The value that a method gets for each of its parameters, over all acts.
 type Asked = BTreeMap<String, BTreeMap<String, BTreeSet<String>>>;
@@ -149,6 +153,10 @@ const KNOWN: &[(&str, &str)] = &[
     (
         "users.prefs.setNotifications.",
         "Taut sends the form for one setting. Slack’s client has both forms",
+    ),
+    (
+        "files.collections.update.is_collapsed",
+        "The code of Slack’s client saves it so. Not checked: why the record has no request for it",
     ),
     (
         "team.info.team",
@@ -400,9 +408,56 @@ fn act(window: &mut Window, name: &str) -> Option<()> {
         }
         "browse" => window.run(directory::open),
         "preference" => window.run(|s, _| settings::set(s, "messages_theme", "dense")),
+        "star-file" => star(window, "Starred"),
+        "unstar-file" => star(window, "Remove from Starred"),
+        "file-section" => {
+            star(window, "Create section");
+            window.frame();
+            window.write("Papers");
+            window.press(Key::Enter);
+        }
+        "rename-file-section" => {
+            file_section(window, "Papers", &["Rename section"]);
+            window.press_with(Key::Command('a'), ctrl);
+            window.write("Drawings");
+            window.press(Key::Enter);
+        }
+        "sort-file-section" => file_section(window, "Drawings", &["Sort by", "A-Z"]),
+        "close-file-section" => {
+            files(window);
+            let id = file_sections::id(&window.rt.state, "Drawings");
+            window.run(|s, _| file_sections::toggle(s, &id));
+        }
+        "delete-file-section" => {
+            file_section(window, "Drawings", &["Delete section"]);
+            window.click("confirm-ok");
+        }
+        "org-chart" => window.run(|s, tx| directory::open_org_chart(s, &"U0ME".into(), tx)),
         _ => return None,
     }
     Some(())
+}
+
+fn files(window: &mut Window) {
+    window.run(|s, tx| s.open_tab(Tab::Files, tx));
+    window.until("the files", |s| s.files_page.entry(&LIST.into()).is_some());
+    rest(window);
+}
+
+/// Picks something from the menu under the star of the first file.
+fn star(window: &mut Window, label: &str) {
+    files(window);
+    window.click(&format!("file-star-{LIST}"));
+    window.run(|s, tx| menus::pick(s, label, tx));
+}
+
+/// Picks something from the menu of a section of files.
+fn file_section(window: &mut Window, name: &str, path: &[&str]) {
+    files(window);
+    let id = file_sections::id(&window.rt.state, name);
+    window.click(&format!("files-more-{id}"));
+    window.run(|s, tx| path.iter().for_each(|label| menus::pick(s, label, tx)));
+    window.frame();
 }
 
 fn details_of(window: &mut Window, tab: details::Tab) {

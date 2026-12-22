@@ -2153,22 +2153,50 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
     }
     if spot.edit.is_none() {
         let slashed = spot.clone();
+        let command = move |s: &mut State, tx: &mut Tx| {
+            s.composer.text_mut(&slashed).insert("/");
+            edited(s, &slashed, tx);
+            tx.focus(key(&slashed), false);
+        };
         let mut slash = tool(at("slash"), "Shortcuts", Icon::Slash, false);
         // A command must be the whole message.
         slash = if written {
             slash.opacity(0.3).disabled(true)
         } else {
-            slash.on_press(move |s: &mut State, tx: &mut Tx| {
-                s.composer.text_mut(&slashed).insert("/");
-                edited(s, &slashed, tx);
-                tx.focus(key(&slashed), false);
-            })
+            slash.on_press(command.clone())
         };
         let (spoken, seen) = (spot.clone(), spot.clone());
         let team = &s.store().team;
         let hears = huddle::has_microphone(s);
         let speaks = !team.no_audio_clips && shows("audio") && hears;
         let films = !team.no_video_clips && shows("audio") && hears && huddle::has_camera(s);
+        // As in Slack, a menu holds what has no room.
+        let narrow = is_narrow(s, spot);
+        if narrow && (films || speaks || shows("slash")) {
+            let (anchor, seen, spoken) = (at("more"), spot.clone(), spot.clone());
+            let slash = shows("slash");
+            let more = tool(anchor.clone(), "More actions", Icon::Dots, false);
+            line = line.child(more.on_press(move |s: &mut State, tx: &mut Tx| {
+                let mut rows: Vec<menus::Row> = Vec::new();
+                if films {
+                    let seen = seen.clone();
+                    let film = move |s: &mut State, tx: &mut Tx| film::open(s, &seen, tx);
+                    rows.push(Item::new("Record video clip", Icon::Video, film).into());
+                }
+                if speaks {
+                    let spoken = spoken.clone();
+                    let speak = move |s: &mut State, tx: &mut Tx| clip::start(s, &spoken, tx);
+                    rows.push(Item::new("Record audio clip", Icon::Mic, speak).into());
+                }
+                if slash {
+                    let item = Item::new("Shortcuts", Icon::Slash, command.clone());
+                    rows.push(item.off(written).into());
+                }
+                menus::show(s, rows, [0.0; 2], tx);
+                menus::beside(s, anchor.clone(), Side::Top, Align::Start);
+            }));
+        }
+        let (films, speaks) = (films && !narrow, speaks && !narrow);
         let video = films.then(|| {
             tool(at("video"), "Record video clip", Icon::Video, false)
                 .on_press(move |s: &mut State, tx: &mut Tx| film::open(s, &seen, tx))
@@ -2183,7 +2211,7 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
             .children(records.then(rule))
             .children(video)
             .children(audio);
-        if shows("slash") {
+        if shows("slash") && !narrow {
             line = line.child(rule().ml(4.0)).child(slash);
         }
     }
@@ -2231,6 +2259,18 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
     }))
     .child(send_buttons(spot, ready))
     .children(plugin_buttons(s, spot))
+}
+
+/// Whether the box has no room for each tool.
+fn is_narrow(s: &State, spot: &Spot) -> bool {
+    let place = messages::Spot {
+        channel: spot.channel.clone(),
+        thread: spot.thread,
+        split: spot.split,
+    };
+    let width = place.width(s);
+    // The width is 0 before the first frame.
+    width > 0.0 && width < 420.0
 }
 
 /// What plugins add, after everything of Slack.

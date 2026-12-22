@@ -563,7 +563,7 @@ impl State {
     }
 
     pub fn open_threads(&mut self, tx: &mut Tx) {
-        self.send(Cmd::Threads);
+        self.send(Cmd::Threads { before: None });
         self.go(Page::Threads, tx);
     }
 

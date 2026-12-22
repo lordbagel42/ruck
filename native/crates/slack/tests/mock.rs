@@ -242,7 +242,7 @@ fn threads_users_and_search() {
     app.engine.send(cmd);
     app.until("the user loads", |app| app.store.user("ULEO").is_some());
 
-    app.engine.send(Cmd::Threads);
+    app.engine.send(Cmd::Threads { before: None });
     app.until("threads load", |app| app.store.threads_loaded);
     let thread = app
         .store

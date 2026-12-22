@@ -549,6 +549,11 @@ fn chat(world: &mut World, channel: &str, count: usize, now: u64, rng: &mut Rng,
                     world.insert(channel, message).expect("a seeded thread");
                 }
             }
+            // The user follows some of them and has read those.
+            if at.is_multiple_of(5) {
+                let key = (ME.to_owned(), channel.to_owned(), at);
+                world.subscriptions.entry(key).or_default().last_read = now;
+            }
         }
     }
 }

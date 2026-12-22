@@ -950,7 +950,22 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         }
         "subscriptions.thread.getView" => {
             let world = state.lock();
-            Ok(json!({"threads": threads(&world, me), "has_more": false}))
+            let mut found = threads(&world, me);
+            if let Some(before) = params.get("current_ts") {
+                let latest = |thread: &Value| {
+                    thread["root_msg"]["latest_reply"]
+                        .as_str()
+                        .map(str::to_owned)
+                };
+                found.retain(|thread| latest(thread).is_some_and(|ts| ts < *before));
+            }
+            let limit = params
+                .get("limit")
+                .and_then(|limit| limit.parse().ok())
+                .unwrap_or(10);
+            let more = found.len() > limit;
+            found.truncate(limit);
+            Ok(json!({"threads": found, "has_more": more}))
         }
         "subscriptions.thread.mark" => {
             let (channel, root, at) = (need("channel")?.to_owned(), at("thread_ts")?, at("ts")?);
@@ -1274,7 +1289,6 @@ fn threads(world: &World, me: &str) -> Vec<Value> {
                 .to_owned(),
         )
     });
-    out.truncate(20);
     out
 }
 

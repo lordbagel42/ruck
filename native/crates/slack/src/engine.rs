@@ -92,7 +92,9 @@ pub enum Cmd {
     Members(Id),
     /// Every public channel, for browsing.
     AllChannels,
-    Threads,
+    Threads {
+        before: Option<Ts>,
+    },
     /// The newest message of each direct message.
     Previews,
     Search {
@@ -327,7 +329,12 @@ pub enum Event {
         root: Ts,
         error: Error,
     },
-    Threads(Vec<ThreadPreview>),
+    /// Threads that the user follows, newest first. `first` ones replace what is known.
+    Threads {
+        threads: Vec<ThreadPreview>,
+        first: bool,
+        has_more: bool,
+    },
     Previews(Vec<(Id, Arc<Message>)>),
     Message {
         channel: Id,
@@ -1058,9 +1065,10 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 }
             }
         }
-        Cmd::Threads => {
-            let now = Ts::now().to_string();
-            let params = [("limit", "20"), ("current_ts", now.as_str())];
+        Cmd::Threads { before } => {
+            let before = before.map(|ts| ts.to_string());
+            let mut params = vec![("limit", "10")];
+            params.extend(before.as_deref().map(|ts| ("current_ts", ts)));
             match client.call("subscriptions.thread.getView", &params).await {
                 Ok(view) => {
                     let threads = view["threads"].as_array();
@@ -1080,7 +1088,11 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                             unread: unread_count as u32,
                         })
                     });
-                    out.send(Event::Threads(threads.collect()));
+                    out.send(Event::Threads {
+                        threads: threads.collect(),
+                        first: before.is_none(),
+                        has_more: view["has_more"] == true,
+                    });
                 }
                 Err(error) => out.send(failed("load your threads", error)),
             }

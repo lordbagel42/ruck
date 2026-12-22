@@ -160,6 +160,8 @@ pub struct Store {
     pub emoji: CustomEmoji,
     pub threads: Vec<ThreadPreview>,
     pub threads_loaded: bool,
+    /// Slack has older threads than these.
+    threads_more: bool,
     pub threads_unread: bool,
     pub thread_mentions: u32,
     pub usergroups: Vec<Usergroup>,
@@ -1001,10 +1003,32 @@ impl Store {
         })
     }
 
+    pub fn has_older_threads(&self) -> bool {
+        self.threads_more
+    }
+
+    /// The next page of the threads that the user follows.
+    pub fn load_older_threads(&mut self) -> Option<Cmd> {
+        let last = self.threads.last().filter(|_| self.threads_more)?;
+        let before = last.root.latest_reply.unwrap_or(last.root.ts);
+        self.threads_more = false;
+        Some(Cmd::Threads {
+            before: Some(before),
+        })
+    }
+
     pub fn mark_thread_read(&mut self, channel: &Id, root: Ts) -> Option<Cmd> {
-        let timeline = self.replies.get_mut(&(channel.clone(), root))?;
-        let newest = timeline.messages.last()?.ts;
-        let first = timeline.messages.first()?;
+        let timeline = self.replies.get(&(channel.clone(), root));
+        let timeline = timeline.filter(|timeline| timeline.load == Load::Ready);
+        let (first, newest) = match timeline {
+            Some(timeline) => (timeline.messages.first()?, timeline.messages.last()?.ts),
+            // The page of all threads has the newest replies of each.
+            None => {
+                let mut threads = self.threads.iter();
+                let thread = threads.find(|t| t.channel == *channel && t.root.ts == root)?;
+                (&thread.root, thread.replies.last()?.ts)
+            }
+        };
         if first.ts != root || !first.subscribed || first.last_read.is_some_and(|ts| ts >= newest) {
             return None;
         }
@@ -1187,13 +1211,28 @@ impl Store {
                     timeline.version += 1;
                 }
             }
-            Event::Threads(mut threads) => {
+            Event::Threads {
+                mut threads,
+                first,
+                has_more,
+            } => {
                 for thread in &mut threads {
                     thread.root = self.numbered(thread.root.clone());
                     thread.replies = self.number(std::mem::take(&mut thread.replies));
                 }
-                self.threads_unread = threads.iter().any(|thread| thread.unread > 0);
-                self.threads = threads;
+                if first {
+                    self.threads.clear();
+                }
+                let known = |new: &ThreadPreview| {
+                    let same =
+                        |t: &ThreadPreview| t.channel == new.channel && t.root.ts == new.root.ts;
+                    self.threads.iter().any(same)
+                };
+                threads.retain(|thread| !known(thread));
+                // A page that brings nothing new would come again and again.
+                self.threads_more = has_more && !threads.is_empty();
+                self.threads.append(&mut threads);
+                self.threads_unread = self.threads.iter().any(|thread| thread.unread > 0);
                 self.threads_loaded = true;
                 self.sidebar_version += 1;
             }
@@ -1485,9 +1524,22 @@ impl Store {
         {
             timeline.put(message.clone());
         }
-        if let Some(root) = message.thread_ts
-            && let Some(timeline) = self.replies.get_mut(&(channel.clone(), root))
-        {
+        let Some(root) = message.thread_ts.filter(|root| *root != message.ts) else {
+            return;
+        };
+        for thread in &mut self.threads {
+            if thread.channel == *channel
+                && thread.root.ts == root
+                && thread
+                    .replies
+                    .last()
+                    .is_none_or(|last| last.ts < message.ts)
+            {
+                thread.unread += u32::from(message.user.as_ref() != Some(&self.me));
+                thread.replies.push(message.clone());
+            }
+        }
+        if let Some(timeline) = self.replies.get_mut(&(channel.clone(), root)) {
             timeline.put(message);
         }
     }

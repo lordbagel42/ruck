@@ -166,7 +166,7 @@ fn a_message_sent_from_old_messages_shows_at_the_end() {
             panic!("not a send")
         };
         assert_eq!(texts(&store), ["old"], "there is a gap between the two");
-        assert!(store.timeline("C1").unwrap().leaving().is_some());
+        assert!(store.timeline("C1").unwrap().own.is_some());
         assert!(
             store.open(&"C1".into()).is_some(),
             "asks for the newest page"
@@ -190,6 +190,7 @@ fn a_message_sent_from_old_messages_shows_at_the_end() {
         }
         assert_eq!(texts(&store), ["new", "mine"]);
         let timeline = store.timeline("C1").unwrap();
+        assert!(timeline.own.is_some(), "a view can still go there");
         assert!(
             timeline
                 .messages

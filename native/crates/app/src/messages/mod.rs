@@ -587,7 +587,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 fn follow_own(s: &mut State, spot: &Spot, tx: &mut Tx) -> bool {
     let newest = {
         let store = s.store();
-        timeline(&store, spot).and_then(|timeline| timeline.leaving())
+        timeline(&store, spot).and_then(|timeline| timeline.own)
     };
     let Some(newest) = newest else { return false };
     let Some(reading) = s.messages.reading_mut(spot) else {

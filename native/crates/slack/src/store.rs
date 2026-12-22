@@ -60,6 +60,8 @@ pub struct Timeline {
     /// What that page may not have, because it came after the request: new messages, and the
     /// user's own ones while the list does not reach the newest message.
     late: Vec<Arc<Message>>,
+    /// The time of the newest message that the user sent from here.
+    pub own: Option<Ts>,
     used: u64,
 }
 
@@ -88,13 +90,6 @@ impl Timeline {
             Err(at) => self.messages.insert(at, message),
         }
         self.version += 1;
-    }
-
-    /// The time of the user's newest message, while it is on its way to Slack.
-    pub fn leaving(&self) -> Option<Ts> {
-        let newest = self.late.last().filter(|_| self.detached);
-        let newest = newest.or(self.messages.last())?;
-        (newest.delivery == Delivery::Sending).then_some(newest.ts)
     }
 
     /// The newest page is asked for now.
@@ -1869,11 +1864,13 @@ impl Store {
     /// Puts a message into the conversation and thread it belongs to.
     fn place(&mut self, channel: &Id, message: Arc<Message>, always: bool) {
         let message = self.numbered(message);
+        let own = (message.delivery == Delivery::Sending).then_some(message.ts);
         if (!message.is_reply() || message.is_broadcast())
             && let Some(timeline) = self.timelines.get_mut(channel)
             && (always || timeline.load != Load::Empty)
         {
             let sent = message.delivery == Delivery::Sent;
+            timeline.own = own.or(timeline.own);
             if timeline.asking || (timeline.detached && !sent) {
                 timeline.late.push(message.clone());
             }
@@ -1897,6 +1894,7 @@ impl Store {
             }
         }
         if let Some(timeline) = self.replies.get_mut(&(channel.clone(), root)) {
+            timeline.own = own.or(timeline.own);
             if timeline.asking {
                 timeline.late.push(message.clone());
             }

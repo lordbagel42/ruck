@@ -206,7 +206,10 @@ fn visible(s: &mut State, spot: &Spot, rows: &VisibleRows) -> bool {
         (Some(a), Some(b)) => when::day(a.secs()) == when::day(b.secs()),
         (a, b) => a.is_none() && b.is_none(),
     };
-    let changed = side != reading.new_side || !same_day;
+    let under = range.start > 0;
+    let line = spot.thread.is_some() && under != reading.under;
+    let changed = side != reading.new_side || !same_day || line;
+    reading.under = under;
     reading.new_side = side;
     reading.day = day;
     changed
@@ -475,7 +478,12 @@ fn new_banner(s: &State, spot: &Spot) -> Option<El> {
     if count == 0 {
         return None;
     }
-    let plural = if count == 1 { "" } else { "s" };
+    let what = match (spot.thread.is_some(), count) {
+        (true, 1) => "reply",
+        (true, _) => "replies",
+        (false, 1) => "message",
+        (false, _) => "messages",
+    };
     let more = timeline(&s.store(), spot)
         .is_some_and(|t| t.has_more && t.messages.first().is_some_and(|m| m.ts > line));
     let more = if more { "+" } else { "" };
@@ -505,7 +513,7 @@ fn new_banner(s: &State, spot: &Spot) -> Option<El> {
                 .items_center()
                 .child(arrow.el(13.0, white))
                 .child(
-                    text(format!("{count}{more} new message{plural}"))
+                    text(format!("{count}{more} new {what}"))
                         .font(theme::LABEL_BOLD)
                         .color(white),
                 )

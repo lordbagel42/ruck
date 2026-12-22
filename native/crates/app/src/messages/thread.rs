@@ -53,12 +53,18 @@ fn header(s: &State, channel: &Id, root: Ts) -> El {
     let alone =
         s.is_split() || s.pane_alone.get() || crate::view::is_wide(s) || ui::fills_window(s);
     let place = alone.then(|| place(s, channel)).flatten();
-    ui::pane_bar(s, "Thread")
-        .gap(4.0)
+    let bar = ui::pane_bar(s, "Thread");
+    // As in Slack, the line shows only while messages are under the bar.
+    let spot = Spot::new(s, channel, Some(root));
+    let bar = match s.messages.reading(&spot) {
+        Some(reading) if reading.under => bar.border_sides([0.0, 0.0, 1.0, 0.0], theme::border()),
+        _ => bar,
+    };
+    bar.gap(4.0)
         .child(row().grow(1.0).shrink().pl(8.0).children(place))
         .children(s.plugins.thread_header::<State>(&open))
         .children(super::moderation::button(s, channel, root))
-        .child(find::button(s, &Spot::new(s, channel, Some(root))))
+        .child(find::button(s, &spot))
         .child(
             ui::icon_button("thread-more", "More actions", Icon::More).on_press(
                 move |s: &mut State, tx: &mut Tx| {

@@ -255,6 +255,65 @@ fn a_channel_opens_where_the_reader_left_it() {
     assert_eq!(reader.shown(), before);
 }
 
+/// Nobody knows what the user has read of a thread that they do not follow.
+#[test]
+fn a_thread_opens_at_its_start_and_then_where_the_reader_left_it() {
+    let mut reader = Reader::new("cats");
+    let root = reader.say("How do you call them?");
+    let channel = reader.spot.channel.clone();
+    let mock = reader.window.rt.state.mock.as_ref().unwrap();
+    for at in 0..40 {
+        let (user, text) = (["UADA", "UZOE"][at % 2], format!("Name {at}"));
+        let root = root.to_string();
+        let reply = json!({"type": "message", "user": user, "text": text, "thread_ts": root});
+        mock.say(&channel, reply);
+    }
+    reader.rest();
+    let open = |reader: &mut Reader| {
+        reader.window.run(|s, tx| s.open_thread(&channel, root, tx));
+        reader.spot.thread = Some(root);
+        reader.window.until("the thread loads", |s| {
+            let store = s.store();
+            let thread = store.thread(&channel, root);
+            thread.is_some_and(|thread| thread.messages.len() == 41)
+        });
+        reader.rest();
+    };
+    let close = |reader: &mut Reader| {
+        reader.window.run(|s, tx| s.open_pane(None, tx));
+        reader.rest();
+    };
+    let top = |reader: &Reader, name: &str| {
+        let elements = reader.window.rt.elements().into_iter();
+        let mut found = elements.filter(|element| element.text.as_deref() == Some(name));
+        let top = found.next().map(|element| element.rect[1]);
+        top.filter(|top| LIST.contains(top))
+    };
+    let wheel = |reader: &mut Reader, by: f32| {
+        for _ in 0..40 {
+            reader.window.rt.wheel(1100.0, 400.0, by);
+            reader.window.frame();
+        }
+        reader.rest();
+    };
+    open(&mut reader);
+    assert!(reader.top_of(root).is_some_and(|top| top > LIST.start));
+    close(&mut reader);
+
+    open(&mut reader);
+    wheel(&mut reader, -10.0);
+    let middle = top(&reader, "Name 10");
+    assert!(middle.is_some() && top(&reader, "Name 0").is_none());
+    close(&mut reader);
+    open(&mut reader);
+    assert_eq!(top(&reader, "Name 10"), middle);
+
+    wheel(&mut reader, -100.0);
+    close(&mut reader);
+    open(&mut reader);
+    assert!(top(&reader, "Name 39").is_some());
+}
+
 #[test]
 fn a_jump_to_an_old_message_leads_back_to_the_newest() {
     let mut reader = Reader::new("general");

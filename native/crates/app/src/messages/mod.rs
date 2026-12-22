@@ -61,8 +61,8 @@ const BELOW: usize = 50;
 pub struct Ui {
     /// The lists that are open: of the page, of the side pane and of the split card.
     open: Vec<Reading>,
-    /// The reader's place in each channel they left before its end.
-    places: FxHashMap<Id, (String, f32)>,
+    /// The reader's place in each conversation and thread they left. None is the end.
+    places: FxHashMap<(Id, Option<Ts>), Option<(String, f32)>>,
     hovered: Option<(Spot, Ts)>,
     /// When an arrow key last went to a message. Then `hovered` is not where the pointer is.
     stepped: Option<f64>,
@@ -115,6 +115,8 @@ struct Reading {
     spot: Spot,
     goal: Option<Goal>,
     at_bottom: bool,
+    /// Something is above the first row that shows.
+    under: bool,
     /// More than a screen above the end.
     far: bool,
     /// The newest message that was read before these. The "New" line comes after it.
@@ -135,6 +137,7 @@ impl Reading {
             spot,
             goal: Some(goal),
             at_bottom: false,
+            under: false,
             far: false,
             new_line: None,
             new_side: None,
@@ -360,21 +363,21 @@ fn hover(s: &mut State, spot: &Spot, ts: Ts, on: bool, now: f64) {
 
 // ---- opening and leaving ----
 
-/// The reader goes. Remembers their place in the channel.
+/// The reader goes. Remembers their place in the conversation or the thread.
 fn leave(s: &mut State, reading: &Reading, tx: &mut Tx) {
-    if reading.spot.thread.is_some() {
+    let place = (reading.spot.channel.clone(), reading.spot.thread);
+    if reading.goal.is_some() {
         return;
     }
-    let channel = reading.spot.channel.clone();
-    if reading.at_bottom || reading.goal.is_some() {
-        s.messages.places.remove(&channel);
+    if reading.at_bottom {
+        s.messages.places.insert(place, None);
         return;
     }
     let (list, prefix) = (list::rows_key(&reading.spot), reading.spot.prefix());
-    tx.read_anchor(list, move |s: &mut State, place, _| {
-        if let Some((key, at)) = place {
+    tx.read_anchor(list, move |s: &mut State, anchor, _| {
+        if let Some((key, at)) = anchor {
             let key = key.strip_prefix(prefix).unwrap_or(&key).to_owned();
-            s.messages.places.insert(channel, (key, at));
+            s.messages.places.insert(place, Some((key, at)));
         }
     });
 }
@@ -490,14 +493,15 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
                 at.saturating_sub(SHOWN / 2)
             }
             Goal::Open => {
-                let place = s.messages.places.get(&spot.channel);
+                let place = (spot.channel.clone(), spot.thread);
+                let place = s.messages.places.get(&place);
                 let first_new = line.and_then(|line| {
                     let me = &store.me;
                     messages
                         .iter()
                         .position(|m| m.ts > line && m.user.as_ref() != Some(me))
                 });
-                if let Some((key, at)) = place.filter(|_| spot.thread.is_none()) {
+                if let Some(Some((key, at))) = place {
                     tx.scroll_key_to(format!("{}{key}", spot.prefix()), *at);
                     let top = Ts::parse(key).and_then(|ts| timeline.index_of(ts));
                     top.unwrap_or_default()
@@ -506,6 +510,10 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
                 {
                     tx.scroll_key_to(spot.key(messages[first].ts), NEW_FROM_TOP);
                     first.saturating_sub(1)
+                } else if line.is_none() && place.is_none() && spot.thread.is_some() {
+                    // Nobody knows what the user has read of a thread that they do not follow.
+                    tx.scroll_key_to(spot.key(messages[0].ts), 0.0);
+                    0
                 } else {
                     tx.scroll_to_bottom_instant(viewport);
                     last.saturating_sub(SHOWN)

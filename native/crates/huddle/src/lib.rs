@@ -11,14 +11,18 @@ pub mod clip;
 mod codec;
 mod fake;
 mod film;
+#[cfg(target_os = "linux")]
+mod linux;
 mod picture;
+#[cfg(target_os = "linux")]
+mod pixels;
 mod playout;
 pub mod signal;
 mod view;
 
 pub use audio::{Device, Devices, Fake, Voice};
 pub use fake::Scene;
-pub use film::{Film, Input};
+pub use film::{Film, Input, cameras};
 pub use picture::{Picture, Pool, Show};
 use tokio::sync::mpsc;
 pub use view::Watch;
@@ -67,6 +71,7 @@ pub struct Video {
 pub enum Filming {
     /// Pictures of this size come.
     Runs(usize, usize),
+    /// They ended by themselves, for example because the user stopped the share on the desktop.
     Ended,
     Failed(String),
 }
@@ -130,6 +135,20 @@ impl Call {
         // After the end nobody listens, and there is nothing left to command.
         let _ = self.commands.send(command);
     }
+}
+
+/// A film that nobody but its user sees.
+pub struct Preview(#[expect(dead_code, reason = "it runs until it is dropped")] film::Studio);
+
+/// Shows a film in its own place, without a call.
+pub fn preview(film: Film, news: impl Fn(Filming) + Send + 'static) -> std::io::Result<Preview> {
+    let studio = film::Studio::new(film, move |told| match told {
+        film::News::Runs(width, height) => news(Filming::Runs(width, height)),
+        film::News::Ended(Ok(())) => news(Filming::Ended),
+        film::News::Ended(Err(error)) => news(Filming::Failed(error.to_string())),
+        film::News::Frame(_) => {}
+    });
+    studio.map(Preview)
 }
 
 /// Joins a call. `event` runs on the thread of the call, so it must return quickly.

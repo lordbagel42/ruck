@@ -65,7 +65,7 @@ impl Film {
 /// Makes pictures on a thread of its own. It returns when [`Feed::wanted`] says no, or when the
 /// pictures end.
 pub trait Source: Send {
-    fn run(self: Box<Self>, feed: &Feed) -> Result<(), Error>;
+    fn run(self: Box<Self>, feed: &Arc<Feed>) -> Result<(), Error>;
 }
 
 /// The place where a source leaves its newest picture. One that nobody took in time is gone.
@@ -119,14 +119,19 @@ impl Feed {
         !wait.unwrap_or_else(PoisonError::into_inner).0.closed
     }
 
-    /// Takes a new picture, which `draw` makes in a frame that can hold an old one.
-    pub fn put(&self, draw: impl FnOnce(&mut Frame)) {
+    /// Takes a new picture, which `draw` makes in a frame that can hold an old one. A picture that
+    /// fails is lost.
+    pub fn put(&self, draw: impl FnOnce(&mut Frame) -> Result<(), Error>) {
         let mut frame = self.slot().spare.pop().unwrap_or_default();
         frame.at = Instant::now();
-        draw(&mut frame);
+        let good = draw(&mut frame).is_ok();
         self.change(|slot| {
-            let late = slot.frame.replace(frame);
-            slot.spare.extend(late);
+            let spare = if good {
+                slot.frame.replace(frame)
+            } else {
+                Some(frame)
+            };
+            slot.spare.extend(spare);
         });
     }
 }
@@ -200,15 +205,28 @@ impl Studio {
 fn open(film: &Film) -> Box<dyn Source> {
     match &film.input {
         Input::Fake(scene) => Box::new(scene.source(film.most, film.fps)),
+        #[cfg(target_os = "linux")]
+        Input::Camera(_) | Input::Screen => Box::new(crate::linux::Capture(film.clone())),
+        #[cfg(not(target_os = "linux"))]
         Input::Camera(_) | Input::Screen => Box::new(Missing),
     }
 }
 
+/// The cameras of this machine. Asking the system can take a while.
+pub fn cameras() -> Vec<crate::Device> {
+    #[cfg(target_os = "linux")]
+    return crate::linux::cameras();
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
+}
+
+#[cfg(not(target_os = "linux"))]
 struct Missing;
 
+#[cfg(not(target_os = "linux"))]
 impl Source for Missing {
-    fn run(self: Box<Self>, _: &Feed) -> Result<(), Error> {
-        Err("Taut cannot take pictures on this system".into())
+    fn run(self: Box<Self>, _: &Arc<Feed>) -> Result<(), Error> {
+        Err("Taut cannot take pictures on this system yet".into())
     }
 }
 

@@ -19,6 +19,12 @@ str0m.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14", default-features = false, features = ["screencast", "tokio"] }
+pipewire = "0.10"
+yuv = "0.8"
+zune-jpeg = "0.5"
+
 [dev-dependencies]
 serde_json.workspace = true
 reqwest.workspace = true

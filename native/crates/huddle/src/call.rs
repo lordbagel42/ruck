@@ -181,7 +181,7 @@ impl Shared {
     fn film(&mut self, film: Option<Film>) {
         self.film = None;
         let Some(film) = film else {
-            return (self.event)(Event::Film(Filming::Ended));
+            return;
         };
         self.takes += 1;
         let (id, inside) = (self.takes, self.inside.clone());

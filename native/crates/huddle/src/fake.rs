@@ -1,6 +1,9 @@
 //! A made-up camera and a made-up screen, which draw a picture that moves.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use crate::{
     codec::Error,
@@ -123,13 +126,14 @@ pub(crate) struct Drawn {
 }
 
 impl Source for Drawn {
-    fn run(self: Box<Self>, feed: &Feed) -> Result<(), Error> {
+    fn run(self: Box<Self>, feed: &Arc<Feed>) -> Result<(), Error> {
         let start = Instant::now();
         let mut next = start;
         while feed.wanted() {
             feed.put(|frame| {
                 frame.resize(self.size.0, self.size.1);
                 self.scene.draw(frame, start.elapsed().as_secs_f32());
+                Ok(())
             });
             next += self.step;
             if !feed.rest(next.saturating_duration_since(Instant::now())) {

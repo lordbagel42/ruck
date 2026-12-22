@@ -211,8 +211,11 @@ declare module 'taut' {
     | {
         text: string
         color?: Color
-        help?: string /** Fills the background. */
+        help?: string
+        /** Fills the background. */
         chip?: boolean
+        /** Puts it after the time of a message, not after the name. */
+        afterTime?: boolean
       }
 
   type Maybe<T> = T | null | undefined | false | void

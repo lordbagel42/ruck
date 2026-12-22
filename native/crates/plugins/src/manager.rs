@@ -211,6 +211,8 @@ pub struct Tag {
     pub help: Option<String>,
     /// Draws a filled chip instead of plain text.
     pub chip: bool,
+    /// Goes after the time of a message, not after the name.
+    pub after_time: bool,
 }
 
 impl Tag {
@@ -227,6 +229,7 @@ impl Tag {
             color: string("color"),
             help: string("help"),
             chip: value.get("chip").as_bool().unwrap_or(false),
+            after_time: value.get("afterTime").as_bool().unwrap_or(false),
         })
     }
 }

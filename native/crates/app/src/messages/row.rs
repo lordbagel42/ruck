@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use rune::{Cursor, El, Link, LinkPaint, Span, Tx, col, el, memo, rich, row, text};
 use rustc_hash::FxHasher;
-use taut_plugins::{Hook, Place};
+use taut_plugins::{Hook, Place, Tag};
 use taut_slack::body::{Block, Body, Inline, Style};
 use taut_slack::model::{ChannelKind, Delivery, Message};
 use taut_slack::{Id, Ts};
@@ -427,7 +427,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
                 .w_full()
                 .gap(8.0)
                 .items_start()
-                .children(named.then(|| head(s, spot, look)))
+                .children(named.then(|| head(s, spot, look, |_| true)))
                 .child(col().grow(1.0).shrink().min_w(0.0).children(contents(
                     s,
                     spot,
@@ -640,7 +640,7 @@ fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::C
 }
 
 /// The author's name and marks.
-fn head(s: &State, spot: &Spot, look: &Look) -> El {
+fn head(s: &State, spot: &Spot, look: &Look, shows: fn(&Tag) -> bool) -> El {
     let name = look.name.to_string();
     let end = name.len();
     let mut span = Span::new(0, end);
@@ -670,7 +670,7 @@ fn head(s: &State, spot: &Spot, look: &Look) -> El {
         .as_ref()
         .filter(|_| !spot.channel.starts_with('D'))
     {
-        line = line.children(profile::vip_mark(s, user, theme::muted(), theme::bg()));
+        line = line.children(profile::vip_mark(s, user, theme::text(), theme::bg()));
     }
     if look.is_app {
         line = line.child(ui::app_mark(look.is_workflow));
@@ -683,16 +683,29 @@ fn head(s: &State, spot: &Spot, look: &Look) -> El {
         };
         line = line.child(body::emoji(s, emoji, 16.0).help(help));
     }
-    line = line.children(look.tags.iter().map(look::tag));
-    line.children(look.decoration.tags.iter().map(look::tag))
+    let tags = look.tags.iter().filter(|tag| shows(tag));
+    line.children(tags.map(look::tag))
 }
 
 /// The line over a message: the author and the time.
 fn timed_head(s: &State, spot: &Spot, message: &Message, look: &Look) -> El {
     let in_thread = spot.thread.is_some();
-    head(s, spot, look)
+    let late = look.tags.iter().filter(|tag| tag.after_time);
+    let late = late.map(|tag| {
+        // The time in a thread is words, which need a mark between them and more words.
+        let dot = in_thread.then(|| text("•").font(theme::SMALL).color(theme::time()));
+        let gap = if in_thread { 0.0 } else { 2.0 };
+        row()
+            .ml(gap)
+            .mt(1.0)
+            .gap(4.0)
+            .children(dot)
+            .child(look::tag(tag))
+    });
+    head(s, spot, look, |tag| !tag.after_time)
         .w_full()
         .child(time(s, message, in_thread))
+        .children(late)
 }
 
 fn time(s: &State, message: &Message, in_thread: bool) -> El {

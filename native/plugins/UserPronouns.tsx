@@ -16,7 +16,9 @@ export default definePlugin({
     taut.messages.decorate(({ user, bot }) => {
       if (!user || bot || user === 'USLACKBOT') return
       const pronouns = taut.users.get(user)?.pronouns.replace(/\s+/g, ' ')
-      return pronouns ? { tag: pronouns.trim().slice(0, MAX_LENGTH) } : null
+      if (!pronouns) return null
+      const text = pronouns.trim().slice(0, MAX_LENGTH)
+      return { tag: { text, afterTime: true } }
     })
   },
 })

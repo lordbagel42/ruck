@@ -33,8 +33,8 @@ struct Session {
     /// The public key, or none once Slack took the binding away.
     key: Option<Vec<u8>>,
     used: HashSet<String>,
-    /// The next answer takes the binding away.
-    unbind: bool,
+    /// The next answer to a path with this start takes the binding away.
+    unbind: Option<&'static str>,
 }
 
 impl Bound {
@@ -46,15 +46,15 @@ impl Bound {
             user: user.to_owned(),
             key: Some(key),
             used: HashSet::new(),
-            unbind: false,
+            unbind: None,
         };
         self.open.insert(cookie.clone(), session);
         cookie
     }
 
-    pub fn unbind(&mut self) {
+    pub fn unbind(&mut self, at: &'static str) {
         for session in self.open.values_mut() {
-            session.unbind = true;
+            session.unbind = Some(at);
         }
     }
 }
@@ -141,7 +141,8 @@ pub async fn check(Shared(state): Shared<State>, mut request: Request, next: Nex
                     Err(error) => problem = Some(error),
                 }
             }
-            unbind = std::mem::take(&mut session.unbind);
+            let path = request.uri().path();
+            unbind = session.unbind.take_if(|at| path.starts_with(*at)).is_some();
             if unbind {
                 session.key = None;
             }

@@ -88,22 +88,24 @@ async fn every_kind_of_request_has_a_proof() {
     assert!(client.call("auth.test", &[]).await.is_err());
 }
 
+/// Any answer can do it, also the one that opens the socket.
 #[tokio::test(flavor = "multi_thread")]
 async fn slack_can_take_the_binding_away() {
-    let mock = organization();
-    let engine = Engine::start(sign_in(&mock).await, || {}).unwrap();
-    let client = engine.client().clone();
-    client.call("auth.test", &[]).await.unwrap();
-    mock.unbind_sessions();
-    let end = Instant::now() + Duration::from_secs(10);
-    let session = loop {
-        assert!(Instant::now() < end, "the app must hear of it");
-        client.call("auth.test", &[]).await.unwrap();
-        if let Some(Event::Session(session)) = engine.wait(Duration::from_millis(50)) {
-            break *session;
-        }
-    };
-    assert!(session.key.is_none());
-    use_all(&client).await;
-    use_all(&Client::new(session).unwrap()).await;
+    for at in ["/api/", "/rtm"] {
+        let mock = organization();
+        let session = sign_in(&mock).await;
+        mock.unbind_sessions(at);
+        let engine = Engine::start(session, || {}).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        let session = loop {
+            assert!(Instant::now() < end, "the app must hear of it at {at}");
+            if let Some(Event::Session(session)) = engine.wait(Duration::from_millis(50)) {
+                break *session;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert!(session.key.is_none());
+        use_all(engine.client()).await;
+        use_all(&Client::new(session).unwrap()).await;
+    }
 }

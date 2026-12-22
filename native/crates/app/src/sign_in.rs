@@ -792,7 +792,7 @@ mod tests {
             // Only the link of the organization wants a session that is bound to this device.
             assert_eq!(s.workspaces.list[0].session.key.is_some(), enterprise);
             if enterprise {
-                mock.unbind_sessions();
+                mock.unbind_sessions("/");
                 window.until("Taut keeps the session without its key", |s| {
                     s.send(taut_slack::Cmd::SetAway(false));
                     s.workspaces.list[0].session.key.is_none()

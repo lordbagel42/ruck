@@ -441,7 +441,7 @@ impl Client {
     }
 
     /// Follows what an answer says about the session.
-    fn learn(&self, head: &HeaderMap) {
+    pub(crate) fn learn(&self, head: &HeaderMap) {
         let unbound = head
             .get(proof::UNBIND)
             .and_then(|value| value.to_str().ok())

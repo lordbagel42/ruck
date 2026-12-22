@@ -2621,7 +2621,7 @@ async fn listen(
         HeaderValue::from_static(crate::client::USER_AGENT),
     );
     client.stamp("GET", &url, true, head).await?;
-    let (mut stream, _) = timeout(
+    let (mut stream, response) = timeout(
         Duration::from_secs(15),
         tokio_tungstenite::connect_async(request),
     )
@@ -2630,9 +2630,11 @@ async fn listen(
     .map_err(|error| {
         if let tungstenite::Error::Http(refused) = &error {
             report::note("socket", &format!("http_{}", refused.status().as_u16()));
+            client.learn(refused.headers());
         }
         network(error)
     })?;
+    client.learn(response.headers());
     let text = |frame: Value| tungstenite::Message::text(frame.to_string());
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut heard = Instant::now();

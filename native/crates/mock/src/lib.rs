@@ -273,9 +273,10 @@ impl Mock {
         self.state.bound().ended.clone()
     }
 
-    /// Takes the binding from all sessions, with the next answer that each of them gets.
-    pub fn unbind_sessions(&self) {
-        self.state.bound().unbind();
+    /// Takes the binding from all sessions, with the next answer that each of them gets for a path
+    /// with this start.
+    pub fn unbind_sessions(&self, at: &'static str) {
+        self.state.bound().unbind(at);
     }
 
     /// The user that a client signs in as by default.

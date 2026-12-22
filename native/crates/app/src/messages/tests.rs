@@ -308,6 +308,25 @@ fn messages_are_read_when_the_newest_one_shows() {
     assert!(has_read(&reader), "the reader got to it");
 }
 
+/// Slack's messages often name a group only by its ID.
+#[test]
+fn a_mention_of_a_group_shows_its_handle() {
+    let mut reader = Reader::new("general");
+    reader.say("Good morning <!subteam^S00DESIGN>");
+    let shows = |reader: &Reader, words: &str| {
+        let mut elements = reader.window.rt.elements().into_iter();
+        elements.any(|element| element.text.is_some_and(|text| text.contains(words)))
+    };
+    reader.window.until("the group loads", |s| {
+        s.store()
+            .usergroups
+            .iter()
+            .any(|group| &*group.id == "S00DESIGN")
+    });
+    reader.rest();
+    assert!(shows(&reader, "Good morning @design"));
+}
+
 #[test]
 fn messages_of_a_hidden_person_wait_for_a_press() {
     let mut reader = Reader::new("general");

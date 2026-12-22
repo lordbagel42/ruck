@@ -63,7 +63,7 @@ pub fn name(s: &State, item: &Inline) -> String {
     match item {
         Inline::User(user, _) => format!("@{}", s.user_name(user)),
         Inline::Channel { id, name, .. } => format!("#{}", channel_label(s, id, name.as_deref())),
-        Inline::Usergroup { handle, .. } => group_label(handle.as_deref()),
+        Inline::Usergroup { id, handle } => group_label(s, id, handle.as_deref()),
         Inline::Token { id, .. } => crate::builder::label(s, id),
         _ => String::new(),
     }
@@ -82,8 +82,12 @@ fn channel_label(s: &State, id: &Id, name: Option<&str>) -> String {
     }
 }
 
-fn group_label(handle: Option<&str>) -> String {
-    format!("@{}", handle.unwrap_or("group").trim_start_matches('@'))
+/// Slack's messages often have only the ID of a group.
+fn group_label(s: &State, id: &Id, handle: Option<&str>) -> String {
+    let store = s.store();
+    let known = store.usergroup(id).map(|group| group.handle.as_str());
+    let handle = known.or(handle).unwrap_or("group");
+    format!("@{}", handle.trim_start_matches('@'))
 }
 
 /// Applies the plugins' text and link rules. Without rules this copies nothing.
@@ -717,7 +721,7 @@ impl<'a> Run<'a> {
                 self.mention(&label, format!("c:{id}"), *style, false);
             }
             Inline::Usergroup { id, handle } => {
-                let label = group_label(handle.as_deref());
+                let label = group_label(self.s, id, handle.as_deref());
                 self.mention(&label, format!("g:{id}"), Style::default(), false);
             }
             Inline::Token { id, .. } => {

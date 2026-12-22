@@ -1,8 +1,11 @@
 //! Measures the way around a large workspace. Run it with `native/scripts/measure`.
 
+use std::sync::Arc;
+
 use rune::{Key, Mods};
+use taut_slack::Ts;
 use taut_slack::engine::Event;
-use taut_slack::model::{Channel, User};
+use taut_slack::model::{Channel, Message, User};
 use taut_slack::store::{Snapshot, Store};
 
 use crate::messages::speed::Times;
@@ -62,7 +65,22 @@ fn speed_of_a_large_workspace() {
             s.store_mut().apply(event, std::time::Instant::now());
         });
     })
-    .print("a channel gets news");
+    .print("a channel changes");
+    Times::of(400, |at| {
+        window.run(|s, _| {
+            let message = Message {
+                ts: Ts(2_000_000_000_000_000 + at as u64),
+                user: Some("U1".into()),
+                ..Message::default()
+            };
+            let event = Event::Message {
+                channel: format!("CLARGE{:05}", 4_000 + at).as_str().into(),
+                message: Arc::new(message),
+            };
+            s.store_mut().apply(event, std::time::Instant::now());
+        });
+    })
+    .print("a message arrives elsewhere");
     window.press_with(
         Key::Command('k'),
         Mods {

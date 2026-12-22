@@ -329,9 +329,14 @@ fn sidebar_places_each_channel_once() {
 
 #[test]
 fn natural_order() {
-    let mut names = ["team-10", "Team-2", "apple", "team-1b", "team-1"];
+    let mut names = [
+        "team-10", "élan", "Team-2", "apple", "team-1b", "ècole", "team-1",
+    ];
     names.sort_by(|a, b| natural(a, b));
-    assert_eq!(names, ["apple", "team-1", "team-1b", "Team-2", "team-10"]);
+    let sorted = [
+        "apple", "team-1", "team-1b", "Team-2", "team-10", "ècole", "élan",
+    ];
+    assert_eq!(names, sorted);
 }
 
 #[test]

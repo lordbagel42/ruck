@@ -15,7 +15,7 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 use crate::model::AVATARS;
 use crate::proof::{self, Kept, Key};
-use crate::{Id, magic, report, trace};
+use crate::{Id, guard, magic, report, trace};
 
 /// Where to connect and how to prove who the user is. The mock server and real Slack only differ
 /// in `base_url`.
@@ -561,6 +561,7 @@ impl Client {
         workspace: bool,
         plugin: bool,
     ) -> Result<Value, Error> {
+        guard::check(method, params.iter().copied())?;
         let (token, route) = self.session.place(workspace);
         let mut url = parse_url(&format!("{}/api/{method}", self.session.base_url))?;
         if let Some(route) = route {
@@ -670,6 +671,8 @@ impl Client {
         name: String,
         bytes: Vec<u8>,
     ) -> Result<Value, Error> {
+        let named = params.iter().map(|(name, value)| (&**name, &**value));
+        guard::check(method, named)?;
         let request = || {
             let part = Part::bytes(bytes.clone()).file_name(name.clone());
             let mut form = Form::new()
@@ -719,6 +722,7 @@ impl Client {
     }
 
     async fn edge_as(&self, what: &str, mut args: Value, plugin: bool) -> Result<Value, Error> {
+        guard::check(what, std::iter::empty())?;
         let base = {
             // One caller asks for the address and the others wait for it.
             let mut edge = self.edge.lock().await;
@@ -1111,7 +1115,7 @@ async fn still<T, E: Into<Error>>(work: impl Future<Output = Result<T, E>>) -> R
 }
 
 /// Whether a method only reads, by the words that Slack uses in its names.
-fn only_asks(method: &str) -> bool {
+pub(crate) fn only_asks(method: &str) -> bool {
     let last = method.rsplit(['.', '/']).next().unwrap_or_default();
     let words = [
         "get",

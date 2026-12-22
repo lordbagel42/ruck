@@ -26,7 +26,7 @@ use crate::model::{
     Extras, Message, SearchHit, Section, Team, ThreadPreview, ThreadsState, User, Usergroup, View,
     decode_each,
 };
-use crate::{report, trace};
+use crate::{guard, report, trace};
 
 pub const PAGE: usize = 60;
 const USERS_PER_CALL: usize = 100;
@@ -717,7 +717,9 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<Cmd>, out: Out) {
                 if let Some(thread) = thread {
                     frame["thread_ts"] = json!(thread);
                 }
-                socket_tx.send(Signal::Frame(frame)).ok();
+                if guard::may_type(&channel) {
+                    socket_tx.send(Signal::Frame(frame)).ok();
+                }
             }
             Cmd::WatchPresence(ids) => {
                 socket_tx.send(Signal::Presence(ids)).ok();

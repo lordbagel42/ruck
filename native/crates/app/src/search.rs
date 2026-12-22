@@ -40,6 +40,9 @@ enum Tab {
     Channels,
 }
 
+/// Slack's setting for the last order that the user picked.
+const LAST_SORT: &str = "search_sort";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Sort {
     #[default]
@@ -50,6 +53,24 @@ enum Sort {
 
 impl Sort {
     const ALL: [Self; 3] = [Self::Relevant, Self::Newest, Self::Oldest];
+
+    /// Where a new search begins: the last choice, where the user wants to keep that.
+    fn first(s: &State) -> Self {
+        let store = s.store();
+        let keeps = store.pref_on("stick_user_sort", false);
+        let last = store.pref_text(LAST_SORT);
+        let known = Self::ALL.into_iter().find(|sort| sort.name() == last);
+        known.filter(|_| keeps).unwrap_or_default()
+    }
+
+    /// Slack's name for it in [`LAST_SORT`].
+    fn name(self) -> &'static str {
+        match self {
+            Self::Relevant => "score",
+            Self::Newest => "timestamp",
+            Self::Oldest => "oldest",
+        }
+    }
 
     fn label(self) -> &'static str {
         match self {
@@ -101,6 +122,7 @@ pub fn scope(s: &State, channel: &Id) -> String {
 }
 
 pub fn open(s: &mut State, query: &str, tx: &mut Tx) {
+    let sort = Sort::first(s);
     s.search = Ui {
         query: query.to_owned(),
         // Another search from the results stays on the tab.
@@ -109,7 +131,7 @@ pub fn open(s: &mut State, query: &str, tx: &mut Tx) {
         } else {
             Tab::default()
         },
-        sort: s.search.sort,
+        sort,
         load: Load::Loading,
         files: files::List::loading(),
         ..Ui::default()
@@ -521,6 +543,7 @@ fn filters(s: &State) -> El {
                     let rows = Sort::ALL.map(|sort| {
                         Item::plain(sort.label(), move |s, tx| {
                             s.search.sort = sort;
+                            crate::settings::set(s, LAST_SORT, sort.name());
                             let query = s.search.query.clone();
                             open(s, &query, tx);
                         })

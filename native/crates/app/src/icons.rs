@@ -138,6 +138,8 @@ pub enum Icon {
     Heading(u8),
     Vip,
     Rail,
+    /// Two companies in one conversation.
+    Shared,
     Brush,
     Message,
     Globe,
@@ -434,6 +436,9 @@ impl Icon {
             }
             Self::Vip => {
                 "M4.5 3h11A1.5 1.5 0 0 1 17 4.5v11a1.5 1.500 0 0 1-1.500 1.500h-11A1.500 1.500 0 0 1 3 15.500v-11A1.500 1.500 0 0 1 4.500 3zM5.500 8l1.500 4 1.500-4M10.500 8v4M12.500 12V8h1a1.200 1.200 0 0 1 0 2.400h-1"
+            }
+            Self::Shared => {
+                "M7.500 4.500L2 10l5.500 5.500L13 10zM12.500 4.500L7 10l5.500 5.500L18 10z"
             }
             Self::Rail => {
                 "M6 3h3.500v3.500H6zM6 8.300h3.500v3.500H6zM6 13.500h3.500V17H6zM13.500 3v14"

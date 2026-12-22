@@ -180,10 +180,11 @@ pub fn rail(s: &State) -> El {
     let creates = menus::is_open(s, "create");
     let chrome = s.prefs.chrome();
     let counts = sidebar::waiting(s);
-    let (compact, home_dot) = {
+    let (compact, home_dot, threads) = {
         let store = s.store();
         let compact = store.pref_on("ia4_compact_mode", false);
-        (compact, store.pref_on("home_unread_dot", true))
+        let threads = store.pref_on("activity_include_threads_in_badge_count", false);
+        (compact, store.pref_on("home_unread_dot", true), threads)
     };
     let hides = |name| !settings::shows_tab(s, name);
     let tab = |key: &'static str,
@@ -315,7 +316,7 @@ pub fn rail(s: &State) -> El {
             "Activity",
             Tab::Activity,
             [Icon::Bell, Icon::BellFilled],
-            0,
+            s.activity.count(threads),
             s.activity.is_unread(),
         ))
         .children((!hides("unified-files")).then(|| {
@@ -376,7 +377,12 @@ pub fn rail(s: &State) -> El {
                 .cursor(Cursor::Pointer)
                 .size(36.0, 36.0)
                 .on_press(open_account_menu)
-                .child(ui::avatar_on(s, &me, 36.0, chrome.on_window)),
+                .child(ui::avatar_on(
+                    s,
+                    &me,
+                    36.0,
+                    [chrome.presence, chrome.on_window],
+                )),
         )
 }
 

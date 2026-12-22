@@ -19,6 +19,7 @@ use taut_slack::store::Snapshot;
 use taut_slack::{Id, Store};
 
 use crate::looks::LOOKS;
+use crate::own_theme;
 use crate::theme::{self, Chrome, Look, Mode};
 
 /// The app's own settings. Change them in `State::prefs`; `State::poll` saves them.
@@ -34,7 +35,7 @@ pub struct Prefs {
     pub list_width: f32,
     pub pane_width: f32,
     pub mode: Mode,
-    /// The name of one of `looks::LOOKS`.
+    /// The name of one of `looks::LOOKS`, or an own theme as Slack saves it.
     pub sidebar_theme: String,
     /// The name of a font in the preferences. Empty for Lato.
     pub font: String,
@@ -66,14 +67,17 @@ impl Default for Prefs {
 
 impl Prefs {
     /// The colours of the rail and the sidebar.
-    pub fn chrome(&self) -> &'static Chrome {
+    pub fn chrome(&self) -> Chrome {
+        let light = theme::is_light();
+        if self.sidebar_theme.starts_with('{') {
+            let own = own_theme::cached(&self.sidebar_theme, |own, _| own[usize::from(light)]);
+            if let Some(own) = own {
+                return own;
+            }
+        }
         let picked = |look: &&Look| look.name == self.sidebar_theme;
         let look = LOOKS.iter().find(picked).unwrap_or(&LOOKS[0]);
-        if theme::is_light() {
-            &look.light
-        } else {
-            &look.dark
-        }
+        if light { look.light } else { look.dark }
     }
 }
 

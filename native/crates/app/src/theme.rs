@@ -202,6 +202,8 @@ pub struct Chrome {
     pub on_selected: Color,
     pub badge: Color,
     pub on_badge: Color,
+    /// The dot of a person who is there.
+    pub presence: Color,
 }
 
 impl Chrome {

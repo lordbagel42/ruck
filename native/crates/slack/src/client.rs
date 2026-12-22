@@ -105,6 +105,8 @@ pub struct Client {
 /// A file to upload.
 pub struct NewFile {
     pub name: String,
+    /// What a picture shows, for people who cannot see it.
+    pub description: String,
     pub bytes: Vec<u8>,
     /// What Slack calls the kind of text in it, where that is known.
     pub kind: Option<String>,
@@ -344,7 +346,7 @@ impl Client {
         file.flush().await.map_err(disk)
     }
 
-    /// Uploads files and shares them as one message. `report` hears the part that is sent, from 0
+    /// Uploads files, each with its name and description, and shares them as one message. `report` hears the part that is sent, from 0
     /// to 1, on a network thread.
     pub async fn upload(
         &self,
@@ -358,10 +360,19 @@ impl Client {
         let report = Arc::new(report);
         let mut before = 0;
         let mut done = Vec::with_capacity(files.len());
-        for NewFile { name, bytes, kind } in files {
+        for NewFile {
+            name,
+            description,
+            bytes,
+            kind,
+        } in files
+        {
             let length = bytes.len().to_string();
             let mut params = vec![("filename", name.as_str()), ("length", &length)];
             params.extend(kind.as_deref().map(|kind| ("snippet_type", kind)));
+            if !description.is_empty() {
+                params.push(("alt_txt", &description));
+            }
             let slot = self.call("files.getUploadURLExternal", &params).await?;
             let url = slot["upload_url"].as_str().unwrap_or_default();
             let size = bytes.len();

@@ -131,7 +131,6 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
         if !rows.is_empty() {
             rows.push(Row::Divider);
         }
-        let show = store.pref_text("sidebar_behavior").to_owned();
         let boost = on("boost_mentions", false);
         let mut unread = Vec::new();
         for (at, section) in cache.sections.iter().enumerate() {
@@ -140,17 +139,23 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
             let mentions = |id: &&Id| boost && store.channel(id).is_some_and(|c| c.mentions > 0);
             let first = section.channels.iter().filter(mentions);
             let rest = section.channels.iter().filter(|id| !mentions(id));
-            for id in first.chain(rest) {
+            let muted = section.muted.iter().filter(|id| {
+                let mentions = store.channel(id).is_some_and(|c| c.mentions > 0);
+                mentions || matches!(&s.page, Page::Channel(open) if open == *id)
+            });
+            let show = store.section_shows(section);
+            let month = crate::times::now() - 30 * 86_400;
+            for id in first.chain(rest).chain(muted) {
                 let channel = store.channel(id);
                 let waits = channel.is_some_and(|c| store.is_unread(c));
                 let mention = channel.is_some_and(|c| c.mentions > 0);
                 let open = matches!(&s.page, Page::Channel(open) if open == id);
                 // A closed section still shows what needs the user.
-                let shown = match show.as_str() {
-                    "hide_read_channels" => waits,
-                    "show_mentions_only" => mention,
-                    "hide_read_channels_unless_starred" => {
-                        waits || !closed && section.kind == "stars"
+                let shown = match show {
+                    "hid" => waits,
+                    "mentions" => mention,
+                    "active" => {
+                        waits || !closed && channel.is_some_and(|c| c.latest.secs() > month)
                     }
                     _ => waits || !closed,
                 };
@@ -688,6 +693,7 @@ fn section(s: &State, section: &SidebarSection) -> El {
         "stars" => Icon::Star.el(16.0, chrome.text),
         "channels" => Icon::HashBox.el(16.0, chrome.text),
         "direct_messages" => Icon::Dms.el(16.0, chrome.text),
+        "slack_connect" => Icon::Shared.el(16.0, chrome.text),
         _ => Icon::Folder.el(16.0, chrome.text),
     };
     let chevron = if closed {
@@ -815,12 +821,18 @@ pub struct Moved(pub Id);
 pub fn channel_mark(s: &State, channel: &Channel, color: rune::Color) -> El {
     let slot = el().size(20.0, 20.0).center();
     match (channel.kind, &channel.user) {
-        (ChannelKind::Im, Some(user)) if s.store().pref_on("show_sidebar_avatars", false) => {
-            slot.child(ui::avatar_on(s, user, 20.0, color))
-        }
-        (ChannelKind::Im, Some(user)) => {
-            slot.child(ui::presence_dot_on(s.store().is_active(user), 9.0, color))
-        }
+        (ChannelKind::Im, Some(user)) if s.store().pref_on("show_sidebar_avatars", false) => slot
+            .child(ui::avatar_on(
+                s,
+                user,
+                20.0,
+                [s.prefs.chrome().presence, color],
+            )),
+        (ChannelKind::Im, Some(user)) => slot.child(ui::presence_dot_on(
+            s.store().is_active(user),
+            9.0,
+            [s.prefs.chrome().presence, color],
+        )),
         (ChannelKind::Mpim, _) => {
             let others = channel.people.len().saturating_sub(1);
             slot.child(

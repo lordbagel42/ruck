@@ -35,6 +35,9 @@ pub fn view(s: &State, spot: &Spot, message: &Message, held: Option<&str>) -> Ve
         .collect()
 }
 
+/// Slack's 20 MB, over which a linked picture stays closed.
+const MOST_BYTES: u64 = 20 << 20;
+
 /// Whether the user wants to see this preview of a link.
 fn shows(s: &State, attachment: &Attachment) -> bool {
     let prefs = s.store().prefs;
@@ -76,7 +79,23 @@ fn one(s: &State, spot: &Spot, message: &Message, attachment: &Attachment) -> El
     if !attachment.fields.is_empty() {
         content = content.child(fields(s, attachment));
     }
-    let shown = attachment.from_url.is_none() || s.store().prefs.show_linked_media;
+    let prefs = s.store().prefs;
+    let key = (spot.channel.clone(), message.ts);
+    let fits = prefs.show_large_media
+        || attachment.image_bytes <= MOST_BYTES
+        || s.messages.released.contains(&key);
+    let linked = attachment.from_url.is_some();
+    let shown = !linked || prefs.show_linked_media && fits;
+    if linked && prefs.show_linked_media && !fits {
+        let size = attachment.image_bytes >> 20;
+        content = content.child(
+            ui::link("show-large", &format!("Show the picture ({size} MB)"))
+                .mt(4.0)
+                .on_press(move |s: &mut State| {
+                    s.messages.released.insert(key.clone());
+                }),
+        );
+    }
     if let Some(image) = attachment.image.as_ref().filter(|_| shown) {
         content = content.child(files::picture(s, image).mt(5.0));
     }

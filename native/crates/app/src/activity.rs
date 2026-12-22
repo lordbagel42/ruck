@@ -112,6 +112,13 @@ impl Item {
 }
 
 impl Ui {
+    /// How many new things name the user, and how many threads have replies.
+    pub fn count(&self, threads: bool) -> u32 {
+        let counts =
+            |item: &&Item| item.unread && (threads || !matches!(item.what, What::Thread { .. }));
+        self.items.iter().filter(counts).count() as u32
+    }
+
     pub fn is_unread(&self) -> bool {
         self.items.iter().any(|item| item.unread)
     }

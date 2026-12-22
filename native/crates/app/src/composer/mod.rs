@@ -27,11 +27,12 @@ use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::menus::{self, Item};
-use crate::overlay::{self, Confirm};
+use crate::overlay::{self, Confirm, Never, Overlay};
 use crate::state::State;
-use crate::{blocks, emoji_picker, theme, times, ui};
+use crate::{blocks, emoji_picker, sections, theme, times, ui};
 
 pub use complete::view as suggestions;
+use upload::Attached;
 pub use upload::{attach_paths, drop_zone, rename_view};
 
 /// How far the box grows in place of a message.
@@ -883,12 +884,12 @@ fn send(s: &mut State, spot: &Spot, content: Body, tx: &mut Tx) {
         Outcome::Taken => clear(s, spot),
         Outcome::Send(text) => {
             let content = (text == written).then_some(content);
-            deliver(s, spot, text, content, tx);
+            ask_first(s, spot, text, content, tx);
         }
         Outcome::Ask { title, text, ok } => {
             let spot = spot.clone();
             let run = Rc::new(move |s: &mut State, tx: &mut Tx| {
-                deliver(s, &spot, written.clone(), Some(content.clone()), tx);
+                ask_first(s, &spot, written.clone(), Some(content.clone()), tx);
             });
             overlay::confirm(
                 s,
@@ -902,6 +903,71 @@ fn send(s: &mut State, spot: &Spot, content: Body, tx: &mut Tx) {
             );
         }
     }
+}
+
+/// Asks what the user wants to know before pictures and files go out.
+fn ask_first(s: &mut State, spot: &Spot, text: String, content: Option<Body>, tx: &mut Tx) {
+    let files = s
+        .composer
+        .drafts
+        .get(spot)
+        .map_or(&[][..], |draft| &draft.files);
+    let bare = |file: &&Attached| file.is_picture() && file.description.is_empty();
+    let bare = files.iter().filter(bare).count();
+    let (reminds, warns) = {
+        let store = s.store();
+        let outside = store
+            .channel(&spot.channel)
+            .is_some_and(|one| one.is_external);
+        let warns = !store.pref_on("hide_sc_files_sharing_speed_bump", false);
+        (
+            bare > 0 && store.pref_on("a11y_show_alt_text_reminders", false),
+            outside && warns && !files.is_empty(),
+        )
+    };
+    let place = spot.clone();
+    let go: overlay::Run =
+        Rc::new(move |s, tx| deliver(s, &place, text.clone(), content.clone(), tx));
+    let external = move |s: &mut State, go: overlay::Run| {
+        let ask = Confirm {
+            title: "Share outside your organization?".into(),
+            text: "People from other organizations are in this conversation. They can see and download what you share.".into(),
+            ok: "Send".into(),
+            danger: false,
+            run: go,
+        };
+        let never = Never {
+            label: "Don’t show this again",
+            cancel: "Cancel",
+            pref: "hide_sc_files_sharing_speed_bump",
+            value: "true",
+        };
+        overlay::push(s, Overlay::Prompt(ask, never));
+    };
+    if !reminds {
+        return if warns { external(s, go) } else { go(s, tx) };
+    }
+    let what = if bare == 1 {
+        "picture has"
+    } else {
+        "pictures have"
+    };
+    let ask = Confirm {
+        title: "Add image descriptions?".into(),
+        text: format!(
+            "{bare} {what} no description (alt text). People who cannot see a picture need one. Click a picture to add it."
+        ),
+        ok: "Send Anyway".into(),
+        danger: false,
+        run: Rc::new(move |s, tx| {
+            if warns {
+                external(s, go.clone())
+            } else {
+                go(s, tx)
+            }
+        }),
+    };
+    overlay::push(s, Overlay::Ask(ask, "Go Back".into()));
 }
 
 fn deliver(s: &mut State, spot: &Spot, text: String, content: Option<Body>, tx: &mut Tx) {
@@ -935,6 +1001,9 @@ pub fn view(s: &State, channel: &Id, thread: Option<Ts>, cx: &mut Cx<State>) -> 
         return outer.pb(20.0).child(other);
     }
     let mut area = outer.gap(8.0);
+    if thread.is_none() {
+        area = area.children(sections::offer(s, channel));
+    }
     if s.plugins.draws(Hook::ComposerBanner) {
         let content = s.composer.text(&spot).map(draft::read);
         let text = body::to_mrkdwn(&content.unwrap_or_default());
@@ -1047,7 +1116,7 @@ fn closed(s: &State, channel: &Channel, thread: Option<Ts>) -> Option<El> {
         return Some(
             note(format!("You are looking at {name}")).child(
                 ui::button("join", "Join channel", ui::Look::Primary)
-                    .on_press(move |s: &mut State, _: &mut Tx| s.send(Cmd::Join(id.clone()))),
+                    .on_press(move |s: &mut State, _: &mut Tx| sections::join(s, &id)),
             ),
         );
     }

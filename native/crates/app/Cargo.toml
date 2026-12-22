@@ -11,6 +11,8 @@ publish.workspace = true
 tooling = ["rune/tooling"]
 
 [dependencies]
+iana-time-zone = "0.1"
+material-colors = { version = "0.5.0", default-features = false, features = ["std"] }
 rune.workspace = true
 rune-highlights.workspace = true
 rune-notify.workspace = true

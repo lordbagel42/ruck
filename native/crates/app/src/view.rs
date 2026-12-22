@@ -10,8 +10,8 @@ use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
     canvas, channel_tabs, chrome, compose, composer, details, directory, drafts, files, header,
-    lists, messages, overlay, plugin_ui, profile, search, settings, sidebar, sign_in, switcher,
-    theme, ui, unreads,
+    lists, messages, overlay, own_theme, plugin_ui, profile, search, settings, sidebar, sign_in,
+    switcher, theme, ui, unreads,
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -227,6 +227,13 @@ pub const SCENES: &[Scene] = &[
     }),
     ("preferences-appearance", |s| {
         s.scene = Some(|s, _| settings::open(s, "Appearance"));
+    }),
+    ("preferences-theme", |s| {
+        s.scene = Some(|s, _| {
+            let theme = own_theme::Theme::import("#124426, #350D36, #EEB317, #392104");
+            s.prefs.sidebar_theme = theme.map_or_else(String::new, |t| t.save());
+            settings::open(s, "Appearance");
+        });
     }),
     ("preferences-messages", |s| {
         s.scene = Some(|s, _| settings::open(s, "Messages & media"));

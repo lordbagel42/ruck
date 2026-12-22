@@ -43,12 +43,17 @@ pub enum Overlay {
     Confirm(Confirm),
     /// The same with another word on the button that closes it.
     Ask(Confirm, String),
+    /// The same with a box that stops the question for good.
+    Prompt(Confirm, Never),
     /// A window that an app opened.
     App,
     /// The list of a control in an app's block.
     AppList,
     /// Adds a link to the message, or changes one.
     Link,
+    /// Picks a colour of the user's theme, beside its field.
+    Color(String),
+    ThemeImport,
     /// Sets the user's own status.
     Status,
     /// Changes the user's own profile.
@@ -94,6 +99,16 @@ pub struct Confirm {
     pub run: Run,
 }
 
+/// The box in a question that never wants to be asked again: the setting that it changes.
+#[derive(Clone, Copy)]
+pub struct Never {
+    pub label: &'static str,
+    /// The word on the button that closes the question.
+    pub cancel: &'static str,
+    pub pref: &'static str,
+    pub value: &'static str,
+}
+
 struct Toast {
     id: u64,
     text: String,
@@ -106,6 +121,8 @@ pub struct Ui {
     below: Vec<Overlay>,
     toasts: Vec<Toast>,
     count: u64,
+    /// Whether the box of [`Never`] is on.
+    never: bool,
 }
 
 pub fn toast(s: &mut State, text: String, tx: &mut Tx) {
@@ -146,6 +163,7 @@ pub fn confirm(s: &mut State, confirm: Confirm) {
 
 /// Opens a window over the one that is open. [`close`] goes back to it.
 pub fn push(s: &mut State, overlay: Overlay) {
+    s.overlays.never = false;
     match s.overlay.replace(overlay) {
         // A menu never stays under what it opens.
         None | Some(Overlay::Menu) => {}
@@ -202,11 +220,14 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Section => crate::sections::edit_view(s),
         Overlay::ChannelLink => crate::channel_tabs::link_view(s),
         Overlay::CreateChannel => crate::create::view(s),
-        Overlay::Confirm(confirm) => confirm_view(confirm, "Cancel"),
-        Overlay::Ask(confirm, cancel) => confirm_view(confirm, cancel),
+        Overlay::Confirm(confirm) => confirm_view(s, confirm, "Cancel", None),
+        Overlay::Ask(confirm, cancel) => confirm_view(s, confirm, cancel, None),
+        Overlay::Prompt(confirm, never) => confirm_view(s, confirm, never.cancel, Some(never)),
         Overlay::App => blocks::window(s, cx),
         Overlay::AppList => blocks::list_view(s),
         Overlay::Link => composer::link::view(s, cx),
+        Overlay::Color(anchor) => settings::color_view(s, anchor),
+        Overlay::ThemeImport => settings::import_view(s),
         Overlay::Status => profile::status_view(s, cx),
         Overlay::Profile => profile::edit_view(s, cx),
         Overlay::FileName => composer::rename_view(s),
@@ -260,13 +281,18 @@ fn toasts(s: &State) -> El {
         }))
 }
 
-fn confirm_view(confirm: &Confirm, cancel: &str) -> El {
+fn confirm_view(s: &State, confirm: &Confirm, cancel: &str, never: Option<&Never>) -> El {
     let run = confirm.run.clone();
     let look = if confirm.danger {
         Look::Danger
     } else {
         Look::Primary
     };
+    let never = never.copied();
+    let stop = never.map(|never| {
+        settings::option("never", never.label, "", s.overlays.never, false)
+            .on_press(|s: &mut State| s.overlays.never = !s.overlays.never)
+    });
     let body = (!confirm.text.is_empty()).then(|| {
         text(confirm.text.clone())
             .font(theme::BODY)
@@ -278,7 +304,7 @@ fn confirm_view(confirm: &Confirm, cancel: &str) -> El {
         "confirm",
         &confirm.title,
         480.0,
-        body.into_iter().collect(),
+        body.into_iter().chain(stop).collect(),
         vec![
             ui::button("confirm-cancel", cancel, Look::Plain).on_press(close),
             ui::button("confirm-ok", &confirm.ok, look)
@@ -286,6 +312,9 @@ fn confirm_view(confirm: &Confirm, cancel: &str) -> El {
                 .default_button()
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     close(s, tx);
+                    if let Some(never) = never.filter(|_| s.overlays.never) {
+                        settings::set(s, never.pref, never.value);
+                    }
                     run(s, tx);
                 }),
         ],

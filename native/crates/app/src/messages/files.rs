@@ -101,7 +101,7 @@ pub fn single(s: &State, file: &File) -> El {
     if file.is_image() {
         let shown = body::Picture {
             url: file.picture_url().to_owned(),
-            alt: file.label().to_owned(),
+            alt: file.spoken().to_owned(),
             width: file.original_w,
             height: file.original_h,
         };
@@ -358,7 +358,7 @@ fn thumbnail(channel: &Id, ts: Ts, file: &File, picture: El) -> El {
     picture
         .key(format!("image-{}", file.id))
         .role("button")
-        .label(file.label().to_owned())
+        .label(file.spoken().to_owned())
         .cursor(Cursor::ZoomIn)
         .hover_group()
         .on_press(move |s: &mut State, tx: &mut Tx| {

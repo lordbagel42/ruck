@@ -237,7 +237,8 @@ pub enum Cmd {
         channel: Id,
         thread: Option<Ts>,
         comment: String,
-        files: Vec<(String, Source)>,
+        /// The name, description and content of each one.
+        files: Vec<(String, String, Source)>,
     },
     /// Any Web API method that changes something. Slack's own events bring the result, so only a
     /// failure is reported.
@@ -657,7 +658,14 @@ async fn boot(client: Client, out: Out, hurry: Arc<tokio::sync::Notify>) {
         out.send(Event::Usergroups(groups));
     }
     load_commands(&client, &out).await;
+    if let Ok(found) = client.call("experiments.getByUser", &[]).await {
+        let on = found["experiments"][MUTE_EXPERIMENT]["group"] == "on";
+        out.send(Event::Pref(MUTE_EXPERIMENT.into(), on.into()));
+    }
 }
+
+/// Turns the setting for muted conversations around.
+const MUTE_EXPERIMENT: &str = "improve_mute_pref";
 
 /// The slash commands and the shortcuts of apps.
 async fn load_commands(client: &Client, out: &Out) {
@@ -718,6 +726,15 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
     let notify = notify_prefs(&prefs["all_notifications_prefs"]).unwrap_or_default();
     muted.extend(notify.muted);
     settings.extend(notify.global);
+    // What Slack sorts by where the user sorts by priority.
+    for answer in [&boot, &listed] {
+        if answer["channels_priority"].is_object() {
+            settings.insert(
+                "channels_priority".into(),
+                answer["channels_priority"].clone(),
+            );
+        }
+    }
     let emoji_use = json_text(&prefs["emoji_use"]);
     let emoji_use = emoji_use
         .as_object()
@@ -786,7 +803,9 @@ fn notify_prefs(value: &Value) -> Option<NotifyPrefs> {
 }
 
 /// The settings that Slack keeps in `all_notifications_prefs`.
-const NOTIFY_PREFS: [&str; 7] = [
+const NOTIFY_PREFS: [&str; 9] = [
+    "desktop_sound",
+    "priority_desktop_sound",
     "global_desktop",
     "global_desktop_push_enabled",
     "global_mobile",
@@ -1581,13 +1600,18 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             files,
         } => {
             let mut read = Vec::with_capacity(files.len());
-            for (name, source) in files {
+            for (name, description, source) in files {
                 let kind = match &source {
                     Source::Snippet { kind, .. } => kind.clone(),
                     _ => None,
                 };
                 match source.read().await {
-                    Ok(bytes) => read.push(NewFile { name, bytes, kind }),
+                    Ok(bytes) => read.push(NewFile {
+                        name,
+                        description,
+                        bytes,
+                        kind,
+                    }),
                     Err(error) => {
                         let progress = Progress::Failed(Error::File(format!("{name}: {error}")));
                         return out.send(Event::Upload { id, progress });

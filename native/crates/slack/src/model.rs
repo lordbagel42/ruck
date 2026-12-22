@@ -143,6 +143,9 @@ pub struct Channel {
     pub is_member: bool,
     pub is_archived: bool,
     pub is_shared: bool,
+    /// People of other companies are in it.
+    #[serde(default)]
+    pub is_external: bool,
     /// Whether a direct message shows in the sidebar.
     pub is_open: bool,
     /// Only some members can post.
@@ -250,6 +253,7 @@ impl Channel {
             members: value["num_members"].as_u64().map(|count| count as u32),
             is_member: value["is_member"].as_bool().unwrap_or(dm),
             is_archived: flag("is_archived"),
+            is_external: flag("is_ext_shared"),
             is_shared: flag("is_ext_shared") || flag("is_org_shared") || flag("is_shared"),
             is_open: value["is_open"].as_bool().unwrap_or(true),
             is_read_only: flag("is_read_only"),
@@ -317,6 +321,9 @@ pub struct File {
     pub name: String,
     #[serde(deserialize_with = "lenient")]
     pub title: String,
+    /// What the picture shows, for people who cannot see it.
+    #[serde(deserialize_with = "lenient", rename = "alt_txt")]
+    pub description: String,
     #[serde(deserialize_with = "lenient")]
     pub mimetype: String,
     #[serde(deserialize_with = "lenient")]
@@ -428,6 +435,15 @@ impl File {
             .unwrap_or(&self.url_private)
     }
 
+    /// What a screen reader says for a picture.
+    pub fn spoken(&self) -> &str {
+        if self.description.is_empty() {
+            self.label()
+        } else {
+            &self.description
+        }
+    }
+
     pub fn label(&self) -> &str {
         if self.title.is_empty() {
             &self.name
@@ -453,6 +469,9 @@ pub struct Attachment {
     pub body: Body,
     pub fields: Vec<(String, Body)>,
     pub image: Option<body::Picture>,
+    /// The size of the picture's file.
+    #[serde(default)]
+    pub image_bytes: u64,
     pub thumb: Option<String>,
     pub footer: Option<String>,
     /// Set where the attachment quotes a Slack message.
@@ -511,6 +530,7 @@ impl Attachment {
                 width: size("image_width"),
                 height: size("image_height"),
             }),
+            image_bytes: value["image_bytes"].as_u64().unwrap_or(0),
             thumb: some("thumb_url"),
             footer: some("footer"),
             quoted_user: some("author_id")
@@ -898,6 +918,10 @@ pub struct Prefs {
     pub show_files: bool,
     /// Pictures and videos from linked websites show.
     pub show_linked_media: bool,
+    /// Pictures from linked websites show where they are larger than 20 MB.
+    pub show_large_media: bool,
+    /// Long addresses show only their start and end.
+    pub short_links: bool,
     /// Linked websites have a preview in text.
     pub show_previews: bool,
 }
@@ -916,6 +940,8 @@ impl Default for Prefs {
             underline_links: false,
             show_files: true,
             show_linked_media: true,
+            show_large_media: false,
+            short_links: true,
             show_previews: true,
         }
     }
@@ -938,6 +964,8 @@ impl Prefs {
             "underline_links" => self.underline_links = on,
             "expand_internal_inline_imgs" => self.show_files = on,
             "expand_inline_imgs" => self.show_linked_media = on,
+            "obey_inline_img_limit" => self.show_large_media = !on,
+            "disable_link_truncation" => self.short_links = !on,
             "expand_non_media_attachments" => self.show_previews = on,
             _ => {}
         }

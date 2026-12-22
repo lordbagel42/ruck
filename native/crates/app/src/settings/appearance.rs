@@ -5,11 +5,13 @@ use std::f32::consts::FRAC_PI_4;
 use rune::{Color, Cursor, Cx, El, Tx, el, row, text};
 use serde_json::{Value, json};
 
-use super::{Part, parts, select, set};
+use super::{Part, custom_theme, parts, select, set};
 use crate::icons::Icon;
 use crate::looks::LOOKS;
+use crate::own_theme;
 use crate::state::State;
 use crate::theme::{self, Look, Mode, alpha, hex};
+use crate::ui;
 
 /// Slack's fonts: the name in the menu and the families to look for on this computer.
 const FONTS: &[(&str, &str)] = &[
@@ -150,6 +152,11 @@ impl Finish {
     }
 }
 
+/// A theme of Slack's as Slack saves it.
+pub fn saved(name: &str) -> String {
+    Finish::of(name).saved()
+}
+
 /// The name of the theme that Slack saved.
 pub fn find(saved: &str) -> Option<&'static str> {
     let saved: Value = serde_json::from_str(saved).ok()?;
@@ -168,16 +175,21 @@ pub fn find(saved: &str) -> Option<&'static str> {
 
 /// What lies behind the whole window: one colour, or two that run into each other.
 pub fn backdrop(s: &State, size: (f32, f32)) -> El {
-    let to = s.prefs.chrome().window;
-    let finish = Finish::of(&s.prefs.sidebar_theme);
-    let from = if theme::is_light() {
-        finish.light()[0]
-    } else {
-        finish.fade
-    };
+    let light = theme::is_light();
+    let own = own_theme::cached(&s.prefs.sidebar_theme, |_, own| own.fade(light));
+    let [from, to] = own.unwrap_or_else(|| {
+        let finish = Finish::of(&s.prefs.sidebar_theme);
+        let from = if light {
+            finish.light()[0]
+        } else {
+            finish.fade
+        };
+        [from, s.prefs.chrome().window]
+    });
+    let blends = s.store().pref_on("window_background_gradients", true);
     let layer = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
     let base = layer().key("backdrop").fill(to);
-    if from == to {
+    if from == to || !blends {
         return base;
     }
     let sweep = [
@@ -230,7 +242,25 @@ const TOP: &[Part] = &[
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
     let mut out = parts(s, cx, TOP);
-    let now = Finish::of(&s.prefs.sidebar_theme).name;
+    let own = s.prefs.sidebar_theme.starts_with('{');
+    let custom = s.settings.custom.tab.unwrap_or(own);
+    let tab = |label: &'static str, to: bool| {
+        ui::tab(label, label, custom == to).on_press(move |s: &mut State, tx: &mut Tx| {
+            tx.instant();
+            s.settings.custom.tab = Some(to);
+        })
+    };
+    let tabs = [tab("Slack themes", false), tab("Custom theme", true)];
+    out.push(ui::tabs(tabs).px(0.0).mb(20.0));
+    if custom {
+        out.extend(custom_theme::view(s));
+        return out;
+    }
+    let now = if own {
+        ""
+    } else {
+        Finish::of(&s.prefs.sidebar_theme).name
+    };
     for (name, range) in GROUPS {
         out.push(
             text(*name)

@@ -21,6 +21,8 @@ const MAX_FILES: usize = 10;
 pub struct Attached {
     pub id: u64,
     pub name: String,
+    /// What a picture shows, for people who cannot see it.
+    pub description: String,
     pub source: Source,
 }
 
@@ -30,7 +32,7 @@ impl Attached {
         name.map_or_else(String::new, |(_, extension)| extension.to_lowercase())
     }
 
-    fn is_picture(&self) -> bool {
+    pub fn is_picture(&self) -> bool {
         matches!(
             self.extension().as_str(),
             "png" | "jpg" | "jpeg" | "gif" | "webp"
@@ -55,9 +57,10 @@ pub struct Ui {
     count: u64,
     /// The message box that files are over now.
     over: Option<Spot>,
-    /// The file whose name the user changes.
+    /// The file whose details the user changes.
     rename: Option<(Spot, u64)>,
     pub rename_text: TextEdit,
+    description: TextEdit,
 }
 
 impl Ui {
@@ -78,7 +81,12 @@ pub fn attach(s: &mut State, spot: &Spot, sources: Vec<(String, Source)>, tx: &m
             left_out = true;
             break;
         }
-        files.push(Attached { id, name, source });
+        files.push(Attached {
+            id,
+            name,
+            description: String::new(),
+            source,
+        });
     }
     if left_out {
         s.toast(format!("You can send up to {MAX_FILES} files at once"), tx);
@@ -107,7 +115,12 @@ pub fn attach_picture(s: &mut State, spot: &Spot, png: &[u8], tx: &mut Tx) {
 /// A file that the app itself wrote.
 pub fn made(s: &mut State, name: String, source: Source) -> Attached {
     let id = s.composer.upload.next();
-    Attached { id, name, source }
+    Attached {
+        id,
+        name,
+        description: String::new(),
+        source,
+    }
 }
 
 pub fn pick(spot: Spot, tx: &mut Tx) {
@@ -151,7 +164,10 @@ fn start(s: &mut State, id: u64) {
         files: upload
             .files
             .iter()
-            .map(|file| (file.name.clone(), file.source.clone()))
+            .map(|file| {
+                let (name, description) = (file.name.clone(), file.description.clone());
+                (name, description, file.source.clone())
+            })
             .collect(),
     };
     s.send(cmd);
@@ -347,7 +363,7 @@ pub fn files_view(s: &State, spot: &Spot, files: &[Attached]) -> El {
                 });
             el().key(format!("file-{id}"))
                 .role("button")
-                .label(format!("Rename {name}"))
+                .label(format!("Edit details of {name}"))
                 .help(name)
                 .hover_group()
                 .cursor(Cursor::Pointer)
@@ -398,6 +414,7 @@ fn open_rename(s: &mut State, spot: &Spot, id: u64) {
     // The extension stays when the user types.
     let stem = file.name.rfind('.').unwrap_or(file.name.len());
     edit.set_selection(0, stem);
+    s.composer.upload.description = TextEdit::new(file.description.clone());
     s.composer.upload.rename_text = edit;
     s.composer.upload.rename = Some((spot.clone(), id));
     overlay::push(s, Overlay::FileName);
@@ -422,13 +439,14 @@ pub fn rename_view(s: &State) -> El {
     let save = |s: &mut State, tx: &mut Tx| {
         overlay::close(s, tx);
         let name = s.composer.upload.rename_text.text.trim().to_owned();
+        let description = s.composer.upload.description.text.trim().to_owned();
         if let Some((spot, id)) = s.composer.upload.rename.take() {
             let files = &mut s.composer.draft_mut(&spot).files;
-            if let Some(file) = files
-                .iter_mut()
-                .find(|file| file.id == id && !name.is_empty())
-            {
-                file.name = name;
+            if let Some(file) = files.iter_mut().find(|file| file.id == id) {
+                if !name.is_empty() {
+                    file.name = name;
+                }
+                file.description = description;
             }
             tx.focus(super::key(&spot), false);
         }
@@ -440,11 +458,20 @@ pub fn rename_view(s: &State) -> El {
         &ui.rename_text,
         |s: &mut State| Some(&mut s.composer.upload.rename_text),
     );
+    let describe = file.is_some_and(Attached::is_picture).then(|| {
+        ui::labeled_field(
+            "file-description",
+            "Description (alt text)",
+            "Say what the picture shows",
+            &ui.description,
+            |s: &mut State| Some(&mut s.composer.upload.description),
+        )
+    });
     ui::modal(
         "file-name-dialog",
-        "File details",
+        "Edit file details",
         520.0,
-        preview.into_iter().chain([field]).collect(),
+        preview.into_iter().chain([field]).chain(describe).collect(),
         vec![
             ui::button("file-cancel", "Cancel", ui::Look::Plain).on_press(overlay::close),
             ui::button("file-save", "Save", ui::Look::Primary)

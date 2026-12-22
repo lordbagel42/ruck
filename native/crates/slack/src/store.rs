@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::body::{Body, Broadcast, Inline};
 use crate::client::Error;
@@ -26,6 +26,8 @@ const MAX_TIMELINES: usize = 40;
 const MAX_IDLE_MESSAGES: usize = 200;
 /// Gives each store its own range of versions.
 static STORES: AtomicU64 = AtomicU64::new(1);
+/// The filter of the sidebar where each section has its own.
+const CUSTOM: &str = "hide_read_channels_unless_starred";
 const TYPING_LASTS: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -162,6 +164,8 @@ pub struct SidebarSection {
     pub kind: String,
     pub direct: bool,
     pub channels: Vec<Id>,
+    /// Muted conversations that show only in the section's menu, or when they mention the user.
+    pub muted: Vec<Id>,
 }
 
 #[derive(Default)]
@@ -504,114 +508,203 @@ impl Store {
 
     pub fn sidebar(&self) -> Vec<SidebarSection> {
         let mut placed: FxHashSet<&Id> = FxHashSet::default();
+        for section in &self.sections {
+            if matches!(section.kind.as_str(), "standard" | "stars") {
+                placed.extend(&section.channels);
+            }
+        }
         let visible = |channel: &Channel| {
             !channel.is_archived
                 && !channel.is_hidden
                 && channel.is_member
                 && (!channel.is_dm() || channel.is_open || channel.mentions > 0)
         };
-        for section in &self.sections {
-            if matches!(section.kind.as_str(), "standard" | "stars") {
-                placed.extend(&section.channels);
-            }
-        }
-        let rest = |direct: bool| {
-            let mut channels: Vec<&Channel> = self
-                .channels
-                .values()
-                .filter(|channel| {
-                    channel.is_dm() == direct && visible(channel) && !placed.contains(&channel.id)
-                })
-                .collect();
-            self.sort(&mut channels, direct);
-            channels
-                .into_iter()
-                .map(|channel| channel.id.clone())
-                .collect::<Vec<_>>()
+        let connect = self.pref_on("should_show_connect_section", false);
+        let rest = |kind: &str| -> Vec<&Channel> {
+            let channels = self.channels.values();
+            let mine = channels.filter(|channel| {
+                let place = match channel.is_external && connect {
+                    true => "slack_connect",
+                    false if channel.is_dm() => "direct_messages",
+                    false => "channels",
+                };
+                place == kind && visible(channel) && !placed.contains(&channel.id)
+            });
+            mine.collect()
         };
+        let hides_muted = self.hides_muted();
         let mut out = Vec::new();
-        let mut add = |id: &str, kind: &str, name: &str, emoji: &str, channels: Vec<Id>| {
+        let mut add = |id: &str, kind: &str, name: &str, emoji: &str, channels: Vec<&Channel>| {
+            let hidden = |channel: &&Channel| hides_muted && self.muted.contains(&channel.id);
+            let (mut muted, mut channels): (Vec<_>, Vec<_>) =
+                channels.into_iter().partition(hidden);
+            self.sort(&mut channels, id, kind);
+            self.sort(&mut muted, id, kind);
+            let ids = |channels: Vec<&Channel>| channels.iter().map(|c| c.id.clone()).collect();
             out.push(SidebarSection {
                 id: id.to_owned(),
                 name: name.to_owned(),
                 emoji: emoji.to_owned(),
                 kind: kind.to_owned(),
                 direct: kind == "direct_messages",
-                channels,
+                channels: ids(channels),
+                muted: ids(muted),
             });
         };
-        let mut channels_done = false;
-        let mut direct_done = false;
+        const REST: [(&str, &str, &str); 3] = [
+            ("connect", "slack_connect", "External connections"),
+            ("channels", "channels", "Channels"),
+            ("direct", "direct_messages", "Direct messages"),
+        ];
+        let has = |kind: &str| self.sections.iter().any(|section| section.kind == kind);
+        if connect && !has("slack_connect") {
+            let (id, kind, name) = REST[0];
+            add(id, kind, name, "", rest(kind));
+        }
         for section in &self.sections {
-            match section.kind.as_str() {
+            let kind = section.kind.as_str();
+            match kind {
                 "standard" | "stars" => {
-                    let mut channels: Vec<&Channel> = section
-                        .channels
-                        .iter()
-                        .filter_map(|id| self.channels.get(id))
-                        .filter(|channel| visible(channel))
-                        .collect();
-                    self.sort(&mut channels, false);
+                    let channels = section.channels.iter();
+                    let channels = channels.filter_map(|id| self.channels.get(id));
+                    let channels: Vec<_> = channels.filter(|channel| visible(channel)).collect();
                     // An empty section of the user's own stays, to drop channels on.
-                    if channels.is_empty() && section.kind == "stars" {
+                    if channels.is_empty() && kind == "stars" {
                         continue;
                     }
-                    let name = if section.kind == "stars" {
+                    let name = if kind == "stars" {
                         "Starred"
                     } else {
                         &section.name
                     };
-                    let ids = channels.into_iter().map(|c| c.id.clone()).collect();
-                    add(&section.id, &section.kind, name, &section.emoji, ids);
+                    add(&section.id, kind, name, &section.emoji, channels);
                 }
-                "channels" => {
-                    channels_done = true;
-                    add(&section.id, "channels", "Channels", "", rest(false));
+                "slack_connect" if !connect => {}
+                _ => {
+                    if let Some((_, _, name)) = REST.iter().find(|(_, rest, _)| *rest == kind) {
+                        add(&section.id, kind, name, "", rest(kind));
+                    }
                 }
-                "direct_messages" => {
-                    direct_done = true;
-                    add(
-                        &section.id,
-                        "direct_messages",
-                        "Direct messages",
-                        "",
-                        rest(true),
-                    );
-                }
-                _ => {}
             }
         }
-        if !channels_done {
-            add("channels", "channels", "Channels", "", rest(false));
-        }
-        if !direct_done {
-            add(
-                "direct",
-                "direct_messages",
-                "Direct messages",
-                "",
-                rest(true),
-            );
+        for (id, kind, name) in &REST[1..] {
+            if !has(kind) {
+                add(id, kind, name, "", rest(kind));
+            }
         }
         out
     }
 
-    /// The order that the user picked for the sections of the sidebar.
-    fn sort(&self, channels: &mut [&Channel], direct: bool) {
-        if direct || self.sorts_by_time() {
-            channels.sort_unstable_by(|a, b| b.latest.cmp(&a.latest).then(a.id.cmp(&b.id)));
-        } else {
-            channels.sort_by(|a, b| natural(&a.name, &b.name));
+    /// Whether muted conversations are only in the menus of their sections. Slack turned the
+    /// meaning of this setting around for the accounts in an experiment.
+    pub fn hides_muted(&self) -> bool {
+        let on = self.pref_on("show_muted_items_outside_sidebar_menus", false);
+        on != self.pref_on("improve_mute_pref", false)
+    }
+
+    /// What the user picked for one section of the sidebar, by Slack's name for it: `sort` or
+    /// `sidebar`, which says what the section shows. Empty where the user picked nothing.
+    pub fn section_pref(&self, section: &str, name: &str) -> &str {
+        self.pref("channel_sections")[section][name]
+            .as_str()
+            .unwrap_or_default()
+    }
+
+    pub fn set_section_pref(&mut self, section: &str, name: &str, value: &str) -> Vec<Cmd> {
+        let mut all = self.pref("channel_sections").clone();
+        if !all.is_object() {
+            all = json!({});
         }
-        if self.pref_on("separate_private_channels", false) {
-            channels.sort_by_key(|channel| channel.kind == ChannelKind::Private);
+        let mut out = Vec::new();
+        // One section can only differ where each of them has its own filter.
+        if name == "sidebar" && self.pref_text("sidebar_behavior") != CUSTOM {
+            for one in self.sidebar() {
+                all[&one.id]["sidebar"] = self.section_shows(&one).into();
+            }
+            out.push(self.set_pref("sidebar_behavior", CUSTOM));
+        }
+        all[section][name] = value.into();
+        out.push(self.set_pref("channel_sections", all));
+        out
+    }
+
+    /// Which conversations a section shows: `all`, `hid` for the unread ones, `mentions`, or
+    /// `active` for those with something new in the last 30 days.
+    pub fn section_shows(&self, section: &SidebarSection) -> &str {
+        let shows = match self.pref_text("sidebar_behavior") {
+            "hide_read_channels" => "hid",
+            "show_mentions_only" => "mentions",
+            CUSTOM => match self.section_pref(&section.id, "sidebar") {
+                "" if matches!(section.kind.as_str(), "stars" | "standard") => "all",
+                "" => "hid",
+                own => own,
+            },
+            _ => "all",
+        };
+        // Each direct message mentions the user.
+        if shows == "mentions" && section.direct {
+            return "hid";
+        }
+        shows
+    }
+
+    /// How a section sorts: `default` for the alphabet, `recent` or `priority`.
+    pub fn section_sort(&self, id: &str, kind: &str) -> &str {
+        let own = self.section_pref(id, "sort");
+        match self.pref_text("channel_sort") {
+            _ if !own.is_empty() => own,
+            "priority" => "priority",
+            "recent" => "recent",
+            _ if kind == "direct_messages" => "recent",
+            _ => "default",
         }
     }
 
-    /// Slack sorts "by priority" with numbers that only its own client has. The newest first is
-    /// the closest.
+    fn sort(&self, channels: &mut [&Channel], id: &str, kind: &str) {
+        let name = |channel: &Channel| match &channel.user {
+            Some(user) => self
+                .users
+                .get(user)
+                .map_or("", |user| user.name())
+                .to_owned(),
+            None => channel.name.clone(),
+        };
+        match self.section_sort(id, kind) {
+            "recent" => {
+                channels.sort_unstable_by(|a, b| b.latest.cmp(&a.latest).then(a.id.cmp(&b.id)));
+            }
+            "priority" => {
+                let all = self.pref("channels_priority");
+                let of = |channel: &Channel| all[&*channel.id].as_f64().unwrap_or(0.0);
+                channels.sort_by_cached_key(|channel| name(channel));
+                channels.sort_by(|a, b| of(b).total_cmp(&of(a)));
+            }
+            _ if kind == "channels" => channels.sort_by(|a, b| natural(&a.name, &b.name)),
+            _ => {
+                let mut named: Vec<_> = channels.iter().map(|one| (name(one), *one)).collect();
+                named.sort_by(|a, b| natural(&a.0, &b.0));
+                for (place, (_, channel)) in channels.iter_mut().zip(named) {
+                    *place = channel;
+                }
+            }
+        }
+        let private = self.pref_on("separate_private_channels", false);
+        let direct = self.pref_on("undo_channel_intermix", true);
+        channels.sort_by_key(|channel| {
+            let group = match channel.kind {
+                ChannelKind::Im | ChannelKind::Mpim if direct => 2,
+                ChannelKind::Private if private => 1,
+                _ => 0,
+            };
+            (self.muted.contains(&channel.id), group)
+        });
+    }
+
+    /// Whether a new message can move a conversation.
     fn sorts_by_time(&self) -> bool {
-        matches!(self.pref_text("channel_sort"), "recent" | "priority")
+        let own = self.pref("channel_sections").as_object();
+        self.pref_text("channel_sort") == "recent"
+            || own.is_some_and(|all| all.values().any(|one| one["sort"] == "recent"))
     }
 
     // ---- what the user does ----
@@ -622,6 +715,7 @@ impl Store {
         } else {
             self.muted.remove(channel);
         }
+        self.order_version += 1;
         self.sidebar_version += 1;
         Cmd::Mute {
             channel: channel.clone(),

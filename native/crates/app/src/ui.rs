@@ -30,17 +30,17 @@ pub fn avatar(pictures: &Pictures, user: Option<&User>, size: f32) -> El {
 
 /// A person's picture with the dot that says whether they are there.
 pub fn avatar_with_presence(s: &State, user: &str, size: f32) -> El {
-    avatar_on(s, user, size, theme::muted())
+    avatar_on(s, user, size, [theme::active(), theme::muted()])
 }
 
 /// The same in a place with its own text colour.
-pub fn avatar_on(s: &State, user: &str, size: f32, away: Color) -> El {
+pub fn avatar_on(s: &State, user: &str, size: f32, inks: [Color; 2]) -> El {
     let store = s.store();
     let picture = avatar(&s.pictures, store.user(user).map(|user| &**user), size);
     let dot = (size * 0.27).clamp(8.0, 12.0);
     let at = size - dot * 0.4;
     let hole = dot / 2.0 + 1.5;
-    let mark = presence_dot_on(store.is_active(user), dot, away).pin(
+    let mark = presence_dot_on(store.is_active(user), dot, inks).pin(
         Some(at - dot / 2.0),
         Some(at - dot / 2.0),
         None,
@@ -265,14 +265,14 @@ pub fn keycap(keys: &str) -> El {
 }
 
 pub fn presence_dot(active: bool, size: f32) -> El {
-    presence_dot_on(active, size, theme::muted())
+    presence_dot_on(active, size, [theme::active(), theme::muted()])
 }
 
-/// The dot in a place with its own text colour.
-pub fn presence_dot_on(active: bool, size: f32, away: Color) -> El {
+/// The dot in a place with its own colours, for who is there and who is away.
+pub fn presence_dot_on(active: bool, size: f32, [here, away]: [Color; 2]) -> El {
     let dot = el().size(size, size).radius(size / 2.0);
     if active {
-        dot.fill(theme::active())
+        dot.fill(here)
     } else {
         dot.border(1.5, away)
     }

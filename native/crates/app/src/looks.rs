@@ -16,6 +16,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0x39_06_3a),
             badge: hex(0xea_bd_fb),
             on_badge: hex(0x39_06_3a),
+            presence: hex(0x4c_c8_94),
         },
         dark: Chrome {
             window: hex(0x43_13_49),
@@ -27,6 +28,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xef_e1_f5),
             badge: hex(0xcf_a1_de),
             on_badge: hex(0x20_02_21),
+            presence: hex(0x3d_aa_7c),
         },
     },
     Look {
@@ -41,6 +43,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xff_ed_e5),
             badge: hex(0xc8_46_00),
             on_badge: hex(0xff_ed_e5),
+            presence: hex(0x00_7a_5a),
         },
         dark: Chrome {
             window: hex(0x7a_25_00),
@@ -52,6 +55,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf7_e3_da),
             badge: hex(0xe4_a0_7f),
             on_badge: hex(0x38_10_00),
+            presence: hex(0x3d_aa_7c),
         },
     },
     Look {
@@ -66,6 +70,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xff_fa_e0),
             badge: hex(0xaa_80_00),
             on_badge: hex(0xff_fa_e0),
+            presence: hex(0x00_7a_5a),
         },
         dark: Chrome {
             window: hex(0x67_48_00),
@@ -77,6 +82,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf7_f0_d5),
             badge: hex(0xe6_be_30),
             on_badge: hex(0x2f_1e_00),
+            presence: hex(0x3d_aa_7c),
         },
     },
     Look {
@@ -91,6 +97,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xe3_ff_f3),
             badge: hex(0x00_7a_5a),
             on_badge: hex(0xe3_ff_f3),
+            presence: hex(0x00_7a_5a),
         },
         dark: Chrome {
             window: hex(0x08_3f_2e),
@@ -102,6 +109,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xd8_f5_e9),
             badge: hex(0x63_c2_9a),
             on_badge: hex(0x05_24_1b),
+            presence: hex(0x3d_aa_7c),
         },
     },
     Look {
@@ -116,6 +124,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0x0d_2e_45),
             badge: hex(0x67_d7_f8),
             on_badge: hex(0x0d_2e_45),
+            presence: hex(0x4c_c8_94),
         },
         dark: Chrome {
             window: hex(0x00_3d_61),
@@ -127,6 +136,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xd8_ee_f6),
             badge: hex(0x58_bd_de),
             on_badge: hex(0x00_1a_2d),
+            presence: hex(0x3d_aa_7c),
         },
     },
     Look {
@@ -141,6 +151,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xff_e8_ef),
             badge: hex(0xc0_13_43),
             on_badge: hex(0xff_e8_ef),
+            presence: hex(0x00_7a_5a),
         },
         dark: Chrome {
             window: hex(0x6b_05_18),
@@ -152,6 +163,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf7_dc_e4),
             badge: hex(0xe6_8b_a7),
             on_badge: hex(0x30_00_05),
+            presence: hex(0x3d_aa_7c),
         },
     },
     Look {
@@ -166,6 +178,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf8_f8_f8),
             badge: hex(0xc0_13_43),
             on_badge: hex(0xff_e8_ef),
+            presence: hex(0x00_7a_5a),
         },
         dark: Chrome {
             window: hex(0x21_24_28),
@@ -177,6 +190,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf8_f8_f8),
             badge: hex(0xe6_8b_a7),
             on_badge: hex(0x30_00_05),
+            presence: hex(0x3d_aa_7c),
         },
     },
     Look {
@@ -191,6 +205,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0x09_18_61),
             badge: hex(0xa0_b3_f3),
             on_badge: hex(0x09_18_61),
+            presence: hex(0x4c_c8_94),
         },
         dark: Chrome {
             window: hex(0x12_20_6c),
@@ -202,6 +217,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xe4_e8_f4),
             badge: hex(0x89_9b_dc),
             on_badge: hex(0x04_0b_3d),
+            presence: hex(0x3d_aa_7c),
         },
     },
     Look {
@@ -216,6 +232,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0x0c_0f_0f),
             badge: hex(0xef_3e_75),
             on_badge: hex(0xff_f4_f4),
+            presence: hex(0x20_a2_71),
         },
         dark: Chrome {
             window: hex(0x0e_0e_0e),
@@ -227,6 +244,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0x0c_0f_0f),
             badge: hex(0xef_3e_75),
             on_badge: hex(0xff_f4_f4),
+            presence: hex(0x20_a2_71),
         },
     },
     Look {
@@ -241,6 +259,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0x11_0c_18),
             badge: hex(0xea_bd_fb),
             on_badge: hex(0x1d_00_2c),
+            presence: hex(0x20_a2_71),
         },
         dark: Chrome {
             window: hex(0x20_00_25),
@@ -252,6 +271,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0x11_0c_18),
             badge: hex(0xea_bd_fb),
             on_badge: hex(0x1d_00_2c),
+            presence: hex(0x20_a2_71),
         },
     },
     Look {
@@ -266,6 +286,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xff_e8_ef),
             badge: hex(0xc0_13_43),
             on_badge: hex(0xff_e8_ef),
+            presence: hex(0x83_38_8a),
         },
         dark: Chrome {
             window: hex(0x43_13_49),
@@ -277,6 +298,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf7_dc_e4),
             badge: hex(0xe6_8b_a7),
             on_badge: hex(0x30_00_05),
+            presence: hex(0xbc_80_ce),
         },
     },
     Look {
@@ -291,6 +313,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0x09_18_61),
             badge: hex(0xa0_b3_f3),
             on_badge: hex(0x09_18_61),
+            presence: hex(0x7d_95_eb),
         },
         dark: Chrome {
             window: hex(0x21_24_28),
@@ -302,6 +325,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xe4_e8_f4),
             badge: hex(0x89_9b_dc),
             on_badge: hex(0x04_0b_3d),
+            presence: hex(0x65_7a_ce),
         },
     },
     Look {
@@ -316,6 +340,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xfc_f2_d9),
             badge: hex(0xaa_80_00),
             on_badge: hex(0xff_fa_e0),
+            presence: hex(0xaa_80_00),
         },
         dark: Chrome {
             window: hex(0x59_18_36),
@@ -327,6 +352,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf4_e9_ce),
             badge: hex(0xe6_be_30),
             on_badge: hex(0x2f_1e_00),
+            presence: hex(0xde_a7_00),
         },
     },
     Look {
@@ -341,6 +367,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf0_f3_fc),
             badge: hex(0x78_4c_1f),
             on_badge: hex(0xf4_ed_e4),
+            presence: hex(0x28_40_a9),
         },
         dark: Chrome {
             window: hex(0x16_40_12),
@@ -352,6 +379,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xe4_e8_f4),
             badge: hex(0xba_9b_77),
             on_badge: hex(0x2a_17_07),
+            presence: hex(0x65_7a_ce),
         },
     },
     Look {
@@ -366,6 +394,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xff_f0_f6),
             badge: hex(0xc0_13_43),
             on_badge: hex(0xff_e8_ef),
+            presence: hex(0x94_33_64_u32),
         },
         dark: Chrome {
             window: hex(0x48_2a_0f),
@@ -377,6 +406,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf6_e4_eb),
             badge: hex(0xe6_8b_a7),
             on_badge: hex(0x30_00_05),
+            presence: hex(0xc2_78_99),
         },
     },
     Look {
@@ -391,6 +421,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0x03_36_40),
             badge: hex(0x78_d7_dd),
             on_badge: hex(0x03_36_40),
+            presence: hex(0x4c_c8_94),
         },
         dark: Chrome {
             window: hex(0x08_3f_2e),
@@ -402,6 +433,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xd8_f5_f5),
             badge: hex(0x66_be_c4),
             on_badge: hex(0x01_1c_23),
+            presence: hex(0x3d_aa_7c),
         },
     },
     Look {
@@ -416,6 +448,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf4_ed_e4),
             badge: hex(0xaa_80_00),
             on_badge: hex(0xff_fa_e0),
+            presence: hex(0xaa_80_00),
         },
         dark: Chrome {
             window: hex(0x2a_42_06),
@@ -427,6 +460,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xeb_e3_d9),
             badge: hex(0xe6_be_30),
             on_badge: hex(0x2f_1e_00),
+            presence: hex(0xde_a7_00),
         },
     },
     Look {
@@ -441,6 +475,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xe3_f8_ff),
             badge: hex(0xc0_13_43),
             on_badge: hex(0xff_e8_ef),
+            presence: hex(0x1a_83_43),
         },
         dark: Chrome {
             window: hex(0x6b_05_18),
@@ -452,6 +487,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xd8_ee_f6),
             badge: hex(0xe6_8b_a7),
             on_badge: hex(0x30_00_05),
+            presence: hex(0x4d_ad_68),
         },
     },
     Look {
@@ -466,6 +502,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf9_ed_ff),
             badge: hex(0x83_38_8a),
             on_badge: hex(0xf9_ed_ff),
+            presence: hex(0x0d_6a_7b),
         },
         dark: Chrome {
             window: hex(0x05_3c_48),
@@ -477,6 +514,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xef_e1_f5),
             badge: hex(0xcf_a1_de),
             on_badge: hex(0x20_02_21),
+            presence: hex(0x43_a1_ab),
         },
     },
     Look {
@@ -491,6 +529,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf0_ff_e9),
             badge: hex(0x13_77_00),
             on_badge: hex(0xf0_ff_e9),
+            presence: hex(0x83_38_8a),
         },
         dark: Chrome {
             window: hex(0x67_48_00),
@@ -502,6 +541,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xe5_f4_de),
             badge: hex(0x81_bc_69),
             on_badge: hex(0x10_23_10),
+            presence: hex(0xbc_80_ce),
         },
     },
     Look {
@@ -516,6 +556,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0x4d_39_00),
             badge: hex(0xfe_9c_92),
             on_badge: hex(0x61_13_07),
+            presence: hex(0xf8_9b_6c),
         },
         dark: Chrome {
             window: hex(0x48_2a_0f),
@@ -527,6 +568,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf7_f0_d5),
             badge: hex(0xdf_84_7c),
             on_badge: hex(0x35_08_03),
+            presence: hex(0xda_80_56),
         },
     },
     Look {
@@ -541,6 +583,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xff_e8_ef),
             badge: hex(0xa8_6e_00),
             on_badge: hex(0xfc_f2_d9),
+            presence: hex(0xa3_52_00),
         },
         dark: Chrome {
             window: hex(0x7a_25_00),
@@ -552,6 +595,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf7_dc_e4),
             badge: hex(0xdc_ac_52),
             on_badge: hex(0x36_1e_00),
+            presence: hex(0xcc_77_1f),
         },
     },
     Look {
@@ -566,6 +610,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0x0a4032),
             badge: hex(0x74dbaf),
             on_badge: hex(0x0a4032),
+            presence: hex(0xb5_b5_ba),
         },
         dark: Chrome {
             window: hex(0x48_2a_0f),
@@ -577,6 +622,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xd8_f5_e9),
             badge: hex(0x63_c2_9a),
             on_badge: hex(0x05_24_1b),
+            presence: hex(0x9a_9b_9e),
         },
     },
     Look {
@@ -591,6 +637,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xff_e8_ef),
             badge: hex(0x00_71_a4),
             on_badge: hex(0xe3_f8_ff),
+            presence: hex(0xaa_80_00),
         },
         dark: Chrome {
             window: hex(0x00_3d_61),
@@ -602,6 +649,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf7_dc_e4),
             badge: hex(0x58_bd_de),
             on_badge: hex(0x00_1a_2d),
+            presence: hex(0xde_a7_00),
         },
     },
     Look {
@@ -616,6 +664,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0x4d_39_00),
             badge: hex(0xff_b6_bd),
             on_badge: hex(0x59_00_01),
+            presence: hex(0x6f_c5_4a),
         },
         dark: Chrome {
             window: hex(0x00_3d_61),
@@ -627,6 +676,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf7_f0_d5),
             badge: hex(0xe6_9b_a1),
             on_badge: hex(0x30_00_00),
+            presence: hex(0x5d_a4_42),
         },
     },
     Look {
@@ -641,6 +691,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xe3_f8_ff),
             badge: hex(0xbb_2c_33),
             on_badge: hex(0xff_e8_ea),
+            presence: hex(0x13_77_00),
         },
         dark: Chrome {
             window: hex(0x21_24_28),
@@ -652,6 +703,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xd8_ee_f6),
             badge: hex(0xe6_9b_a1),
             on_badge: hex(0x30_00_00),
+            presence: hex(0x5d_a4_42),
         },
     },
     Look {
@@ -666,6 +718,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xe6_f5_fe),
             badge: hex(0x1a_83_43),
             on_badge: hex(0xe9_ff_ec),
+            presence: hex(0x13_77_00),
         },
         dark: Chrome {
             window: hex(0x07_33_68),
@@ -677,6 +730,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xdb_eb_f6),
             badge: hex(0x73_c4_87),
             on_badge: hex(0x00_24_0f),
+            presence: hex(0x5d_a4_42),
         },
     },
     Look {
@@ -691,6 +745,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xff_eb_eb),
             badge: hex(0x00_7a_5a),
             on_badge: hex(0xe3_ff_f3),
+            presence: hex(0x78_4c_1f),
         },
         dark: Chrome {
             window: hex(0x6e_15_07),
@@ -702,6 +757,7 @@ pub const LOOKS: &[Look] = &[
             on_selected: hex(0xf7_e0_e0),
             badge: hex(0x63_c2_9a),
             on_badge: hex(0x05_24_1b),
+            presence: hex(0xa3_7d_54),
         },
     },
 ];

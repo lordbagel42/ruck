@@ -4,6 +4,8 @@
 //! Slack's name. The store has the value, and Slack keeps it for the user's other apps.
 
 mod appearance;
+mod custom_theme;
+mod effects;
 mod pages;
 mod plugins;
 
@@ -18,12 +20,15 @@ use taut_slack::{Id, Store};
 use crate::icons::Icon;
 use crate::menus::{self, Row};
 use crate::overlay::{self, Overlay};
+use crate::own_theme::Theme;
 use crate::persist::Prefs;
 use crate::state::State;
 use crate::{profile, theme, ui};
 
-pub use appearance::{backdrop, sync_font};
-pub use pages::{shows_tab, zone_select as time_zone};
+pub use appearance::backdrop;
+pub use custom_theme::{import_view, pick_view as color_view};
+pub use effects::sync;
+pub use pages::{DAYS, shows_tab, zone_select as time_zone};
 pub use plugins::open as open_plugin;
 
 /// Slack's size, where the window has room for it.
@@ -38,8 +43,11 @@ pub struct Ui {
     /// The text fields that someone edited, by their keys.
     fields: FxHashMap<String, TextEdit>,
     plugins: plugins::Ui,
+    custom: custom_theme::Ui,
     /// The font that the window has now, as in `Prefs::font`.
     font: String,
+    /// Whether animated pictures stand still.
+    still: bool,
 }
 
 /// Opens the dialog at the page with this title. An empty title is the first page.
@@ -58,7 +66,11 @@ fn go(s: &mut State, page: &str) {
 }
 
 /// Takes the sidebar's theme from Slack, where the user picked one in another app.
-pub fn landed(s: &mut State, event: &Event) {
+pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
+    effects::read_out(s, event, tx);
+    if matches!(event, Event::Boot(_)) {
+        effects::booted(s);
+    }
     let changed = match event {
         Event::Boot(_) => true,
         Event::Pref(name, _) => name == "ia_theme",
@@ -71,11 +83,10 @@ pub fn landed(s: &mut State, event: &Event) {
 
 /// Another workspace is open now, which can have another theme.
 pub fn opened(s: &mut State) {
-    {
-        let found = appearance::find(s.store().pref_text("ia_theme"));
-        if let Some(name) = found {
-            s.prefs.sidebar_theme = name.to_owned();
-        }
+    let saved = s.store().pref_text("ia_theme").to_owned();
+    let known = appearance::find(&saved).map(str::to_owned);
+    if let Some(theme) = known.or_else(|| Theme::read(&saved).map(|own| own.save())) {
+        s.prefs.sidebar_theme = theme;
     }
 }
 
@@ -408,7 +419,7 @@ fn select<F: Fn(&mut State, &mut Tx) + Clone + 'static>(
 }
 
 /// A checkbox or radio button with its label. Add `on_press`.
-fn option(key: impl IntoMemoKey, label: &str, note: &str, on: bool, radio: bool) -> El {
+pub fn option(key: impl IntoMemoKey, label: &str, note: &str, on: bool, radio: bool) -> El {
     let mark = mark(on, radio, true).mt(5.0);
     let mut words = col()
         .grow(1.0)

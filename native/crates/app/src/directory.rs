@@ -515,7 +515,7 @@ pub fn channel(s: &State, id: &Id, first: bool) -> El {
     } else {
         Some(
             ui::button("act", "Join", Look::Primary)
-                .on_press(move |s: &mut State| s.send(Cmd::Join(act.clone()))),
+                .on_press(move |s: &mut State| crate::sections::join(s, &act)),
         )
     };
     row()

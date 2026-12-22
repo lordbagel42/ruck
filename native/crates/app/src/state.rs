@@ -352,7 +352,7 @@ impl State {
             changed = true;
         }
         changed |= self.tick(now, tx);
-        settings::sync_font(self, tx);
+        settings::sync(self, tx);
         changed |= overlay::tick(self, now, tx);
         changed |= composer::tick(self, now, tx);
         changed |= canvas::tick(self, now, tx);
@@ -423,7 +423,7 @@ impl State {
         }
         let notice = event.clone();
         self.store_mut().apply(event, Instant::now());
-        settings::landed(self, &notice);
+        settings::landed(self, &notice, tx);
         self.link.changed |= !matches!(notice, Event::Typing { .. } | Event::Presence { .. });
         self.connection_changed(&notice, tx);
         messages::landed(self, &notice, tx);

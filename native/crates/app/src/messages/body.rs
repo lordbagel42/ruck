@@ -15,7 +15,7 @@ use super::{apps, files, look, when};
 use crate::blocks::{self, Host};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{directory, menus, profile, search, theme, ui};
+use crate::{directory, links, menus, profile, search, theme, ui};
 
 /// More emoji than this in a message keep their usual size.
 const MAX_JUMBO: usize = 23;
@@ -646,7 +646,12 @@ impl Run<'_> {
                 self.words(rest, *style);
             }
             Inline::Link { url, label, style } => {
-                let range = self.push(label.as_deref().unwrap_or(url));
+                let short = match label {
+                    None if self.s.store().prefs.short_links => links::shorten(url),
+                    _ => None,
+                };
+                let shown = label.as_ref().or(short.as_ref()).unwrap_or(url);
+                let range = self.push(shown);
                 let span = self
                     .styled(&range, *style)
                     .unwrap_or_else(|| Span::new(range.start, range.end));
@@ -656,10 +661,11 @@ impl Run<'_> {
                 } else {
                     span
                 });
-                let mut link = Link::new(range, url.clone())
+                let id = links::id(url, label.as_deref());
+                let mut link = Link::new(range, id)
                     .href(url.clone())
                     .hover(LinkPaint::new().underline(theme::link()));
-                if label.as_deref().is_some_and(|label| label != url) {
+                if shown != url {
                     link = link.help(url.clone());
                 }
                 self.links.push(link);
@@ -789,6 +795,9 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
 
 /// Goes where a link or mention points.
 pub fn follow(s: &mut State, id: &str, tx: &mut Tx) {
+    let Some(id) = links::check(s, id, tx) else {
+        return;
+    };
     match id.split_at_checked(2) {
         Some(("u:", user)) => s.open_profile(&Id::new(user), tx),
         Some(("c:", channel)) => s.open_channel(&Id::new(channel), tx),

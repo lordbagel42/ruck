@@ -298,64 +298,194 @@ fn clock(s: &State, time: &str) -> String {
     }
 }
 
+/// The days of a schedule of its own: Slack's names for whether the day is quiet, when
+/// notifications start and when they end.
+pub const DAYS: [(&str, [&str; 3]); 7] = [
+    (
+        "Monday",
+        [
+            "dnd_enabled_monday",
+            "dnd_before_monday",
+            "dnd_after_monday",
+        ],
+    ),
+    (
+        "Tuesday",
+        [
+            "dnd_enabled_tuesday",
+            "dnd_before_tuesday",
+            "dnd_after_tuesday",
+        ],
+    ),
+    (
+        "Wednesday",
+        [
+            "dnd_enabled_wednesday",
+            "dnd_before_wednesday",
+            "dnd_after_wednesday",
+        ],
+    ),
+    (
+        "Thursday",
+        [
+            "dnd_enabled_thursday",
+            "dnd_before_thursday",
+            "dnd_after_thursday",
+        ],
+    ),
+    (
+        "Friday",
+        [
+            "dnd_enabled_friday",
+            "dnd_before_friday",
+            "dnd_after_friday",
+        ],
+    ),
+    (
+        "Saturday",
+        [
+            "dnd_enabled_saturday",
+            "dnd_before_saturday",
+            "dnd_after_saturday",
+        ],
+    ),
+    (
+        "Sunday",
+        [
+            "dnd_enabled_sunday",
+            "dnd_before_sunday",
+            "dnd_after_sunday",
+        ],
+    ),
+];
+
+/// The two menus for when notifications start and end. `None` as a start is a quiet day.
+fn hours(
+    s: &State,
+    key: &str,
+    (from, to): (Option<&str>, &str),
+    offers_none: bool,
+    change: impl Fn(&mut State, Option<&str>, &str) + Clone + 'static,
+) -> El {
+    let same = |a: &str, b: &str| crate::notify::minutes(a) == crate::notify::minutes(b);
+    let none = offers_none.then_some(None);
+    let starts = none.into_iter().chain(HOURS.iter().copied().map(Some));
+    let starts = starts.map(|time| {
+        let (change, to) = (change.clone(), to.to_owned());
+        let label = time.map_or("None".to_owned(), |time| clock(s, time));
+        let on = match (time, from) {
+            (Some(time), Some(from)) => same(time, from),
+            (time, from) => time.is_none() && from.is_none(),
+        };
+        let set = move |s: &mut State, _: &mut Tx| change(s, time, &to);
+        (label, on, set)
+    });
+    let start = from.map_or("None".to_owned(), |from| clock(s, from));
+    let start = select(&format!("{key}_from"), 130.0, &start, starts.collect());
+    let line = row().gap(8.0).center_y().child(start);
+    let Some(from) = from else { return line };
+    let ends = HOURS[1..].iter().chain(&["23:59"]).map(|time| {
+        let (change, from) = (change.clone(), from.to_owned());
+        let set = move |s: &mut State, _: &mut Tx| change(s, Some(&from), time);
+        (clock(s, time), same(to, time), set)
+    });
+    let end = select(&format!("{key}_to"), 130.0, &clock(s, to), ends.collect());
+    line.child(text("to").font(theme::BODY).color(theme::text()))
+        .child(end)
+}
+
 /// Slack saves the quiet hours: from `dnd_start_hour` to `dnd_end_hour`. The page shows the others.
 fn schedule(s: &State, _: &mut Cx<State>) -> El {
-    let (on, days, from, to) = {
-        let store = s.store();
-        let time = |name: &str, default: &str| match store.pref_text(name) {
-            "" => default.to_owned(),
-            time => time.to_owned(),
-        };
+    const CHOICES: [(&str, &str); 3] = [
+        ("every_day", "Every day"),
+        ("weekdays", "Weekdays"),
+        ("custom", "Custom"),
+    ];
+    let time = |name: &str, default: &str| match s.store().pref_text(name) {
+        "" => default.to_owned(),
+        time => time.to_owned(),
+    };
+    let on = s.store().pref_on("dnd_enabled", false);
+    let now = time("dnd_days", "every_day");
+    let days = CHOICES.map(|(value, name)| {
+        let set = move |s: &mut State, _: &mut Tx| set(s, "dnd_days", value);
+        (name.to_owned(), now == value, set)
+    });
+    let day = CHOICES.iter().find(|(value, _)| *value == now);
+    let day = day.unwrap_or(&CHOICES[0]).1;
+    let first = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(select("dnd_days", 160.0, day, days.into()).mr(8.0));
+    if now == "custom" {
+        let rows = DAYS.map(|(day, names)| day_hours(s, day, names, &time));
+        return col().w_full().gap(12.0).child(first).children(rows);
+    }
+    let (from, to) = if on {
         (
-            store.pref_on("dnd_enabled", false),
-            store.pref_text("dnd_days") == "weekdays",
             time("dnd_end_hour", "08:00"),
             time("dnd_start_hour", "22:00"),
         )
-    };
-    let (from, to) = if on {
-        (from, to)
     } else {
         ("00:00".to_owned(), "23:59".to_owned())
     };
-    let change = |s: &mut State, from: &str, to: &str| {
+    let change = |s: &mut State, from: Option<&str>, to: &str| {
+        let from = from.unwrap_or("00:00");
         set(s, "dnd_end_hour", from);
         set(s, "dnd_start_hour", to);
         let quiet = from != "00:00" || to != "23:59";
         set(s, "dnd_enabled", if quiet { "true" } else { "false" });
     };
-    let same = |a: &str, b: &str| crate::notify::minutes(a) == crate::notify::minutes(b);
-    let names = ["Every day", "Weekdays"];
-    let day_items = names.iter().enumerate().map(|(at, name)| {
-        let set = move |s: &mut State, _: &mut Tx| {
-            set(s, "dnd_days", ["every_day", "weekdays"][at]);
-        };
-        ((*name).to_owned(), days == (at == 1), set)
-    });
-    let starts = HOURS.iter().map(|time| {
-        let to = to.clone();
-        let set = move |s: &mut State, _: &mut Tx| change(s, time, &to);
-        (clock(s, time), same(&from, time), set)
-    });
-    let ends = HOURS[1..].iter().chain(&["23:59"]).map(|time| {
-        let from = from.clone();
-        let set = move |s: &mut State, _: &mut Tx| change(s, &from, time);
-        (clock(s, time), same(&to, time), set)
-    });
-    let day = names[usize::from(days)];
+    let first = first.child(hours(s, "dnd", (Some(&from), &to), false, change));
+    let note = "You won’t receive notifications on Saturday or Sunday.";
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(first)
+        .children((now == "weekdays").then(|| small(note)))
+}
+
+fn day_hours(
+    s: &State,
+    day: &str,
+    names: [&'static str; 3],
+    time: &impl Fn(&str, &str) -> String,
+) -> El {
+    let [state, before, after] = names;
+    let kind = time(state, "disabled");
+    let (from, to) = match kind.as_str() {
+        "partial" => (time(before, "08:00"), time(after, "22:00")),
+        _ => ("00:00".to_owned(), "23:59".to_owned()),
+    };
+    // One day has to stay open.
+    let quiet = DAYS
+        .iter()
+        .filter(|(_, [name, ..])| time(name, "") == "all_day");
+    let offers_none = kind == "all_day" || quiet.count() < 6;
+    let change = move |s: &mut State, from: Option<&str>, to: &str| {
+        match from {
+            Some(from) => {
+                set(s, before, from);
+                set(s, after, to);
+                set(s, state, "partial");
+            }
+            None => set(s, state, "all_day"),
+        }
+        set(s, "dnd_enabled", "true");
+    };
+    let from = (kind != "all_day").then_some(&*from);
     row()
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(select("dnd_days", 160.0, day, day_items.collect()).mr(8.0))
-        .child(select(
-            "dnd_from",
-            130.0,
-            &clock(s, &from),
-            starts.collect(),
-        ))
-        .child(text("to").font(theme::BODY).color(theme::text()))
-        .child(select("dnd_to", 130.0, &clock(s, &to), ends.collect()))
+        .child(
+            text(day.to_owned())
+                .font(theme::BODY)
+                .color(theme::text())
+                .w(168.0),
+        )
+        .child(hours(s, state, (from, &to), offers_none, change))
 }
 
 // ---- VIP ----
@@ -633,11 +763,19 @@ const HOME: &[Part] = &[
         false,
         "Organize external conversations into the External Connections section",
     ),
-    check(
-        "show_muted_items_outside_sidebar_menus",
-        false,
-        "Display muted items outside of sidebar menus",
-    ),
+    Part::Own(|s, _| {
+        const NAME: &str = "show_muted_items_outside_sidebar_menus";
+        // Slack turned this setting around for some accounts, with its words.
+        let on = s.store().pref_on(NAME, false);
+        let label = if s.store().hides_muted() == on {
+            "Hide muted channels from your sidebar"
+        } else {
+            "Display muted items outside of sidebar menus"
+        };
+        option(NAME, label, "", on, false).on_press(move |s: &mut State| {
+            set(s, NAME, if on { "false" } else { "true" });
+        })
+    }),
 ];
 
 // ---- Messages & media ----

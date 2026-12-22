@@ -14,7 +14,7 @@ use taut_slack::{Id, Store, Ts};
 use crate::menus::{Item, Row};
 use crate::messages::body;
 use crate::state::{Page, State};
-use crate::{times, ui};
+use crate::{settings, times, ui};
 
 /// Longer texts do not fit in a notification.
 const MAX_TEXT: usize = 280;
@@ -169,14 +169,27 @@ fn is_quiet(store: &Store, now: i64) -> bool {
         return true;
     }
     let time = |name| minutes(store.pref_text(name));
+    let minute = at.hour * 60 + at.minute;
+    if store.pref_text("dnd_days") == "custom" {
+        let [state, before, after] = settings::DAYS[weekday as usize].1;
+        return match store.pref_text(state) {
+            "all_day" => true,
+            "partial" => {
+                let (Some(from), Some(to)) = (time(before), time(after)) else {
+                    return false;
+                };
+                minute < from || minute > to
+            }
+            _ => false,
+        };
+    }
     let (Some(from), Some(to)) = (time("dnd_start_hour"), time("dnd_end_hour")) else {
         return false;
     };
-    let now = at.hour * 60 + at.minute;
     if from <= to {
-        (from..to).contains(&now)
+        (from..to).contains(&minute)
     } else {
-        now >= from || now < to
+        minute >= from || minute < to
     }
 }
 
@@ -425,5 +438,18 @@ mod tests {
         let store = self::store(&weekdays);
         assert!(!is_quiet(&store, at(12)));
         assert!(is_quiet(&store, at(12) + 4 * 86_400));
+        // The Tuesday has hours of its own, the Wednesday is quiet and the Thursday is open.
+        let custom = [
+            ("dnd_enabled", "true"),
+            ("dnd_days", "custom"),
+            ("dnd_enabled_tuesday", "partial"),
+            ("dnd_before_tuesday", "09:00"),
+            ("dnd_after_tuesday", "17:00"),
+            ("dnd_enabled_wednesday", "all_day"),
+            ("dnd_enabled_thursday", "disabled"),
+        ];
+        let store = self::store(&custom);
+        let quiet = [8, 9, 16, 18, 24 + 12, 48 + 3].map(|hour| is_quiet(&store, at(hour)));
+        assert_eq!(quiet, [true, false, false, true, true, false]);
     }
 }

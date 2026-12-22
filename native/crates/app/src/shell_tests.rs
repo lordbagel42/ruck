@@ -1025,3 +1025,26 @@ fn every_control_and_picture_has_a_name() {
     }
     assert!(nameless.is_empty(), "{}", nameless.join("\n"));
 }
+
+/// Slack fades nothing where Rune fades everything, so the first frame shows all of a change.
+#[test]
+fn what_changes_shows_at_once() {
+    let mut window = Window::new();
+    window.loaded();
+    window.rt.frame(1.0);
+    let toolbar = |window: &Window| {
+        let elements = window.rt.elements().into_iter();
+        let mut found = elements.filter(|e| e.role == "toolbar");
+        found
+            .find_map(|e| e.key)
+            .filter(|key| key.contains("tools"))
+    };
+    for y in [400.0, 500.0] {
+        window.rt.pointer_move(700.0, y);
+        window.frame();
+        window.frame();
+        let key = toolbar(&window).expect("a message under the pointer has its buttons");
+        let (_, opacity) = window.rt.presented(&key).unwrap();
+        assert_eq!(opacity, 1.0);
+    }
+}

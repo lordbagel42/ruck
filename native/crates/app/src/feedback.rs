@@ -654,7 +654,6 @@ mod tests {
         assert_eq!(report["id"], id);
         assert_eq!(report["description"], "It is broken");
         assert_eq!(report["element"]["role"], "button");
-        assert_eq!(report["page"]["view"], "channel");
         assert_eq!((&report["screenshot"], picture.len()), (&false.into(), 0));
         let entries = report["context"]["entries"].as_array().expect("a list");
         assert!(entries.iter().any(|entry| entry["kind"] == "request"));

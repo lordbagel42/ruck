@@ -28,6 +28,8 @@ pub struct Ui {
 
 struct Item {
     key: String,
+    /// Slack's name for what happened.
+    kind: String,
     /// When it happened, which is later than the message for a reaction.
     at: Ts,
     what: What,
@@ -59,7 +61,7 @@ enum Show {
 const PAUSE: f64 = 2.0;
 
 const TYPES: &str =
-    "thread_v2,thread_reply,message_reaction,at_user,at_user_group,at_channel,at_everyone,keyword";
+    "thread_v2,message_reaction,at_user,at_user_group,at_channel,at_everyone,keyword";
 
 impl Item {
     fn from_json(value: &Value) -> Option<Self> {
@@ -88,6 +90,7 @@ impl Item {
             key: value["key"]
                 .as_str()
                 .map_or_else(|| format!("{kind}-{channel}-{at}"), str::to_owned),
+            kind: kind.to_owned(),
             at,
             what,
             channel: Id::new(channel),
@@ -202,10 +205,9 @@ fn read(s: &mut State, key: &str) {
     {
         item.unread = false;
         let params = vec![
-            ("key", item.key.clone()),
+            ("type", item.kind.clone()),
             ("feed_ts", item.at.to_string()),
-            ("channel", item.channel.to_string()),
-            ("ts", item.ts.to_string()),
+            ("key", item.key.clone()),
         ];
         s.ask("activity.markRead", params, |_, _, _| {});
     }
@@ -215,7 +217,8 @@ fn read_all(s: &mut State, _: &mut Tx) {
     for item in &mut s.activity.items {
         item.unread = false;
     }
-    s.ask("activity.markAllRead", Vec::new(), |s, result, tx| {
+    let params = vec![("types", TYPES.to_owned())];
+    s.ask("activity.markAllRead", params, |s, result, tx| {
         if let Err(error) = result {
             s.toast(format!("Could not mark all as read. {error}"), tx);
         }

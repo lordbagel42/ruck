@@ -282,9 +282,10 @@ impl World {
                     let found = stamps
                         .filter_map(|stamp| channel.messages.get(&micros(stamp.as_str()?)?))
                         .map(|message| self.personal(me, id, message));
-                    out.insert(id.to_owned(), found.collect());
+                    let found: Vec<Value> = found.collect();
+                    out.insert(id.to_owned(), json!({"messages": found}));
                 }
-                Ok(json!({"messages": out}))
+                Ok(json!({"messages": {}, "messages_data": out}))
             }
             "messages.sent.list" => {
                 let mine = self.channels.iter().flat_map(|(id, channel)| {
@@ -307,6 +308,8 @@ impl World {
             "activity.feed" => Ok(self.activity(me, params)),
             "activity.markRead" | "activity.markAllRead" | "activity.mark" => {
                 if method == "activity.markRead" {
+                    need("type")?;
+                    need("feed_ts")?;
                     self.pages.seen.insert(need("key")?);
                 } else {
                     let all = self.activity(me, &Params::new());

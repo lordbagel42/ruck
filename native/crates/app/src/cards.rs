@@ -296,34 +296,53 @@ pub fn fetch(
     for (channel, ts) in wanted {
         by.entry(channel).or_default().push(ts.to_string());
     }
-    let ids: Vec<Value> = by
+    let ids = by
         .into_iter()
         .map(|(channel, stamps)| json!({"channel": channel.as_str(), "timestamps": stamps}))
         .collect();
+    fetch_more(s, ids, Found::default(), Box::new(then));
+}
+
+/// Slack's own client asks for this many conversations at a time.
+const BATCH: usize = 10;
+
+fn fetch_more(
+    s: &mut State,
+    mut ids: Vec<Value>,
+    mut out: Found,
+    then: Box<dyn FnOnce(&mut State, Found, &mut Tx)>,
+) {
+    let rest = ids.split_off(ids.len().min(BATCH));
     let params = vec![
         ("message_ids", Value::Array(ids).to_string()),
         ("org_wide_aware", "true".into()),
     ];
-    s.ask("messages.list", params, |s, result, tx| {
-        let mut out = Found::default();
+    s.ask("messages.list", params, move |s, result, tx| {
         if let Ok(found) = result {
-            for (channel, list) in found["messages"].as_object().into_iter().flatten() {
+            for (channel, messages) in listed(&found) {
                 let channel = Id::new(channel);
-                // Slack nests the list one level deeper for some workspaces.
-                let list = if list.is_array() {
-                    list
-                } else {
-                    &list["messages"]
-                };
-                for message in list.as_array().into_iter().flatten() {
-                    if let Some(message) = Message::from_json(message) {
-                        out.insert((channel.clone(), message.ts), Arc::new(message));
-                    }
+                for message in messages.iter().filter_map(Message::from_json) {
+                    out.insert((channel.clone(), message.ts), Arc::new(message));
                 }
             }
         }
-        then(s, out, tx);
+        if rest.is_empty() {
+            then(s, out, tx);
+        } else {
+            fetch_more(s, rest, out, then);
+        }
     });
+}
+
+/// The messages in an answer of `messages.list`, by conversation. Slack has two forms of it.
+pub fn listed(found: &Value) -> impl Iterator<Item = (&str, &[Value])> {
+    let data = found["messages_data"].as_object();
+    let list = data.filter(|data| !data.is_empty());
+    let list = list.or(found["messages"].as_object());
+    list.into_iter().flatten().map(|(channel, one)| {
+        let messages = one["messages"].as_array().or(one.as_array());
+        (channel.as_str(), messages.map_or(&[][..], Vec::as_slice))
+    })
 }
 
 /// The text of a message on one line.
@@ -343,5 +362,24 @@ pub fn place(s: &State, channel: &Id) -> String {
         format!("a message with {name}")
     } else {
         format!("#{name}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_forms_of_a_list_of_messages() {
+        let one = json!([{"ts": "1.000001"}]);
+        let plain = json!({"messages": {"C1": one}});
+        let data = json!({"messages": {}, "messages_data": {"C1": {"messages": one}}});
+        let empty = json!({"messages": {"C1": one}, "messages_data": {}});
+        for found in [plain, data, empty] {
+            let found: Vec<_> = listed(&found).collect();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].0, "C1");
+            assert_eq!(found[0].1[0]["ts"], "1.000001");
+        }
     }
 }

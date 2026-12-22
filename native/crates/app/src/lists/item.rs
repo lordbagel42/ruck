@@ -17,7 +17,7 @@ use crate::menus::{self, Item, Row};
 use crate::messages::body;
 use crate::overlay::{self, Confirm};
 use crate::state::{Pane, State};
-use crate::{composer, theme, ui};
+use crate::{cards, composer, theme, ui};
 
 /// What people said about an item.
 #[derive(Clone, Debug, Default)]
@@ -47,8 +47,8 @@ pub fn load_talks(s: &mut State, id: &Id, only: Option<Ts>) {
             let Some(open) = s.lists.lists.get_mut(&id) else {
                 return;
             };
-            let messages = found["messages"][channel.as_str()].as_array();
-            for message in messages.into_iter().flatten() {
+            let here = cards::listed(&found).filter(|(id, _)| *id == channel.as_str());
+            for message in here.flat_map(|(_, messages)| messages) {
                 let Some(root) = message["ts"].as_str().and_then(Ts::parse) else {
                     continue;
                 };

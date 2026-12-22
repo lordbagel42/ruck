@@ -344,6 +344,15 @@ fn a_video_clip_is_paused_looked_at_and_sent() {
 }
 
 #[test]
+fn escape_keeps_the_keyboard_in_the_message_box() {
+    let mut window = window();
+    window.write("still");
+    window.press(Key::Escape);
+    window.write(" here");
+    assert_eq!(typed(&window), "still here");
+}
+
+#[test]
 fn escape_drops_a_voice_message() {
     let mut window = window();
     window.write("still here");

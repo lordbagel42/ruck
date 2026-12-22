@@ -802,6 +802,11 @@ fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
             stop_edit(s, tx);
             true
         }
+        // It does the same as elsewhere, but the box keeps the keyboard.
+        Key::Escape => {
+            crate::keys::unhandled(s, event, tx);
+            true
+        }
         // The first line of a list or quote goes back to plain text.
         Key::Backspace
             if edit.active_block() != Line::Paragraph && edit.text.is_empty() && !command =>

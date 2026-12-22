@@ -551,10 +551,9 @@ fn plugin_rows<T: Clone + 'static>(
     rows.push(Row::Line);
     for entry in entries {
         let data = data.clone();
-        let icon = entry.icon.as_deref().and_then(Icon::named);
         rows.push(Row::Item(Item {
             label: entry.label.clone(),
-            icon: Some(icon.unwrap_or(Icon::Plus)),
+            icon: entry.icon.as_deref().and_then(Icon::named),
             danger: false,
             active: entry.active,
             detail: None,

@@ -10,6 +10,8 @@ const CONFIRMED_TTL = 24 * 60 * 60 * 1000
 const MAX_LOOKUPS = 5
 const MIN_NAME = 3
 const TYPING_PAUSE = 400
+/** Slack gets this long to load a channel before flaron is asked about it. */
+const SLACK_FIRST = 2000
 const CHANNEL_ID = /^[CG][A-Z0-9]{8,}$/
 
 type Entry = { name: string; before?: string[] }
@@ -47,6 +49,7 @@ export default definePlugin({
     )
     /** Channels without a name that this session met. */
     const met = new Set<string>()
+    const waiting = new Set<string>()
     const asked = new Set<string>()
     const askedNames = new Set<string>()
     /** The names that a search can find. */
@@ -108,7 +111,12 @@ export default definePlugin({
       met.add(id)
       const name = confirmed.get(id)
       if (name) known.set(id, name)
-      else lookUp(id)
+      else if (!waiting.has(id)) {
+        waiting.add(id)
+        setTimeout(() => {
+          if (!taut.channels.get(id)) lookUp(id)
+        }, SLACK_FIRST)
+      }
       return localNames[id] ?? name ?? index.get(id)?.name ?? id
     })
 

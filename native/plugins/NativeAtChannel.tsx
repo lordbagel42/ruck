@@ -96,30 +96,52 @@ export default definePlugin({
       return true
     })
 
-    const learn = (message: Message) => {
-      const sender = message.metadata?.event_payload.source_user_id
-      if (typeof sender !== 'string') return
-      senders.set(`${message.channel}:${message.ts}`, sender)
+    /** Asks once who sent a ping. New messages can come without their metadata. */
+    const asked = new Set<string>()
+    const learn = async ({ channel, ts, metadata }: Message) => {
+      const key = `${channel}:${ts}`
+      if (senders.get(key) !== undefined || asked.has(key)) return
+      asked.add(key)
+      let found = metadata
+      if (!found) {
+        const { messages = [] } = await taut.slack<{ messages?: Message[] }>(
+          'conversations.replies',
+          {
+            channel,
+            ts,
+            limit: 1,
+            inclusive: true,
+            include_all_metadata: true,
+          }
+        )
+        found = messages.find((it) => it.ts === ts)?.metadata
+      }
+      senders.set(key, String(found?.event_payload.source_user_id ?? ''))
     }
-    taut.on('message', (message) => {
-      const sent = pending.get(message.channel)
+    const senderOf = ({ channel, ts }: Message) =>
+      senders.get(`${channel}:${ts}`)
+
+    taut.on('message', async (message) => {
       if (message.bot !== BOT && message.app !== APP) return
+      const { channel } = message
       if (message.ephemeral) {
         // It says this when it cannot ping.
-        if (sent && /^:tw_warning:/.test(message.text)) giveUp(message.channel)
+        if (/^:tw_warning:/.test(message.text)) giveUp(channel)
         return
       }
-      learn(message)
-      if (sent) {
+      await learn(message).catch(() => {})
+      const sent = pending.get(channel)
+      // Someone else can ping at the same moment.
+      if (sent && (senderOf(message) || taut.me()) === taut.me()) {
         clearTimeout(sent.timer)
-        pending.delete(message.channel)
+        pending.delete(channel)
       }
     })
 
     const isMine = (message: Message) => {
       if (message.bot !== BOT) return false
-      learn(message)
-      return senders.get(`${message.channel}:${message.ts}`) === taut.me()
+      learn(message).catch(() => {})
+      return senderOf(message) === taut.me()
     }
     const run = (action: string, message: Message, token: string) =>
       taut

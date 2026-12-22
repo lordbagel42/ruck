@@ -188,6 +188,24 @@ impl Test {
         out
     }
 
+    /// Chooses a line of the menu that a plugin opened, and gives what the plugin does then.
+    fn choose(&mut self, label: &str) -> Vec<Action> {
+        let actions = self.rt.state.plugins.take_actions();
+        let menu = actions
+            .into_iter()
+            .find_map(|(plugin, action)| match action {
+                Action::Menu(choices) => Some((plugin, choices)),
+                _ => None,
+            });
+        let (plugin, choices) = menu.expect("a menu");
+        let choice = choices.iter().find(|choice| choice.label == label);
+        let mut tx = Tx::default();
+        let choice = choice.expect("this line");
+        self.plugins().choose(&plugin, choice, &mut tx);
+        self.run();
+        self.actions()
+    }
+
     /// Answers each waiting request and returns `(method or URL, parameters or body)` of them.
     fn answer(&mut self, answer: impl Fn(&str) -> Result<Value, String>) -> Vec<String> {
         let mut asked = Vec::new();
@@ -433,9 +451,9 @@ fn copy_reacted_copies_one_reaction_and_asks_about_more() {
     let one =
         message(json!({"reactions": [{"name": "wave", "count": 2, "users": ["UADA", "UBOB"]}]}));
     let target = Target::Message(&channel, &one);
-    let entry = test.entries(Place::MessageAction, target).remove(0);
+    let entry = test.entries(Place::ReactionButton, target).remove(0);
     test.press(&entry, target);
-    let actions = test.actions();
+    let actions = test.choose("Everyone (2)");
     assert!(matches!(&actions[0], Action::Copy(text) if text == "@ada, @bob"));
     assert!(matches!(&actions[1], Action::Toast(text) if text == "Copied 2 people"));
 
@@ -445,11 +463,8 @@ fn copy_reacted_copies_one_reaction_and_asks_about_more() {
     ]}));
     let target = Target::Message(&channel, &two);
     test.press(&entry, target);
-    test.actions();
-    assert!(test.words().contains("Everyone"), "{}", test.words());
-    test.click("tada");
     // Slack left people out, so the plugin asks for all of them. An organization can refuse that.
-    let asked = test.actions();
+    let asked = test.choose("(5)");
     let [Action::Slack { request, .. }] = &asked[..] else {
         panic!("one request")
     };
@@ -458,20 +473,23 @@ fn copy_reacted_copies_one_reaction_and_asks_about_more() {
     test.run();
     let short = |action: &Action| matches!(action, Action::Toast(text) if text.starts_with("Copied 1 person. Slack did not"));
     assert!(test.actions().iter().any(short));
-    let target = Target::Message(&channel, &two);
     test.press(&entry, target);
-    test.actions();
-    test.click("tada");
-    let asked = test.answer(|_| {
-        Ok(json!({"message": {"reactions": [{"name": "tada", "count": 5, "users": ["UCAT", "UADA"]}]}}))
-    });
-    assert!(asked[0].starts_with("reactions.get"), "{asked:?}");
-    assert!(test.s().overlay.is_none());
-    let none = message(json!({}));
-    assert!(
-        test.entries(Place::MessageAction, Target::Message(&channel, &none))
-            .is_empty()
-    );
+    let asked = test.choose("(5)");
+    let [
+        Action::Slack {
+            request, method, ..
+        },
+    ] = &asked[..]
+    else {
+        panic!("one request")
+    };
+    assert_eq!(method, "reactions.get");
+    let full = json!({"name": "tada", "count": 5, "users": ["UCAT", "UADA"]});
+    let full = json!({"message": {"reactions": [full]}});
+    test.plugins().finish(*request, Ok(full));
+    test.run();
+    let both = |action: &Action| matches!(action, Action::Copy(text) if text == "@cat, @ada");
+    assert!(test.actions().iter().any(both));
 }
 
 #[test]

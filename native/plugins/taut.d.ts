@@ -357,6 +357,8 @@ declare module 'taut' {
       action(item: Item<Message>): void
       /** Draws beside each reaction. */
       reactions(draw: (reaction: Reaction) => Node): void
+      /** A button after the reactions of a message that has some. */
+      reactionButton(item: Item<Message>): void
       /** Runs before the user's reaction goes out. Return `true` when the plugin did it. */
       onReact(answer: (message: Message, name: string) => boolean | void): void
     }
@@ -485,6 +487,8 @@ declare module 'taut' {
       }): void
       close(): void
     }
+    /** Opens a menu at the button that the user pressed. */
+    menu(lines: { label: string; emoji?: string; run(): unknown }[]): void
     /** The text in one of the plugin's inputs. */
     field(key: string): string
 

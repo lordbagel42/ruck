@@ -3,17 +3,18 @@
 use std::rc::Rc;
 
 use rune::{
-    Color, Cursor, El, ImageFilter, PixelsWrap, SurfaceFit, TextEdit, Tx, el, row, text, text_input,
+    Align, Color, Cursor, El, ImageFilter, PixelsWrap, Side, SurfaceFit, TextEdit, Tx, el, row,
+    text, text_input,
 };
 use rune_psychoscript::{Data, HostNode, NodeArgs, ScriptOptions};
 use rustc_hash::FxHashMap;
-use taut_plugins::{Blur, Bundled, Hook, Owner, Shared, field_key};
+use taut_plugins::{Blur, Bundled, Choice, Entry, Hook, Owner, Shared, Target, field_key};
 use taut_slack::{Id, emoji};
 
 use crate::icons::Icon;
 use crate::images::{self, Pictures};
 use crate::state::State;
-use crate::{theme, ui};
+use crate::{menus, theme, ui};
 
 /// How much of a conversation the plugins blur.
 pub fn blur_of(s: &State, channel: &Id) -> Blur {
@@ -48,6 +49,29 @@ pub const BUNDLED: &[Bundled] = include!(concat!(env!("OUT_DIR"), "/plugins.rs")
 #[derive(Default)]
 pub struct Ui {
     inputs: FxHashMap<String, TextEdit>,
+    /// The plugin's button that the user pressed last.
+    pressed: String,
+}
+
+/// Runs what a plugin's button does. Its menu opens at the element with this key.
+pub fn press(s: &mut State, key: &str, entry: &Entry, target: Target<'_>, tx: &mut Tx) {
+    key.clone_into(&mut s.plugin_ui.pressed);
+    s.plugins.run(&entry.plugin, &entry.item, target, tx);
+}
+
+/// Opens a plugin's menu.
+pub fn menu(s: &mut State, plugin: &Rc<str>, choices: Vec<Choice>, tx: &mut Tx) {
+    let rows = choices.into_iter().map(|choice| {
+        let (plugin, emoji) = (plugin.clone(), choice.emoji.clone());
+        let label = choice.label.clone();
+        let run = move |s: &mut State, tx: &mut Tx| s.plugins.choose(&plugin, &choice, tx);
+        menus::Row::Item(menus::Item::plain(label, run).emoji(&emoji))
+    });
+    menus::show(s, rows.collect(), s.shared.pointer.get(), tx);
+    let key = std::mem::take(&mut s.plugin_ui.pressed);
+    if !key.is_empty() {
+        menus::beside(s, key, Side::Bottom, Align::Start);
+    }
 }
 
 /// Gives plugins the newest carets and window size. The window calls this before it draws them.

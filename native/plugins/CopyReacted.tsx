@@ -72,39 +72,26 @@ export default definePlugin({
       }
     }
 
-    taut.messages.action({
+    taut.messages.reactionButton({
       label: 'Copy who reacted',
       icon: 'copy',
-      when: ({ reactions }) => reactions.length,
       run(message) {
         const { reactions } = message
-        if (reactions.length === 1) return copy(message, reactions)
         const known = new Set(reactions.flatMap((it) => it.users)).size
         const most = Math.max(known, ...reactions.map((it) => it.count))
-        const pick = (chosen: Reaction[]) => {
-          taut.modal.close()
-          return copy(message, chosen)
+        const everyone = {
+          label: `Everyone (${reactions.some(isPartial) ? `${most}+` : known})`,
+          run: () => copy(message, reactions),
         }
-        taut.modal.open({
-          title: 'Copy who reacted',
-          render: () => (
-            <row gap={8} wrap w="full">
-              <button onPress={() => pick(reactions)}>
-                Everyone ({reactions.some(isPartial) ? `${most}+` : known})
-              </button>
-              {reactions.map((reaction) => (
-                <button
-                  key={reaction.name}
-                  label={`:${reaction.name}:`}
-                  onPress={() => pick([reaction])}
-                >
-                  <emoji name={reaction.name} />
-                  <text weight={700}>{reaction.count}</text>
-                </button>
-              ))}
-            </row>
-          ),
-        })
+        const single = reactions.length > 1 ? reactions : []
+        taut.menu([
+          everyone,
+          ...single.map((reaction) => ({
+            emoji: reaction.name,
+            label: `(${reaction.count})`,
+            run: () => copy(message, [reaction]),
+          })),
+        ])
       },
     })
   },

@@ -124,6 +124,7 @@ return {
         replace: (rules) => native.set('text.rules', rules),
         action: item('message.action'),
         reactions: draw('reaction.extra'),
+        reactionButton: item('reaction.button'),
         onReact: hook('reaction.add'),
       },
       composer: {
@@ -189,6 +190,7 @@ return {
         },
         close: act('closeModal'),
       },
+      menu: (lines) => native.menu(lines),
       /** The text in one of the plugin's `<input>`s. */
       field: (key) => native.get('field', key) ?? '',
 

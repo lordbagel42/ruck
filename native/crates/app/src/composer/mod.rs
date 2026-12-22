@@ -26,7 +26,7 @@ use rune::{
     text_input,
 };
 use rustc_hash::FxHashMap;
-use taut_plugins::{Hook, Open, Outcome, Outgoing, Place, Target};
+use taut_plugins::{Entry, Hook, Open, Outcome, Outgoing, Place, Target};
 use taut_slack::body::{self, Block, Body, Inline};
 use taut_slack::engine::{Cmd, Progress};
 use taut_slack::model::{Channel, Extras, Message};
@@ -2054,26 +2054,6 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
             draft.broadcast = !draft.broadcast;
         }));
     }
-    let open = spot.open();
-    let entries = s
-        .plugins
-        .entries(Place::ComposerButton, Target::Open(&open));
-    for (index, entry) in entries.into_iter().enumerate() {
-        let icon = entry.icon.as_deref().and_then(Icon::named);
-        let open = open.clone();
-        line = line.child(
-            tool(
-                at(&format!("plugin-{index}")),
-                &entry.label,
-                icon.unwrap_or(Icon::Bolt),
-                entry.active,
-            )
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                let target = Target::Open(&open);
-                s.plugins.run(&entry.plugin, &entry.item, target, tx);
-            }),
-        );
-    }
     line = line.children((!slim).then(spacer));
     if spot.edit.is_some() {
         let saved = spot.clone();
@@ -2103,6 +2083,26 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
         }
     }))
     .child(send_buttons(spot, ready))
+    .children(plugin_buttons(s, spot))
+}
+
+/// What plugins add, after everything of Slack.
+fn plugin_buttons(s: &State, spot: &Spot) -> Vec<El> {
+    let target = spot.open();
+    let entries = s
+        .plugins
+        .entries(Place::ComposerButton, Target::Open(&target));
+    let button = |(index, entry): (usize, Entry)| {
+        let icon = entry.icon.as_deref().and_then(Icon::named);
+        let icon = icon.unwrap_or(Icon::Bolt);
+        let (at, target) = (format!("{}-plugin-{index}", key(spot)), target.clone());
+        tool(at.clone(), &entry.label, icon, entry.active).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                crate::plugin_ui::press(s, &at, &entry, Target::Open(&target), tx);
+            },
+        )
+    };
+    entries.into_iter().enumerate().map(button).collect()
 }
 
 /// The round button that adds something to the message.

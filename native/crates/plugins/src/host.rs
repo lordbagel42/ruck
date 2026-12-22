@@ -103,6 +103,8 @@ impl Hook {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     MessageAction,
+    /// After the reactions of a message.
+    ReactionButton,
     MemberMenu,
     ChannelMenu,
     ComposerButton,
@@ -114,6 +116,7 @@ impl Place {
     fn parse(name: &str) -> Option<Self> {
         Some(match name {
             "message.action" => Self::MessageAction,
+            "reaction.button" => Self::ReactionButton,
             "member.menu" => Self::MemberMenu,
             "channel.menu" => Self::ChannelMenu,
             "composer.button" => Self::ComposerButton,
@@ -130,6 +133,14 @@ pub struct Item {
     pub icon: Option<JsVal>,
     pub active: Option<JsFn>,
     pub when: Option<JsFn>,
+    pub run: JsFn,
+}
+
+/// One line of a menu that a plugin opened.
+#[derive(Clone)]
+pub struct Choice {
+    pub label: String,
+    pub emoji: String,
     pub run: JsFn,
 }
 
@@ -171,6 +182,8 @@ pub enum Action {
     Fill(Open, String),
     ClearBox(Open),
     Modal(Modal),
+    /// Opens a menu at the button that the user pressed.
+    Menu(Vec<Choice>),
     CloseModal,
     Slack {
         request: u64,
@@ -403,6 +416,7 @@ pub fn bind(
     add(ctx, "set", set);
     add(ctx, "act", act);
     add(ctx, "modal", modal);
+    add(ctx, "menu", menu);
     add(ctx, "shortcut", shortcut);
     add(ctx, "get", get);
     add(ctx, "load", |ctx, _, scope| {
@@ -632,6 +646,31 @@ fn modal(ctx: &mut HostCtx<'_>, args: &DirectArgs<'_>, scope: &Scope<'_>) -> Res
     scope.registry.borrow().check_started()?;
     scope.shared.clear_fields(scope.id);
     push(scope.shared, scope.id, Action::Modal(modal));
+    Ok(Val::UNDEFINED)
+}
+
+fn menu(ctx: &mut HostCtx<'_>, args: &DirectArgs<'_>, scope: &Scope<'_>) -> Result<Val, String> {
+    let list = args.get(0);
+    let mut choices = Vec::new();
+    let line = |ctx: &HostCtx<'_>, at| {
+        let line = ctx.array_get(list, at);
+        line.filter(|line| !matches!(line, Val::Undefined))
+    };
+    while let Some(spec) = line(ctx, choices.len()) {
+        let run = ctx.obj_get_str(spec, "run");
+        let run = run.and_then(|run| JsFn::pin(ctx, run));
+        let text = |ctx: &HostCtx<'_>, name: &str| {
+            let value = ctx.obj_get_str(spec, name);
+            value.and_then(|value| ctx.as_str(value))
+        };
+        choices.push(Choice {
+            label: text(ctx, "label").ok_or("a line of a menu needs a label")?,
+            emoji: text(ctx, "emoji").unwrap_or_default(),
+            run: run.ok_or("a line of a menu needs run()")?,
+        });
+    }
+    scope.registry.borrow().check_started()?;
+    push(scope.shared, scope.id, Action::Menu(choices));
     Ok(Val::UNDEFINED)
 }
 

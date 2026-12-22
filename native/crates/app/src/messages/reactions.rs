@@ -1,14 +1,14 @@
 //! The reactions under a message.
 
 use rune::{Align, Cursor, El, Side, Span, Tx, col, el, rich, row, text};
-use taut_plugins::Hook;
+use taut_plugins::{Hook, Place};
 use taut_slack::model::{Message, Reaction};
 use taut_slack::{Id, Ts};
 
 use super::body;
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{emoji_picker, theme};
+use crate::{emoji_picker, plugin_ui, theme};
 
 /// Names that a tooltip lists before it counts the rest.
 const MAX_NAMES: usize = 40;
@@ -100,13 +100,30 @@ pub fn view(s: &State, place: &str, channel: &Id, message: &Message) -> El {
     for reaction in &message.reactions {
         bar = bar.child(one(s, place, channel, message, reaction, &me, extras));
     }
+    let target = taut_plugins::Target::Message(channel, message);
+    let added = s.plugins.entries(Place::ReactionButton, target);
+    let added = added.into_iter().map(|entry| {
+        let key = format!("{place}{}-{}-{}", entry.plugin, entry.label, message.ts);
+        let icon = entry.icon.as_deref().and_then(Icon::named);
+        let (channel, message) = (channel.clone(), message.clone());
+        pill(key.clone())
+            .label(entry.label.clone())
+            .help(entry.label.clone())
+            .hover_group()
+            .child(glowing(icon.unwrap_or(Icon::Puzzle)))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                let target = taut_plugins::Target::Message(&channel, &message);
+                plugin_ui::press(s, &key, &entry, target, tx);
+            })
+    });
     let anchor = format!("{place}add-{}", message.ts);
     let (key, channel, ts) = (anchor.clone(), channel.clone(), message.ts);
     bar.child(
         pill(anchor)
             .label("Add reaction…")
             .help("Add reaction…")
-            .child(Icon::AddReaction.el(18.0, theme::muted()))
+            .hover_group()
+            .child(glowing(Icon::AddReaction))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 let target = emoji_picker::Target::Reaction {
                     channel: channel.clone(),
@@ -115,6 +132,15 @@ pub fn view(s: &State, place: &str, channel: &Id, message: &Message) -> El {
                 emoji_picker::open(s, target, key.clone(), tx);
             }),
     )
+    .children(added)
+}
+
+/// An icon that is quiet until the pointer is over its button.
+fn glowing(icon: Icon) -> El {
+    let part = |ink, idle, hovered| icon.el(18.0, ink).group_opacity(idle, hovered);
+    el().size(18.0, 18.0)
+        .child(part(theme::muted(), 1.0, 0.0))
+        .child(part(theme::text(), 0.0, 1.0).pin(Some(0.0), None, None, Some(0.0)))
 }
 
 fn pill(key: String) -> El {

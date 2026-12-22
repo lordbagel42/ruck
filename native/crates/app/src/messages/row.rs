@@ -1057,15 +1057,13 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
             None => body::emoji(s, icon.trim_matches(':'), 18.0),
         };
         let (channel, message) = (spot.channel.clone(), message.clone());
-        let label = entry.label.clone();
-        bar = bar.child(
-            tool(format!("plugin-{}-{label}", entry.plugin), &label)
-                .child(face)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    let target = taut_plugins::Target::Message(&channel, &message);
-                    s.plugins.run(&entry.plugin, &entry.item, target, tx);
-                }),
-        );
+        let key = format!("plugin-{}-{}", entry.plugin, entry.label);
+        bar = bar.child(tool(key.clone(), &entry.label).child(face).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                let target = taut_plugins::Target::Message(&channel, &message);
+                crate::plugin_ui::press(s, &key, &entry, target, tx);
+            },
+        ));
     }
     let anchor = spot.more_key(ts);
     let (channel, key) = (spot.channel.clone(), anchor.clone());

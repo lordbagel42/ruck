@@ -21,7 +21,7 @@ use taut_slack::model::{Channel, Message, Reaction, User};
 use taut_slack::{Id, trace};
 
 use crate::host::{
-    self, Action, Hook, Item, Open, Outgoing, Owner, Place, Registry, Shared, Shortcut,
+    self, Action, Choice, Hook, Item, Open, Outgoing, Owner, Place, Registry, Shared, Shortcut,
     channel_val, field_key, message_val, message_val_as, outgoing_val, place_val, reaction_val,
     user_val,
 };
@@ -1156,6 +1156,11 @@ impl Plugins {
     /// Runs a button or menu entry. It may be an async function.
     pub fn run(&self, plugin: &str, item: &Item, target: Target<'_>, tx: &mut Tx) {
         self.spawn(plugin, &item.run, |ctx| vec![target.val(ctx)], tx);
+    }
+
+    /// Runs a line of a menu that the plugin opened.
+    pub fn choose(&self, plugin: &str, choice: &Choice, tx: &mut Tx) {
+        self.spawn(plugin, &choice.run, |_| Vec::new(), tx);
     }
 
     /// Runs a modal's submit function with the texts of the plugin's inputs.

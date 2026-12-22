@@ -643,6 +643,7 @@ impl State {
                 }
                 overlay::push(self, Overlay::Plugin { plugin, modal });
             }
+            Action::Menu(choices) => plugin_ui::menu(self, plugin, choices, tx),
             Action::CloseModal => {
                 if matches!(self.overlay, Some(Overlay::Plugin { .. })) {
                     overlay::close(self, tx);

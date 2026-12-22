@@ -401,6 +401,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         ts: message.ts,
     };
     let (place, ts) = (spot.clone(), message.ts);
+    let channel = spot.channel.clone();
     let mut out = col()
         .w_full()
         .role("listitem")
@@ -412,6 +413,9 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         .on_hover_change(move |s: &mut State, on, _| super::hover(s, &place, ts, on))
         .on_secondary_press(move |s: &mut State, at, tx| {
             menus::open(s, target.clone(), [at.x, at.y], tx);
+        })
+        .on_press_with(rune::Mods::ALT, move |s: &mut State, tx: &mut Tx| {
+            menus::message_key(s, &channel, ts, "U", tx);
         });
     if edits {
         out = out.fill(theme::edit_wash());

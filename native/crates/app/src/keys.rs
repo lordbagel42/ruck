@@ -6,11 +6,16 @@ use rune::{Key, KeyEvent, Tx};
 use taut_plugins::Shortcut;
 use taut_slack::Id;
 
+use crate::composer::Spot;
+use crate::emoji_picker::{self, Target};
 use crate::overlay::{self, Overlay};
-use crate::state::{Page, State, Tab};
-use crate::{directory, menus, messages, search, settings, sidebar, simple, switcher};
+use crate::state::{Page, Pane, State, Tab};
+use crate::{
+    chrome, details, directory, menus, messages, profile, search, settings, shortcuts, sidebar,
+    simple, switcher, unreads,
+};
 
-const MAC: bool = cfg!(target_os = "macos");
+pub const MAC: bool = cfg!(target_os = "macos");
 
 /// The primary shortcut key with `key`, as this system writes it.
 pub fn name(key: &str) -> String {
@@ -19,70 +24,6 @@ pub fn name(key: &str) -> String {
         (true, None) => format!("⌘{key}"),
         (false, _) => format!("Ctrl+{key}"),
     }
-}
-
-fn alt(key: &str) -> String {
-    match (MAC, key.strip_prefix("Shift+")) {
-        (true, Some(key)) => format!("⌥⇧{key}"),
-        (true, None) => format!("⌥{key}"),
-        (false, _) => format!("Alt+{key}"),
-    }
-}
-
-/// The shortcuts that the help window lists.
-pub fn list() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
-    vec![
-        (
-            "Navigation",
-            vec![
-                ("Jump to a conversation", name("K")),
-                ("Search", name("G")),
-                ("Search the open conversation", name("F")),
-                ("Back in history", name("[")),
-                ("Forward in history", name("]")),
-                ("Previous channel or DM", alt("↑")),
-                ("Next channel or DM", alt("↓")),
-                ("Previous unread channel or DM", alt("Shift+↑")),
-                ("Next unread channel or DM", alt("Shift+↓")),
-                ("Browse channels", name("Shift+L")),
-                ("Open direct messages", name("Shift+K")),
-                ("Open threads", name("Shift+T")),
-                ("Switch workspace", name("1–9")),
-            ],
-        ),
-        (
-            "Window",
-            vec![
-                ("New message", name("N")),
-                ("Show or hide the sidebar", name("Shift+D")),
-                ("Show or hide the right pane", name(".")),
-                ("Channel details", name("Shift+I")),
-                ("Set your status", name("Shift+Y")),
-                ("Preferences", name(",")),
-                ("Zoom in", name("+")),
-                ("Zoom out", name("-")),
-                ("Usual size", name("0")),
-                ("Back to main, in Simplified layout", alt("Home")),
-                ("Keyboard shortcuts", name("/")),
-            ],
-        ),
-        (
-            "Huddles",
-            vec![
-                ("Start, join or leave a huddle", name("Shift+H")),
-                ("Mute or unmute", name("Shift+Space")),
-            ],
-        ),
-        (
-            "Messages",
-            vec![
-                ("Mark the channel as read", "Esc".to_owned()),
-                ("Mark everything as read", "Shift+Esc".to_owned()),
-                ("Edit your last message", "↑".to_owned()),
-                ("Upload a file", name("U")),
-            ],
-        ),
-    ]
 }
 
 /// Keys that work wherever the focus is. Runs before the focused part sees them.
@@ -120,6 +61,16 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(down) = arrow.filter(|_| event.mods.alt && !event.mods.cmd) {
         return step(s, down, shift, tx);
     }
+    let history = match event.key {
+        Key::Left => Some(false),
+        Key::Right => Some(true),
+        _ => None,
+    };
+    // Alt with an arrow moves the caret by a word on a Mac.
+    if let Some(forward) = history.filter(|_| event.mods.alt && !shift && !MAC) {
+        s.travel(forward, tx);
+        return true;
+    }
     let Key::Command(key) = event.key else {
         return false;
     };
@@ -143,10 +94,28 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         ('+' | '=', _) => simple::zoom_by(s, 1),
         ('-', false) => simple::zoom_by(s, -1),
         ('0', false) => simple::zoom_by(s, 0),
-        ('/', false) => s.overlay = Some(Overlay::Shortcuts),
-        ('.', false) if s.pane.is_some() => s.open_pane(None, tx),
+        ('/', false) => shortcuts::toggle(s, tx),
+        ('.', false) => {
+            let closed = s.closed_pane.take().filter(|_| s.pane.is_none());
+            s.open_pane(closed, tx);
+        }
+        ('h', false) => s.overlay = Some(Overlay::History),
         ('l', true) => directory::open(s, tx),
+        ('k', true) => crate::compose::open(s, tx),
+        ('m', true) => s.open_tab(Tab::Activity, tx),
+        ('i', true) => details::open_here(s, details::Tab::About, tx),
+        ('y', true) => profile::open_status(s, tx),
         ('t', true) => s.open_threads(tx),
+        ('e', true) => directory::open_people(s, tx),
+        ('a', true) => unreads::open(s, tx),
+        ('s', true) => s.overlay = Some(Overlay::Switch),
+        ('1' | '!', true) => s.open_tab(Tab::Home, tx),
+        ('2' | '@', true) => s.open_tab(Tab::Dms, tx),
+        ('3' | '#', true) => s.open_tab(Tab::Activity, tx),
+        ('4' | '$', true) => s.open_tab(Tab::Files, tx),
+        ('5' | '%', true) => s.open_tab(Tab::Later, tx),
+        ('0' | ')', true) => chrome::open_more_menu(s, tx),
+        ('\\' | '|', true) => return react_to_last(s, tx),
         ('d', true) => sidebar::toggle(s),
         ('1'..='9', false) if s.places().len() > 1 => {
             let at = key as usize - '1' as usize;
@@ -158,6 +127,33 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         ('1', false) => s.open_tab(Tab::Home, tx),
         _ => return false,
     }
+    true
+}
+
+/// Opens the emoji picker for the message under the pointer, else for the newest one.
+fn react_to_last(s: &mut State, tx: &mut Tx) -> bool {
+    let newest = || {
+        let (channel, thread) = match (&s.pane, &s.page) {
+            (Some(Pane::Thread { channel, root }), _) => (channel, Some(*root)),
+            (_, Page::Channel(channel)) => (channel, None),
+            _ => return None,
+        };
+        let store = s.store();
+        let timeline = match thread {
+            Some(root) => store.thread(channel, root),
+            None => store.timeline(channel),
+        };
+        let mut messages = timeline?.messages.iter().rev();
+        let message = messages.find(|one| !one.is_deleted() && !one.ephemeral)?;
+        let key = Spot::new(channel, thread);
+        Some((channel.clone(), message.ts, crate::composer::key(&key)))
+    };
+    let here = messages::hovered(s).zip(messages::hovered_key(s));
+    let found = here.map(|((channel, ts), key)| (channel, ts, key));
+    let Some((channel, ts, anchor)) = found.or_else(newest) else {
+        return false;
+    };
+    emoji_picker::open(s, Target::Reaction { channel, ts }, anchor, tx);
     true
 }
 

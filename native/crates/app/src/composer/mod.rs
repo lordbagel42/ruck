@@ -12,6 +12,7 @@ pub mod sync;
 mod upload;
 
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use rune::{
@@ -23,7 +24,7 @@ use rustc_hash::FxHashMap;
 use taut_plugins::{Hook, Open, Outcome, Outgoing, Place, Target};
 use taut_slack::body::{self, Block, Body, Inline};
 use taut_slack::engine::{Cmd, Progress};
-use taut_slack::model::Channel;
+use taut_slack::model::{Channel, Message};
 use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
@@ -131,6 +132,8 @@ pub struct Ui {
     last: Option<Spot>,
     /// The message that the user edits.
     editing: Option<Spot>,
+    /// Where the user just sent something that a key can take back.
+    unsend: Option<Spot>,
     typed: Option<(Spot, f64)>,
     clip: clip::Ui,
     complete: complete::Ui,
@@ -150,6 +153,7 @@ impl Default for Ui {
             blank: draft::blank(),
             last: None,
             editing: None,
+            unsend: None,
             typed: None,
             clip: clip::Ui::default(),
             complete: complete::Ui::default(),
@@ -222,6 +226,7 @@ fn in_code(edit: &TextEdit) -> bool {
 
 /// Another conversation opened.
 pub fn opened(s: &mut State, tx: &mut Tx) {
+    s.composer.unsend = None;
     s.composer.complete.close();
     clip::prepare(s);
     sync::flush(s, tx);
@@ -415,29 +420,72 @@ fn save_edit(s: &mut State, spot: &Spot, tx: &mut Tx) {
 
 /// Edits the user's newest message here.
 fn edit_last(s: &mut State, spot: &Spot, tx: &mut Tx) -> bool {
-    let last = {
-        let store = s.store();
-        let timeline = match spot.thread {
-            Some(root) => store.thread(&spot.channel, root),
-            None => store.timeline(&spot.channel),
-        };
-        let mut messages = timeline
-            .into_iter()
-            .flat_map(|timeline| timeline.messages.iter().rev().take(200));
-        messages
-            .find(|message| {
-                message.user.as_ref() == Some(&store.me)
-                    && message.delivery == taut_slack::model::Delivery::Sent
-                    && !message.is_system()
-                    && !message.is_deleted()
-                    && !message.ephemeral
-            })
-            .map(|message| message.ts)
-    };
+    let last = last_own(s, spot).map(|message| message.ts);
     if let Some(ts) = last {
         edit(s, &spot.channel, ts, tx);
     }
     last.is_some()
+}
+
+/// Asks, then takes back what the user just sent and puts it in the box again.
+fn unsend(s: &mut State, spot: &Spot, tx: &mut Tx) -> bool {
+    if s.composer.unsend.as_ref() != Some(spot) {
+        return false;
+    }
+    let Some(message) = last_own(s, spot).filter(|message| message.files.is_empty()) else {
+        return false;
+    };
+    let place = spot.clone();
+    let run: overlay::Run = Rc::new(move |s, tx| {
+        s.composer.unsend = None;
+        let text = draft::fill(s, &message.body);
+        s.composer.drafts.entry(place.clone()).or_default().text = text;
+        s.send(Cmd::Delete {
+            channel: place.channel.clone(),
+            ts: message.ts,
+        });
+        tx.focus(key(&place), false);
+    });
+    let asks = s
+        .store()
+        .pref_on("should_show_unsend_message_confirmation", true);
+    if !asks {
+        run(s, tx);
+        return true;
+    }
+    let ask = Confirm {
+        title: "Unsend message".into(),
+        text: "After sending a message, you have a few moments to cancel it. This will delete your original message and drop it back in the composer for you.".into(),
+        ok: "Unsend".into(),
+        danger: true,
+        run,
+    };
+    let never = Never {
+        label: "Don’t show me this again",
+        cancel: "Cancel",
+        pref: "should_show_unsend_message_confirmation",
+        value: "false",
+    };
+    overlay::push(s, Overlay::Prompt(ask, never));
+    true
+}
+
+/// The user's newest message here.
+fn last_own(s: &State, spot: &Spot) -> Option<Arc<Message>> {
+    let store = s.store();
+    let timeline = match spot.thread {
+        Some(root) => store.thread(&spot.channel, root),
+        None => store.timeline(&spot.channel),
+    };
+    let mut messages = timeline?.messages.iter().rev().take(200);
+    let last = messages.find(|message| {
+        message.user.as_ref() == Some(&store.me)
+            && message.delivery == taut_slack::model::Delivery::Sent
+            && !message.is_system()
+            && !message.is_deleted()
+            && !message.ephemeral
+    });
+    last.cloned()
 }
 
 /// An upload got further, ended or failed.
@@ -455,6 +503,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
 /// The text changed: formats it, suggests and tells others that the user types.
 fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
+    s.composer.unsend = None;
     // Many Linux desktops send every character through an input method.
     let typed = [Some(InputCause::Typed), Some(InputCause::ImeCommit)];
     let emoticons = converts_emoticons(s);
@@ -679,6 +728,9 @@ fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
         {
             edit.set_block(Line::Paragraph);
             true
+        }
+        Key::Command('z') if !mods.shift && spot.is_new() && edit.text.is_empty() => {
+            unsend(s, spot, tx)
         }
         Key::Command('o') if !mods.shift && !spot.note => {
             upload::pick(spot.clone(), tx);
@@ -1009,6 +1061,7 @@ fn deliver(s: &mut State, spot: &Spot, text: String, content: Option<Body>, tx: 
     let mut draft = s.composer.drafts.remove(spot).unwrap_or_default();
     sync::finished(s, spot, &mut draft);
     s.composer.typed = None;
+    s.composer.unsend = Some(spot.clone());
     tx.instant();
     upload::send_message(s, spot, text, content, draft);
     tx.focus(key(spot), false);
@@ -1819,7 +1872,7 @@ fn plus(s: &State, spot: &Spot) -> El {
                 Item::new("Upload from your computer", Icon::Laptop, move |_, tx| {
                     upload::pick(picked.clone(), tx);
                 })
-                .keys(crate::keys::name("U"))
+                .keys(crate::keys::name("O"))
                 .into(),
             ];
             let mut actions = blocks::action_rows(s, &None);

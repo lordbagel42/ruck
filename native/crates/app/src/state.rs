@@ -74,6 +74,8 @@ pub enum Pane {
     },
     Profile(Id),
     Canvas(Id),
+    /// Every keyboard shortcut.
+    Shortcuts,
     /// An item of a list.
     Item {
         list: Id,
@@ -91,6 +93,8 @@ pub struct State {
     pub tab: Tab,
     pub page: Page,
     pub pane: Option<Pane>,
+    /// What the side pane showed before it closed.
+    pub closed_pane: Option<Pane>,
     pub overlay: Option<Overlay>,
     pub window_focused: bool,
 
@@ -211,6 +215,7 @@ impl State {
             tab: Tab::default(),
             page: Page::default(),
             pane: None,
+            closed_pane: None,
             overlay: None,
             window_focused: true,
             prefs: saved.app,
@@ -701,7 +706,9 @@ impl State {
 
     pub fn open_pane(&mut self, pane: Option<Pane>, tx: &mut Tx) {
         tx.instant();
-        self.pane = pane;
+        if let Some(closed) = std::mem::replace(&mut self.pane, pane) {
+            self.closed_pane = Some(closed);
+        }
         messages::opened(self, tx);
         self.moved();
     }

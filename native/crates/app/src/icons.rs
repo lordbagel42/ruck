@@ -86,6 +86,7 @@ pub enum Icon {
     CaretDown,
     CaretUp,
     CaretRight,
+    CaretLeft,
     Bold,
     BulletList,
     Code,
@@ -318,6 +319,7 @@ impl Icon {
             Self::CaretDown => "M6 8.500l4 4.200 4-4.200z",
             Self::CaretUp => "M6 11.500l4-4.200 4 4.200z",
             Self::CaretRight => "M8.500 6l4.200 4-4.200 4z",
+            Self::CaretLeft => "M11.500 6l-4.200 4 4.200 4z",
             Self::Eye => {
                 "M2.500 10C4 6.800 6.700 5 10 5s6 1.800 7.500 5c-1.500 3.200-4.200 5-7.500 5s-6-1.800-7.500-5zM10 12.300a2.300 2.300 0 1 0 0-4.600 2.300 2.300 0 0 0 0 4.600z"
             }
@@ -592,6 +594,7 @@ impl Icon {
                 | Self::CaretUp
                 | Self::SendNow
                 | Self::CaretRight
+                | Self::CaretLeft
                 | Self::BubbleFilled
                 | Self::MicFilled
                 | Self::Signal

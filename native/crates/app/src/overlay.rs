@@ -32,7 +32,6 @@ pub enum Overlay {
     /// Adds people to a channel.
     AddPeople,
     History,
-    Shortcuts,
     /// Makes or changes a section of the sidebar.
     Section,
     CreateChannel,
@@ -262,7 +261,6 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::AddPeople => crate::invite::people_view(s),
         Overlay::History => chrome::history_menu(s),
         Overlay::Details => details::view(s, cx),
-        Overlay::Shortcuts => chrome::shortcuts(s),
         Overlay::Section => crate::sections::edit_view(s),
         Overlay::ChannelLink => crate::channel_tabs::link_view(s),
         Overlay::AddWorkflow => crate::workflows::add_view(s),

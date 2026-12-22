@@ -11,7 +11,7 @@ use crate::ui::Look;
 use crate::{
     canvas, channel_tabs, chrome, compose, composer, details, directory, drafts, files, header,
     huddle, lists, messages, overlay, own_theme, peek, plugin_ui, profile, search, settings,
-    sidebar, sign_in, simple, switcher, theme, ui, unreads, workflows,
+    shortcuts, sidebar, sign_in, simple, switcher, theme, ui, unreads, workflows,
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -186,7 +186,7 @@ pub const SCENES: &[Scene] = &[
         s.scene = Some(|s, _| s.overlay = Some(Overlay::Switch));
     }),
     ("shortcuts", |s| {
-        s.scene = Some(|s, _| s.overlay = Some(Overlay::Shortcuts));
+        s.scene = Some(shortcuts::toggle);
     }),
     ("canvas", |s| {
         s.scene = Some(|s, tx| canvas::open_page(s, &canvas::first(s), tx));
@@ -356,6 +356,7 @@ pub fn pane(s: &State, pane: &Pane, cx: &mut Cx<State>) -> El {
         }
         Pane::Profile(user) => profile::view(s, user, cx),
         Pane::Canvas(id) => canvas::pane(s, id, cx),
+        Pane::Shortcuts => shortcuts::view(),
         Pane::Item { list, record } => lists::pane(s, list, record, cx),
     }
 }

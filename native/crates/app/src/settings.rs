@@ -573,7 +573,10 @@ fn follow(s: &mut State, target: &str, tx: &mut Tx) {
             s.open_profile(&me, tx);
         }
         "Status" => profile::open_status(s, tx),
-        "Shortcuts" => overlay::push(s, Overlay::Shortcuts),
+        "Shortcuts" => {
+            overlay::close(s, tx);
+            s.open_pane(Some(crate::state::Pane::Shortcuts), tx);
+        }
         "Folder" => plugins::open_folder(s, tx),
         address if address.contains("://") => s.open_url(address, tx),
         target => match target.strip_prefix("user:") {

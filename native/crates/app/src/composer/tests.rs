@@ -318,3 +318,27 @@ fn the_up_key_can_go_to_the_message_list() {
     window.press(Key::Up);
     assert_eq!(at(&window), None);
 }
+
+#[test]
+fn a_sent_message_comes_back_to_the_box() {
+    let mut window = window();
+    let shows = |s: &State| {
+        let channel = s.shared.open.borrow().channel.clone().unwrap();
+        let store = s.store();
+        let mut messages = store.timeline(&channel).unwrap().messages.iter();
+        messages.any(|one| !one.is_deleted() && to_mrkdwn(&one.body) == "oops *now*")
+    };
+    let undo = |window: &mut Window| window.press_with(Key::Command('z'), CTRL);
+    // Nothing was sent yet, so there is nothing to take back.
+    undo(&mut window);
+    assert!(window.rt.state.overlay.is_none());
+
+    window.write("oops *now*");
+    sends(&mut window, "oops *now*");
+    undo(&mut window);
+    window.click("confirm-ok");
+    window.until("the message is gone", |s| !shows(s));
+    assert_eq!(typed(&window), "oops now");
+    window.write("!");
+    sends(&mut window, "oops *now!*");
+}

@@ -169,32 +169,6 @@ pub fn dialog(
         )
 }
 
-/// A dialog's title with the button that closes it.
-pub fn dialog_title(title: &str) -> El {
-    row()
-        .w_full()
-        .pl(28.0)
-        .pr(16.0)
-        .pt(18.0)
-        .pb(14.0)
-        .gap(12.0)
-        .center_y()
-        .child(
-            text(title)
-                .role("heading")
-                .font(theme::HEADING)
-                .color(theme::text())
-                .grow(1.0)
-                .shrink()
-                .truncate(),
-        )
-        .child(
-            icon_button("close-dialog", "Close", Icon::Close)
-                .size(36.0, 36.0)
-                .on_press(|s: &mut State| s.overlay = None),
-        )
-}
-
 /// A column that scrolls when its content is taller than its place.
 pub fn scroller(key: impl IntoMemoKey) -> El {
     col()

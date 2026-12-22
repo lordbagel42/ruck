@@ -9,7 +9,8 @@ use crate::menus::{self, Item, Row};
 use crate::overlay::Overlay;
 use crate::state::{Page, State, Tab};
 use crate::{
-    directory, invite, keys, notify, settings, sidebar, sign_in, switcher, theme, ui, workflows,
+    directory, invite, keys, notify, settings, shortcuts, sidebar, sign_in, switcher, theme, ui,
+    workflows,
 };
 use taut_plugins::{Entry, Place, Target};
 
@@ -68,7 +69,7 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
             small_button(s, "help", "Keyboard shortcuts", Icon::Help)
                 .mr(7.0)
                 .help_keys([keys::name("/")])
-                .on_press(|s: &mut State| s.overlay = Some(Overlay::Shortcuts)),
+                .on_press(shortcuts::toggle),
         )
 }
 
@@ -926,44 +927,6 @@ pub fn history_menu(s: &State) -> El {
                 s.open_channel(&id, tx);
             })
     }))
-}
-
-/// The list of keyboard shortcuts.
-pub fn shortcuts(_: &State) -> El {
-    let group = |(title, list): (&'static str, Vec<(&'static str, String)>)| {
-        col()
-            .w_full()
-            .pb(12.0)
-            .child(text(title).font(theme::NAME).color(theme::text()).pb(6.0))
-            .children(list.into_iter().map(|(label, keys)| {
-                row()
-                    .w_full()
-                    .h(36.0)
-                    .center_y()
-                    .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-                    .child(
-                        text(label)
-                            .font(theme::BODY)
-                            .color(theme::text())
-                            .grow(1.0)
-                            .shrink()
-                            .truncate(),
-                    )
-                    .child(ui::keycap(&keys))
-            }))
-    };
-    ui::dialog(
-        "shortcuts",
-        "Keyboard shortcuts",
-        520.0,
-        [
-            ui::dialog_title("Keyboard shortcuts"),
-            ui::scroller("shortcut-list")
-                .px(28.0)
-                .pb(20.0)
-                .children(keys::list().into_iter().map(group)),
-        ],
-    )
 }
 
 /// Drags the edge between two panes. `width` is the pane's width now and `side` is 1 where the

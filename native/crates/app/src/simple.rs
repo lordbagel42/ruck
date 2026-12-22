@@ -212,7 +212,7 @@ fn top(s: &State) -> El {
         .child(
             button("help", "Keyboard shortcuts", Icon::Help)
                 .help_keys([keys::name("/")])
-                .on_press(|s: &mut State| s.overlay = Some(Overlay::Shortcuts)),
+                .on_press(crate::shortcuts::toggle),
         )
         .child(button("exit-simple", "Exit Simplified layout mode", Icon::Exit).on_press(stop))
 }
@@ -294,6 +294,7 @@ fn crumbs(s: &State) -> El {
             Pane::Thread { .. } => "Thread",
             Pane::Profile(_) => "Profile",
             Pane::Canvas(_) => "Canvas",
+            Pane::Shortcuts => "Keyboard shortcuts",
             Pane::Item { .. } => "Item",
         };
         line = line

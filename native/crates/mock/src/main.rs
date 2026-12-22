@@ -1,6 +1,6 @@
-//! `taut-mock [--port N] [--messages N] [--seed N] [--quiet]`
+//! `taut-mock [--port N] [--messages N] [--seed N] [--quiet] [--second]`
 
-use taut_mock::{ME, Mock, Options};
+use taut_mock::{Mock, Options};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut options = Options {
@@ -19,17 +19,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--messages" => options.messages = number()? as usize,
             "--seed" => options.seed = number()?,
             "--quiet" => options.chatter = false,
+            "--second" => options.second = true,
             _ => {
-                println!("usage: taut-mock [--port N] [--messages N] [--seed N] [--quiet]");
+                println!(
+                    "usage: taut-mock [--port N] [--messages N] [--seed N] [--quiet] [--second]"
+                );
                 return Ok(());
             }
         }
     }
     let mock = Mock::start(&options)?;
+    let me = mock.me();
     println!("Test workspace: {}", mock.url());
-    println!("Token:  {}", Mock::token(ME));
-    println!("Cookie: {}", Mock::cookie(ME));
-    println!("Client: taut --connect {} --user {ME}", mock.url());
+    println!("Token:  {}", Mock::token(&me));
+    println!("Cookie: {}", Mock::cookie(&me));
+    println!("Client: taut --connect {} --user {me}", mock.url());
     loop {
         std::thread::park();
     }

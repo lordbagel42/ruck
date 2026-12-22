@@ -43,6 +43,7 @@ mod settings;
 #[cfg(test)]
 mod shell_tests;
 mod sidebar;
+mod sides;
 mod sign_in;
 mod state;
 mod switcher;

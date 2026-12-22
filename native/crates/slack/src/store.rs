@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::{self, AtomicU64};
 use std::time::{Duration, Instant};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -12,7 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::body::{Body, Broadcast, Inline};
 use crate::client::Error;
-use crate::engine::{Cmd, Event, Outgoing};
+use crate::engine::{Cmd, Event, Outgoing, PAGE};
 use crate::id::{Id, Ts};
 use crate::model::{
     AppAction, Boot, Channel, ChannelKind, Command, CustomEmoji, Delivery, Draft, Message, Prefs,
@@ -23,6 +24,8 @@ use crate::model::{
 const MAX_TIMELINES: usize = 40;
 /// How many messages a conversation keeps after the user leaves it.
 const MAX_IDLE_MESSAGES: usize = 200;
+/// Gives each store its own range of versions.
+static STORES: AtomicU64 = AtomicU64::new(1);
 const TYPING_LASTS: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -85,6 +88,16 @@ impl Timeline {
         self.messages.remove(at);
         self.version += 1;
         true
+    }
+
+    /// Drops the oldest messages.
+    fn shorten(&mut self, keep: usize) {
+        let extra = self.messages.len().saturating_sub(keep);
+        if extra > 0 {
+            self.messages.drain(..extra);
+            self.has_more = true;
+            self.version += 1;
+        }
     }
 
     fn remove_pending(&mut self, client_msg_id: &str) {
@@ -209,15 +222,41 @@ pub struct Store {
 }
 
 impl Store {
-    /// Forgets the workspace. The versions still grow, so no cache takes new data for old.
+    /// Forgets the workspace. The versions differ from those of every other store, so no cache takes
+    /// new data for old.
     pub fn reset(&mut self) {
+        let base = STORES.fetch_add(1, atomic::Ordering::Relaxed) << 32;
         *self = Self {
-            names_version: self.names_version + 1,
-            sidebar_version: self.sidebar_version + 1,
-            order_version: self.order_version + 1,
-            revision: self.revision,
+            names_version: base,
+            sidebar_version: base,
+            order_version: base,
+            revision: base,
             ..Self::default()
         };
+    }
+
+    /// Lets go of what only an open workspace needs. It keeps the newest messages of one
+    /// conversation and one thread, to show them when the user comes back.
+    pub fn rest(&mut self, open: Option<&Id>, thread: Option<(Id, Ts)>) {
+        self.timelines.retain(|id, _| Some(id) == open);
+        self.replies.retain(|key, _| Some(key) == thread.as_ref());
+        self.members.clear();
+        self.typing.clear();
+        for timeline in self.timelines.values_mut() {
+            if timeline.detached || timeline.load != Load::Ready {
+                *timeline = Timeline::default();
+            }
+            timeline.shorten(PAGE);
+        }
+    }
+
+    /// Keeps a conversation short while nobody reads it.
+    pub fn limit(&mut self, channel: &Id) {
+        if let Some(timeline) = self.timelines.get_mut(channel)
+            && timeline.messages.len() > MAX_IDLE_MESSAGES
+        {
+            timeline.shorten(PAGE);
+        }
     }
 
     pub fn user(&self, id: &str) -> Option<&Arc<User>> {
@@ -748,9 +787,7 @@ impl Store {
         for (id, timeline) in &mut self.timelines {
             let extra = timeline.messages.len().saturating_sub(MAX_IDLE_MESSAGES);
             if id != keep && extra > 0 {
-                timeline.messages.drain(..extra);
-                timeline.has_more = true;
-                timeline.version += 1;
+                timeline.shorten(MAX_IDLE_MESSAGES);
             }
         }
         while self.timelines.len() > MAX_TIMELINES {

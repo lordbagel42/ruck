@@ -30,6 +30,25 @@ impl Window {
         window
     }
 
+    /// A window with two workspaces that are connected.
+    pub fn pair() -> Self {
+        let options = taut_mock::Options {
+            chatter: false,
+            ..taut_mock::Options::default()
+        };
+        let app = crate::app(Launch {
+            mock: Some(options),
+            second: true,
+            ..Launch::default()
+        });
+        let mut window = Self {
+            rt: app.headless_runtime((1280.0, 800.0), Env::default()),
+        };
+        window.loaded();
+        window.until("the other workspace loads", |s| s.places().len() == 2);
+        window
+    }
+
     /// The same in a window of another size.
     pub fn sized(width: f32, height: f32) -> Self {
         let options = taut_mock::Options {

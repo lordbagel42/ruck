@@ -9,6 +9,8 @@ use crate::world::{Channel, Content, World, ts};
 
 /// The user that a client signs in as by default.
 pub const ME: &str = "U0ME";
+/// The same person in the second workspace.
+pub const ME_TOO: &str = "U1ME";
 const DAY: u64 = 86_400_000_000;
 const MINUTE: u64 = 60_000_000;
 
@@ -192,6 +194,8 @@ pub const CHATTER: &[&str] = &[
 
 pub struct Options {
     pub seed: u64,
+    /// Make the second workspace.
+    pub second: bool,
     /// Messages in `#general`. Other channels get a share of it.
     pub messages: usize,
     /// The time of the newest message, in microseconds.
@@ -215,10 +219,14 @@ fn user(id: &str, handle: &str, name: &str, title: &str, pronouns: &str, base: &
 }
 
 pub fn world(options: &Options, base: &str) -> World {
+    if options.second {
+        return second(options, base);
+    }
     let mut rng = Rng(options.seed);
     let mut world = World {
         team: json!({"id": "T0MOCK0001", "name": "Test Workspace", "domain": "test-workspace", "url": base,
             "icon": {"image_88": format!("{base}/public/avatar/T0MOCK0001.png"), "image_132": format!("{base}/public/avatar/T0MOCK0001.png")}}),
+        me: ME.into(),
         ..World::default()
     };
     let mut ids: Vec<String> = Vec::new();
@@ -456,6 +464,78 @@ pub fn world(options: &Options, base: &str) -> World {
     world
 }
 
+/// A small workspace with other people, for a client that has two of them.
+fn second(options: &Options, base: &str) -> World {
+    const TEAM: &str = "T0MOCK0002";
+    let mut rng = Rng(options.seed);
+    let icon = format!("{base}/public/avatar/{TEAM}.png");
+    let mut world = World {
+        team: json!({"id": TEAM, "name": "Second Workspace", "domain": "second-workspace", "url": base,
+            "icon": {"image_88": icon, "image_132": icon}}),
+        me: ME_TOO.into(),
+        ..World::default()
+    };
+    let people = [
+        (ME_TOO, "you", "You (test user)"),
+        ("U1ALBA", "alba", "Alba Conti"),
+        ("U1BORIS", "boris", "Boris Petrov"),
+        ("U1CLEO", "cleo", "Cleo Martin"),
+        ("U1DIEGO", "diego", "Diego Cruz"),
+    ];
+    for (id, handle, name) in people {
+        let mut info = user(id, handle, name, "", "", base);
+        info["team_id"] = json!(TEAM);
+        info["profile"]["team"] = json!(TEAM);
+        world.users.insert(id.into(), info);
+    }
+    world.active.insert("U1ALBA".into());
+    let start = options.now - 120 * DAY;
+    let everyone = || people.map(|(id, ..)| id.to_owned()).into();
+    let topics = [
+        ("C1LOBBY", "lobby", "Where everything starts"),
+        ("C1GARDEN", "garden", "Beds, bees and compost"),
+        ("C1KITCHEN", "kitchen", "Who cooks tonight?"),
+    ];
+    for (index, (id, name, purpose)) in topics.into_iter().enumerate() {
+        let info = json!({
+            "id": id, "name": name, "is_channel": true, "is_private": false, "is_archived": false,
+            "is_general": index == 0, "created": start / 1_000_000, "creator": "U1ALBA",
+            "topic": {"value": ""}, "purpose": {"value": purpose},
+        });
+        let channel = Channel {
+            info,
+            members: everyone(),
+            ..Channel::default()
+        };
+        world.channels.insert(id.into(), channel);
+        let count = options.messages.min(200) / (index + 1);
+        chat(&mut world, id, count, options.now, &mut rng, base);
+        // The garden has news, and the rest is read.
+        let read = options.now - if index == 1 { 6 * 60 * MINUTE } else { 0 };
+        world.reads.insert((ME_TOO.into(), id.into()), read);
+    }
+    let direct = "D1ALBA";
+    let channel = Channel {
+        info: json!({"id": direct, "is_im": true, "created": start / 1_000_000}),
+        members: [ME_TOO.to_owned(), "U1ALBA".to_owned()].into(),
+        ..Channel::default()
+    };
+    world.channels.insert(direct.into(), channel);
+    for (minutes, author, text) in [
+        (90, ME_TOO, "I can water the tomatoes on Friday"),
+        (31, "U1ALBA", "Perfect, thank you!"),
+        (30, "U1ALBA", "The key is under the blue pot :potted_plant:"),
+    ] {
+        let at = options.now - minutes * MINUTE;
+        put(&mut world, direct, author, text, at);
+    }
+    let read = options.now - 60 * MINUTE;
+    world.reads.insert((ME_TOO.into(), direct.into()), read);
+    world.sections = json!([]);
+    world.outbox.clear();
+    world
+}
+
 /// A channel canvas in `#code`, and one that Mina shared in `#ship`.
 fn canvases(world: &mut World, now: u64) {
     let guide = "Everything a new person needs. Ask ![](@UADA) when something is missing.\n\n\
@@ -491,7 +571,7 @@ fn chat(world: &mut World, channel: &str, count: usize, now: u64, rng: &mut Rng,
     let people: Vec<String> = world.channels[channel]
         .members
         .iter()
-        .filter(|user| *user != ME)
+        .filter(|user| **user != world.me)
         .cloned()
         .collect();
     let mut at = now - 100 * DAY;

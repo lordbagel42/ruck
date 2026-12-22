@@ -50,6 +50,8 @@ pub struct Subscription {
 #[derive(Default)]
 pub struct World {
     pub team: Value,
+    /// The user that a client signs in as by default.
+    pub me: String,
     pub users: BTreeMap<String, Value>,
     pub channels: BTreeMap<String, Channel>,
     pub emoji: BTreeMap<String, String>,

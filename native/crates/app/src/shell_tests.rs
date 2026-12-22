@@ -209,6 +209,35 @@ fn a_narrow_window_shows_a_tabs_list_over_the_page() {
     );
 }
 
+#[test]
+fn a_workspace_that_is_not_open_stays_connected() {
+    let mut window = Window::pair();
+    let marks = |s: &State, at: usize| s.places()[at].marks;
+    window.until("the counts of the other one", |s| marks(s, 1).unread);
+    assert_eq!(marks(&window.rt.state, 1).mentions, 2);
+    window.write("half a thought");
+    let start = here(&window.rt.state);
+    let direct = |s: &State| s.store().channel("D0001DIRECT").unwrap().mentions;
+    let waiting = direct(&window.rt.state);
+
+    window.press_with(key('2'), CTRL);
+    window.until("the other one", |s| here(s) == "garden");
+    let side = |s: &State| s.sides[0].store.connected && s.sides[0].store.booted;
+    assert!(side(&window.rt.state));
+    let before = marks(&window.rt.state, 0).mentions;
+    let mock = window.rt.state.sides[0].mock.as_ref().unwrap();
+    let message = serde_json::json!({"user": "UADA", "text": "are you there?"});
+    mock.say("D0001DIRECT", message);
+    window.until("the mention", |s| marks(s, 0).mentions == before + 1);
+
+    window.press_with(key('1'), CTRL);
+    assert_eq!(here(&window.rt.state), start);
+    window.frame();
+    assert!(texts(&window).iter().any(|text| text == "half a thought"));
+    // The new message was there before the user came back.
+    assert_eq!(direct(&window.rt.state), waiting + 1);
+}
+
 /// What the next start finds: the session, the settings, and the workspace before Slack answers.
 #[test]
 fn the_app_comes_back_as_it_was() {

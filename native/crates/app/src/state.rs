@@ -14,12 +14,13 @@ use taut_plugins::{Action, Open, Plugins, Shared};
 use taut_slack::engine::{Cmd, Event, Outgoing, Source};
 use taut_slack::{Engine, Id, Store, Ts, store};
 
-use crate::connection::Link;
+use crate::connection::{Kept, Link};
 use crate::images::Pictures;
 use crate::launch::Launch;
 use crate::notify::Notifier;
 use crate::overlay::Overlay;
 use crate::persist::{self, Files, Prefs, Workspaces};
+use crate::sides::Side;
 use crate::{
     activity, blocks, canvas, channel_tabs, compose, composer, create, details, directory, dms,
     drafts, emoji_picker, files, invite, later, lists, menus, messages, notify, overlay, plugin_ui,
@@ -94,6 +95,9 @@ pub struct State {
     /// Every workspace the user signed in to.
     pub workspaces: Workspaces,
     pub link: Link,
+    /// The other workspaces that are connected.
+    pub sides: Vec<Side>,
+    pub kept: Kept,
     pub notifier: Notifier,
     /// Conversations the user opened, newest first.
     pub recent: Vec<Id>,
@@ -131,11 +135,11 @@ pub struct State {
     pub launch: Launch,
     pub mock: Option<Mock>,
     pub waker: Option<Waker>,
-    names: RefCell<Names>,
+    pub names: RefCell<Names>,
     /// What a `--scene` does once the workspace is loaded.
     pub scene: Option<fn(&mut State, &mut Tx)>,
     settled: bool,
-    asks: Asks,
+    pub asks: Asks,
 }
 
 /// What to do with an answer from Slack.
@@ -143,9 +147,9 @@ pub type Then = Box<dyn FnOnce(&mut State, Result<serde_json::Value, String>, &m
 
 /// The calls whose answers the views wait for.
 #[derive(Default)]
-struct Asks {
+pub struct Asks {
     last: u64,
-    then: FxHashMap<u64, Then>,
+    pub then: FxHashMap<u64, Then>,
 }
 
 /// The plugins number their own calls from 1, so the app starts far above them.
@@ -162,7 +166,7 @@ const MAX_TRAIL: usize = 100;
 
 /// Display names after plugins had their say.
 #[derive(Default)]
-struct Names {
+pub struct Names {
     version: (u64, u64),
     users: FxHashMap<Id, Rc<str>>,
     /// Channels also change their names, which `order_version` counts.
@@ -202,6 +206,8 @@ impl State {
             workspaces: files.workspaces(),
             files,
             link: Link::default(),
+            sides: Vec::new(),
+            kept: Kept::default(),
             notifier: Notifier::default(),
             recent: Vec::new(),
             trail: Trail::default(),
@@ -323,6 +329,7 @@ impl State {
             };
             self.apply(event, tx);
         }
+        self.settle_sides(tx);
     }
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
@@ -339,6 +346,7 @@ impl State {
             self.apply(event, tx);
             changed = true;
         }
+        changed |= self.poll_sides(tx);
         for (plugin, action) in self.plugins.take_actions() {
             self.act(&plugin, action, tx);
             changed = true;
@@ -379,9 +387,7 @@ impl State {
             Event::AllChannels(_) => directory::landed(self, &event),
             Event::DmOpened(channel) if !composing => self.open_channel(&channel.clone(), tx),
             // This one repeats until it works, so the window shows it in place of the messages.
-            Event::Failed { what, error } if *what == "load the workspace" => {
-                self.link.error = Some(error.clone());
-            }
+            Event::Failed { what, .. } if *what == "load the workspace" => {}
             Event::Failed { what, error } => {
                 self.toast(format!("Could not {what}. {error}"), tx);
             }

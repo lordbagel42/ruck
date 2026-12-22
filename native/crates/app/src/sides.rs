@@ -1,0 +1,396 @@
+//! The workspaces that are signed in but not open. Each one keeps its connection, so that its
+//! unread marks and notifications are right and a switch shows it at once. It gives up what only
+//! an open workspace needs: old messages, presence and views.
+
+use std::time::Instant;
+
+use rune::Tx;
+use taut_slack::engine::{Cmd, Event};
+use taut_slack::{Engine, Id, Store};
+
+use crate::connection::Link;
+use crate::persist::Workspace;
+use crate::state::{Asks, Names, Page, Pane, State, Tab, Trail};
+use crate::{activity, canvas, composer, lists, messages, notify, settings};
+
+/// What a [`State`] knows about one workspace.
+#[derive(Default)]
+pub struct Side {
+    pub engine: Option<Engine>,
+    pub store: Store,
+    pub link: Link,
+    pub mock: Option<taut_mock::Mock>,
+    pub origin: String,
+    page: Page,
+    pane: Option<Pane>,
+    recent: Vec<Id>,
+    trail: Trail,
+    canvas: canvas::Ui,
+    lists: lists::Ui,
+    activity: activity::Ui,
+    asks: Asks,
+    names: Names,
+    marks: Marks,
+}
+
+/// What a workspace tells the user while it is not open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Marks {
+    pub mentions: u32,
+    pub unread: bool,
+}
+
+/// A row in the list of workspaces.
+pub struct Place {
+    pub id: Id,
+    pub name: String,
+    pub icon: Option<String>,
+    /// What the user can type in a browser.
+    pub address: String,
+    pub open: bool,
+    /// Slack ended the session.
+    pub signed_out: bool,
+    pub marks: Marks,
+}
+
+impl Side {
+    fn id(&self) -> &Id {
+        &self.store.team.id
+    }
+
+    fn count(&mut self) -> bool {
+        let marks = Marks {
+            mentions: self.store.total_mentions(),
+            unread: self.store.any_unread(),
+        };
+        std::mem::replace(&mut self.marks, marks) != marks
+    }
+}
+
+impl State {
+    /// Exchanges the open workspace with another one. The views do not notice.
+    fn swap(&mut self, side: &mut Side) {
+        use std::mem::swap;
+        swap(&mut self.engine, &mut side.engine);
+        swap(&mut *self.store_mut(), &mut side.store);
+        swap(&mut self.link, &mut side.link);
+        swap(&mut self.mock, &mut side.mock);
+        swap(&mut *self.shared.test_origin.borrow_mut(), &mut side.origin);
+        swap(&mut self.page, &mut side.page);
+        swap(&mut self.pane, &mut side.pane);
+        swap(&mut self.recent, &mut side.recent);
+        swap(&mut self.trail, &mut side.trail);
+        swap(&mut self.canvas, &mut side.canvas);
+        swap(&mut self.lists, &mut side.lists);
+        swap(&mut self.activity, &mut side.activity);
+        swap(&mut self.asks, &mut side.asks);
+        swap(self.names.get_mut(), &mut side.names);
+    }
+
+    /// Every workspace, in the order of the shortcuts.
+    pub fn places(&self) -> Vec<Place> {
+        let store = self.store();
+        let saved = self.workspaces.list.iter();
+        let mut ids: Vec<&Id> = saved.map(|saved| &saved.id).collect();
+        let mut tests: Vec<&Id> = self.sides.iter().map(Side::id).collect();
+        tests.push(&store.team.id);
+        tests.retain(|id| !id.is_empty() && !ids.contains(id));
+        tests.sort_unstable();
+        ids.extend(tests);
+        let places = ids.into_iter().filter_map(|id| {
+            let open = *id == store.team.id;
+            let side = self.sides.iter().find(|side| side.id() == id);
+            let team = if open {
+                Some(&store.team)
+            } else {
+                side.map(|side| &side.store.team)
+                    .filter(|team| !team.name.is_empty())
+            };
+            let saved = self.workspaces.get(id);
+            let address = match (team, saved) {
+                (Some(team), _) if !team.domain.is_empty() => {
+                    format!("{}.slack.com", team.domain)
+                }
+                (_, Some(saved)) => {
+                    let url = &saved.session.base_url;
+                    url.trim_start_matches("https://").to_owned()
+                }
+                _ => String::new(),
+            };
+            Some(Place {
+                id: id.clone(),
+                name: team
+                    .map(|team| &team.name)
+                    .or(saved.map(|s| &s.name))?
+                    .clone(),
+                icon: team.map_or(saved.and_then(|s| s.icon.clone()), |team| team.icon.clone()),
+                address,
+                open,
+                signed_out: side.is_some_and(|side| side.engine.is_none()),
+                marks: side.map(|side| side.marks).unwrap_or_default(),
+            })
+        });
+        places.collect()
+    }
+
+    /// What the workspaces that are not open have for the user.
+    pub fn side_marks(&self) -> Marks {
+        let mut all = Marks::default();
+        for side in &self.sides {
+            all.mentions += side.marks.mentions;
+            all.unread |= side.marks.unread;
+        }
+        all
+    }
+
+    /// Connects the saved workspaces that are not open.
+    pub fn start_sides(&mut self) {
+        let open = self.store().team.id.clone();
+        for workspace in self.workspaces.list.clone() {
+            let known = self.sides.iter().any(|side| *side.id() == workspace.id);
+            if workspace.id != open && !known {
+                self.start_side(workspace);
+            }
+        }
+    }
+
+    fn start_side(&mut self, workspace: Workspace) {
+        let mut side = Side::default();
+        side.store.reset();
+        side.store.team.id = workspace.id.clone();
+        side.store.team.name = workspace.name;
+        side.store.team.icon = workspace.icon;
+        side.link = Link::aside(workspace.session.clone(), true);
+        side.link.copy = self.files.load_copy(&workspace.id, self.waker.clone());
+        side.engine = self.start_engine(workspace.session).ok();
+        self.sides.push(side);
+    }
+
+    /// Starts a test workspace that is not open.
+    pub fn start_test_side(&mut self, options: &taut_mock::Options) {
+        let Ok(mock) = taut_mock::Mock::start(options) else {
+            return;
+        };
+        let session = crate::connection::test_session(&mock);
+        let mut side = Side::default();
+        side.store.reset();
+        side.origin = mock.url();
+        side.link = Link::aside(session.clone(), false);
+        side.engine = self.start_engine(session).ok();
+        side.mock = Some(mock);
+        self.sides.push(side);
+    }
+
+    /// Keeps the open workspace connected, without a view of it.
+    pub fn set_aside(&mut self, tx: &mut Tx) {
+        if self.engine.is_none() || self.store().team.id.is_empty() {
+            return self.leave_workspace();
+        }
+        messages::leaving(self, tx);
+        composer::sync::flush(self, tx);
+        canvas::tick(self, f64::INFINITY, tx);
+        self.save_copy();
+        self.send(Cmd::WatchPresence(Vec::new()));
+        self.link.rest();
+        // The views that wait for these answers are gone.
+        self.asks.then.clear();
+        let thread = match &self.pane {
+            Some(Pane::Thread { channel, root }) => Some((channel.clone(), *root)),
+            _ => None,
+        };
+        let open = self.last_channel();
+        self.store_mut().rest(open.as_ref(), thread);
+        let mut side = Side::default();
+        side.store.reset();
+        self.swap(&mut side);
+        side.count();
+        self.sides.push(side);
+        self.clear_views();
+        messages::opened(self, tx);
+    }
+
+    /// Puts one of the workspaces that are not open in the window.
+    fn bring(&mut self, mut side: Side, restore: bool, tx: &mut Tx) {
+        self.swap(&mut side);
+        self.link.aside = false;
+        if let Some(engine) = &self.engine {
+            self.pictures.connect(engine);
+        }
+        let (page, pane) = (std::mem::take(&mut self.page), self.pane.take());
+        if self.store().booted {
+            let team = self.store().team.id.clone();
+            self.plugins.workspace_ready(&team);
+            settings::opened(self);
+            activity::open(self);
+        }
+        if !restore {
+            return self.moved();
+        }
+        let known = |s: &Self, id: &Id| s.store().channel(id).is_some();
+        match page {
+            Page::Threads => self.open_threads(tx),
+            Page::Canvas(_) | Page::List(_) => self.go(page, tx),
+            Page::Channel(channel) if known(self, &channel) => self.open_channel(&channel, tx),
+            _ => {
+                let recent = self.recent.first().cloned();
+                if let Some(channel) = recent.filter(|id| known(self, id)) {
+                    self.open_channel(&channel, tx);
+                }
+            }
+        }
+        if self.store().booted {
+            self.first_page(tx);
+        }
+        if let Some(Pane::Thread { channel, root }) = pane
+            && self.page == Page::Channel(channel.clone())
+        {
+            self.open_thread(&channel, root, tx);
+        }
+        self.moved();
+    }
+
+    pub fn open_workspace(&mut self, id: &Id, tx: &mut Tx) {
+        self.enter_workspace(id, true, tx);
+    }
+
+    /// Opens a workspace. Without `restore`, no conversation opens, because opening one reads it.
+    pub fn enter_workspace(&mut self, id: &Id, restore: bool, tx: &mut Tx) {
+        if self.engine.is_some() && self.store().team.id == *id {
+            return;
+        }
+        tx.instant();
+        let known = self.sides.iter().position(|side| side.id() == id);
+        let side = known.map(|at| self.sides.remove(at));
+        let side = side.filter(|side| side.engine.is_some());
+        if side.is_none() && self.workspaces.get(id).is_none() {
+            return;
+        }
+        self.set_aside(tx);
+        match side {
+            Some(side) => {
+                self.sign_in = Default::default();
+                self.bring(side, restore, tx);
+            }
+            None => self.open_saved(id),
+        }
+        self.keep_active(id);
+    }
+
+    /// Forgets a workspace that is not open.
+    pub fn drop_side(&mut self, id: &Id) {
+        self.sides.retain(|side| side.id() != id);
+    }
+
+    /// Handles what arrived for the workspaces that are not open. Returns whether the window must
+    /// redraw.
+    pub fn poll_sides(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        let mut sides = std::mem::take(&mut self.sides);
+        for side in &mut sides {
+            let copy = side
+                .link
+                .copy
+                .as_ref()
+                .and_then(|copy| copy.try_recv().ok());
+            if let Some(copy) = copy {
+                side.link.copy = None;
+                let open = copy.open;
+                if !side.store.booted {
+                    side.store.restore(copy.store);
+                    side.store.rest(open.as_ref(), None);
+                }
+                if side.recent.is_empty() {
+                    side.recent = copy.recent;
+                    side.page = open.map_or(Page::Empty, Page::Channel);
+                }
+                changed |= side.count();
+            }
+            let Some(first) = side.engine.as_ref().and_then(Engine::poll) else {
+                continue;
+            };
+            self.swap(side);
+            let mut event = Some(first);
+            while let Some(next) = event {
+                self.aside(next, tx);
+                event = self.engine.as_ref().and_then(Engine::poll);
+            }
+            let wanted = self.store_mut().take_wanted();
+            self.send(wanted);
+            self.swap(side);
+            changed |= side.count();
+        }
+        // Handling an event can start a workspace.
+        sides.append(&mut self.sides);
+        self.sides = sides;
+        changed
+    }
+
+    /// Follows a workspace that is not open. [`State::swap`] put it in the place of the open one.
+    fn aside(&mut self, event: Event, tx: &mut Tx) {
+        match &event {
+            Event::Called { id, result } => {
+                if let Some(then) = self.asks.then.remove(id) {
+                    let result = result.clone().map_err(|error| error.to_string());
+                    then(self, result, tx);
+                }
+                return;
+            }
+            Event::Upload { id, progress } => composer::uploaded(self, *id, progress, tx),
+            Event::SignedOut(_) => {
+                self.engine = None;
+                let team = std::mem::take(&mut self.store_mut().team);
+                self.store_mut().reset();
+                self.store_mut().team = team;
+                return;
+            }
+            _ => {}
+        }
+        let notice = event.clone();
+        self.store_mut().apply(event, Instant::now());
+        self.link.follow(&notice, tx);
+        match &notice {
+            Event::Boot(_) => {
+                self.remember();
+                notify::load(self);
+            }
+            Event::Canvas(_) | Event::CanvasFailed { .. } => canvas::landed(self, &notice, tx),
+            Event::Message { channel, .. } => self.store_mut().limit(channel),
+            _ => {}
+        }
+        composer::sync::landed(self, &notice);
+        notify::landed(self, &notice);
+    }
+
+    /// Waits until the workspaces that are not open have loaded, for a snapshot.
+    pub fn settle_sides(&mut self, tx: &mut Tx) {
+        let limit = Instant::now() + std::time::Duration::from_secs(3);
+        let waits = |s: &Self| {
+            s.sides
+                .iter()
+                .any(|s| s.engine.is_some() && !s.store.booted)
+        };
+        while waits(self) && Instant::now() < limit {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            self.poll_sides(tx);
+        }
+    }
+
+    /// Forgets what the views of a workspace showed.
+    pub fn clear_views(&mut self) {
+        self.page = Page::Empty;
+        self.pane = None;
+        self.overlay = None;
+        self.compose = Default::default();
+        self.directory = Default::default();
+        self.dms = Default::default();
+        self.drafts = Default::default();
+        self.files_page = Default::default();
+        self.later = Default::default();
+        self.search = Default::default();
+        self.tabs = Default::default();
+        self.unreads = Default::default();
+        self.tab = Tab::Home;
+        self.switcher = Default::default();
+        self.moved();
+    }
+}

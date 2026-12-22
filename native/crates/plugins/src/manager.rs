@@ -1126,13 +1126,16 @@ impl Plugins {
         }
     }
 
+    /// Tells the plugins that a loaded workspace is open now.
+    pub fn workspace_ready(&mut self, team: &str) {
+        self.set_workspace(team);
+        self.emit("ready", |_| Vec::new());
+    }
+
     /// Tells the plugins what arrived. The store must have it already.
     pub fn notice(&mut self, event: &Event) {
         match event {
-            Event::Boot(boot) => {
-                self.set_workspace(&boot.team.id);
-                self.emit("ready", |_| Vec::new());
-            }
+            Event::Boot(boot) => self.workspace_ready(&boot.team.id),
             Event::Message { channel, message } => self.emit_message("message", channel, message),
             Event::Changed { channel, message } => self.emit_message("change", channel, message),
             Event::Deleted { channel, ts } => self.emit_fields("delete", |out| {

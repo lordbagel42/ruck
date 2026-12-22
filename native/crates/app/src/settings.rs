@@ -65,6 +65,13 @@ pub fn landed(s: &mut State, event: &Event) {
         _ => false,
     };
     if changed {
+        opened(s);
+    }
+}
+
+/// Another workspace is open now, which can have another theme.
+pub fn opened(s: &mut State) {
+    {
         let found = appearance::find(s.store().pref_text("ia_theme"));
         if let Some(name) = found {
             s.prefs.sidebar_theme = name.to_owned();

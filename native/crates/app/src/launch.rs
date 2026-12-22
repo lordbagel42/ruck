@@ -10,7 +10,7 @@ use crate::persist;
 const HELP: &str = "\
 usage: taut [--mock | --connect URL [--user ID]] [--quiet] [--messages N] [--data DIR]
 
-  --mock          open a local test workspace, no sign-in needed
+  --mock          open local test workspaces, no sign-in needed
   --quiet         with --mock: nobody else talks
   --messages N    with --mock: messages in #general
   --connect URL   use a taut-mock server that already runs
@@ -21,6 +21,8 @@ usage: taut [--mock | --connect URL [--user ID]] [--quiet] [--messages N] [--dat
 pub struct Launch {
     /// Start a test workspace in this process.
     pub mock: Option<taut_mock::Options>,
+    /// Start a second test workspace beside it.
+    pub second: bool,
     /// Use this session instead of the saved one.
     pub session: Option<Session>,
     pub data: Option<PathBuf>,
@@ -49,7 +51,10 @@ impl Launch {
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or_else(|| HELP.to_owned());
             match arg.as_str() {
-                "--mock" => launch.mock = Some(taut_mock::Options::default()),
+                "--mock" => {
+                    launch.mock = Some(taut_mock::Options::default());
+                    launch.second = true;
+                }
                 "--quiet" => quiet = true,
                 "--messages" => messages = Some(value()?.parse().map_err(|_| HELP.to_owned())?),
                 "--connect" => url = Some(value()?),

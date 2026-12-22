@@ -28,6 +28,8 @@ pub struct Options {
     pub chatter: bool,
     /// The newest message's time in Unix seconds. `None` means now.
     pub now: Option<u64>,
+    /// Another, smaller workspace, for a client that is in two of them.
+    pub second: bool,
 }
 
 impl Default for Options {
@@ -38,6 +40,7 @@ impl Default for Options {
             messages: 3_000,
             chatter: true,
             now: None,
+            second: false,
         }
     }
 }
@@ -63,6 +66,7 @@ impl Mock {
         let world = seed::world(
             &seed::Options {
                 seed: options.seed,
+                second: options.second,
                 messages: options.messages,
                 now: options.now.map_or_else(world::now, |secs| secs * 1_000_000),
             },
@@ -133,6 +137,11 @@ impl Mock {
         self.state
             .change(|world| world.edit_canvas(id, &change))
             .expect("the canvas has this section");
+    }
+
+    /// The user that a client signs in as by default.
+    pub fn me(&self) -> String {
+        self.state.lock().me.clone()
     }
 
     /// The token for a user. Every user of the workspace has one.

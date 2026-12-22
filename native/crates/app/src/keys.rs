@@ -126,14 +126,12 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         ('l', true) => directory::open(s, tx),
         ('t', true) => s.open_threads(tx),
         ('d', true) => sidebar::toggle(s),
-        ('1'..='9', false) if s.workspaces.list.len() > 1 => {
+        ('1'..='9', false) if s.places().len() > 1 => {
             let at = key as usize - '1' as usize;
-            let Some(id) = s.workspaces.list.get(at).map(|known| known.id.clone()) else {
+            let Some(id) = s.places().get(at).map(|place| place.id.clone()) else {
                 return false;
             };
-            if s.store().team.id != id {
-                s.open_workspace(&id);
-            }
+            s.open_workspace(&id, tx);
         }
         ('1', false) => s.open_tab(Tab::Home, tx),
         _ => return false,

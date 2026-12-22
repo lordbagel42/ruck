@@ -1,15 +1,17 @@
 //! Workspaces: signing in, switching between them, and what is saved for the next start.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
+use std::time::Instant;
 
 use rune::Tx;
-use taut_mock::{ME, Mock};
+use taut_mock::Mock;
 use taut_slack::client::{Error, Session};
 use taut_slack::engine::{Cmd, Event};
+use taut_slack::model::Message;
 use taut_slack::{Engine, Id};
 
 use crate::persist::{Saved, Settings, Workspace};
-use crate::state::{Page, State, Tab};
+use crate::state::{Page, State};
 use crate::{notify, profile, sign_in, switcher};
 
 /// How long a lost connection stays silent. Most come back sooner.
@@ -22,42 +24,112 @@ const RECENT: usize = 100;
 /// Slack sends the presence of at most this many people.
 const PRESENCE: usize = 300;
 
-/// The connection to the open workspace.
+/// The connection to one workspace.
 #[derive(Default)]
 pub struct Link {
     session: Option<Session>,
     /// Keep the workspace for the next start. Test workspaces are not kept.
     keep: bool,
-    copy: Option<mpsc::Receiver<Saved>>,
+    /// Another workspace is open.
+    pub aside: bool,
+    pub copy: Option<mpsc::Receiver<Saved>>,
     copy_due: Option<f64>,
     /// The workspace's copy is older than the store.
     pub changed: bool,
-    storage_due: Option<f64>,
-    settings: Settings,
     lost_at: Option<f64>,
     /// The connection is gone for long enough that the user should know.
     pub offline: bool,
     /// Why the workspace does not load.
     pub error: Option<Error>,
-    title: String,
-    title_for: Option<(u64, (u64, u64), Page)>,
+    /// When the pause of notifications ends, in Unix seconds. Slack keeps it for all of the
+    /// user's devices.
+    pub paused: i64,
+    /// Messages whose notification waits for the author's name.
+    pub unnamed: Vec<(Id, Arc<Message>, Instant)>,
     presence: Vec<Id>,
     presence_for: Option<(u64, Option<Id>)>,
+}
+
+impl Link {
+    /// The link of a workspace that is not open.
+    pub fn aside(session: Session, keep: bool) -> Self {
+        Self {
+            session: Some(session),
+            keep,
+            aside: true,
+            ..Self::default()
+        }
+    }
+
+    /// The workspace is not open any longer.
+    pub fn rest(&mut self) {
+        self.aside = true;
+        self.copy_due = None;
+        self.presence.clear();
+        self.presence_for = None;
+    }
+
+    /// Notes whether there is a connection.
+    pub fn follow(&mut self, event: &Event, tx: &mut Tx) {
+        match event {
+            Event::Boot(_) => self.error = None,
+            Event::Connected { .. } => {
+                self.lost_at = None;
+                self.offline = false;
+            }
+            Event::Disconnected { .. } if self.lost_at.is_none() => {
+                self.lost_at = Some(tx.clock());
+                tx.wake_after(std::time::Duration::from_secs_f64(PATIENCE));
+            }
+            Event::Failed { what, error } if *what == "load the workspace" => {
+                self.error = Some(error.clone());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What was saved or shown last, for all workspaces together.
+#[derive(Default)]
+pub struct Kept {
+    settings: Settings,
+    storage_due: Option<f64>,
+    title: String,
+    title_for: Option<(u64, (u64, u64), Page)>,
+    badge: u32,
+}
+
+/// The session of the default user of a test workspace.
+pub fn test_session(mock: &Mock) -> Session {
+    let me = mock.me();
+    Session {
+        base_url: mock.url(),
+        token: Mock::token(&me),
+        cookie: Mock::cookie(&me),
+        ..Session::default()
+    }
 }
 
 impl State {
     /// Opens what the command line asks for, or the workspace that was open last.
     pub fn start(&mut self) {
-        self.link.settings = self.settings_now();
+        self.kept.settings = self.settings_now();
         if let Some(options) = self.launch.mock.take() {
             self.open_test_workspace(&options);
+            if self.launch.second {
+                self.start_test_side(&taut_mock::Options {
+                    second: true,
+                    ..options
+                });
+            }
         } else if let Some(session) = self.launch.session.take() {
             self.connect(session, false);
         } else {
             let last = self.workspaces.active.clone();
             let first = || Some(self.workspaces.list.first()?.id.clone());
             if let Some(id) = last.or_else(first) {
-                self.open_workspace(&id);
+                self.open_saved(&id);
+                self.keep_active(&id);
             }
         }
     }
@@ -66,13 +138,7 @@ impl State {
     pub fn open_test_workspace(&mut self, options: &taut_mock::Options) {
         match Mock::start(options) {
             Ok(mock) => {
-                let session = Session {
-                    base_url: mock.url(),
-                    token: Mock::token(ME),
-                    cookie: Mock::cookie(ME),
-                    ..Session::default()
-                };
-                self.connect(session, false);
+                self.connect(test_session(&mock), false);
                 self.shared.test_origin.replace(mock.url());
                 self.mock = Some(mock);
             }
@@ -80,28 +146,35 @@ impl State {
         }
     }
 
-    pub fn open_workspace(&mut self, id: &Id) {
-        let Some(workspace) = self.workspaces.get(id).cloned() else {
-            return;
-        };
-        self.connect(workspace.session, true);
-        self.link.copy = self.files.load_copy(id, self.waker.clone());
-        if self.workspaces.active.as_ref() != Some(id) {
+    /// Connects to a saved workspace and shows its copy until Slack answers.
+    pub fn open_saved(&mut self, id: &Id) {
+        if let Some(workspace) = self.workspaces.get(id).cloned() {
+            self.connect(workspace.session, true);
+            self.link.copy = self.files.load_copy(id, self.waker.clone());
+        }
+    }
+
+    /// Opens this workspace at the next start.
+    pub fn keep_active(&mut self, id: &Id) {
+        if self.workspaces.get(id).is_some() && self.workspaces.active.as_ref() != Some(id) {
             self.workspaces.active = Some(id.clone());
             self.files.save_workspaces(self.workspaces.clone());
         }
     }
 
-    /// Signs in with a session. `keep` saves it once Slack accepts it.
-    pub fn connect(&mut self, session: Session, keep: bool) {
-        self.leave_workspace();
+    pub fn start_engine(&self, session: Session) -> Result<Engine, Error> {
         let waker = self.waker.clone();
-        let wake = move || {
+        Engine::start(session, move || {
             if let Some(waker) = &waker {
                 waker();
             }
-        };
-        match Engine::start(session.clone(), wake) {
+        })
+    }
+
+    /// Signs in with a session, where no workspace is open. `keep` saves it once Slack accepts it.
+    pub fn connect(&mut self, session: Session, keep: bool) {
+        self.leave_workspace();
+        match self.start_engine(session.clone()) {
             Ok(engine) => {
                 self.pictures.connect(&engine);
                 self.engine = Some(engine);
@@ -116,51 +189,40 @@ impl State {
     }
 
     /// Closes the open workspace and forgets what belongs to it.
-    fn leave_workspace(&mut self) {
+    pub fn leave_workspace(&mut self) {
         self.save_copy();
         self.engine = None;
         self.mock = None;
         self.shared.test_origin.take();
         self.store_mut().reset();
-        self.link = Link {
-            settings: std::mem::take(&mut self.link.settings),
-            storage_due: self.link.storage_due,
-            ..Link::default()
-        };
-        self.page = Page::Empty;
-        self.pane = None;
-        self.overlay = None;
+        self.link = Link::default();
         self.recent.clear();
         self.trail = Default::default();
         self.activity = Default::default();
-        self.compose = Default::default();
-        self.directory = Default::default();
-        self.dms = Default::default();
-        self.drafts = Default::default();
-        self.files_page = Default::default();
-        self.later = Default::default();
-        self.search = Default::default();
-        self.tabs = Default::default();
-        self.unreads = Default::default();
-        self.tab = Tab::Home;
-        self.switcher = Default::default();
-        self.moved();
+        self.canvas = Default::default();
+        self.lists = Default::default();
+        self.asks.then.clear();
+        self.clear_views();
     }
 
     /// Removes a workspace from Taut. The user stays signed in to Slack elsewhere.
-    pub fn forget_workspace(&mut self, id: &Id) {
+    pub fn forget_workspace(&mut self, id: &Id, tx: &mut Tx) {
         let open = self.store().team.id == *id;
         if open {
             self.link.keep = false;
             self.leave_workspace();
         }
+        self.drop_side(id);
         self.workspaces.list.retain(|workspace| workspace.id != *id);
-        self.workspaces.active = self.workspaces.list.first().map(|first| first.id.clone());
-        self.files.save_workspaces(self.workspaces.clone());
         self.files.forget_copy(id);
-        if open && let Some(next) = self.workspaces.active.clone() {
-            self.open_workspace(&next);
+        let next = self.places().into_iter().next().map(|place| place.id);
+        if open {
+            self.workspaces.active = None;
+            if let Some(next) = next {
+                self.open_workspace(&next, tx);
+            }
         }
+        self.files.save_workspaces(self.workspaces.clone());
     }
 
     pub fn reconnect(&mut self) {
@@ -170,23 +232,20 @@ impl State {
 
     /// Follows the connection. Runs after the store took the event.
     pub fn connection_changed(&mut self, event: &Event, tx: &mut Tx) {
+        self.link.follow(event, tx);
         match event {
             Event::Boot(_) => {
-                self.link.error = None;
+                let team = self.store().team.id.clone();
+                self.drop_side(&team);
                 self.remember();
+                self.keep_active(&team);
                 self.first_page(tx);
                 crate::activity::open(self);
                 crate::notify::load(self);
+                // Only now, so that the open workspace has the network for itself.
+                self.start_sides();
             }
-            Event::Connected { .. } => {
-                self.link.lost_at = None;
-                self.link.offline = false;
-                self.refresh_open();
-            }
-            Event::Disconnected { .. } if self.link.lost_at.is_none() => {
-                self.link.lost_at = Some(tx.clock());
-                tx.wake_after(std::time::Duration::from_secs_f64(PATIENCE));
-            }
+            Event::Connected { .. } => self.refresh_open(),
             _ => {}
         }
     }
@@ -202,7 +261,7 @@ impl State {
     }
 
     /// Saves the session, now that Slack said which workspace it is.
-    fn remember(&mut self) {
+    pub fn remember(&mut self) {
         let Some(session) = self.link.session.clone().filter(|_| self.link.keep) else {
             return;
         };
@@ -213,16 +272,14 @@ impl State {
             icon: team.icon,
             session,
         };
-        let known = self.workspaces.get(&team.id) == Some(&workspace);
-        if !known || self.workspaces.active.as_ref() != Some(&team.id) {
+        if self.workspaces.get(&team.id) != Some(&workspace) {
             self.workspaces.put(workspace);
-            self.workspaces.active = Some(team.id);
             self.files.save_workspaces(self.workspaces.clone());
         }
     }
 
     /// Opens a conversation if none is open, or if the open one is gone.
-    fn first_page(&mut self, tx: &mut Tx) {
+    pub fn first_page(&mut self, tx: &mut Tx) {
         let first = {
             let store = self.store();
             let gone = match &self.page {
@@ -267,7 +324,7 @@ impl State {
     /// Work that belongs to no event: timers, saving and the window's title. Returns whether
     /// the window must redraw.
     pub fn tick(&mut self, now: f64, tx: &mut Tx) -> bool {
-        let mut changed = sign_in::poll(self) | notify::poll(self, tx);
+        let mut changed = sign_in::poll(self, tx) | notify::poll(self, tx);
         changed |= switcher::poll(self, now, tx) | self.take_copy(tx);
         if self.link.lost_at.is_some_and(|at| now >= at + PATIENCE) && !self.link.offline {
             self.link.offline = true;
@@ -277,13 +334,18 @@ impl State {
         self.save(now, tx);
         self.watch_presence();
         let version = (self.store().sidebar_version, self.look(), self.page.clone());
-        if self.link.title_for.as_ref() != Some(&version) {
-            self.link.title_for = Some(version);
+        if self.kept.title_for.as_ref() != Some(&version) {
+            self.kept.title_for = Some(version);
             let title = self.title();
-            if title != self.link.title {
+            if title != self.kept.title {
                 tx.set_title(title.clone());
-                self.link.title = title;
+                self.kept.title = title;
             }
+        }
+        let badge = self.store().total_mentions() + self.side_marks().mentions;
+        if badge != std::mem::replace(&mut self.kept.badge, badge) {
+            // Only some systems can show a number on the app's icon.
+            rune::taskbar::set_app_badge(Some(badge)).ok();
         }
         changed
     }
@@ -325,14 +387,14 @@ impl State {
 
     /// Starts to write what changed. A thread does the work.
     fn save(&mut self, now: f64, tx: &mut Tx) {
-        if self.prefs != self.link.settings.app
-            || self.plugins.settings != self.link.settings.plugins
+        if self.prefs != self.kept.settings.app
+            || self.plugins.settings != self.kept.settings.plugins
         {
-            self.link.settings = self.settings_now();
-            self.files.save_settings(self.link.settings.clone());
+            self.kept.settings = self.settings_now();
+            self.files.save_settings(self.kept.settings.clone());
         }
         let dirty = self.shared.storage.borrow().dirty;
-        if due(&mut self.link.storage_due, dirty, now, STORAGE_AFTER, tx) {
+        if due(&mut self.kept.storage_due, dirty, now, STORAGE_AFTER, tx) {
             self.save_storage();
         }
         let live = self.link.keep && self.link.copy.is_none();
@@ -349,15 +411,20 @@ impl State {
         }
     }
 
-    fn save_copy(&mut self) {
+    pub fn save_copy(&mut self) {
         if self.link.keep && self.link.changed && self.store().booted {
             self.link.changed = false;
-            let open = match &self.page {
-                Page::Channel(channel) => Some(channel.clone()),
-                _ => self.recent.first().cloned(),
-            };
+            let open = self.last_channel();
             let recent = self.recent.clone();
             self.files.save_copy(&self.store(), open, recent);
+        }
+    }
+
+    /// The open conversation, or the one that was open last.
+    pub fn last_channel(&self) -> Option<Id> {
+        match &self.page {
+            Page::Channel(channel) => Some(channel.clone()),
+            _ => self.recent.first().cloned(),
         }
     }
 

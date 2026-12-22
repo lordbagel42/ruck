@@ -47,12 +47,15 @@ impl Ui {
 }
 
 /// Takes the answer of a sign-in that runs. Returns whether the window must redraw.
-pub fn poll(s: &mut State) -> bool {
+pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let Some(answer) = &s.sign_in.answer else {
         return false;
     };
     match answer.try_recv() {
-        Ok(Ok(session)) => s.connect(session, true),
+        Ok(Ok(session)) => {
+            s.set_aside(tx);
+            s.connect(session, true);
+        }
         Ok(Err(error)) => {
             s.sign_in.answer = None;
             s.sign_in.error = Some(explain(&error));
@@ -155,7 +158,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                     .gap(12.0)
                     .center_y()
                     .hover_fill(theme::hover())
-                    .on_press(move |s: &mut State| s.open_workspace(&id))
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.open_workspace(&id, tx))
                     .child(workspace_icon(
                         s,
                         &workspace.name,

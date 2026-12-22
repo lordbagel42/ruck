@@ -227,6 +227,38 @@ pub fn rail(s: &State) -> El {
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_tab(tab, tx))
     };
     let name = team.name.clone();
+    let others = [(0.778, 9.0, 0.3), (0.889, 4.5, 0.45)];
+    let others = others.into_iter().skip(2 - s.sides.len().min(2));
+    let marks = s.side_marks();
+    // At the edge of the window, as in Slack.
+    let elsewhere = if marks.mentions > 0 {
+        let count = match marks.mentions {
+            count @ 1..=99 => count.to_string(),
+            _ => "99+".to_owned(),
+        };
+        Some(
+            row()
+                .h(16.0)
+                .px(5.0)
+                .corners([0.0, 8.0, 8.0, 0.0])
+                .center()
+                .fill(chrome.badge)
+                .child(text(count).font(theme::TINY_BOLD).color(chrome.on_badge))
+                .pin(Some(-17.0), Some(10.0), None, None),
+        )
+    } else {
+        marks.unread.then(|| {
+            el().size(8.0, 8.0)
+                .corners([0.0, 4.0, 4.0, 0.0])
+                .fill(chrome.strong)
+                .pin(Some(-17.0), Some(14.0), None, None)
+        })
+    };
+    let news = match (marks.mentions, marks.unread) {
+        (0, false) => String::new(),
+        (0, true) => ", new messages in others".to_owned(),
+        (count, _) => format!(", {} in others", ui::count(count as usize, "mention")),
+    };
     col()
         .key("rail")
         .role("navigation")
@@ -240,7 +272,7 @@ pub fn rail(s: &State) -> El {
         .child(
             el().key("switch-workspace")
                 .role("button")
-                .label(format!("{name}, switch workspaces"))
+                .label(format!("{name}, switch workspaces{news}"))
                 .help(name.clone())
                 .help_side(Side::Right)
                 .focusable(true)
@@ -249,7 +281,22 @@ pub fn rail(s: &State) -> El {
                 .size(36.0, 36.0)
                 .mb(26.0)
                 .on_press(|s: &mut State| s.overlay = Some(Overlay::Switch))
-                .child(workspace_icon(s, &name, team.icon.as_deref(), 36.0)),
+                .children(others.map(|(scale, down, shade)| {
+                    // The other workspaces look out from under the open one.
+                    let side = 36.0 * scale;
+                    let left = (36.0 - side) / 2.0;
+                    el().size(side, side)
+                        .radius(6.0)
+                        .fill(chrome.plate(shade))
+                        .pin(Some(left), Some(left + down), None, None)
+                }))
+                .child(workspace_icon(s, &name, team.icon.as_deref(), 36.0).pin(
+                    Some(0.0),
+                    Some(0.0),
+                    None,
+                    None,
+                ))
+                .children(elsewhere),
         )
         .child(tab(
             "tab-home",
@@ -388,9 +435,29 @@ pub fn workspace_icon(s: &State, name: &str, url: Option<&str>, size: f32) -> El
 
 // ---- menus ----
 
+/// How many mentions wait, with an edge in the colour of what is under it.
+fn badge(count: u32, edge: rune::Color) -> Option<El> {
+    let count = match count {
+        0 => return None,
+        1..=99 => count.to_string(),
+        _ => "99+".to_owned(),
+    };
+    let number = text(count)
+        .font(theme::TINY_BOLD)
+        .color(theme::hex(0xff_ff_ff));
+    let pill = row()
+        .h(16.0)
+        .min_w(16.0)
+        .px(5.0)
+        .radius(8.0)
+        .center()
+        .fill(theme::hex(0xcd_25_53))
+        .child(number);
+    Some(row().padding(2.0).radius(10.0).fill(edge).child(pill))
+}
+
 /// Every workspace the user signed in to.
 pub fn switch_menu(s: &State) -> El {
-    let open = s.store().team.id.clone();
     let mut menu = ui::popover(
         "workspaces",
         "Workspaces",
@@ -399,62 +466,93 @@ pub fn switch_menu(s: &State) -> El {
         Align::Start,
     )
     .w(320.0);
-    let known = s.workspaces.list.iter();
-    let mut list: Vec<_> = known
-        .map(|w| (w.id.clone(), w.name.clone(), w.icon.clone()))
-        .collect();
-    if s.workspaces.get(&open).is_none() {
-        let team = s.store().team.clone();
-        list.insert(0, (open.clone(), team.name, team.icon));
-    }
-    for (at, (id, name, icon)) in list.into_iter().enumerate() {
-        let here = id == open;
-        let detail = if here {
-            let domain = s.store().team.domain.clone();
-            if domain.is_empty() {
-                "Open now".to_owned()
-            } else {
-                format!("{domain}.slack.com")
-            }
+    for (at, place) in s.places().into_iter().enumerate() {
+        let id = place.id;
+        let ring = place.open.then(|| {
+            el().size(44.0, 44.0)
+                .radius(12.0)
+                .border(2.0, theme::muted())
+                .pin(Some(-4.0), Some(-4.0), None, None)
+        });
+        let mark = badge(place.marks.mentions, theme::raised()).or_else(|| {
+            place.marks.unread.then(|| {
+                el().size(16.0, 16.0)
+                    .radius(8.0)
+                    .center()
+                    .fill(theme::raised())
+                    .child(el().size(10.0, 10.0).radius(5.0).fill(theme::muted()))
+            })
+        });
+        let news = match (place.signed_out, place.marks.mentions, place.marks.unread) {
+            (true, ..) => "Signed out",
+            (_, 0, true) => "Has new messages",
+            _ => "",
+        };
+        let news = match place.marks.mentions {
+            0 => news.to_owned(),
+            count => ui::count(count as usize, "new mention"),
+        };
+        let detail = if place.signed_out {
+            "Signed out".to_owned()
+        } else if place.address.is_empty() {
+            "On this computer".to_owned()
         } else {
-            keys::name(&(at + 1).to_string())
+            place.address
+        };
+        let icon = el()
+            .size(36.0, 36.0)
+            .child(workspace_icon(s, &place.name, place.icon.as_deref(), 36.0))
+            .children(ring)
+            .children(mark.map(|mark| mark.pin(None, Some(-7.0), Some(-7.0), None)));
+        let label = if news.is_empty() {
+            place.name.clone()
+        } else {
+            format!("{}, {news}", place.name)
         };
         menu = menu.child(
             row()
                 .key(format!("workspace-{id}"))
                 .role("menuitemradio")
-                .label(name.clone())
-                .focus_selected(here)
+                .label(label)
+                .focus_selected(place.open)
                 .focusable(true)
                 .press_on_return()
                 .cursor(Cursor::Pointer)
                 .w_full()
-                .h(56.0)
-                .px(16.0)
+                .h(60.0)
+                .px(20.0)
                 .gap(12.0)
                 .center_y()
                 .focus_highlight(theme::hover())
-                .on_press(move |s: &mut State| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.overlay = None;
-                    if s.store().team.id != id {
-                        s.open_workspace(&id);
-                    }
+                    s.open_workspace(&id, tx);
                 })
-                .child(workspace_icon(s, &name, icon.as_deref(), 36.0))
+                .child(icon)
                 .child(
                     col()
                         .grow(1.0)
                         .shrink()
                         .child(
-                            text(name)
+                            text(place.name)
                                 .font(theme::BODY_BOLD)
                                 .color(theme::text())
                                 .shrink()
                                 .truncate(),
                         )
-                        .child(text(detail).font(theme::LABEL).color(theme::muted())),
+                        .child(
+                            text(detail)
+                                .font(theme::LABEL)
+                                .color(theme::muted())
+                                .shrink()
+                                .truncate(),
+                        ),
                 )
-                .children(here.then(|| Icon::Check.el(18.0, theme::muted()))),
+                .children((at < 9).then(|| {
+                    text(keys::name(&(at + 1).to_string()))
+                        .font(theme::LABEL)
+                        .color(theme::muted())
+                })),
         );
     }
     menu.child(ui::separator()).child(
@@ -508,8 +606,8 @@ pub fn open_workspace_menu(s: &mut State, tx: &mut Tx) {
     if s.workspaces.get(&team.id).is_some() {
         let id = team.id.clone();
         rows.push(
-            Item::plain(format!("Remove {name}"), move |s, _| {
-                s.forget_workspace(&id)
+            Item::plain(format!("Remove {name}"), move |s, tx| {
+                s.forget_workspace(&id, tx)
             })
             .into(),
         );

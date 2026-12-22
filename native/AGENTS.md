@@ -4,7 +4,7 @@ A Slack client in Rust: the UI is [Rune](https://github.com/anomalyco/rune), plu
 
 ## Run it without Slack
 
-`taut-mock` answers Slack's Web API and socket with a seeded workspace, so the app runs its real code and nobody signs in. Never ask for a Slack account to test something.
+`taut-mock` answers Slack's Web API and socket with a seeded workspace, so the app runs its real code and nobody signs in. Never ask for a Slack account to test something. `--mock` also connects a second, small workspace that is not open; `taut-mock --second` serves only that one.
 
 ```sh
 .agents/setup                                   # once, from the repository root

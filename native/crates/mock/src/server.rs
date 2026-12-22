@@ -19,7 +19,7 @@ use tokio::time::sleep;
 
 use crate::art::{self, Rng};
 use crate::canvas::Canvas;
-use crate::seed::{CHATTER, ME};
+use crate::seed::CHATTER;
 use crate::world::{Audience, Broadcast, Content, World, micros, now, ts};
 
 type Answer = Result<Value, &'static str>;
@@ -104,11 +104,15 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// The page that Slack's own client loads, which holds the user's token.
-async fn page(headers: HeaderMap) -> Html<String> {
+async fn page(Shared(state): Shared<State>, headers: HeaderMap) -> Html<String> {
+    let name = state.lock().team["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     let user = cookie(&headers).and_then(|cookie| cookie.strip_prefix("xoxd-mock-"));
     Html(match user {
         Some(user) => format!(
-            "<!doctype html><title>Test Workspace</title><script>var boot_data = {{\"api_token\":\"xoxc-mock-{user}\"}};</script>"
+            "<!doctype html><title>{name}</title><script>var boot_data = {{\"api_token\":\"xoxc-mock-{user}\"}};</script>"
         ),
         None => "<!doctype html><title>Sign in</title>".to_owned(),
     })
@@ -283,7 +287,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 "jumbomoji": true,
                 "user_customized_quick_reactions_display_feature": 1,
             });
-            if me == ME {
+            if me == world.me {
                 prefs["muted_channels"] = world.muted.join(",").into();
                 prefs["all_notifications_prefs"] = world.notifications().into();
                 for (name, value) in &world.prefs {
@@ -326,7 +330,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|_| me == ME)
+                .filter(|_| me == world.me)
                 .map(|section| {
                     let mut section = section.clone();
                     let page = section["channel_ids_page"].take();
@@ -394,7 +398,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         }
         "users.channelSections.list" => {
             let world = state.lock();
-            let sections = if me == ME {
+            let sections = if me == world.me {
                 world.sections.clone()
             } else {
                 json!([])
@@ -1445,7 +1449,7 @@ pub async fn chatter(state: State, seed: u64) {
             let people: Vec<&String> = world.channels[channel]
                 .members
                 .iter()
-                .filter(|user| *user != ME)
+                .filter(|user| **user != world.me)
                 .collect();
             (channel.clone(), (*rng.pick(&people)).clone())
         };

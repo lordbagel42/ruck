@@ -1,6 +1,7 @@
 //! Desktop notifications for direct messages, mentions and followed threads.
 
 use std::sync::{Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use rune::{LocalTime, Tx};
 use rune_notify::{Click, Identity, Notification};
@@ -23,13 +24,11 @@ pub struct Notifier {
     clicks: Option<mpsc::Receiver<Click>>,
     /// Conversations with a notification on the screen.
     shown: FxHashSet<Id>,
-    /// When the pause ends, in Unix seconds. Slack keeps it for all of the user's devices.
-    paused: i64,
 }
 
 /// When the pause ends, in words.
 pub fn paused_until(s: &State) -> Option<String> {
-    let until = s.notifier.paused;
+    let until = s.link.paused;
     (until > times::now()).then(|| times::name(s, until))
 }
 
@@ -46,7 +45,7 @@ pub fn load(s: &mut State) {
 fn keep(s: &mut State, info: &serde_json::Value) {
     if info["snooze_enabled"].is_boolean() {
         let until = info["snooze_endtime"].as_i64().unwrap_or(0);
-        s.notifier.paused = if info["snooze_enabled"] == true {
+        s.link.paused = if info["snooze_enabled"] == true {
             until
         } else {
             0
@@ -55,7 +54,7 @@ fn keep(s: &mut State, info: &serde_json::Value) {
 }
 
 fn pause(s: &mut State, until: i64) {
-    let before = std::mem::replace(&mut s.notifier.paused, until);
+    let before = std::mem::replace(&mut s.link.paused, until);
     let minutes = (until - times::now() + 59) / 60;
     let (method, params) = if minutes > 0 {
         ("dnd.setSnooze", vec![("num_minutes", minutes.to_string())])
@@ -65,7 +64,7 @@ fn pause(s: &mut State, until: i64) {
     s.ask(method, params, move |s, result, tx| match result {
         Ok(info) => keep(s, &info),
         Err(error) => {
-            s.notifier.paused = before;
+            s.link.paused = before;
             s.toast(format!("Could not change the pause. {error}"), tx);
         }
     });
@@ -76,7 +75,7 @@ pub fn pause_rows(s: &State) -> Vec<Row> {
     let now = times::now();
     let today = times::day_of(now);
     let mut rows = Vec::new();
-    if s.notifier.paused > now {
+    if s.link.paused > now {
         rows.push(Item::plain("Resume notifications", |s, _| pause(s, 0)).into());
         rows.push(Row::Line);
     }
@@ -130,10 +129,13 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         found.map(|(_, value)| value.as_str())
     };
     tx.focus_window("main");
+    if let Some(team) = get("team") {
+        s.enter_workspace(&Id::new(team), false, tx);
+    }
     let (Some(channel), Some(ts)) = (get("channel"), get("ts").and_then(Ts::parse)) else {
         return true;
     };
-    // The user can have changed to another workspace since.
+    // The user can have left the workspace since.
     if s.store().channel(channel).is_some() {
         let channel = Id::new(channel);
         match get("thread").and_then(Ts::parse) {
@@ -143,6 +145,8 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             }
             None => s.open_message(&channel, ts, tx),
         }
+    } else {
+        s.first_page(tx);
     }
     true
 }
@@ -228,7 +232,8 @@ fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
     }
     let thread = message.thread_ts.filter(|_| message.is_reply());
     let open = s.shared.open.borrow();
-    let on_screen = s.window_focused
+    let on_screen = !s.link.aside
+        && s.window_focused
         && match thread {
             Some(root) => open.thread == Some(root),
             None => s.page == Page::Channel(channel.clone()),
@@ -247,7 +252,7 @@ fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
         .split(',')
         .any(|id| id == author);
     let now = times::now();
-    let paused = s.notifier.paused > now || is_quiet(&store, now);
+    let paused = s.link.paused > now || is_quiet(&store, now);
     if paused && !(vip && store.pref_on("priority_dnd_override", false)) {
         return false;
     }
@@ -258,14 +263,34 @@ fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
     deserves && s.plugins.allow_notification(channel, message)
 }
 
-/// A message arrived and is in the store.
+/// How long a notification waits for the name of a person that Taut does not know yet.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+/// Something arrived and is in the store.
 pub fn landed(s: &mut State, event: &Event) {
-    let Event::Message { channel, message } = event else {
-        return;
-    };
-    if !wanted(s, channel, message) {
-        return;
+    if let Event::Message { channel, message } = event
+        && wanted(s, channel, message)
+    {
+        s.link
+            .unnamed
+            .push((channel.clone(), message.clone(), Instant::now()));
     }
+    let waiting = std::mem::take(&mut s.link.unnamed);
+    for (channel, message, since) in waiting {
+        let named = message.username.is_some()
+            || message
+                .user
+                .as_ref()
+                .is_none_or(|user| s.store().user(user).is_some());
+        if named || since.elapsed() > PATIENCE {
+            show(s, &channel, &message);
+        } else {
+            s.link.unnamed.push((channel, message, since));
+        }
+    }
+}
+
+fn show(s: &mut State, channel: &Id, message: &Message) {
     let Some(notification) = compose(s, channel, message) else {
         return;
     };
@@ -285,6 +310,18 @@ fn compose(s: &State, channel: &Id, message: &Message) -> Option<Notification> {
         (false, false) => format!("{author} in {}", place(s, channel)),
         (false, true) => format!("{author} in a thread in {}", place(s, channel)),
     };
+    let team = s.store().team.clone();
+    // Slack does the same where the user is in more than one workspace.
+    let title = if s.places().len() > 1 || s.link.aside {
+        let short = if team.domain.is_empty() {
+            &team.name
+        } else {
+            &team.domain
+        };
+        format!("[{short}] {title}")
+    } else {
+        title
+    };
     let mut text = body::plain(s, &message.body);
     if !shows_text(s) {
         text = "Sent a message".to_owned();
@@ -302,6 +339,7 @@ fn compose(s: &State, channel: &Id, message: &Message) -> Option<Notification> {
         .body(text)
         .group(channel.as_str())
         .sound(sounds(s))
+        .info("team", team.id.as_str())
         .info("channel", channel.as_str())
         .info("ts", message.ts.to_string());
     if let Some(root) = message.thread_ts.filter(|_| message.is_reply()) {

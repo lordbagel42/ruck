@@ -745,7 +745,7 @@ fn draw(s: &State, cx: &mut Cx<State>) -> El {
         .min_h(0.0)
         .radius(6.0)
         .clip_rounded(6.0)
-        .border(1.0, theme::border())
+        .border(if theme::is_light() { 0.0 } else { 1.0 }, theme::border())
         .fill(theme::bg())
         .children(sidebar::docked(s))
         .children(page)
@@ -850,7 +850,7 @@ fn split_card(s: &State, width: Option<f32>, cx: &mut Cx<State>) -> El {
         .min_h(0.0)
         .radius(6.0)
         .clip_rounded(6.0)
-        .border(1.0, theme::border())
+        .border(if theme::is_light() { 0.0 } else { 1.0 }, theme::border())
         .fill(theme::bg())
         .children(content.map(El::w_full));
     let card = card

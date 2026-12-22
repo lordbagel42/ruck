@@ -479,6 +479,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("emoji-picker")
         .role("dialog")
         .label("Emoji picker");
+    // Over a message box, the picker ends under the bar at the top of the window.
+    let mut room = cx.window_height() - 70.0;
     let picker = if ui.anchor.is_empty() || cx.layout(&ui.anchor).is_none() {
         let [x, y] = s.menus.place();
         picker.anchored_rect([x, y, 1.0, 1.0], Side::Bottom, Align::Start, 4.0)
@@ -488,6 +490,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let place = cx.layout(&format!("{place}-box"));
         match place.or_else(|| cx.layout(&ui.anchor)) {
             Some([x, y, w, h]) => {
+                room = room.min((y - 41.0).max(300.0));
                 picker.anchored_rect([x - 4.0, y, w, h], Side::Top, Align::Start, -5.0)
             }
             None => picker,
@@ -501,7 +504,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .modal_tx(true, overlay::close)
         .w(362.0)
         // The huddle's window can be low.
-        .h(470.0_f32.min(cx.window_height() - 70.0))
+        .h(room.min(470.0))
         .radius(8.0)
         .fill(theme::bg())
         .clip_rounded(8.0);
@@ -513,8 +516,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let has_gifs = ui.target == Target::Composer && crate::gifs::are_on(s);
     let picker = if has_gifs {
-        let high = 518.0_f32.min(cx.window_height() - 70.0);
-        picker.h(high).child(parts(ui.gifs))
+        picker.h(room.min(518.0)).child(parts(ui.gifs))
     } else {
         picker
     };

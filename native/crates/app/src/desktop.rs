@@ -3,7 +3,6 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use rune::login_item::{self, LoginItemOptions, LoginItemStatus};
@@ -12,6 +11,9 @@ use rune::{AppHandle, CloseResponse, Tray, TrayEvent, TrayIcon, TrayItem, TraySp
 use crate::launch::Launch;
 use crate::state::State;
 use crate::{notify, overlay, routes, settings};
+use links::Holder;
+
+mod links;
 
 pub const APP: &str = "app.taut.native";
 /// The scheme of the links that Slack's website and other programs use.
@@ -292,40 +294,17 @@ pub fn ask(s: &State) {
     let Some(app) = s.desktop.app.get().cloned() else {
         return;
     };
-    let links = app.url_scheme_status(SCHEME);
     std::thread::spawn(move || {
         let at_login = login_item::status_with(&login());
-        let links = wait(links);
+        let links = links::holder(&app);
         app.update(move |s: &mut State, _: &mut Tx| {
             s.desktop.at_login = match at_login {
                 LoginItemStatus::Unsupported => None,
                 status => Some(status.is_enabled()),
             };
-            s.desktop.takes_links = links
-                .ok()
-                .filter(|links| links.can_claim)
-                .map(|links| links.handler.is_some_and(|handler| handler.is_current_app));
+            s.desktop.takes_links = links.map(|holder| holder == Holder::Taut);
         });
     });
-}
-
-/// Waits for an answer of the system, away from the UI thread.
-fn wait<T>(answer: impl Future<Output = T>) -> T {
-    use std::task::{Context, Poll, Wake, Waker};
-    struct Unpark(std::thread::Thread);
-    impl Wake for Unpark {
-        fn wake(self: Arc<Self>) {
-            self.0.unpark();
-        }
-    }
-    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
-    let mut answer = std::pin::pin!(answer);
-    loop {
-        match answer.as_mut().poll(&mut Context::from_waker(&waker)) {
-            Poll::Ready(out) => return out,
-            Poll::Pending => std::thread::park(),
-        }
-    }
 }
 
 /// Starts Taut with the computer, or stops that.
@@ -370,11 +349,9 @@ pub fn take_links(s: &mut State, on: bool) {
     let before = s.prefs.links_before.take();
     std::thread::spawn(move || {
         let done = if on {
-            keep_menu_entry();
-            wait(app.claim_url_scheme(SCHEME)).map(|token| Some(token.to_string()))
+            links::take(&app).map(Some)
         } else {
-            let before = before.as_ref().and_then(|token| token.parse().ok());
-            wait(app.restore_url_scheme(SCHEME, before.as_ref())).map(|_| None)
+            links::give_back(&app, before.as_deref()).map(|()| None)
         };
         app.update(move |s: &mut State, tx: &mut Tx| match done {
             Ok(before) => s.prefs.links_before = before,
@@ -398,17 +375,16 @@ pub fn expect_link(s: &mut State) {
     if has || !s.launch.is_own() {
         return;
     }
-    let status = app.url_scheme_status(SCHEME);
     std::thread::spawn(move || {
-        let Ok(status) = wait(status) else { return };
-        app.update(move |s: &mut State, tx: &mut Tx| match status.handler {
-            Some(handler) if handler.is_current_app => s.desktop.takes_links = Some(true),
-            _ if !status.can_claim => {}
-            None => borrow_links(s, tx),
-            Some(handler) => {
-                let name = handler.name.unwrap_or_else(|| "another app".to_owned());
-                s.desktop.links_go_to = Some(name);
-            }
+        let Some(holder) = links::holder(&app) else {
+            return;
+        };
+        app.update(move |s: &mut State, tx: &mut Tx| match holder {
+            // The user can cancel in the meantime.
+            _ if !s.sign_in.waits() => {}
+            Holder::Taut => s.desktop.takes_links = Some(true),
+            Holder::Nobody => borrow_links(s, tx),
+            Holder::Other(name) => s.desktop.links_go_to = Some(name),
         });
     });
 }
@@ -425,10 +401,9 @@ pub fn borrow_links(s: &mut State, _: &mut Tx) {
         return;
     };
     std::thread::spawn(move || {
-        keep_menu_entry();
-        let done = wait(app.claim_url_scheme(SCHEME));
+        let done = links::take(&app);
         app.update(move |s: &mut State, tx: &mut Tx| match done {
-            Ok(before) => s.prefs.links_borrowed = Some(before.to_string()),
+            Ok(before) => s.prefs.links_borrowed = Some(before),
             Err(error) => overlay::toast(s, format!("Could not change this. {error}"), tx),
         });
     });
@@ -440,38 +415,8 @@ fn give_links_back(s: &mut State, then: fn(&mut State, &mut Tx)) {
         return;
     };
     std::thread::spawn(move || {
-        let before = before.and_then(|token| token.parse().ok());
         // Where this fails, the user can still choose the program in the system's settings.
-        wait(app.restore_url_scheme(SCHEME, before.as_ref())).ok();
+        links::give_back(&app, before.as_deref()).ok();
         app.update(then);
     });
-}
-
-/// Copies the menu entry of the installed package for the user. The system finds a link's program
-/// through such an entry, and Rune would write one that hides Taut from the menu.
-fn keep_menu_entry() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
-    let home = || Some(Path::new(&std::env::var_os("HOME")?).join(".local/share"));
-    let own = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from);
-    let Some(own) = own.or_else(home) else { return };
-    let file = format!("applications/{APP}.desktop");
-    let shared = std::env::var("XDG_DATA_DIRS").unwrap_or_default();
-    let shared = if shared.is_empty() {
-        "/usr/local/share:/usr/share"
-    } else {
-        &shared
-    };
-    let mut found = shared
-        .split(':')
-        .map(|folder| Path::new(folder).join(&file));
-    let own = own.join(&file);
-    if let Some(found) = found.find(|path| path.exists())
-        && let Some(folder) = own.parent()
-        && !own.exists()
-    {
-        std::fs::create_dir_all(folder).ok();
-        std::fs::copy(found, own).ok();
-    }
 }

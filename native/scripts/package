@@ -14,9 +14,10 @@
 #
 # STAMP sets the build number where the Git history is missing, as on a Mac satellite.
 #
-# slack:// links stay with Slack's own app until the user gives them to Taut in the preferences.
-# Info.plist does not name the scheme, because macOS then gives the links to the app that ran last.
-# So Taut cannot take them on macOS.
+# slack:// links stay with Slack's own app until the user gives them to Taut. On macOS, Info.plist
+# does not name the scheme, because macOS then gives the links to the app that ran last. The helper
+# app of links.swift names it. It is in Resources without the ending .app, so that macOS does not
+# register it. Taut copies it out when the user chooses Taut.
 set -e
 cd "$(dirname "$0")/.."
 # The oldest macOS that Rune runs on.
@@ -61,7 +62,34 @@ if [ "$(uname)" = Darwin ]; then
 		</dict>
 		</plist>
 	END
-	plutil -lint "$app/Info.plist"
+	links=$app/Resources/links/Contents
+	mkdir -p "$links/MacOS"
+	swiftc -O -target "$(uname -m)-apple-macos$MACOSX_DEPLOYMENT_TARGET" -o "$links/MacOS/links" scripts/links.swift
+	cat >"$links/Info.plist" <<-END
+		<?xml version="1.0" encoding="UTF-8"?>
+		<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+		<plist version="1.0">
+		<dict>
+			<key>CFBundleName</key><string>Taut</string>
+			<key>CFBundleIdentifier</key><string>$id.links</string>
+			<key>CFBundleExecutable</key><string>links</string>
+			<key>CFBundlePackageType</key><string>APPL</string>
+			<key>CFBundleShortVersionString</key><string>$number</string>
+			<key>CFBundleVersion</key><string>$stamp</string>
+			<key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
+			<key>LSUIElement</key><true/>
+			<key>CFBundleURLTypes</key>
+			<array>
+				<dict>
+					<key>CFBundleURLName</key><string>Slack</string>
+					<key>CFBundleURLSchemes</key><array><string>slack</string></array>
+				</dict>
+			</array>
+		</dict>
+		</plist>
+	END
+	plutil -lint "$app/Info.plist" "$links/Info.plist"
+	codesign --force --sign - "$app/Resources/links"
 	codesign --force --sign - "$root/Taut.app"
 	ln -s /Applications "$root/Applications"
 	hdiutil create -quiet -volname Taut -srcfolder "$root" "$out/taut_${version}_$(uname -m).dmg"

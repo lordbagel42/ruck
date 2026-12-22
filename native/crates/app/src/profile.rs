@@ -188,9 +188,9 @@ fn put_vip(s: &mut State, id: &Id, on: bool) {
     let _ = s.store_mut().set_pref("vip_users", people.join(","));
 }
 
-/// Whether a person can be a VIP.
+/// Whether a person or an app can be a VIP.
 pub fn can_be_vip(s: &State, user: &User) -> bool {
-    user.id != s.store().me && !user.is_bot && !user.deleted
+    user.id != s.store().me && !user.deleted && *user.id != *"USLACKBOT"
 }
 
 /// Shows the files that a person shared.

@@ -227,7 +227,8 @@ pub fn view(s: &State) -> El {
                 .center_y()
                 .radius(8.0)
                 .border(1.0, edge)
-                .focus_ring_for("emoji-name", 2.0, 0.0, theme::link())
+                .focus_within_ring(1.0, 0.0, theme::link())
+                .child(ui::glow("emoji-name"))
                 .child(colon())
                 .child(
                     text_input(&ui.name, theme::BODY)

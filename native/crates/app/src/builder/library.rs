@@ -222,7 +222,8 @@ fn side(s: &State) -> El {
         .center_y()
         .radius(8.0)
         .border(1.0, theme::input_edge())
-        .focus_within_ring(2.0, 0.0, theme::link())
+        .focus_within_ring(1.0, 0.0, theme::link())
+        .child(ui::glow("library-search"))
         .child(Icon::Search.el(18.0, theme::muted()))
         .child(
             text_input(&ui.query, theme::BODY)

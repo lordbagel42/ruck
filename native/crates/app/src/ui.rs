@@ -119,6 +119,15 @@ pub fn field(edit: &TextEdit, key: &'static str, label: &str, placeholder: &str)
         .focus_within_ring(2.0, 0.0, theme::link())
 }
 
+/// The soft light around a text field while it has the keyboard. It goes into the frame of the
+/// field with this key, and the frame has a [`El::focus_within_ring`] for the line inside it.
+pub fn glow(key: impl Into<String>) -> El {
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(8.0)
+        .focus_ring_for(key, 4.0, 1.0, theme::alpha(theme::link(), 0.3))
+        .focus_ring_always()
+}
+
 /// What a list shows in place of its content: nothing found, or an error.
 pub fn notice(icon: Icon, title: &str, detail: &str) -> El {
     col()
@@ -483,25 +492,29 @@ pub fn labeled_field(
         .w_full()
         .gap(8.0)
         .children(
-            (!label.is_empty()).then(|| text(label).font(theme::BODY_BOLD).color(theme::text())),
+            (!label.is_empty()).then(|| text(label).font(theme::BODY_BOLD).color(theme::body())),
         )
         .child(
-            text_input(edit, theme::BODY)
-                .key(key)
-                .label(if label.is_empty() { hint } else { label })
-                .single_line()
-                .color(theme::text())
-                .placeholder(hint, theme::faint())
-                .w_full()
-                .h(36.0)
-                .px(12.0)
-                .align_y(rune::Align::Center)
-                .radius(8.0)
-                .fill(theme::bg())
-                .border(1.0, theme::input_edge())
-                .focus_ring(2.0, -1.0, theme::link())
-                .focus_ring_always()
-                .on_edit_opt(of),
+            el().w_full()
+                .child(
+                    text_input(edit, theme::BODY)
+                        .key(key)
+                        .label(if label.is_empty() { hint } else { label })
+                        .single_line()
+                        .color(theme::text())
+                        .placeholder(hint, theme::faint())
+                        .w_full()
+                        .h(36.0)
+                        .px(12.0)
+                        .align_y(rune::Align::Center)
+                        .radius(8.0)
+                        .fill(theme::bg())
+                        .border(1.0, theme::input_edge())
+                        .focus_ring(1.0, 0.0, theme::link())
+                        .focus_ring_always()
+                        .on_edit_opt(of),
+                )
+                .child(glow(key)),
         )
 }
 
@@ -619,9 +632,10 @@ pub fn modal_about(
         .child(
             row()
                 .w_full()
-                .pl(24.0)
-                .pr(16.0)
-                .py(16.0)
+                .min_h(70.0)
+                .pl(28.0)
+                .pr(20.0)
+                .py(14.0)
                 .gap(6.0)
                 .center_y()
                 .child(
@@ -631,13 +645,20 @@ pub fn modal_about(
                             text(title)
                                 .role("heading")
                                 .font(theme::HEADING)
-                                .color(theme::text())
+                                .color(theme::body())
                                 .truncate(),
                         )
                         .children(about),
                 )
                 .child(spacer())
-                .child(icon_button("dialog-close", "Close", Icon::Close).on_press(close)),
+                .child(
+                    plain_button("dialog-close", "Close")
+                        .size(36.0, 36.0)
+                        .radius(8.0)
+                        .hover_fill(theme::hover())
+                        .child(Icon::Close.el(24.0, theme::muted()))
+                        .on_press(close),
+                ),
         )
         .child(
             col()
@@ -651,8 +672,8 @@ pub fn modal_about(
                 .child(
                     col()
                         .w_full()
-                        .px(24.0)
-                        .pb(if buttons.is_empty() { 24.0 } else { 4.0 })
+                        .px(28.0)
+                        .pb(if buttons.is_empty() { 28.0 } else { 20.0 })
                         .gap(14.0)
                         .children(body),
                 ),
@@ -661,8 +682,8 @@ pub fn modal_about(
         window = window.child(
             row()
                 .w_full()
-                .px(24.0)
-                .py(20.0)
+                .px(28.0)
+                .py(24.0)
                 .gap(12.0)
                 .justify_end()
                 .children(buttons),
@@ -725,7 +746,8 @@ pub fn search_field(
         .center_y()
         .radius(8.0)
         .border(1.0, theme::input_edge())
-        .focus_within_ring(2.0, 0.0, theme::link())
+        .focus_within_ring(1.0, 0.0, theme::link())
+        .child(glow(key))
         .child(Icon::Search.el(18.0, theme::muted()))
         .child(
             text_input(edit, theme::BODY)

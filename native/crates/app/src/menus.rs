@@ -658,12 +658,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             menu.focus_return(key.clone())
         }
         None => {
-            // Near the end of the window, the menu goes up as far as it needs.
+            // Near the end of the window, the menu goes over its point. Where it has no room there
+            // either, it goes up as far as it needs.
             let rows = open.levels.first().map_or(&[][..], |level| &level.rows);
             let most = cx.window_size().1 - height(rows) - 12.0;
-            let top = match open.over {
-                true if open.at[1] > most => (open.at[1] - height(rows) - 28.0).max(8.0),
-                _ => open.at[1].min(most.max(8.0)),
+            let above = open.at[1] - height(rows) - if open.over { 28.0 } else { 4.0 };
+            let top = if open.at[1] <= most {
+                open.at[1]
+            } else if above >= 8.0 || open.over {
+                above.max(8.0)
+            } else {
+                most.max(8.0)
             };
             menu.anchored_rect_fit([open.at[0], top, 1.0, 1.0], Side::Bottom, Align::Start, 2.0)
         }
@@ -686,11 +691,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let menu = menu.modal_tx(true, overlay::close).children(first);
     let deeper = levels.enumerate().map(|(above, list)| {
         let from = open.levels[above].active.unwrap_or_default();
-        face()
-            .key(format!("menu-{}", above + 1))
+        let rows = &open.levels[above + 1].rows;
+        let explains = |row: &Row| matches!(row, Row::Item(item) if item.detail.is_some());
+        let explains = rows.iter().any(explains);
+        let menu = if explains {
+            face().w(300.0)
+        } else {
+            face().min_w(198.0).max_w(360.0)
+        };
+        menu.key(format!("menu-{}", above + 1))
             .label("More actions")
-            .min_w(198.0)
-            .max_w(360.0)
             .anchored_fit(edge_key(above, from), Side::Right, Align::Start, 0.0)
             .child(list)
     });
@@ -706,7 +716,8 @@ fn finder(find: &Find, active: String) -> El {
             .center_y()
             .radius(8.0)
             .border(1.0, theme::input_edge())
-            .focus_within_ring(2.0, 0.0, theme::link())
+            .focus_within_ring(1.0, 0.0, theme::link())
+            .child(ui::glow("menu-find"))
             .child(Icon::Search.el(16.0, theme::text()))
             .child(
                 text_input(&find.edit, theme::BODY)
@@ -1443,6 +1454,22 @@ fn move_row(channel: &Channel) -> Row {
     Item::more(format!("Move {word}"), move |s| sections::targets(s, &id)).into()
 }
 
+/// Turns the sound of a conversation with an app off or on.
+fn mute_row(s: &State, id: &Id) -> Row {
+    let on = s.store().is_muted(id);
+    let id = id.clone();
+    let (label, icon) = if on {
+        ("Unmute conversation", Icon::BellOff)
+    } else {
+        ("Mute conversation", Icon::Bell)
+    };
+    Item::new(label, icon, move |s, _| {
+        let cmd = s.store_mut().set_muted(&id, !on);
+        s.send(cmd);
+    })
+    .into()
+}
+
 fn details_row(label: &str, id: &Id) -> Row {
     let id = id.clone();
     Item::plain(label, move |s, tx| {
@@ -1485,8 +1512,10 @@ fn conversation(s: &State, id: &Id) -> Vec<Row> {
     let user = user.and_then(|user| s.store().user(user).cloned());
     let direct = channel.is_dm();
     let word = if direct { "conversation" } else { "channel" };
+    let app = user.as_ref().is_some_and(|user| user.is_bot);
+    let thing = if app { "app" } else { word };
     let mut rows = vec![
-        details_row(&format!("View {word} details"), id),
+        details_row(&format!("View {thing} details"), id),
         search_row(&format!("Search in {word}"), id),
         copies(s, &channel),
     ];
@@ -1502,14 +1531,32 @@ fn conversation(s: &State, id: &Id) -> Vec<Row> {
                 .into(),
             );
         }
-        let id = id.clone();
-        rows.push(Item::more("Edit notifications", move |s| header::notify_rows(s, &id)).into());
-        rows.extend(user.iter().filter_map(|user| vip_row(s, user)));
-        rows.push(Row::Line);
+        // The details of a conversation with one person have the button for its sound.
+        if user.is_none() {
+            let id = id.clone();
+            let more = move |s: &State| {
+                let mut rows = vec![Row::Heading("Notify you about…".into())];
+                rows.extend(header::notify_rows(s, &id));
+                rows
+            };
+            rows.push(Item::more("Edit notifications", more).into());
+        }
+    }
+    let me = s.store().me.clone();
+    if let Some(user) = user.filter(|user| user.id != me) {
+        rows.extend(vip_row(s, &user));
+        rows.push(if app {
+            mute_row(s, id)
+        } else {
+            hide_row(s, &user)
+        });
+    }
+    if channel.is_member {
+        if !matches!(rows.last(), Some(Row::Line)) {
+            rows.push(Row::Line);
+        }
         rows.push(move_row(&channel));
     }
-    let person = user.filter(|user| !user.is_bot && user.id != s.store().me);
-    rows.extend(person.map(|user| hide_row(s, &user)));
     conversation_end(s, &mut rows, &channel);
     rows.extend(open_rows(s, Pane::Channel(id.clone()), true));
     if direct {
@@ -1519,6 +1566,7 @@ fn conversation(s: &State, id: &Id) -> Vec<Row> {
             Item::plain("Close conversation", move |s, _| {
                 s.send(Cmd::Leave(id.clone()))
             })
+            .danger()
             .into(),
         );
     } else if channel.is_member {

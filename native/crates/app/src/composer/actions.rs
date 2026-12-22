@@ -308,7 +308,7 @@ pub(super) fn shortcuts(s: &State, spot: &Spot, query: &str) -> Vec<(u8, Shortcu
     add(place, "Change this channel's notifications", "alert\nbell\nmute", |s, spot, tx| crate::header::notify_menu(s, &spot.channel, tx));
     add(true, "Create a canvas", "new\nnote\ndocument", |s, _, _| files::new_canvas(s));
     add(true, "Create a channel", "new", |s, _, tx| create::open(s, tx));
-    add(true, "Create a text snippet", "new\ncode", |s, spot, tx| snippet::open(s, spot, tx));
+    add(true, "Create a text snippet", "new\ncode", snippet::open);
     add(true, "Create a workflow", "new\nautomation", |s, _, tx| builder::create(s, tx));
     add(place, "Edit this channel's topic", "set\nchange", |s, spot, tx| { edit(s, spot, details::Field::Topic, tx); });
     add(place, "Edit this channel's description", "set\nchange\npurpose", |s, spot, tx| { edit(s, spot, details::Field::Purpose, tx); });

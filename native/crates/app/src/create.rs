@@ -152,9 +152,10 @@ fn name_field(ui: &Ui) -> Vec<El> {
         .px(14.0)
         .gap(8.0)
         .center_y()
-        .radius(8.0)
+        .radius(12.0)
         .border(1.0, theme::input_edge())
-        .focus_within_ring(2.0, 0.0, theme::link())
+        .focus_within_ring(1.0, 0.0, theme::link())
+        .child(ui::glow("channel-name").radius(12.0))
         .child(Icon::Hash.el(18.0, theme::text()))
         .child(
             text_input(&ui.name, theme::SUBTITLE)
@@ -177,7 +178,7 @@ fn name_field(ui: &Ui) -> Vec<El> {
         );
     let hint = "Channels are where conversations happen around a topic. Use a name that is easy to find and understand.";
     vec![
-        text("Name").font(theme::BODY_BOLD).color(theme::text()),
+        text("Name").font(theme::BODY_BOLD).color(theme::body()),
         field,
         text(hint)
             .font(theme::LABEL)

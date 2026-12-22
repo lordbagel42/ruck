@@ -543,7 +543,8 @@ pub fn counted(
                 theme::input_edge()
             },
         )
-        .focus_within_ring(2.0, -1.0, theme::link())
+        .focus_within_ring(1.0, 0.0, theme::link())
+        .child(ui::glow(&key))
         .child(
             text_input(edit, theme::BODY)
                 .key(key)

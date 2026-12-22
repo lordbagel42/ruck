@@ -5,6 +5,7 @@ mod attachments;
 pub mod body;
 pub mod code;
 pub mod dates;
+mod email;
 pub mod files;
 mod film;
 mod find;
@@ -77,6 +78,7 @@ pub struct Ui {
     folded: FxHashSet<Id>,
     /// Snippets that show every line.
     unfolded: FxHashSet<Id>,
+    emails: email::Ui,
     /// Messages whose link previews the reader asked for.
     released: FxHashSet<(Id, Ts)>,
     /// Messages of hidden people that the reader looks at anyway.
@@ -168,11 +170,12 @@ impl Ui {
     }
 
     /// Changes whenever the reader folds something.
-    fn folds(&self) -> [usize; 5] {
+    fn folds(&self) -> [usize; 6] {
         let page = self.page.folds();
         [
             self.folded.len(),
             self.unfolded.len(),
+            self.emails.version(),
             self.released.len(),
             self.unveiled.len(),
             page,
@@ -688,6 +691,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= thread::read_visible(s);
     changed |= source::poll(s);
     changed |= find::poll(s);
+    changed |= email::poll(s);
     let pictures = s.pictures.changes();
     if pictures != s.messages.pictures_seen {
         s.messages.pictures_seen = pictures;

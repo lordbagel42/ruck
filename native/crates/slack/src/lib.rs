@@ -6,6 +6,7 @@
 pub mod body;
 pub mod canvas;
 pub mod client;
+pub mod email;
 pub mod emoji;
 pub mod engine;
 mod guard;

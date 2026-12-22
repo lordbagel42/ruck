@@ -600,6 +600,47 @@ pub struct File {
     /// How many lines `preview` leaves out.
     #[serde(deserialize_with = "lenient")]
     pub lines_more: u32,
+    /// An email leaves out the end of `preview`, which is HTML.
+    #[serde(deserialize_with = "lenient")]
+    pub has_more: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub preview_plain_text: String,
+    /// When it was sent, in Unix seconds.
+    #[serde(deserialize_with = "lenient")]
+    pub timestamp: i64,
+    #[serde(deserialize_with = "lenient")]
+    pub from: Vec<Address>,
+    #[serde(deserialize_with = "lenient")]
+    pub to: Vec<Address>,
+    #[serde(deserialize_with = "lenient")]
+    pub cc: Vec<Address>,
+    /// What came with an email.
+    #[serde(deserialize_with = "lenient")]
+    pub attachments: Vec<Enclosed>,
+}
+
+/// Who sent or got an email.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Address {
+    #[serde(deserialize_with = "lenient")]
+    pub name: String,
+    #[serde(deserialize_with = "lenient")]
+    pub address: String,
+}
+
+/// A file of an email.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Enclosed {
+    #[serde(deserialize_with = "lenient")]
+    pub filename: String,
+    #[serde(deserialize_with = "lenient")]
+    pub mimetype: String,
+    #[serde(deserialize_with = "lenient")]
+    pub size: u64,
+    #[serde(deserialize_with = "lenient")]
+    pub url: String,
 }
 
 /// The words of a voice or video clip.
@@ -644,7 +685,13 @@ impl File {
 
     /// Text that Slack shows in the message.
     pub fn is_snippet(&self) -> bool {
-        self.mode == "snippet" || (self.mimetype.starts_with("text/") && !self.preview.is_empty())
+        self.mode == "snippet"
+            || (self.mimetype.starts_with("text/") && !self.preview.is_empty() && !self.is_email())
+    }
+
+    /// An email that somebody sent to the address of a channel or forwarded to Slack.
+    pub fn is_email(&self) -> bool {
+        self.mode == "email"
     }
 
     pub fn is_deleted(&self) -> bool {

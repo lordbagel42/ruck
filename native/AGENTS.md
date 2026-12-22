@@ -45,7 +45,7 @@ Make things happen in a running `taut-mock` with `POST /mock/<action>` and JSON.
 
 `taut-mock --large N` has 100,000 people, 30,000 channels, 15,000 emoji, photos and GIFs of real size, and N new messages a second in `#busy`. The ignored tests `speed_of_the_largest_workspace` and `memory_of_a_long_day` measure on it. Run the last one under `heaptrack` to see what holds the memory. On a Mac, `footprint PID` and `malloc_history PID -allBySize` (start the app with `MallocStackLogging=lite`) tell the same.
 
-The end of `#general` has one message of every common type. The end of `#design` has the rare ones: clips, cards, calls, polls (`--scene design`).
+The end of `#general` has one message of every common type. The end of `#design` has the rare ones: clips, cards, calls, polls, an email (`--scene design`).
 
 Video and sound need GStreamer on Linux, also in snapshots: `sudo apt-get install gstreamer1.0-{plugins-base,plugins-good,plugins-bad,libav,alsa}`.
 

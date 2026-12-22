@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 use taut_plugins::rules::{LinkRule, TextRule};
 use taut_plugins::{Decoration, Tag};
 use taut_slack::body::{self, Body};
-use taut_slack::model::Message;
+use taut_slack::model::{File, Message};
 use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
@@ -147,6 +147,9 @@ fn build(s: &State, channel: &Id, message: &Message) -> Look {
         Face::Url(url)
     } else if let Some(emoji) = given(&message.icon_emoji) {
         Face::Emoji(emoji)
+    } else if slackbot && message.files.iter().any(File::is_email) {
+        // The history leaves out the picture that Slack gives such a message.
+        Face::Sign(Icon::Mail)
     } else if let Some(user) = &user {
         Face::User(user.clone())
     } else {

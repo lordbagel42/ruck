@@ -124,20 +124,20 @@ pub fn parse(html: &str) -> Vec<Block> {
     reader.out
 }
 
-enum Token<'a> {
+pub(crate) enum Token<'a> {
     Open(Tag<'a>),
     Close(&'a str),
     Text(&'a str),
 }
 
-struct Tag<'a> {
-    name: &'a str,
+pub(crate) struct Tag<'a> {
+    pub name: &'a str,
     /// What follows the name, up to the closing bracket.
     rest: &'a str,
 }
 
 impl Tag<'_> {
-    fn attr(&self, wanted: &str) -> Option<String> {
+    pub fn attr(&self, wanted: &str) -> Option<String> {
         let mut rest = self.rest;
         while let Some((name, after)) = rest.split_once('=') {
             let after = after.trim_start();
@@ -164,7 +164,7 @@ impl Tag<'_> {
 
 /// Splits HTML into tags and text. A bracket that starts no tag is text: Slack leaves mentions as
 /// `<@U123>`.
-struct Tokens<'a>(&'a str);
+pub(crate) struct Tokens<'a>(pub &'a str);
 
 impl<'a> Iterator for Tokens<'a> {
     type Item = Token<'a>;
@@ -236,7 +236,7 @@ fn tag_end(html: &str) -> Option<usize> {
     None
 }
 
-fn decode(text: &str) -> String {
+pub(crate) fn decode(text: &str) -> String {
     if !text.contains('&') {
         return text.to_owned();
     }
@@ -254,8 +254,9 @@ fn decode(text: &str) -> String {
                 "quot" => '"',
                 "apos" => '\'',
                 "nbsp" => ' ',
+                _ if !name.starts_with('#') => named(name)?,
                 _ => {
-                    let code = name.strip_prefix('#')?;
+                    let code = &name[1..];
                     let code = match code.strip_prefix(['x', 'X']) {
                         Some(hex) => u32::from_str_radix(hex, 16).ok()?,
                         None => code.parse().ok()?,
@@ -271,6 +272,18 @@ fn decode(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The character with this name in HTML, such as `ndash`. The Markdown reader knows all of them.
+fn named(name: &str) -> Option<char> {
+    let entity = format!("&{name};");
+    let known = pulldown_cmark::Parser::new(&entity).filter_map(|event| match event {
+        pulldown_cmark::Event::Text(text) => Some(text.to_string()),
+        _ => None,
+    });
+    let known: String = known.collect();
+    let mut chars = known.chars();
+    chars.next().filter(|_| chars.next().is_none())
 }
 
 #[derive(Default)]

@@ -949,3 +949,43 @@ fn no_shape_of_a_message_stops_the_app() {
         }
     }
 }
+
+#[test]
+fn an_email_shows_its_words_and_not_its_html() {
+    let mut reader = Reader::new("design");
+    let id = {
+        let store = reader.window.rt.state.store();
+        let messages = &store.timeline(&reader.spot.channel).unwrap().messages;
+        let mut files = messages.iter().flat_map(|message| &message.files);
+        files.find(|file| file.is_email()).unwrap().id.clone()
+    };
+    let words = |reader: &Reader| texts(&reader.window).join("\n");
+    let folded = words(&reader);
+    assert!(folded.contains("From Paper & Ink"), "{folded}");
+    assert!(!folded.contains("zine@example.com"), "{folded}");
+
+    reader.window.click(&format!("email-{id}"));
+    // The message has only the start of this email. The end is in its file.
+    let mut open = String::new();
+    for _ in 0..500 {
+        reader.rest();
+        open = words(&reader);
+        if open.contains("Harbour Street 4") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    for part in [
+        "zine@example.com",
+        "– have a look at the page.",
+        "Harbour Street 4",
+    ] {
+        assert!(open.contains(part), "no {part:?} in {open}");
+    }
+    assert!(!open.contains("<div") && !open.contains("&#"), "{open}");
+
+    reader.window.click(&format!("email-less-{id}"));
+    reader.rest();
+    let folded = words(&reader);
+    assert!(folded.contains("From Paper & Ink") && !folded.contains("zine@example.com"));
+}

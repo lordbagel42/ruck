@@ -4,7 +4,7 @@ use rune::{Cursor, El, Shape, SurfaceFit, Tx, canvas, col, el, rich, row, text};
 use taut_slack::model::{Attachment, File, Message};
 use taut_slack::{Id, Ts, body};
 
-use super::{Spot, code, media, source, viewer};
+use super::{Spot, code, email, media, source, viewer};
 use crate::icons::Icon;
 use crate::state::State;
 use crate::{downloads, theme, ui};
@@ -169,6 +169,10 @@ fn list(s: &State, spot: &Spot, ts: Ts, files: &[File], under_words: bool) -> Ve
     for file in files.iter().filter(|file| !file.is_image()) {
         if file.is_snippet() {
             out.push(snippet(s, file));
+            continue;
+        }
+        if file.is_email() && file.trouble().is_none() {
+            out.push(email::view(s, file));
             continue;
         }
         if file.is_audio() && file.trouble().is_none() {

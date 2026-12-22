@@ -1076,6 +1076,29 @@ and the readings are much more stable now.
 The only thing left is the case. Can somebody print it on Thursday?
 ";
 
+/// An email as Slack gives it: HTML of all sorts, of which the message shows the first part.
+const EMAIL: &str = r#"<div>Hi Zoe!<div><br></div>
+<div>The proofs are ready &ndash; have a look at <a href="https://print.example.com/proofs" rel="noopener noreferrer">the
+page</a>. We <b>must</b> know <i>before Friday</i>:</div>
+<ul>
+<li>which paper you want</li>
+<li>how many copies</li>
+</ul>
+</div>
+<br><div>
+<div>On Mon, Dec 21, 2026 at 9:51&#8239;PM Zoe &lt;<a href="mailto:zoe@example.com" rel="noopener noreferrer">zoe@example.com</a>&gt; wrote:<br>
+</div>
+<blockquote style="margin: 0px 0px 0px 0.8ex; padding-left: 1ex;">
+<div>Is there news?</div>
+<blockquote><p>We print on Tuesday.</p></blockquote>
+<div><br></div>
+<span>-- </span><br><div>Zoe</div>
+</blockquote>
+</div>
+<!-- more -->
+<p>Paper &amp; Ink, Harbour Street 4</p>
+"#;
+
 /// The parts of messages that are rarer than those in `#general`, at the end of `#design`.
 fn parts(world: &mut World, channel: &str, now: u64, base: &str) {
     let mut at = now - 60 * MINUTE;
@@ -1195,6 +1218,32 @@ fn parts(world: &mut World, channel: &str, now: u64, base: &str) {
             {"type": "section", "block_id": "p4", "text": {"type": "mrkdwn", "text": ":hamburger: *Super Hungryman*\nBurgers for a crowd"}, "accessory": {"type": "button", "text": {"type": "plain_text", "emoji": true, "text": "Vote"}, "value": "2", "action_id": "v2"}},
             {"type": "context", "block_id": "p5", "elements": [{"type": "mrkdwn", "text": "No votes"}]},
             {"type": "markdown", "block_id": "p6", "text": "Written in **Markdown**, with a [link](https://example.com) and `code`."}]}),
+    );
+    let mut email = world.add_file_as(
+        "F0000EMAIL",
+        "re__proofs_of_the_zine",
+        "text/html",
+        Content::Bytes(EMAIL.as_bytes().to_vec()),
+        base,
+    );
+    let subject = "Re: Proofs of the zine";
+    let person = |name: &str, at: &str| json!({"name": name, "address": at, "original": format!("{name} <{at}>")});
+    let seconds = now / 1_000_000 - 1200;
+    let shown = EMAIL.split("<!-- more -->").next();
+    let words = "Hi Zoe!\n\nThe proofs are ready \u{2013} have a look at the page. We *must* know *before Friday*:\n\n- which paper you want\n- how many copies";
+    merge(
+        &mut email,
+        json!({"mode": "email", "filetype": "email", "pretty_type": "Email", "name": subject, "title": subject, "subject": subject, "user": "USLACKBOT", "editable": true,
+            "created": seconds, "timestamp": seconds, "from": [person("Paper & Ink", "hello@print.example.com")],
+            "to": [person("", "zine@example.com")], "cc": [person("Zoe", "zoe@example.com")],
+            "attachments": [{"filename": "prices.txt", "size": 2048, "mimetype": "text/plain", "url": scene("prices"), "metadata": null}],
+            "original_attachment_count": 1, "inline_attachment_count": 0, "preview": shown, "has_more": true,
+            "plain_text": words, "preview_plain_text": words, "headers": {"date": "Tue, 22 Dec 2026 10:00:00 +0000", "in_reply_to": null, "reply_to": null, "message_id": "<1@print.example.com>"}}),
+    );
+    world.file_info.insert("F0000EMAIL".into(), email.clone());
+    add(
+        world,
+        json!({"user": "USLACKBOT", "text": "", "upload": true, "display_as_bot": true, "files": [email]}),
     );
 }
 

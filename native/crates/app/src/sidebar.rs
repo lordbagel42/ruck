@@ -16,12 +16,13 @@ use taut_slack::store::{SidebarSection, Store};
 use crate::icons::Icon;
 use crate::messages::body;
 use crate::plugin_ui::{blur_of, blurred};
+use crate::side_threads::{self, Line};
 use crate::state::{Page, State, Tab};
 use crate::ui::Look;
 use crate::{chrome, directory, menus, theme, ui};
 
 const MIN_WIDTH: f32 = 180.0;
-const ROW: f32 = 28.0;
+pub const ROW: f32 = 28.0;
 /// In the simplified layout, a row is a wide button with a gap below it.
 const WIDE_ROW: f32 = 56.0;
 const WIDE_SECTION: f32 = 44.0;
@@ -48,6 +49,7 @@ pub struct Ui {
     /// What the user picked while the sidebar changes. `None` is the normal sidebar.
     pub picked: Option<FxHashSet<Id>>,
     pub people: People,
+    pub threads: RefCell<side_threads::Ui>,
     /// Only the conversations with this text in the name show.
     find: TextEdit,
 }
@@ -105,6 +107,8 @@ enum Row {
     Section(usize),
     /// A conversation and the index of its section.
     Channel(Id, usize),
+    /// A line under a conversation.
+    Thread(Id, Line),
     /// The last line of a kind of section.
     Add(&'static Add),
 }
@@ -149,6 +153,7 @@ impl Row {
             Self::Divider => "divider".into(),
             Self::Section(at) => format!("section-{}", sections[*at].id),
             Self::Channel(id, _) => format!("channel-{id}"),
+            Self::Thread(id, line) => side_threads::key(id, line),
             Self::Add(add) => add.key.into(),
         }
     }
@@ -227,15 +232,17 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
                 let channel = store.channel(id);
                 let waits = channel.is_some_and(|c| store.is_unread(c));
                 let mention = channel.is_some_and(|c| c.mentions > 0);
-                let open = matches!(&s.page, Page::Channel(open) if open == id);
+                let open = matches!(&s.page, Page::Channel(open) | Page::Thread { channel: open, .. } if open == id);
+                let threads = store.unread_threads.of(id);
+                let mention = mention || threads.iter().any(|thread| thread.mentions > 0);
                 // A closed section still shows what needs the user.
                 let shown = match show {
-                    "hid" => waits,
+                    "hid" => waits || !closed && !threads.is_empty(),
                     "mentions" => mention,
                     "active" => {
                         waits || !closed && channel.is_some_and(|c| c.latest.secs() > month)
                     }
-                    _ => waits || !closed,
+                    _ => waits || mention || !closed,
                 };
                 let shown = shown && channel.is_some_and(|one| people.fits(&store, one));
                 if !shown && !open {
@@ -245,6 +252,16 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
                     unread.push((rows.len(), mention));
                 }
                 rows.push(Row::Channel(id.clone(), at));
+                if !editing {
+                    for line in side_threads::lines(s, id) {
+                        if let Line::Thread { root, .. } = &line
+                            && let Some(thread) = threads.iter().find(|one| one.root == *root)
+                        {
+                            unread.push((rows.len(), thread.mentions > 0));
+                        }
+                        rows.push(Row::Thread(id.clone(), line));
+                    }
+                }
             }
             let add = ADDS.iter().find(|add| add.kind == section.kind);
             if let Some(add) = add.filter(|_| !closed && !editing) {
@@ -730,6 +747,7 @@ fn conversations(s: &State) -> El {
     let unread = list.clone();
     let here = match &s.page {
         Page::Channel(open) => format!("channel-{open}"),
+        Page::Thread { channel, root } => format!("thread-{channel}-{root}"),
         _ => String::new(),
     };
     let scroller = col()
@@ -967,6 +985,7 @@ fn draw(s: &State, line: &Row, sections: &[SidebarSection]) -> El {
             })
         }
         Row::Channel(id, at) => channel(s, id, &sections[*at].id),
+        Row::Thread(id, line) => side_threads::draw(s, id, line),
     }
 }
 

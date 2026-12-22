@@ -1244,6 +1244,68 @@ fn the_field_over_the_sidebar_finds_a_conversation() {
     assert!(shown(&window, "C0004CODE"));
 }
 
+#[test]
+fn unread_threads_show_under_their_channel() {
+    let mut window = Window::new();
+    let code = "C0004CODE";
+    let rows = |window: &Window, prefix: &str| {
+        let elements = window.rt.elements().into_iter();
+        let keys = elements.filter_map(|it| it.key);
+        let mut keys: Vec<String> = keys.filter(|key| key.starts_with(prefix)).collect();
+        keys.retain(|key| !key.ends_with("-read"));
+        keys.sort();
+        keys.dedup();
+        keys
+    };
+    let wait = |window: &mut Window, prefix: &str, count: usize| {
+        for _ in 0..500 {
+            window.rt.invalidate();
+            window.frame();
+            if rows(window, prefix).len() == count {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("not {count} of {prefix}: {:?}", rows(window, prefix));
+    };
+    // What waited before the start.
+    wait(&mut window, "thread-C0001GENERAL-", 1);
+    let waited = rows(&window, "thread-C0001GENERAL-").remove(0);
+    window.click(&waited);
+    let page = window.rt.state.page.clone();
+    assert!(matches!(page, Page::Thread { .. }), "{page:?}");
+    // It stays while it is open, also after it is read.
+    window.until("it is read", |s| {
+        s.store().unread_threads.of("C0001GENERAL").is_empty()
+    });
+    wait(&mut window, "thread-C0001GENERAL-", 1);
+    window.run(|s, tx| s.open_channel(&code.into(), tx));
+    wait(&mut window, "thread-C0001GENERAL-", 0);
+
+    // Replies that name the user, in 4 threads.
+    let mentions = |s: &State| s.store().channel("C0007DESIGN").unwrap().mentions;
+    let before = mentions(&window.rt.state);
+    let mock = window.rt.state.mock.as_ref().unwrap();
+    for text in ["one", "two", "three", "four"] {
+        let root = serde_json::json!({"user": "UADA", "text": text});
+        let root = mock.say("C0007DESIGN", root);
+        let text = format!("<@{ME}> see this");
+        let reply = serde_json::json!({"user": "UADA", "text": text, "thread_ts": root});
+        mock.say("C0007DESIGN", reply);
+    }
+    wait(&mut window, "threads-C0007DESIGN", 1);
+    wait(&mut window, "thread-C0007DESIGN-", 2);
+    // The thread has the badge, not the channel.
+    assert_eq!(mentions(&window.rt.state), before);
+    window.click("threads-C0007DESIGN");
+    wait(&mut window, "thread-C0007DESIGN-", 4);
+    let first = rows(&window, "thread-C0007DESIGN-").remove(0);
+    window.click(&format!("{first}-read"));
+    // The others fit without the last line.
+    wait(&mut window, "thread-C0007DESIGN-", 3);
+    assert!(rows(&window, "threads-C0007DESIGN").is_empty());
+}
+
 /// Every view that a scene shows, for a screen reader. It takes minutes, so run it by name.
 #[test]
 #[ignore = "takes minutes"]

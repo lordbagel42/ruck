@@ -816,6 +816,7 @@ fn a_part_of_an_answer_keeps_the_rest() {
     let threads = ThreadsState {
         unread: true,
         mentions: 2,
+        by_channel: None,
     };
     let full = boot(Some(vec![section]), Some(vec![count]), Some(threads));
     store.apply(full, Instant::now());

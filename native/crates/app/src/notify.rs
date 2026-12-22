@@ -312,6 +312,11 @@ fn shows_text(s: &State) -> bool {
     !s.store().pref_on("no_text_in_notifications", false)
 }
 
+/// Whether the user, their schedule or focus mode holds the notifications back.
+pub fn is_paused(s: &State, now: i64) -> bool {
+    s.link.paused > now || is_quiet(&s.store(), now) || crate::focus::is_on(s)
+}
+
 /// Whether a message deserves a notification.
 pub(crate) fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
     let store = s.store();
@@ -349,8 +354,7 @@ pub(crate) fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
         .split(',')
         .any(|id| id == author);
     let now = times::now();
-    let paused = s.link.paused > now || is_quiet(&store, now) || crate::focus::is_on(s);
-    if paused && !(vip && store.pref_on("priority_dnd_override", false)) {
+    if is_paused(s, now) && !(vip && store.pref_on("priority_dnd_override", false)) {
         return false;
     }
     let every_thread = *store.channel_pref(channel, "follow_all_threads") == true;
@@ -410,8 +414,7 @@ fn show(s: &mut State, channel: &Id, message: &Message) {
 /// Somebody asks the user to come into a huddle.
 pub fn huddle(s: &mut State, channel: &Id, from: &Id) {
     let now = times::now();
-    let quiet = is_quiet(&s.store(), now) || crate::focus::is_on(s);
-    if !s.prefs.notifications || s.link.paused > now || quiet {
+    if !s.prefs.notifications || is_paused(s, now) {
         return;
     }
     let title = format!("{} invites you to a huddle", s.user_name(from));

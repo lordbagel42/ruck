@@ -70,6 +70,7 @@ mod settings;
 #[cfg(test)]
 mod shell_tests;
 mod shortcuts;
+mod side_threads;
 mod sidebar;
 mod sides;
 mod sign_in;

@@ -20,6 +20,7 @@ pub mod proof;
 pub mod report;
 pub mod store;
 pub mod trace;
+pub mod unread_threads;
 
 pub use client::{Client, Error, Session};
 pub use engine::{Cmd, Engine, Event};

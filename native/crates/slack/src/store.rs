@@ -21,10 +21,11 @@ use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
 use crate::model::{
     AppAction, Attachment, Boot, Channel, ChannelKind, ChannelPrefs, Command, CustomEmoji,
-    Delivery, Draft, Message, Prefs, Reaction, SearchHit, Section, Team, ThreadPreview, Unsaid,
-    User, Usergroup,
+    Delivery, Draft, Message, Prefs, Reaction, SearchHit, Section, Team, ThreadPreview,
+    ThreadsState, Unsaid, User, Usergroup,
 };
 use crate::trace;
+use crate::unread_threads::{UnreadThread, UnreadThreads};
 
 /// How many conversations stay in memory after the user leaves them. The others load again.
 const MAX_TIMELINES: usize = 100;
@@ -328,6 +329,7 @@ pub struct Store {
     threads_more: bool,
     pub threads_unread: bool,
     pub thread_mentions: u32,
+    pub unread_threads: UnreadThreads,
     pub usergroups: Vec<Usergroup>,
     /// The slash commands, once a message box asked for them.
     pub commands: Vec<Command>,
@@ -635,6 +637,7 @@ impl Store {
                     .find_map(|(_, timeline)| timeline.get(ts))
             })
             .or_else(|| self.found.get(&(channel.clone(), ts)))
+            .or_else(|| self.unread_threads.get(channel, ts)?.message.as_ref())
     }
 
     /// Keeps what a search found, in place of what the one before did.
@@ -1587,6 +1590,18 @@ impl Store {
             }
         }
         self.threads_unread = true;
+        let message = self.message(channel, root).cloned();
+        let latest = message.as_ref().and_then(|message| message.latest_reply);
+        self.unread_threads.read(channel, root, read);
+        self.unread_threads.arrived(
+            channel,
+            UnreadThread {
+                root,
+                latest: latest.unwrap_or(ts).max(ts),
+                mentions: 0,
+                message,
+            },
+        );
         self.sidebar_version += 1;
         Some(Cmd::MarkThread {
             channel: channel.clone(),
@@ -1610,6 +1625,26 @@ impl Store {
         })
     }
 
+    /// Marks a thread read that may not be loaded, from its row in the sidebar.
+    pub fn mark_unread_thread_read(&mut self, channel: &Id, root: Ts) -> Option<Cmd> {
+        let latest = self.unread_threads.get(channel, root)?.latest;
+        self.edit(channel, root, |message| message.last_read = Some(latest));
+        for thread in &mut self.threads {
+            if thread.channel == *channel && thread.root.ts == root {
+                thread.unread = 0;
+            }
+        }
+        self.unread_threads.read(channel, root, latest);
+        self.threads_unread = !self.unread_threads.is_empty();
+        self.sidebar_version += 1;
+        Some(Cmd::MarkThread {
+            channel: channel.clone(),
+            root,
+            ts: latest,
+            read: true,
+        })
+    }
+
     pub fn mark_thread_read(&mut self, channel: &Id, root: Ts) -> Option<Cmd> {
         let timeline = self.replies.get(&(channel.clone(), root));
         let timeline = timeline.filter(|timeline| timeline.load == Load::Ready);
@@ -1622,10 +1657,13 @@ impl Store {
                 (&thread.root, thread.replies.last()?.ts)
             }
         };
-        if first.ts != root || !first.subscribed || first.last_read.is_some_and(|ts| ts >= newest) {
+        let listed = self.unread_threads.get(channel, root).is_some();
+        let new = first.subscribed && first.last_read.is_none_or(|ts| ts < newest);
+        if first.ts != root || !new && !listed {
             return None;
         }
         self.edit(channel, root, |message| message.last_read = Some(newest));
+        self.unread_threads.read(channel, root, newest);
         for thread in &mut self.threads {
             if thread.channel == *channel && thread.root.ts == root {
                 thread.unread = 0;
@@ -1694,6 +1732,8 @@ impl Store {
     pub fn follow(&mut self, channel: &Id, root: Ts, on: bool) -> Cmd {
         self.edit(channel, root, |message| message.subscribed = on);
         if !on {
+            self.unread_threads.forget(channel, root);
+            self.sidebar_version += 1;
             self.threads
                 .retain(|thread| thread.channel != *channel || thread.root.ts != root);
         }
@@ -1846,8 +1886,7 @@ impl Store {
                 }
             }
             Event::ThreadsState(state) => {
-                self.threads_unread = state.unread;
-                self.thread_mentions = state.mentions;
+                self.count_threads(state);
                 self.sidebar_version += 1;
             }
             Event::Counts(counts) => self.count(counts),
@@ -1993,6 +2032,8 @@ impl Store {
             }
             Event::ThreadMarked { channel, root, ts } => {
                 self.edit(&channel, root, |message| message.last_read = Some(ts));
+                self.unread_threads.read(&channel, root, ts);
+                self.sidebar_version += 1;
             }
             Event::ThreadSubscribed {
                 channel,
@@ -2004,6 +2045,10 @@ impl Store {
                     message.subscribed = on;
                     message.last_read = message.last_read.max(last_read);
                 });
+                if !on {
+                    self.unread_threads.forget(&channel, root);
+                    self.sidebar_version += 1;
+                }
             }
             Event::Joined {
                 channel,
@@ -2129,6 +2174,14 @@ impl Store {
         }
     }
 
+    fn count_threads(&mut self, threads: ThreadsState) {
+        self.threads_unread = threads.unread;
+        self.thread_mentions = threads.mentions;
+        if let Some(counts) = threads.by_channel {
+            self.unread_threads.count(counts);
+        }
+    }
+
     /// `counted` where no other counts are on their way.
     fn boot(&mut self, boot: Boot, counted: bool) {
         self.me = boot.me;
@@ -2145,8 +2198,7 @@ impl Store {
             self.put_pref(name, value);
         }
         if let Some(threads) = boot.threads {
-            self.threads_unread = threads.unread;
-            self.thread_mentions = threads.mentions;
+            self.count_threads(threads);
         }
         self.booted = true;
         // The list is complete, so a channel from an old snapshot that is not in it was left.
@@ -2409,6 +2461,25 @@ impl Store {
                 self.sidebar_version += 1;
             }
         }
+        if message.is_reply()
+            && let Some(root) = message.thread_ts
+        {
+            let known = self.message(channel, root).cloned();
+            if mine {
+                self.unread_threads.read(channel, root, message.ts);
+            } else if mentions || known.as_ref().is_some_and(|root| root.subscribed) {
+                self.unread_threads.arrived(
+                    channel,
+                    UnreadThread {
+                        root,
+                        latest: message.ts,
+                        mentions: u32::from(mentions),
+                        message: known,
+                    },
+                );
+                self.sidebar_version += 1;
+            }
+        }
         if shows {
             let message = self.numbered(message.clone());
             self.previews.insert(channel.clone(), message);
@@ -2439,7 +2510,12 @@ impl Store {
         let copies = threads
             .filter(|thread| thread.channel == *channel)
             .flat_map(|thread| std::iter::once(&mut thread.root).chain(&mut thread.replies))
-            .chain(self.found.get_mut(&(channel.clone(), ts)));
+            .chain(self.found.get_mut(&(channel.clone(), ts)))
+            .chain(
+                self.unread_threads
+                    .thread_mut(channel, ts)
+                    .and_then(|thread| thread.message.as_mut()),
+            );
         for message in copies.filter(|message| message.ts == ts) {
             let message = Arc::make_mut(message);
             change(message);

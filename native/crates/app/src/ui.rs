@@ -1,8 +1,8 @@
 //! Small parts that every view uses.
 
 use rune::{
-    Align, Color, Cursor, Cx, El, IntoMemoKey, LocalTime, ScrollSpec, Side, SurfaceFit, TextEdit,
-    Tx, col, el, row, spacer, text, text_input,
+    Align, Color, Cursor, Cx, El, IntoMemoKey, LineCap, LocalTime, ScrollSpec, Shape, Side,
+    SurfaceFit, TextEdit, Tx, canvas, col, el, row, spacer, text, text_input,
 };
 use taut_plugins::Tag;
 use taut_slack::model::{Message, User};
@@ -46,12 +46,14 @@ pub fn avatar_on(s: &State, user: &str, size: f32, inks: [Color; 2]) -> El {
     let dot = (size * 0.27).clamp(8.0, 12.0);
     let at = size - dot * 0.4;
     let hole = dot / 2.0 + 1.5;
-    let mark = presence_dot_on(store.is_active(user), dot, inks).pin(
-        Some(at - dot / 2.0),
-        Some(at - dot / 2.0),
-        None,
-        None,
-    );
+    let active = store.is_active(user);
+    let corner = at - dot / 2.0;
+    let mark = if *user == *store.me && crate::notify::is_paused(s, crate::times::now()) {
+        let up = dot * 0.3;
+        snooze_mark(active, dot, inks).pin(Some(corner), Some(corner - up), None, None)
+    } else {
+        presence_dot_on(active, dot, inks).pin(Some(corner), Some(corner), None, None)
+    };
     el().size(size, size)
         .child(picture.cutout_circle([at, at], hole, hole))
         .child(mark)
@@ -219,7 +221,9 @@ pub fn has_back(s: &State) -> bool {
 /// The way back at the start of a pane: to what the split card showed before, or to the page that
 /// has no room beside the pane.
 pub fn back(s: &State) -> Option<El> {
-    has_back(s).then(|| {
+    // A thread in place of the page leads back to the page before it.
+    let page = fills_window(s) && !s.in_window() && s.can_travel(false);
+    (page || has_back(s)).then(|| {
         plain_button("pane-back", "Back")
             .size(28.0, 28.0)
             .ml(1.0)
@@ -227,7 +231,9 @@ pub fn back(s: &State) -> Option<El> {
             .hover_fill(theme::hover())
             .child(Icon::Left.el(20.0, theme::muted()))
             .on_press(|s: &mut State, tx: &mut Tx| {
-                if s.in_split {
+                if fills_window(s) {
+                    s.travel(false, tx);
+                } else if s.in_split {
                     s.split_back(tx);
                 } else {
                     s.open_pane(None, tx);
@@ -332,6 +338,21 @@ pub fn presence_dot_on(active: bool, size: f32, [here, away]: [Color; 2]) -> El 
     } else {
         dot.border(1.5, away)
     }
+}
+
+/// The dot of somebody who gets no notifications: a moon with a "z".
+fn snooze_mark(active: bool, size: f32, [here, away]: [Color; 2]) -> El {
+    let shape = Shape::new().view_box(13.0, 13.0);
+    let shape = if active {
+        let moon = "M5.200 3.500A4.700 4.700 0 1 0 9.500 8.300L7.200 8.300A2 2 0 0 1 5.200 6.300z";
+        shape.fill_svg(moon, here)
+    } else {
+        let ring = "M4.800 4.300A3.900 3.900 0 1 0 8.700 8.500";
+        shape.stroke_svg(ring, 1.700, LineCap::Round, away)
+    };
+    let ink = if active { here } else { away };
+    let letter = "M8 1.700H11.700L8 5.600H11.700";
+    canvas(shape.stroke_svg(letter, 1.500, LineCap::Butt, ink)).size(size * 1.3, size * 1.3)
 }
 
 /// A button without a look of its own.

@@ -1351,10 +1351,12 @@ impl Draft {
 pub type ChannelPrefs = FxHashMap<Id, serde_json::Map<String, Value>>;
 
 /// What is unread in all threads together.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ThreadsState {
     pub unread: bool,
     pub mentions: u32,
+    /// How many unread threads each conversation has, where Slack tells.
+    pub by_channel: Option<FxHashMap<Id, u32>>,
 }
 
 impl ThreadsState {
@@ -1362,6 +1364,14 @@ impl ThreadsState {
         Some(Self {
             unread: value["has_unreads"].as_bool()?,
             mentions: value["mention_count"].as_u64().unwrap_or(0) as u32,
+            by_channel: value["unread_count_by_channel"].as_object().map(|counts| {
+                let counts = counts.iter();
+                let counts = counts.map(|(id, count)| (Id::new(id), count.as_u64().unwrap_or(0)));
+                counts
+                    .filter(|(_, count)| *count > 0)
+                    .map(|(id, count)| (id, count as u32))
+                    .collect()
+            }),
         })
     }
 }

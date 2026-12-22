@@ -607,6 +607,7 @@ impl State {
         huddle::landed(self, &notice, tx);
         notify::landed(self, &notice);
         activity::landed(self, &notice, tx);
+        crate::side_threads::landed(self, &notice);
         self.plugins.notice(&notice);
     }
 
@@ -887,7 +888,12 @@ impl State {
         // Only the sidebar of Home has a line for these.
         let of_home = matches!(
             page,
-            Page::Threads | Page::Browse | Page::Drafts | Page::Unreads | Page::Huddles
+            Page::Threads
+                | Page::Browse
+                | Page::Drafts
+                | Page::Unreads
+                | Page::Huddles
+                | Page::Thread { .. }
         );
         if beside {
             // This window has no sidebar and no tabs.
@@ -928,6 +934,7 @@ impl State {
             to.push(self.page.clone());
             match page {
                 Page::Channel(channel) => self.open_channel(&channel, tx),
+                Page::Thread { channel, root } => self.open_thread_page(&channel, root, tx),
                 page => self.go(page, tx),
             }
         }

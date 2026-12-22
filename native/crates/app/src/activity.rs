@@ -365,6 +365,17 @@ fn read(s: &mut State, key: &str) {
     }
 }
 
+/// Marks the mentions in a thread that the user read in another place.
+pub fn read_thread(s: &mut State, channel: &Id, root: Ts) {
+    let items = s.activity.items.iter();
+    let items = items.filter(|item| item.unread && item.channel == *channel);
+    let items = items.filter(|item| item.thread == Some(root));
+    let keys: Vec<String> = items.map(|item| item.key.clone()).collect();
+    for key in keys {
+        read(s, &key);
+    }
+}
+
 fn read_all(s: &mut State, _: &mut Tx) {
     for item in &mut s.activity.items {
         item.unread = false;

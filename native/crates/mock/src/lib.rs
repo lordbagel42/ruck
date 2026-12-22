@@ -126,10 +126,11 @@ impl Mock {
     }
 
     /// Somebody writes in a channel. `message` holds any field that a message has.
-    pub fn say(&self, channel: &str, message: serde_json::Value) {
-        self.state
-            .change(|world| world.post(channel, message))
-            .expect("the message arrives");
+    /// Returns the time of the message.
+    pub fn say(&self, channel: &str, message: serde_json::Value) -> String {
+        let message = self.state.change(|world| world.post(channel, message));
+        let message = message.expect("the message arrives");
+        message["ts"].as_str().unwrap_or_default().to_owned()
     }
 
     /// Breaks or repairs the network, with the fields of `/mock/network`.

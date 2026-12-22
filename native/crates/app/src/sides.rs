@@ -279,6 +279,7 @@ impl State {
             self.plugins.workspace_ready(&team);
             settings::opened(self);
             activity::open(self);
+            crate::side_threads::load(self);
         }
         if !restore {
             return self.moved();

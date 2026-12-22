@@ -527,6 +527,9 @@ pub const SCENES: &[Scene] = &[
     ("thread-paused", |s| {
         s.scene = Some(messages::scenes::paused_thread);
     }),
+    ("side-threads", |s| {
+        s.scene = Some(crate::side_threads::scene);
+    }),
     ("threads", |s| {
         s.scene = Some(|s, tx| s.open_threads(tx));
     }),

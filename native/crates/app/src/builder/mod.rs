@@ -618,8 +618,8 @@ fn frame(s: &State, frame: Frame) -> El {
         .label(frame.title.to_owned())
         .modal_tx(true, shut)
         .w(520.0)
+        .shrink()
         .min_h(0.0)
-        .max_h(640.0)
         .radius(12.0)
         .fill(theme::bg())
         .shadow(18.0, 48.0, Color::BLACK.alpha(0.35))
@@ -637,16 +637,18 @@ fn frame(s: &State, frame: Frame) -> El {
     shade(window)
 }
 
-/// The dark layer under a window that stands at the top.
+/// The dark layer under a window that stands at the top. The window takes at most 80 % of the
+/// height.
 fn shade(window: El) -> El {
+    let edge = || el().h_frac(0.1);
     col()
         .key("builder-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .pt(79.0)
-        .pb(24.0)
         .items_center()
         .fill(theme::scrim())
+        .child(edge())
         .child(window)
+        .child(edge())
 }
 
 /// Takes the place of the foot, before the user loses something.

@@ -377,6 +377,8 @@ pub fn view(s: &State) -> El {
         .modal_tx(true, close)
         .w(800.0)
         .h(600.0)
+        .shrink()
+        .min_h(0.0)
         .items_stretch()
         .radius(12.0)
         .clip_rounded(12.0)

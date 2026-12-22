@@ -432,7 +432,10 @@ pub fn field(s: &State, key: &str, kind: &str, value: &str, hint: &str, wrong: b
     let shown = if value.is_empty() {
         workflows::words(hint, theme::BODY, theme::faint())
     } else {
-        workflows::words(&words(s, kind, value), theme::BODY_BOLD, theme::body())
+        // The mark before it is the number sign of a channel.
+        let words = words(s, kind, value);
+        let words = words.trim_start_matches('#');
+        workflows::words(words, theme::BODY_BOLD, theme::body())
     };
     row()
         .key(key.to_owned())

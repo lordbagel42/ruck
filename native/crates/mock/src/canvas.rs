@@ -67,6 +67,12 @@ impl Canvas {
             .all(|part| part.html.is_empty() && matches!(part.kind, Kind::Text))
     }
 
+    /// The ID of the section that holds this text.
+    pub fn section(&self, text: &str) -> Option<String> {
+        let found = self.parts.iter().find(|part| part.html.contains(text));
+        found.map(|part| part.id.clone())
+    }
+
     /// Applies one entry of `changes`.
     pub fn change(&mut self, change: &Value) -> Result<(), &'static str> {
         let operation = change["operation"].as_str().unwrap_or_default();

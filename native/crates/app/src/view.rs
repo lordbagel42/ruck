@@ -9,8 +9,8 @@ use crate::state::{Page, Pane, State, Tab};
 use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
-    channel_tabs, chrome, compose, composer, directory, drafts, files, header, messages, overlay,
-    plugin_ui, profile, search, sidebar, sign_in, switcher, theme, ui, unreads,
+    canvas, channel_tabs, chrome, compose, composer, directory, drafts, files, header, messages,
+    overlay, plugin_ui, profile, search, sidebar, sign_in, switcher, theme, ui, unreads,
 };
 
 /// States for `--scene NAME --snap FILE`, reached from a loaded workspace. Use `--mock --quiet`.
@@ -91,6 +91,19 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("shortcuts", |s| {
         s.scene = Some(|s, _| s.overlay = Some(Overlay::Shortcuts));
     }),
+    ("canvas", |s| {
+        s.scene = Some(|s, tx| canvas::open_page(s, &canvas::first(s), tx));
+    }),
+    ("canvas-tab", |s| {
+        s.scene = Some(|s, tx| {
+            s.open_channel(&"C0004CODE".into(), tx);
+            let id = canvas::first(s);
+            channel_tabs::show(s, channel_tabs::Tab::Canvas(id), tx);
+        });
+    }),
+    ("canvas-pane", |s| {
+        s.scene = Some(|s, tx| canvas::open(s, &canvas::first(s), tx));
+    }),
     ("offline", |s| {
         s.scene = Some(|s, _| s.link.offline = true);
     }),
@@ -130,6 +143,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 composer::drop_zone(s, thread, channel, Some(*root))
             }
             Pane::Profile(user) => profile::view(s, user, cx),
+            Pane::Canvas(id) => canvas::pane(s, id, cx),
         };
         let edge = chrome::edge(
             "pane-edge",
@@ -228,6 +242,7 @@ fn page(s: &State, cx: &mut Cx<State>) -> El {
                 .child(composer::view(s, channel, None, cx));
             composer::drop_zone(s, page, channel, None)
         }
+        Page::Canvas(id) => page.children(canvas::page(s, id, cx)),
         Page::Threads => page
             .child(ui::page_header("Threads"))
             .child(messages::thread::all(s, cx)),
@@ -236,7 +251,6 @@ fn page(s: &State, cx: &mut Cx<State>) -> El {
         Page::Compose => compose::view(s, page, cx),
         Page::Drafts => page.child(drafts::view(s, cx)),
         Page::Files => page.child(files::view(s, cx)),
-        Page::Canvas(id) => page.child(crate::canvas::view(s, id, cx)),
         Page::Unreads => page.child(unreads::view(s, cx)),
         Page::Blank => page.child(blank(s)),
     }

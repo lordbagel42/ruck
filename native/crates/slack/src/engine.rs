@@ -245,6 +245,8 @@ pub enum Cmd {
         canvas: Id,
         changes: Vec<Change>,
     },
+    /// Deletes a file or canvas for everybody.
+    DeleteFile(Id),
     NewCanvas {
         /// The conversation it belongs to.
         channel: Option<Id>,
@@ -1051,6 +1053,11 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             }
         }
         Cmd::Canvas(id) => load_canvas(&client, id, &out).await,
+        Cmd::DeleteFile(id) => {
+            if let Err(error) = client.call("files.delete", &[("file", &id)]).await {
+                out.send(failed("delete the file", error));
+            }
+        }
         Cmd::NewCanvas { channel, title } => {
             let content = json!({"type": "markdown", "markdown": ""}).to_string();
             let mut params = vec![("title", title.as_str()), ("document_content", &content)];
@@ -1666,11 +1673,21 @@ async fn load_canvas(client: &Client, id: Id, out: &Out) {
             .or_else(|| file["url_private"].as_str())
             .unwrap_or_default();
         let html = client.download(url, MAX_CANVAS).await?;
+        let blocks = canvas::parse(&String::from_utf8_lossy(&html));
+        let files = blocks.iter().filter_map(|block| match &block.kind {
+            canvas::Kind::File(id) => Some(async {
+                let info = client.call("files.info", &[("file", id)]).await.ok()?;
+                serde_json::from_value(info["file"].clone()).ok()
+            }),
+            _ => None,
+        });
+        let files = futures_util::future::join_all(files).await;
         Ok::<_, Error>(Canvas {
             id: id.clone(),
             title: file["title"].as_str().unwrap_or_default().to_owned(),
             editable: file["access"] != "read" && file["editable"] != false,
-            blocks: canvas::parse(&String::from_utf8_lossy(&html)),
+            blocks,
+            files: files.into_iter().flatten().collect(),
         })
     };
     match load.await {

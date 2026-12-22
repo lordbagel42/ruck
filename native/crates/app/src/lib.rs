@@ -40,6 +40,8 @@ mod sidebar;
 mod sign_in;
 mod state;
 mod switcher;
+#[cfg(test)]
+mod testing;
 mod theme;
 mod times;
 mod ui;

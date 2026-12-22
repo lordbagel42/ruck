@@ -90,7 +90,7 @@ pub fn show(s: &mut State, tab: Tab, tx: &mut Tx) {
     s.tabs.open.insert(channel.clone(), tab.clone());
     match tab {
         Tab::Messages | Tab::List(_) => {}
-        Tab::Canvas(id) => canvas::open(s, &id, tx),
+        Tab::Canvas(id) => canvas::load(s, &id),
         Tab::Files => {
             let params = vec![("channel", channel.to_string()), ("count", "60".into())];
             s.tabs.files = crate::files::List::loading();

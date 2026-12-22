@@ -356,8 +356,7 @@ fn draw(s: &State, entry: &Entry) -> El {
 
 fn show(s: &mut State, file: &File, tx: &mut Tx) {
     if is_canvas(file) {
-        canvas::open(s, &file.id, tx);
-        s.go(Page::Canvas(file.id.clone()), tx);
+        canvas::open_page(s, &file.id, tx);
     } else if file.url_private.is_empty() {
         s.open_url(&file.permalink, tx);
     } else {

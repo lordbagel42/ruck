@@ -357,7 +357,7 @@ fn list_item(
         )
 }
 
-fn letters(number: u32) -> String {
+pub fn letters(number: u32) -> String {
     let mut out = String::new();
     let mut left = number.max(1);
     while left > 0 {
@@ -368,7 +368,7 @@ fn letters(number: u32) -> String {
     out
 }
 
-fn roman(number: u32) -> String {
+pub fn roman(number: u32) -> String {
     if !(1..4000).contains(&number) {
         return number.to_string();
     }

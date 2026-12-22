@@ -4,7 +4,7 @@ mod complete;
 pub mod draft;
 pub mod forward;
 pub mod link;
-mod rules;
+pub mod rules;
 mod upload;
 
 use std::rc::Rc;
@@ -317,7 +317,9 @@ pub fn tick(s: &mut State, now: f64) -> bool {
 
 /// The text changed: formats it, suggests and tells others that the user types.
 fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
-    if tx.input_cause() == Some(InputCause::Typed) {
+    // Many Linux desktops send every character through an input method.
+    let typed = [Some(InputCause::Typed), Some(InputCause::ImeCommit)];
+    if typed.contains(&tx.input_cause()) {
         let known = |s: &State, name: &str| {
             taut_slack::emoji::unicode(name).is_some() || s.store().emoji.contains_key(name)
         };
@@ -893,7 +895,7 @@ fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, tallest: f3
 }
 
 /// The picture of a custom emoji, sized for a line of text.
-fn picture(s: &State, name: &str) -> Option<rune::InlineImage> {
+pub fn picture(s: &State, name: &str) -> Option<rune::InlineImage> {
     if taut_slack::emoji::unicode(name).is_some() {
         return None;
     }
@@ -902,7 +904,7 @@ fn picture(s: &State, name: &str) -> Option<rune::InlineImage> {
     Some(rune::InlineImage::new(image.pixels().clone(), 22.0, 16.0, 6.0).label(format!(":{name}:")))
 }
 
-fn pill_style(id: &str, me: &str) -> PillStyle {
+pub fn pill_style(id: &str, me: &str) -> PillStyle {
     if id.starts_with(':') {
         return PillStyle::new().bg(theme::CLEAR).pad_x(0.0).margin_x(0.0);
     }
@@ -921,7 +923,7 @@ fn pill_style(id: &str, me: &str) -> PillStyle {
 }
 
 /// A button in the box: 28 points, with Slack's small radius.
-fn tool(id: impl IntoMemoKey, label: &str, icon: Icon, on: bool) -> El {
+pub fn tool(id: impl IntoMemoKey, label: &str, icon: Icon, on: bool) -> El {
     let button = face(id, label)
         .size(28.0, 28.0)
         .child(icon.el(18.0, if on { theme::text() } else { theme::muted() }));

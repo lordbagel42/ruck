@@ -17,6 +17,18 @@ pub fn blank() -> TextEdit {
 fn rich(edit: TextEdit) -> TextEdit {
     let levels = 0..=5;
     let lines = levels.flat_map(|level| [Line::Bullet(level), Line::Numbered(level)]);
+    marked(edit).allow_blocks(lines.chain([
+        Line::Paragraph,
+        Line::Quote,
+        Line::Code,
+        Line::Rule,
+        Line::Heading(1),
+        Line::Heading(2),
+        Line::Heading(3),
+    ]))
+}
+
+fn marked(edit: TextEdit) -> TextEdit {
     edit.rich()
         .allow_marks([
             Mark::Bold,
@@ -28,15 +40,6 @@ fn rich(edit: TextEdit) -> TextEdit {
             Mark::Pill(String::new()),
         ])
         .allow_color(false)
-        .allow_blocks(lines.chain([
-            Line::Paragraph,
-            Line::Quote,
-            Line::Code,
-            Line::Rule,
-            Line::Heading(1),
-            Line::Heading(2),
-            Line::Heading(3),
-        ]))
         .with_return_inserts_newline(true)
 }
 
@@ -239,8 +242,17 @@ fn trim(content: &mut Body) {
     });
 }
 
-/// The styled text, links and pills in one line of the field.
-fn inlines(edit: &TextEdit, range: Range<usize>) -> Vec<Inline> {
+/// A field for one paragraph, which can hold line breaks but no lists or quotes.
+pub fn paragraph(s: &State, items: &[Inline]) -> TextEdit {
+    let mut parts = Parts::default();
+    parts.line(Line::Paragraph);
+    parts.items(s, items, Line::Paragraph);
+    marked(TextEdit::from_parts(parts.text, parts.marks, parts.lines))
+        .allow_blocks([Line::Paragraph])
+}
+
+/// The styled text, links and pills in a part of the field.
+pub fn inlines(edit: &TextEdit, range: Range<usize>) -> Vec<Inline> {
     let marks: Vec<&MarkRange> = edit
         .marks()
         .iter()

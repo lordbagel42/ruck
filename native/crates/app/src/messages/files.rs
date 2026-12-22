@@ -95,6 +95,21 @@ pub fn of_attachment(s: &State, channel: &Id, ts: Ts, attachment: &Attachment) -
     list(s, channel, ts, &attachment.files)
 }
 
+/// A file on its own, outside a message.
+pub fn single(s: &State, file: &File) -> El {
+    if file.is_image() {
+        let shown = body::Picture {
+            url: file.picture_url().to_owned(),
+            alt: file.label().to_owned(),
+            width: file.original_w,
+            height: file.original_h,
+        };
+        picture(s, &shown)
+    } else {
+        card(s, file, CARD)
+    }
+}
+
 fn list(s: &State, channel: &Id, ts: Ts, files: &[File]) -> Vec<El> {
     let Some(first) = files.first() else {
         return Vec::new();
@@ -485,8 +500,8 @@ mod tests {
 
     #[test]
     fn pictures_keep_their_shape_and_never_grow() {
-        assert_eq!(fit([960, 540], MAX), [480.0, 270.0]);
-        assert_eq!(fit([1000, 2000], MAX), [180.0, 360.0]);
-        assert_eq!(fit([200, 100], MAX), [200.0, 100.0]);
+        assert_eq!(fit([960, 540], [480.0, 360.0]), [480.0, 270.0]);
+        assert_eq!(fit([1000, 2000], [480.0, 360.0]), [180.0, 360.0]);
+        assert_eq!(fit([200, 100], [480.0, 360.0]), [200.0, 100.0]);
     }
 }

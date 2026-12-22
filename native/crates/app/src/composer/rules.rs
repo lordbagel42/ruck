@@ -48,6 +48,17 @@ pub fn format(edit: &mut TextEdit) {
             return;
         }
     }
+    marks(edit);
+}
+
+/// Applies only the formats inside a line, such as `*bold*`.
+pub fn marks(edit: &mut TextEdit) {
+    if edit.anchor != edit.focus {
+        return;
+    }
+    let caret = edit.focus;
+    let start = edit.text[..caret].rfind('\n').map_or(0, |at| at + 1);
+    let typed = &edit.text[start..caret];
     let Some(last) = typed.chars().next_back() else {
         return;
     };

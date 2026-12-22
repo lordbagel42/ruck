@@ -51,6 +51,7 @@ The goal is a close copy of Slack's current desktop client in its dark theme, an
 
 - `crates/slack`: protocol, sync engine (network threads) and `Store` (UI thread). No UI.
 - `crates/mock`: the test workspace.
+- `crates/app/src/testing.rs`: `Window` runs the whole app without a screen on its own test workspace. Tests click, type and read back what the server has. `canvas/tests.rs` shows how.
 - `crates/plugins`: the plugin host. `api.js` is the `taut` module that plugins import.
 - `crates/app`: the window. `state.rs` owns the connection and navigation. Each view module owns its part of the window and a `Ui` struct with its state.
 - `plugins/`: the bundled plugins. Policy lives there, mechanism in `crates/plugins` and `crates/app`.

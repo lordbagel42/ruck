@@ -6,16 +6,19 @@ use serde_json::{Value, json};
 
 use crate::body::{self, Inline, Style};
 use crate::id::Id;
+use crate::model::File;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Canvas {
     pub id: Id,
     pub title: String,
     pub editable: bool,
     pub blocks: Vec<Block>,
+    /// The files that `Kind::File` names.
+    pub files: Vec<File>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Block {
     /// What a change names. Empty where Slack gives none.
     pub id: String,
@@ -23,8 +26,9 @@ pub struct Block {
     pub text: Vec<Inline>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
+    #[default]
     Text,
     /// From 1 to 3.
     Heading(u8),
@@ -605,7 +609,43 @@ impl Block {
     }
 }
 
-fn markdown(items: &[Inline]) -> String {
+/// Several new blocks as one piece of Markdown.
+pub fn join(blocks: &[Block]) -> String {
+    let mut out = String::new();
+    let mut before: Option<&Kind> = None;
+    for block in blocks {
+        let depth = block.kind.depth();
+        if let Some(before) = before {
+            let tight = depth.is_some() && before.depth().is_some();
+            out.push_str(if tight { "\n" } else { "\n\n" });
+        }
+        let indent = "    ".repeat(usize::from(depth.unwrap_or(0)));
+        for (at, line) in block.markdown().split('\n').enumerate() {
+            if at > 0 {
+                out.push('\n');
+            }
+            out.push_str(&indent);
+            out.push_str(line);
+        }
+        before = Some(&block.kind);
+    }
+    out
+}
+
+impl Kind {
+    /// How deep a list item is. Other blocks have no depth.
+    pub fn depth(&self) -> Option<u8> {
+        match self {
+            Self::Bullet { depth } | Self::Number { depth, .. } | Self::Check { depth, .. } => {
+                Some(*depth)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Text as Slack's canvas Markdown.
+pub fn markdown(items: &[Inline]) -> String {
     let mut out = String::new();
     for item in items {
         match item {

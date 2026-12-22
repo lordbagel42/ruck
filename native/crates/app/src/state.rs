@@ -21,7 +21,7 @@ use crate::notify::Notifier;
 use crate::overlay::Overlay;
 use crate::persist::{self, Files, Prefs, Workspaces};
 use crate::{
-    activity, channel_tabs, compose, composer, create, details, directory, dms, drafts,
+    activity, canvas, channel_tabs, compose, composer, create, details, directory, dms, drafts,
     emoji_picker, files, later, menus, messages, notify, overlay, plugin_ui, profile, search,
     sections, settings, sidebar, sign_in, switcher, times, unreads,
 };
@@ -63,6 +63,7 @@ pub enum Tab {
 pub enum Pane {
     Thread { channel: Id, root: Ts },
     Profile(Id),
+    Canvas(Id),
 }
 
 pub struct State {
@@ -92,6 +93,7 @@ pub struct State {
     pub activity: activity::Ui,
     pub compose: compose::Ui,
     pub create: create::Ui,
+    pub canvas: canvas::Ui,
     pub composer: composer::Ui,
     pub drafts: drafts::Ui,
     pub files_page: files::Ui,
@@ -194,6 +196,7 @@ impl State {
             activity: activity::Ui::default(),
             compose: compose::Ui::default(),
             create: create::Ui::default(),
+            canvas: canvas::Ui::default(),
             composer: composer::Ui::default(),
             drafts: drafts::Ui::default(),
             files_page: files::Ui::default(),
@@ -304,6 +307,7 @@ impl State {
         changed |= self.tick(now, tx);
         changed |= overlay::tick(self, now, tx);
         changed |= composer::tick(self, now);
+        changed |= canvas::tick(self, now, tx);
         let expiry = {
             let mut store = self.store_mut();
             store.expire_typing(Instant::now())
@@ -367,6 +371,7 @@ impl State {
         self.link.changed |= !matches!(notice, Event::Typing { .. } | Event::Presence { .. });
         self.connection_changed(&notice, tx);
         messages::landed(self, &notice, tx);
+        canvas::landed(self, &notice, tx);
         notify::landed(self, &notice);
         self.plugins.notice(&notice);
     }

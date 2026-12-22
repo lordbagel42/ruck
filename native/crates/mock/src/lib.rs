@@ -42,6 +42,7 @@ impl Default for Options {
 /// A running server. It stops when this is dropped.
 pub struct Mock {
     address: SocketAddr,
+    state: server::State,
     runtime: Option<tokio::runtime::Runtime>,
 }
 
@@ -68,15 +69,38 @@ impl Mock {
         if options.chatter {
             runtime.spawn(server::chatter(state.clone(), options.seed));
         }
-        runtime.spawn(server::serve(listener, state));
+        runtime.spawn(server::serve(listener, state.clone()));
         Ok(Self {
             address,
+            state,
             runtime: Some(runtime),
         })
     }
 
     pub fn url(&self) -> String {
         format!("http://{}", self.address)
+    }
+
+    /// A canvas as Slack's HTML.
+    pub fn canvas(&self, id: &str) -> Option<String> {
+        self.state.lock().canvases.get(id).map(canvas::Canvas::html)
+    }
+
+    /// Another person replaces the section of a canvas that holds this text.
+    pub fn edit_canvas(&self, id: &str, text: &str, markdown: &str) {
+        let section = self
+            .state
+            .lock()
+            .canvases
+            .get(id)
+            .and_then(|canvas| canvas.section(text));
+        let change = serde_json::json!({
+            "operation": "replace", "section_id": section,
+            "document_content": {"type": "markdown", "markdown": markdown},
+        });
+        self.state
+            .change(|world| world.edit_canvas(id, &change))
+            .expect("the canvas has this section");
     }
 
     /// The token for a user. Every user of the workspace has one.

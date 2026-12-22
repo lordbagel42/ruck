@@ -321,6 +321,70 @@ fn a_thread_opens_at_its_start_and_then_where_the_reader_left_it() {
 }
 
 #[test]
+fn a_picture_opens_with_its_thread_and_gives_the_pane_back() {
+    let mut reader = Reader::new("ship");
+    let channel = reader.spot.channel.clone();
+    let (root, file) = {
+        let store = reader.window.rt.state.store();
+        let mut messages = store.timeline(&channel).unwrap().messages.iter();
+        let found = messages.find(|m| m.reply_count > 0 && !m.files.is_empty());
+        let message = found.expect("a picture with replies");
+        (message.ts, message.files[0].id.clone())
+    };
+    let size = |reader: &Reader, name: &str| {
+        let elements = reader.window.rt.elements().into_iter();
+        let mut found = elements.filter(|it| it.label.as_deref() == Some(name));
+        found.next().map(|it| it.rect[2])
+    };
+    let has = |reader: &Reader, key: &str| {
+        let mut elements = reader.window.rt.elements().into_iter();
+        elements.any(|it| it.key.as_deref() == Some(key))
+    };
+    reader.window.run(|s, tx| s.open_thread(&channel, root, tx));
+    reader.rest();
+    reader
+        .window
+        .run(|s, tx| super::viewer::open(s, &channel, root, &file, tx));
+    reader.window.until("the thread loads", |s| {
+        let store = s.store();
+        let thread = store.thread(&channel, root);
+        thread.is_some_and(|thread| thread.messages.len() == 5)
+    });
+    reader.rest();
+
+    // A press shows more of the picture, and the next one all of it.
+    assert!(!has(&reader, "zoom-fit"));
+    reader.window.click_at(490.0, 400.0);
+    reader.rest();
+    assert!(has(&reader, "zoom-fit"));
+    reader.window.click_at(490.0, 400.0);
+    reader.rest();
+    assert!(!has(&reader, "zoom-fit"));
+
+    // The picture of a reply is the next one, and it is the last.
+    reader.window.click("next");
+    reader.rest();
+    assert!(size(&reader, "Media viewer, evening.png").is_some());
+    assert!(has(&reader, "previous") && !has(&reader, "next"));
+
+    reader.window.click(&format!("composer-{root}"));
+    reader.window.write("Both are good");
+    reader.window.press(Key::Enter);
+    reader.window.until("the reply is sent", |s| {
+        let store = s.store();
+        let reply = store.thread(&channel, root).unwrap().messages.last();
+        reply.is_some_and(|m| m.text == "Both are good" && m.is_sent())
+    });
+
+    // The pane below has the same thread and one message box again.
+    reader.window.press(Key::Escape);
+    reader.rest();
+    assert!(!has(&reader, "viewer"));
+    let shown = texts(&reader.window);
+    assert!(shown.iter().any(|text| text.contains("Both are good")));
+}
+
+#[test]
 fn a_jump_to_an_old_message_leads_back_to_the_newest() {
     let mut reader = Reader::new("general");
     let newest = reader.newest();

@@ -481,6 +481,7 @@ pub fn world(options: &Options, base: &str) -> World {
     ]);
     canvases(&mut world, options.now);
     crate::lists::seed(&mut world, options.now);
+    talk_about_picture(&mut world, "C0003SHIP", options.now, base);
     world.outbox.clear();
     keep(&mut world, options.now);
     world.seed_connect(options.now);
@@ -670,6 +671,40 @@ fn canvases(world: &mut World, now: u64) {
     world
         .insert("C0003SHIP", message)
         .expect("a seeded channel");
+}
+
+/// Talk about the newest picture in a channel, with a later one.
+fn talk_about_picture(world: &mut World, channel: &str, now: u64, base: &str) {
+    let mut messages = world.channels[channel].messages.iter().rev();
+    let found = messages.find(|(_, message)| message["text"] == "here is what it looks like now");
+    let Some(root) = found.map(|(_, message)| message["ts"].clone()) else {
+        return;
+    };
+    let scene = Content::Scene {
+        seed: "ship-later".into(),
+        width: 1280,
+        height: 800,
+    };
+    let later = world.add_file("evening.png", "image/png", scene, base);
+    for (age, user, text, files) in [
+        (
+            30,
+            "UADA",
+            "The sky is so good. Is that one gradient?",
+            json!([]),
+        ),
+        (24, "UWREN", "Two, and some noise on top", json!([])),
+        (
+            18,
+            "UWREN",
+            "This is the evening one, in full size",
+            json!([later]),
+        ),
+        (5, "ULEO", "I want this as a poster", json!([])),
+    ] {
+        let reply = json!({"type": "message", "user": user, "text": text, "thread_ts": root, "ts": ts(now - age * MINUTE), "files": files});
+        world.insert(channel, reply).expect("a seeded thread");
+    }
 }
 
 fn set_status(user: &mut Value, emoji: &str, text: &str) {

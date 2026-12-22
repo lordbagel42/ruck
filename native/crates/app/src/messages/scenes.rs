@@ -71,6 +71,35 @@ pub fn picture(s: &mut State, tx: &mut Tx) {
     }
 }
 
+/// The viewer with a thread that has two pictures beside it.
+pub fn picture_thread(s: &mut State, tx: &mut Tx) {
+    let fits = |message: &Message| message.reply_count > 0 && !message.files.is_empty();
+    let found = {
+        let store = s.store();
+        let mut rooms = store.channels().filter(|channel| channel.is_member);
+        rooms
+            .find(|channel| channel.name == "ship")
+            .map(|channel| channel.id.clone())
+    };
+    let Some(ship) = found else { return };
+    s.open_channel(&ship, tx);
+    s.settle(tx);
+    if let Some((channel, message)) = find(s, fits) {
+        viewer::open(s, &channel, message.ts, &message.files[0].id, tx);
+    }
+}
+
+/// The viewer with a video.
+pub fn picture_video(s: &mut State, tx: &mut Tx) {
+    design(s, tx);
+    s.settle(tx);
+    let film = |message: &Message| message.files.iter().any(|file| file.is_video());
+    if let Some((channel, message)) = find(s, film) {
+        let file = message.files.iter().find(|file| file.is_video());
+        viewer::open(s, &channel, message.ts, &file.unwrap().id, tx);
+    }
+}
+
 pub fn text_file(s: &mut State, tx: &mut Tx) {
     if let Some((_, message)) = find(s, |message| message.files.iter().any(|f| f.is_snippet())) {
         super::source::open(s, &message.files[0], tx);

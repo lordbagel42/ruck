@@ -356,10 +356,10 @@ fn hover(s: &mut State, spot: &Spot, ts: Ts, on: bool, now: f64) {
         ui.hover_held = false;
     } else if ui.is_hovered(spot, ts) {
         // A menu hangs on the buttons, so they stay while it is open.
-        if s.overlay.is_some() {
-            ui.hover_held = true;
+        if crate::overlay::covers_messages(s) {
+            s.messages.hover_held = true;
         } else {
-            ui.hovered = None;
+            s.messages.hovered = None;
         }
     }
 }
@@ -404,14 +404,23 @@ pub fn shown(page: &Page, pane: Option<&Pane>) -> impl Iterator<Item = (Id, Opti
 pub fn opened(s: &mut State, tx: &mut Tx) {
     let main = shown(&s.page, s.pane.as_ref()).map(|place| (place, false));
     let split = shown(&Page::Empty, s.split.last()).map(|place| (place, true));
-    let shown: Vec<Spot> = main
+    let viewed = viewer::thread(s).map(|(channel, root)| ((channel, Some(root)), false));
+    let mut shown: Vec<Spot> = main
         .chain(split)
         .map(|((channel, thread), split)| Spot {
             channel,
             thread,
             split,
         })
+        .filter(|spot| spot.thread.is_none() || !viewer::takes(s, spot))
         .collect();
+    if let Some(((channel, thread), split)) = viewed {
+        shown.push(Spot {
+            channel,
+            thread,
+            split,
+        });
+    }
     // The other windows have `Store::held`.
     if !s.in_window() {
         s.store_mut().shown = shown.iter().map(|spot| spot.channel.clone()).collect();
@@ -419,7 +428,8 @@ pub fn opened(s: &mut State, tx: &mut Tx) {
     if s.page != Page::Threads {
         s.messages.page = thread::Page::default();
     }
-    media::leave(s, |spot| shown.contains(spot));
+    let films = s.messages.viewer.is_shown();
+    media::leave(s, |spot| films || shown.contains(spot));
     let open = std::mem::take(&mut s.messages.open);
     for reading in open {
         if shown.contains(&reading.spot) {
@@ -515,7 +525,7 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
                     first.saturating_sub(1)
                 } else if line.is_none() && place.is_none() && spot.thread.is_some() {
                     // Nobody knows what the user has read of a thread that they do not follow.
-                    tx.scroll_key_to(spot.key(messages[0].ts), 0.0);
+                    tx.scroll_key_to(spot.key(messages[0].ts), list::THREAD_TOP);
                     0
                 } else {
                     tx.scroll_to_bottom_instant(viewport);
@@ -693,7 +703,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             tx.wake_at(*until);
         }
     }
-    if s.messages.hover_held && s.overlay.is_none() {
+    if s.messages.hover_held && !crate::overlay::covers_messages(s) {
         s.messages.hover_held = false;
         s.messages.hovered = None;
         changed = true;

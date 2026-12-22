@@ -14,6 +14,8 @@ use crate::icons::Icon;
 use crate::state::State;
 use crate::{canvas, lists, overlay, theme, ui};
 
+/// The free height over the first message of a thread.
+pub const THREAD_TOP: f32 = 12.0;
 /// Loads the next page when this few messages are left above what shows.
 const AHEAD: usize = 60;
 /// A guess for messages that were not laid out yet.
@@ -351,7 +353,7 @@ fn failed(spot: &Spot, error: &str) -> El {
 /// The row above the oldest message: older ones load, or this is where it began.
 fn lead(s: &State, spot: &Spot, has_more: bool) -> El {
     if spot.thread.is_some() {
-        return el().h(10.0);
+        return el().h(THREAD_TOP);
     }
     if has_more && s.link.offline {
         return row()

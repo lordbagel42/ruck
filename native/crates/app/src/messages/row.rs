@@ -52,8 +52,11 @@ impl Spot {
         self.thread.is_none() && !self.split && (open(s.pane.as_ref()) || open(s.split.last()))
     }
 
-    /// Whether the cards of links have no room for their words. The limit is Slack's.
-    pub fn is_narrow(&self, s: &State) -> bool {
+    /// How wide the place of this conversation is.
+    pub fn width(&self, s: &State) -> f32 {
+        if super::viewer::shows(s, self) {
+            return super::viewer::side_width(s);
+        }
         let side = !self.split
             && self.thread.is_some_and(
                 |open| matches!(&s.pane, Some(Pane::Thread { root, .. }) if *root == open),
@@ -65,7 +68,12 @@ impl Spot {
         } else {
             0
         };
-        s.card_width[place].get() - 2.0 * EDGE - GUTTER - 8.0 <= 475.0
+        s.card_width[place].get()
+    }
+
+    /// Whether the cards of links have no room for their words. The limit is Slack's.
+    pub fn is_narrow(&self, s: &State) -> bool {
+        self.width(s) - 2.0 * EDGE - GUTTER - 8.0 <= 475.0
     }
 
     /// Starts every key, because keys are unique in the window.
@@ -123,7 +131,7 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
     (above.joined, &above.day, above.floats).hash(&mut hash);
     (above.new, &above.moves).hash(&mut hash);
     let hovered = ui.is_hovered(spot, message.ts);
-    (hovered, hovered && s.overlay.is_some()).hash(&mut hash);
+    (hovered, hovered && crate::overlay::covers_messages(s)).hash(&mut hash);
     ui.is_marked(spot, message.ts).hash(&mut hash);
     spot.shows_thread(s, message.ts).hash(&mut hash);
     ui.folds().hash(&mut hash);
@@ -640,7 +648,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
             .hover_fill(theme::yellow_wash());
     } else if let Some(tint) = tint {
         out = out.fill(tint);
-    } else if hovered && s.overlay.is_some() {
+    } else if hovered && crate::overlay::covers_messages(s) {
         // The menu on its buttons covers the page, so nothing is under the pointer.
         out = out.fill(theme::surface());
     }

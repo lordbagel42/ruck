@@ -383,8 +383,8 @@ plates! {
     tomato_plate: 0x82_1d_0b, 0xef_c2_c0, 0xff_d6_d5, 0x92_22_0c;
 }
 
-/// Behind a picture that fills the window.
-pub const VIEWER: Color = alpha(hex(0x101214), 0.97);
+/// The shade over a picture in the viewer, under its buttons and words.
+pub const VIEWER_SHADE: Color = alpha(hex(0x1d_1c_1d), 0.6);
 
 /// Message text.
 pub const BODY: TextStyle = style(15.0, 400.0, 22.5);

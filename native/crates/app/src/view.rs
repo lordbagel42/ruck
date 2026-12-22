@@ -553,6 +553,16 @@ pub const SCENES: &[Scene] = &[
         s.scene = Some(|s, tx| s.open_threads(tx));
     }),
     ("picture", |s| s.scene = Some(messages::scenes::picture)),
+    ("picture-video", |s| {
+        s.scene = Some(messages::scenes::picture_video);
+    }),
+    ("picture-light", |s| {
+        s.prefs.mode = Mode::Light;
+        s.scene = Some(messages::scenes::picture_thread);
+    }),
+    ("picture-thread", |s| {
+        s.scene = Some(messages::scenes::picture_thread);
+    }),
     ("edit", |s| s.scene = Some(messages::scenes::edit)),
     ("text-file", |s| {
         s.scene = Some(messages::scenes::text_file);
@@ -744,6 +754,7 @@ fn draw(s: &State, cx: &mut Cx<State>) -> El {
     if huddle::is_window(s, cx) {
         return huddle::window_view(s, cx);
     }
+    s.window.set(cx.window_size());
     if windows::is_here(s, cx) {
         return windows::draw(s, cx);
     }

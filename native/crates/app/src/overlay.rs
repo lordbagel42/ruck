@@ -243,7 +243,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.overlays.below.clear();
     }
     if !is_open(s, |overlay| matches!(overlay, Overlay::Viewer)) {
-        messages::viewer::let_go(s);
+        messages::viewer::let_go(s, tx);
     }
     crate::sidebar::tick(s, now, tx);
     let card = profile::tick(s, now)
@@ -272,6 +272,11 @@ pub fn push(s: &mut State, overlay: Overlay) {
         None | Some(Overlay::Menu) => {}
         Some(below) => s.overlays.below.push(below),
     }
+}
+
+/// Whether something lies over the messages. The viewer has messages of its own.
+pub fn covers_messages(s: &State) -> bool {
+    !matches!(s.overlay, None | Some(Overlay::Viewer))
 }
 
 /// Whether one of the open windows fits.
@@ -323,7 +328,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
         false => None,
     };
     // They lie over a dialog only where the user writes in one.
-    if !composer::has_note(s) {
+    if !composer::has_note(s) && messages::viewer::thread(s).is_none() {
         out.extend(suggestions.take());
     }
     out.extend(crate::peek::view(s));
@@ -416,7 +421,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Huddle(panel) => huddle::panel_view(s, *panel, cx),
         Overlay::Huddles(window) => crate::huddles_page::window(s, window),
         Overlay::Activity(window) => crate::activity::window(s, *window),
-        Overlay::Viewer => messages::viewer::view(s),
+        Overlay::Viewer => messages::viewer::view(s, cx),
         Overlay::Words => messages::media::words(s),
         Overlay::Source => messages::source::view(s),
         Overlay::Plugin { plugin, modal } => plugin_view(s, plugin, modal),

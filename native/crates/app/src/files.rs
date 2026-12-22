@@ -764,7 +764,7 @@ pub fn show(s: &mut State, file: &File, tx: &mut Tx) {
 }
 
 pub fn actions(file: &File) -> Vec<Row> {
-    let (opened, saved, link, gone) = (file.clone(), file.clone(), file.clone(), file.clone());
+    let (opened, saved, link) = (file.clone(), file.clone(), file.clone());
     let split = match file {
         file if is_canvas(file) => Some(Pane::Canvas(file.id.clone())),
         file if is_list(file) => Some(Pane::List(file.id.clone())),
@@ -781,34 +781,7 @@ pub fn actions(file: &File) -> Vec<Row> {
         })
         .into(),
         Row::Line,
-        Item::plain("Delete file", move |s, _| {
-            let id = gone.id.clone();
-            overlay::confirm(
-                s,
-                overlay::Confirm {
-                    title: "Delete this file?".into(),
-                    text: format!("{} goes away for everyone.", gone.label()),
-                    ok: "Delete".into(),
-                    danger: true,
-                    run: std::rc::Rc::new(move |s, _| {
-                        let gone = id.clone();
-                        let params = vec![("file", id.to_string())];
-                        s.ask("files.delete", params, move |s, result, tx| match result {
-                            Ok(_) => s
-                                .files_page
-                                .list
-                                .entries
-                                .retain(|entry| entry.file.id != gone),
-                            Err(error) => {
-                                s.toast(format!("Could not delete the file. {error}"), tx);
-                            }
-                        });
-                    }),
-                },
-            );
-        })
-        .danger()
-        .into(),
+        delete_item(file).into(),
     ];
     if let Some(split) = split {
         let open = [
@@ -819,6 +792,38 @@ pub fn actions(file: &File) -> Vec<Row> {
     }
     rows.insert(0, file_sections::move_item(&file.id).into());
     rows
+}
+
+/// Asks before the file goes.
+pub fn delete_item(file: &File) -> Item {
+    let gone = file.clone();
+    Item::plain("Delete file", move |s, _| {
+        let id = gone.id.clone();
+        overlay::confirm(
+            s,
+            overlay::Confirm {
+                title: "Delete this file?".into(),
+                text: format!("{} goes away for everyone.", gone.label()),
+                ok: "Delete".into(),
+                danger: true,
+                run: std::rc::Rc::new(move |s, _| {
+                    let gone = id.clone();
+                    let params = vec![("file", id.to_string())];
+                    s.ask("files.delete", params, move |s, result, tx| match result {
+                        Ok(_) => s
+                            .files_page
+                            .list
+                            .entries
+                            .retain(|entry| entry.file.id != gone),
+                        Err(error) => {
+                            s.toast(format!("Could not delete the file. {error}"), tx);
+                        }
+                    });
+                }),
+            },
+        );
+    })
+    .danger()
 }
 
 /// The page with the menu of kinds open, for a picture of it.

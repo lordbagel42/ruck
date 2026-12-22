@@ -10,7 +10,7 @@ use taut_slack::{Id, Ts};
 
 use super::reactions::join;
 use super::row::{self as message_row, Spot};
-use super::{find, list};
+use super::{find, list, viewer};
 use crate::icons::Icon;
 use crate::plugin_ui::{blur_of, blurred};
 use crate::state::State;
@@ -18,24 +18,37 @@ use crate::{composer, menus, sidebar, theme, ui};
 
 pub fn view(s: &State, channel: &Id, root: Ts, cx: &mut Cx<State>) -> El {
     let spot = Spot::new(s, channel, Some(root));
-    col()
+    let pane = col()
         .key("thread")
         .role("complementary")
         .label("Thread")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(header(s, channel, root))
+        .child(header(s, channel, root));
+    if viewer::takes(s, &spot) {
+        return pane;
+    }
+    pane.child(body(s, &spot, root, cx))
+}
+
+/// The messages of a thread and the box to reply.
+pub fn body(s: &State, spot: &Spot, root: Ts, cx: &mut Cx<State>) -> El {
+    col()
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
         // The box follows the last reply, and stays at the end once the replies fill the pane.
         .child(
             el().w_full()
                 .shrink()
                 .min_h(0.0)
                 .items_stretch()
-                .child(list::scroller(s, &spot))
-                .children(find::view(s, &spot)),
+                .child(list::scroller(s, spot))
+                .children(find::view(s, spot)),
         )
-        .child(composer::view(s, channel, Some(root), cx))
+        .child(composer::view(s, &spot.channel, Some(root), cx))
 }
 
 /// Scrolls the open thread to one of its replies.

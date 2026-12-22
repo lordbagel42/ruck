@@ -34,9 +34,18 @@ const MAX_ENCODED: usize = 64 << 20;
 /// The largest emoji that takes its picture from [`Pictures::emoji`], in points.
 pub const EMOJI: f32 = 32.0;
 
+/// The side of a blurred copy in pixels, and how far a pass of the blur goes. Drawn over a panel,
+/// that is about as wide as Slack's blur of 40 points.
+const HAZE: u32 = 96;
+const HAZE_REACH: usize = 2;
+/// How bright a blurred copy is, as in Slack.
+const HAZE_LIGHT: f32 = 0.4;
+
 /// How large a picture is in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Detail {
+    /// A dark, blurred copy that fills the place behind a picture.
+    Haze,
     Emoji,
     /// For lists.
     Preview,
@@ -47,6 +56,7 @@ impl Detail {
     /// The most pixels that the picture is wide or high.
     fn side(self) -> u32 {
         match self {
+            Self::Haze => HAZE,
             Self::Emoji => 2 * EMOJI as u32,
             Self::Preview => 1024,
             Self::Full => 8192,
@@ -121,7 +131,7 @@ struct Known {
 
 struct Job {
     url: String,
-    side: u32,
+    detail: Detail,
     picture: Picture,
     /// From the moment when a view asked for it.
     span: Span,
@@ -253,6 +263,11 @@ impl Pictures {
         self.load(url, Detail::Full)
     }
 
+    /// The picture dark and blurred, to fill the place behind it. A film stands still there.
+    pub fn haze(&self, url: &str) -> Option<Picture> {
+        self.load(url, Detail::Haze)
+    }
+
     /// A small copy for an emoji. Most emoji have 128 pixels and many frames.
     pub fn emoji(&self, url: &str) -> Option<Picture> {
         self.load(url, Detail::Emoji)
@@ -305,7 +320,7 @@ impl Pictures {
     ) -> Picture {
         let state = Arc::new(Progress::default());
         // Only Rune's own cache plays animations. Its fetch threads wait here for the bytes.
-        let (pixels, decoder) = if is_gif(url) {
+        let (pixels, decoder) = if is_gif(url) && detail != Detail::Haze {
             let ask = || {
                 let (sender, bytes) = mpsc::channel::<Vec<u8>>();
                 let wait = move |_| {
@@ -346,7 +361,7 @@ impl Pictures {
         span.set("url", url).debug("detail", &detail);
         let job = Job {
             url: url.to_owned(),
-            side: detail.side(),
+            detail,
             span,
             picture: picture.clone(),
             decoder,
@@ -446,11 +461,40 @@ async fn draw(client: &Client, cache: &ImageCache, job: Job) -> Result<[u32; 2],
         return Ok(size.encoded_size);
     }
     let limits = ImageLimits::new();
-    let (width, height, rgba) = rune::decode_rgba_scaled(bytes, job.side, limits)
+    let (width, height, mut rgba) = rune::decode_rgba_scaled(bytes, job.detail.side(), limits)
         .await
         .map_err(failed)?;
+    if job.detail == Detail::Haze {
+        haze(&mut rgba, width as usize, height as usize);
+    }
     cache.rgba_into(&job.picture.pixels, width, height, rgba);
     Ok([width, height])
+}
+
+/// Blurs and darkens a small picture. Three passes with a box are close to a Gaussian blur.
+fn haze(rgba: &mut [u8], width: usize, height: usize) {
+    let reach = HAZE_REACH as isize;
+    let mut now: Vec<f32> = rgba.iter().map(|value| f32::from(*value)).collect();
+    let mut next = now.clone();
+    for _ in 0..3 {
+        // Along the rows, and then along the columns.
+        for (step, count) in [(4, width), (width * 4, height)] {
+            for (at, value) in next.iter_mut().enumerate() {
+                let place = (at / step % count) as isize;
+                let near = (-reach..=reach).map(|by| {
+                    let by = (place + by).clamp(0, count as isize - 1) - place;
+                    now[at.wrapping_add_signed(by * step as isize)]
+                });
+                *value = near.sum::<f32>() / (2 * reach + 1) as f32;
+            }
+            std::mem::swap(&mut now, &mut next);
+        }
+    }
+    for (pixel, blurred) in rgba.chunks_exact_mut(4).zip(now.chunks_exact(4)) {
+        for (value, blurred) in pixel[..3].iter_mut().zip(blurred) {
+            *value = (blurred * HAZE_LIGHT).round() as u8;
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

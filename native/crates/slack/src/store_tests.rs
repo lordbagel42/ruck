@@ -340,6 +340,8 @@ fn a_late_report_of_the_sections_keeps_what_the_user_moved() {
     for channel in [&one, &two] {
         store.set_section(channel, Some("making".into()));
     }
+    // This report says nothing about sections.
+    store.apply(Event::NotifyPrefs(NotifyPrefs::default()), now);
     // Slack takes the moves one after the other, in any order.
     for channels in [&[][..], &["C2"], &["C2", "C1"]] {
         store.apply(report(channels), now);

@@ -1680,7 +1680,8 @@ impl Store {
                 let global = Vec::from_iter(prefs.global.keys().cloned());
                 self.settings.extend(prefs.global);
                 self.keep_chosen(now, |channel, name| {
-                    !channel.is_empty() || global.iter().any(|known| known == name)
+                    (!channel.is_empty() && name != SECTION)
+                        || global.iter().any(|known| known == name)
                 });
                 self.sidebar_version += 1;
             }

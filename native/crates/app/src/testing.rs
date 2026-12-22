@@ -14,9 +14,15 @@ pub struct Window {
 impl Window {
     /// A window that shows a loaded workspace.
     pub fn new() -> Self {
+        Self::with_messages(taut_mock::Options::default().messages)
+    }
+
+    /// The same with this many messages in #general.
+    pub fn with_messages(messages: usize) -> Self {
         let launch = Launch {
             mock: Some(taut_mock::Options {
                 chatter: false,
+                messages,
                 ..taut_mock::Options::default()
             }),
             ..Launch::default()

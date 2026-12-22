@@ -11,7 +11,7 @@ use taut_plugins::rules::clean_link;
 use taut_slack::body::{self, Block, Body, Inline, Style};
 use taut_slack::{Id, Ts, emoji};
 
-use super::{files, look, when};
+use super::{apps, files, look, when};
 use crate::icons::Icon;
 use crate::state::State;
 use crate::{menus, theme, ui};
@@ -109,10 +109,17 @@ fn with_rules<'a>(s: &State, content: &'a Body) -> Cow<'a, Body> {
             Block::Text(items)
             | Block::Quote(items)
             | Block::Context { text: items, .. }
-            | Block::Thumb { text: items, .. } => run(items),
+            | Block::Thumb { text: items, .. }
+            | Block::Aside { text: items, .. }
+            | Block::Alert { text: items, .. } => run(items),
             Block::Header(text, _) | Block::Code(text) => replace(text),
             Block::List { items, .. } | Block::Fields(items) => items.iter_mut().for_each(run),
             Block::Table(rows) => rows.iter_mut().flatten().for_each(run),
+            Block::Cards(cards) => cards.iter_mut().for_each(|card| {
+                [&mut card.title, &mut card.subtitle, &mut card.text]
+                    .into_iter()
+                    .for_each(run);
+            }),
             _ => {}
         }
     }
@@ -131,6 +138,9 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                 | Block::Buttons(_)
                 | Block::Thumb { .. }
                 | Block::Context { .. }
+                | Block::Aside { .. }
+                | Block::Alert { .. }
+                | Block::Cards(_)
         )
     });
     let prefs = s.store().prefs;
@@ -189,19 +199,20 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
             Block::Image { picture, title } => {
                 out.push(files::block(s, picture, title.as_deref()));
             }
-            Block::Context { icon, text } => {
+            Block::Context { icons, text } => {
                 let small = Paint {
                     style: theme::LABEL,
                     color: theme::time(),
                     edited: false,
                     jumbo: false,
                 };
-                let mut line = row().w_full().gap(8.0).items_center().mt(8.0).mb(2.0);
-                if let Some(icon) = icon {
+                let mut line = row().w_full().gap(4.0).items_center().mt(8.0).mb(2.0);
+                for icon in icons {
                     line =
                         line.child(files::square(s, &icon.url, 20.0, 2.0).help(icon.alt.clone()));
                 }
-                out.push(line.child(run(s, text, small).grow(1.0).shrink()));
+                let gap = if icons.is_empty() { 0.0 } else { 4.0 };
+                out.push(line.child(run(s, text, small).grow(1.0).shrink().pl(gap)));
             }
             Block::Fields(fields) => {
                 let mut grid = col().w_full().max_w(600.0).gap(8.0).mt(4.0).mb(8.0);
@@ -232,15 +243,12 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                 out.push(line);
             }
             Block::Table(rows) => out.push(table(s, rows, paint)),
-            Block::Unsupported(kind) => out.push(
-                text(format!(
-                    "This part of the message only shows in Slack ({kind})."
-                ))
-                .font(theme::LABEL)
-                .color(theme::faint())
-                .w_full()
-                .wrap(),
-            ),
+            Block::Aside { text, button } => out.push(apps::aside(s, text, button, paint)),
+            Block::Alert { level, text } => out.push(apps::alert(s, level, text, paint)),
+            Block::Cards(cards) => out.push(apps::cards(s, cards, paint)),
+            Block::Video(video) => out.push(apps::video(s, video, paint)),
+            Block::Call(call) => out.push(apps::call(s, call)),
+            Block::Unsupported(_) => out.push(apps::unknown()),
         }
     }
     if !marked {
@@ -249,7 +257,7 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
     out
 }
 
-fn inner(paint: Paint) -> Paint {
+pub(super) fn inner(paint: Paint) -> Paint {
     Paint {
         edited: false,
         jumbo: false,
@@ -426,7 +434,7 @@ fn table(s: &State, rows: &[Vec<Vec<Inline>>], paint: Paint) -> El {
         .child(grid)
 }
 
-fn action(at: usize, button: &body::Button) -> El {
+pub(super) fn action(at: usize, button: &body::Button) -> El {
     let look = if button.primary {
         ui::Look::Primary
     } else if button.danger {

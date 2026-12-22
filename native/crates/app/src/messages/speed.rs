@@ -1,0 +1,112 @@
+//! Measures what the reader waits for. It says little in a debug build, so run it with
+//! `cargo test --profile fast -p taut speed -- --ignored --nocapture`.
+
+use std::time::Instant;
+
+use taut_slack::Id;
+
+use super::timeline;
+use crate::messages::Spot;
+use crate::testing::Window;
+
+const MESSAGES: usize = 10_000;
+
+struct Times(Vec<f64>);
+
+impl Times {
+    fn of(count: usize, mut run: impl FnMut(usize)) -> Self {
+        let mut times: Vec<f64> = (0..count)
+            .map(|at| {
+                let start = Instant::now();
+                run(at);
+                start.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        Self(times)
+    }
+
+    fn at(&self, part: f64) -> f64 {
+        self.0[((self.0.len() - 1) as f64 * part).round() as usize]
+    }
+
+    fn print(&self, what: &str) {
+        println!(
+            "{what:<34} p50 {:6.2}  p90 {:6.2}  p99 {:6.2}  max {:6.2} ms",
+            self.at(0.5),
+            self.at(0.9),
+            self.at(0.99),
+            self.at(1.0)
+        );
+    }
+}
+
+fn channel(window: &Window, name: &str) -> Id {
+    let store = window.rt.state.store();
+    let found = store.channels().find(|channel| *channel.name == *name);
+    found.map(|channel| channel.id.clone()).expect(name)
+}
+
+fn scroll(window: &mut Window, what: &str, frames: usize, by: f32) {
+    Times::of(frames, |_| {
+        window.rt.wheel(700.0, 400.0, by);
+        window.rt.frame(1.0 / 120.0);
+    })
+    .print(what);
+}
+
+#[test]
+#[ignore = "a measurement, not a check"]
+fn speed() {
+    let mut window = Window::with_messages(MESSAGES);
+    let general = channel(&window, "general");
+    let spot = Spot {
+        channel: general.clone(),
+        thread: None,
+    };
+    window.until("every message is loaded", |s| {
+        let cmd = s.shared.store.borrow_mut().load_older(&spot.channel);
+        s.send(cmd);
+        let store = s.store();
+        timeline(&store, &spot).is_some_and(|t| t.messages.len() > 200 && !t.has_more)
+    });
+    let count = timeline(&window.rt.state.store(), &spot).map_or(0, |t| t.messages.len());
+    println!("{count} messages");
+    for _ in 0..200 {
+        window.frame();
+    }
+
+    scroll(&mut window, "scroll up, 40 pt a frame", 2000, 40.0);
+    scroll(&mut window, "scroll back down", 2000, -40.0);
+    scroll(&mut window, "fling up, 600 pt a frame", 1000, 600.0);
+    scroll(&mut window, "fling down", 1000, -600.0);
+
+    let code = channel(&window, "code");
+    for id in [&code, &general] {
+        window.run(|s, tx| s.open_channel(id, tx));
+        window.until("the channel loads", |s| {
+            let store = s.store();
+            store.timeline(id).is_some_and(|t| !t.messages.is_empty())
+        });
+        for _ in 0..100 {
+            window.frame();
+        }
+    }
+    Times::of(60, |at| {
+        let id = if at % 2 == 0 { &code } else { &general };
+        window.rt.update(|s, tx| s.open_channel(id, tx));
+        window.rt.frame(1.0 / 120.0);
+    })
+    .print("switch between loaded channels");
+
+    for _ in 0..100 {
+        window.frame();
+    }
+    Times::of(300, |at| {
+        window
+            .rt
+            .pointer_move(700.0, 200.0 + (at % 80) as f32 * 5.0);
+        window.rt.frame(1.0 / 120.0);
+    })
+    .print("move the pointer over messages");
+}

@@ -1,9 +1,9 @@
 //! The reactions under a message.
 
-use rune::{Cursor, El, Tx, el, row, text};
+use rune::{Align, Cursor, El, Side, Span, Tx, col, el, rich, row, text};
 use taut_plugins::Hook;
-use taut_slack::Id;
 use taut_slack::model::{Message, Reaction};
+use taut_slack::{Id, Ts};
 
 use super::body;
 use crate::icons::Icon;
@@ -12,6 +12,80 @@ use crate::{emoji_picker, theme};
 
 /// Names that a tooltip lists before it counts the rest.
 const MAX_NAMES: usize = 40;
+/// How long the pointer rests on a reaction before its names show.
+const DELAY: f64 = 0.3;
+
+/// The reaction under the pointer.
+pub struct Hint {
+    /// The key of its button.
+    anchor: String,
+    channel: Id,
+    ts: Ts,
+    name: String,
+    since: f64,
+    pub shown: bool,
+}
+
+impl Hint {
+    /// Returns whether the names show from now on.
+    pub fn tick(&mut self, now: f64, tx: &mut Tx) -> bool {
+        if self.shown {
+            return false;
+        }
+        let at = self.since + DELAY;
+        self.shown = now >= at;
+        if !self.shown {
+            tx.wake_at(at);
+        }
+        self.shown
+    }
+}
+
+/// Who gave the reaction under the pointer, over its button.
+pub fn hint(s: &State) -> Option<El> {
+    let hint = s.messages.hint.as_ref().filter(|hint| hint.shown)?;
+    let message = s.store().message(&hint.channel, hint.ts).cloned()?;
+    let reaction = message.reactions.iter().find(|r| r.name == hint.name)?;
+    let me = s.store().me.clone();
+    let names = who(s, reaction, &me);
+    let end = names.len();
+    let words = format!("{names} reacted with :{}:", hint.name);
+    Some(
+        col()
+            .key("reaction-hint")
+            .role("tooltip")
+            .anchored(hint.anchor.clone(), Side::Top, Align::Center, 7.0)
+            .inert()
+            .w(201.0)
+            .padding(8.0)
+            .gap(4.0)
+            .items_center()
+            .radius(8.0)
+            .fill(theme::raised())
+            .border(1.0, theme::border())
+            .shadow(4.0, 12.0, theme::shadow())
+            .child(
+                el().padding(4.0)
+                    .radius(4.0)
+                    .fill(theme::on_color())
+                    .child(body::emoji(s, &hint.name, 56.0)),
+            )
+            .child(
+                rich(
+                    words,
+                    vec![Span::new(0, end).weight(700.0).color(theme::text())],
+                )
+                .font(rune::TextStyle {
+                    line_height: 16.0,
+                    ..theme::LABEL
+                })
+                .color(theme::muted())
+                .w_full()
+                .wrap_anywhere()
+                .align(Align::Center),
+            ),
+    )
+}
 
 pub fn view(s: &State, place: &str, channel: &Id, message: &Message) -> El {
     let me = s.store().me.clone();
@@ -24,7 +98,7 @@ pub fn view(s: &State, place: &str, channel: &Id, message: &Message) -> El {
         .mb(4.0)
         .selection_enabled(false);
     for reaction in &message.reactions {
-        bar = bar.child(one(s, channel, message, reaction, &me, extras));
+        bar = bar.child(one(s, place, channel, message, reaction, &me, extras));
     }
     let anchor = format!("{place}add-{}", message.ts);
     let (key, channel, ts) = (anchor.clone(), channel.clone(), message.ts);
@@ -62,6 +136,7 @@ fn pill(key: String) -> El {
 
 fn one(
     s: &State,
+    place: &str,
     channel: &Id,
     message: &Message,
     reaction: &Reaction,
@@ -70,7 +145,9 @@ fn one(
 ) -> El {
     let mine = reaction.users.contains(me);
     let (channel, ts, name) = (channel.clone(), message.ts, reaction.name.clone());
-    let help = who(s, reaction, me);
+    let label = format!("{} reacted with :{name}:", who(s, reaction, me));
+    let anchor = format!("{place}reaction-{ts}-{name}");
+    let over = (anchor.clone(), channel.clone(), name.clone());
     let count = text(reaction.count.to_string())
         .font(if mine {
             theme::SMALL_BOLD
@@ -78,9 +155,26 @@ fn one(
             theme::SMALL
         })
         .color(theme::text());
-    let mut out = pill(format!("reaction-{name}"))
-        .label(help.clone())
-        .help(help)
+    let mut out = pill(anchor)
+        .label(label)
+        .on_hover_change(move |s: &mut State, on, tx: &mut Tx| {
+            let (anchor, channel, name) = over.clone();
+            let known = s.messages.hint.as_ref();
+            if on {
+                let since = tx.clock();
+                s.messages.hint = Some(Hint {
+                    anchor,
+                    channel,
+                    ts,
+                    name,
+                    since,
+                    shown: false,
+                });
+                tx.wake_at(since + DELAY);
+            } else if known.is_some_and(|hint| hint.anchor == anchor) {
+                s.messages.hint = None;
+            }
+        })
         .child(if s.store().prefs.plain_emoji {
             let name = format!(":{}:", reaction.name);
             text(name).font(theme::SMALL).color(theme::muted())
@@ -100,7 +194,7 @@ fn one(
     out.on_press(move |s: &mut State| s.react(&channel, ts, &name))
 }
 
-/// `You, Ada and Leo reacted with :tada:`.
+/// `You, Ada and Leo`.
 fn who(s: &State, reaction: &Reaction, me: &Id) -> String {
     let mut names: Vec<String> = Vec::new();
     if reaction.users.contains(me) {
@@ -120,8 +214,7 @@ fn who(s: &State, reaction: &Reaction, me: &Id) -> String {
     if more > 0 {
         names.push(format!("{more} other{}", if more == 1 { "" } else { "s" }));
     }
-    let names = join(&names);
-    format!("{names} reacted with :{}:", reaction.name)
+    join(&names)
 }
 
 /// `a, b and c`.

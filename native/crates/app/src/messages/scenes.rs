@@ -53,3 +53,15 @@ pub fn edit(s: &mut State, tx: &mut Tx) {
         composer::edit(s, &channel, message.ts, tx);
     }
 }
+
+/// The channel that ends with the rarer parts of messages.
+pub fn design(s: &mut State, tx: &mut Tx) {
+    let id = s
+        .store()
+        .channels()
+        .find(|channel| channel.name == "design")
+        .map(|channel| channel.id.clone());
+    if let Some(id) = id {
+        s.open_channel(&id, tx);
+    }
+}

@@ -1,5 +1,6 @@
 //! The messages of a conversation, its threads and what they contain.
 
+mod apps;
 mod attachments;
 pub mod body;
 pub mod dates;
@@ -9,6 +10,8 @@ mod look;
 mod reactions;
 pub mod row;
 pub mod scenes;
+#[cfg(test)]
+mod speed;
 pub mod thread;
 pub mod viewer;
 pub mod when;
@@ -25,6 +28,7 @@ use taut_slack::store::{Load, Timeline};
 use taut_slack::{Id, Store, Ts};
 
 pub use list::view;
+pub use reactions::hint;
 pub use row::Spot;
 
 use crate::state::{Page, Pane, State};
@@ -41,6 +45,7 @@ pub struct Ui {
     /// The reader's place in each channel they left before its end.
     places: FxHashMap<Id, (String, f32)>,
     hovered: Option<(Spot, Ts)>,
+    hint: Option<reactions::Hint>,
     /// The pointer left the message for a menu that it opened.
     hover_held: bool,
     marked: Option<(Spot, Ts, f64)>,
@@ -432,6 +437,9 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.messages.hover_held = false;
         s.messages.hovered = None;
         changed = true;
+    }
+    if let Some(hint) = &mut s.messages.hint {
+        changed |= hint.tick(now, tx);
     }
     let pictures = s.pictures.changes();
     if pictures != s.messages.pictures_seen {

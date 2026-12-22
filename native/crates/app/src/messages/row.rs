@@ -701,6 +701,37 @@ fn replies(s: &State, spot: &Spot, message: &Message) -> El {
         .on_press(move |s: &mut State, tx: &mut Tx| s.open_thread(&channel, root, tx))
 }
 
+/// The reactions that one press gives. The user picks them in Slack's settings.
+fn quick(s: &State) -> Vec<String> {
+    let store = s.store();
+    let shown = store.pref("user_customized_quick_reactions_display_feature");
+    if shown.is_null() || shown == 0 || shown == "0" {
+        return Vec::new();
+    }
+    if store.pref_on(
+        "user_customized_quick_reactions_use_frequently_used_emoji",
+        false,
+    ) {
+        let mut used: Vec<_> = store.emoji_use.iter().collect();
+        used.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        return used
+            .into_iter()
+            .take(3)
+            .map(|(name, _)| name.clone())
+            .collect();
+    }
+    let keys = [
+        "user_customized_quick_reactions_emoji_1",
+        "user_customized_quick_reactions_emoji_2",
+        "user_customized_quick_reactions_emoji_3",
+    ];
+    let chosen = keys.into_iter().zip(QUICK).map(|(key, usual)| {
+        let name = store.pref(key).as_str().filter(|name| !name.is_empty());
+        name.unwrap_or(usual).trim_matches(':').to_owned()
+    });
+    chosen.collect()
+}
+
 /// The buttons over a hovered message.
 fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
     let (prefix, ts) = (spot.prefix(), message.ts);
@@ -715,14 +746,12 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
         .border(1.0, theme::border())
         .shadow(1.0, 2.0, theme::shadow())
         .cursor(Cursor::Default);
-    let quick = "user_customized_quick_reactions_display_feature";
-    let quick = s.store().pref_on(quick, true);
-    for name in QUICK.into_iter().filter(|_| quick) {
+    for name in quick(s) {
         let channel = spot.channel.clone();
         bar = bar.child(
             tool(format!("quick-{name}"), &format!("React with :{name}:"))
-                .child(body::emoji(s, name, 18.0))
-                .on_press(move |s: &mut State| s.react(&channel, ts, name)),
+                .child(body::emoji(s, &name, 18.0))
+                .on_press(move |s: &mut State| s.react(&channel, ts, &name)),
         );
     }
     let anchor = format!("{prefix}react-{ts}");
@@ -748,15 +777,28 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
                 }),
         );
     }
+    if !message.ephemeral {
+        let channel = spot.channel.clone();
+        bar = bar.child(
+            tool("forward".into(), "Forward message…")
+                .child(Icon::Forward.el(18.0, theme::time()))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    composer::forward::open(s, &channel, ts, tx);
+                }),
+        );
+    }
     let (channel, saved) = (spot.channel.clone(), message.saved);
-    let (label, color) = if saved {
-        ("Remove from Later", theme::danger())
+    let (label, icon) = if saved {
+        (
+            "Remove from Later",
+            Icon::LaterFilled.el(18.0, theme::link()),
+        )
     } else {
-        ("Save for later", theme::muted())
+        ("Save for later", Icon::Bookmark.el(18.0, theme::time()))
     };
     bar = bar.child(
         tool("save".into(), label)
-            .child(Icon::Bookmark.el(18.0, color))
+            .child(icon)
             .on_press(move |s: &mut State| {
                 let cmd = s.store_mut().save_for_later(&channel, ts, !saved);
                 s.send(cmd);

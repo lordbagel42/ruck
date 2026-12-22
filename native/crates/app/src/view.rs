@@ -17,6 +17,7 @@ use crate::{
 /// States for `--scene NAME --snap FILE`, reached from a loaded workspace. Use `--mock --quiet`.
 pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("main", |_| {}),
+    ("design", |s| s.scene = Some(messages::scenes::design)),
     ("light", |s| s.prefs.mode = Mode::Light),
     ("switcher", |s| s.scene = Some(switcher::open)),
     ("switcher-search", |s| {
@@ -303,7 +304,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .children(s.plugins.window_overlay::<State>())
             .on_pointer_move(|s: &mut State, at| s.shared.pointer.set([at.x, at.y]));
     }
-    root.children(overlay::view(s, cx))
+    root.children(messages::hint(s))
+        .children(overlay::view(s, cx))
 }
 
 fn page(s: &State, cx: &mut Cx<State>) -> El {

@@ -15,8 +15,8 @@ use crate::client::Error;
 use crate::engine::{Cmd, Event, Outgoing};
 use crate::id::{Id, Ts};
 use crate::model::{
-    Boot, Channel, ChannelKind, Command, CustomEmoji, Delivery, Draft, Message, Prefs, Reaction, Section,
-    Team, ThreadPreview, User, Usergroup,
+    Boot, Channel, ChannelKind, Command, CustomEmoji, Delivery, Draft, Message, Prefs, Reaction,
+    Section, Team, ThreadPreview, User, Usergroup,
 };
 
 /// How many conversations stay in memory after the user leaves them.

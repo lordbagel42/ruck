@@ -43,7 +43,7 @@ fn image(s: &State, url: &str, size: [u32; 2], max: [f32; 2], radius: f32) -> El
 }
 
 /// Fills a place with a picture and an edge.
-fn paint(s: &State, url: &str, place: El, radius: f32) -> El {
+pub fn paint(s: &State, url: &str, place: El, radius: f32) -> El {
     let mut out = place.radius(radius).fill(theme::surface());
     match s.pictures.get(url) {
         Some(picture) if picture.failed() => {
@@ -207,7 +207,11 @@ fn lines<'a>(images: &[&'a File]) -> Vec<Vec<&'a File>> {
 /// The name of a file, or how many there are, over the files. It folds them away.
 fn files_title(files: &[File], folded: bool) -> El {
     let label = match files {
-        [file] => file.label().to_owned(),
+        [file] if file.is_audio() => "Audio".to_owned(),
+        [file] if file.is_image() || file.is_video() || file.is_snippet() => {
+            file.label().to_owned()
+        }
+        [file] => kind_name(file),
         files => format!("{} attachments", files.len()),
     };
     let mut line = fold(&files[0].id, label, folded).mt(5.0);
@@ -240,7 +244,7 @@ fn files_title(files: &[File], folded: bool) -> El {
 }
 
 /// A line of small text that folds away what is below it.
-fn fold(id: &Id, label: String, folded: bool) -> El {
+pub fn fold(id: &Id, label: String, folded: bool) -> El {
     let id = id.clone();
     row().w_full().h(19.5).mb(6.0).items_center().child(
         row()
@@ -265,6 +269,39 @@ fn fold(id: &Id, label: String, folded: bool) -> El {
                 }
             }),
     )
+}
+
+/// The mark that folds what is below it, on its own.
+pub fn fold_button(id: &Id, folded: bool) -> El {
+    let key = format!("fold-{id}");
+    let id = id.clone();
+    triangle(folded)
+        .key(key)
+        .role("button")
+        .label(if folded { "Show" } else { "Hide" })
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State| {
+            if !s.messages.folded.remove(&id) {
+                s.messages.folded.insert(id.clone());
+            }
+        })
+}
+
+/// The mark on a video, with its length.
+pub fn pill(label: &str) -> El {
+    row()
+        .h(30.5)
+        .px(8.0)
+        .gap(6.0)
+        .items_center()
+        .radius(4.0)
+        .fill(theme::alpha(theme::hex(0x1d_1c_1d), 0.8))
+        .child(Icon::Play.el(18.0, theme::white(1.0)))
+        .child(
+            text(label.to_owned())
+                .font(theme::BODY_BOLD)
+                .color(theme::white(1.0)),
+        )
 }
 
 /// A picture of an app's message under its title.
@@ -360,16 +397,20 @@ fn kind(file: &File) -> (rune::Color, Icon) {
     }
 }
 
-fn card(s: &State, file: &File, width: f32) -> El {
-    let (color, icon) = kind(file);
-    let (url, name) = (file.url_private.clone(), file.name.clone());
-    let kind = if file.pretty_type.is_empty() {
+fn kind_name(file: &File) -> String {
+    if file.pretty_type.is_empty() {
         file.filetype.to_uppercase()
     } else {
         file.pretty_type.clone()
-    };
+    }
+}
+
+fn card(s: &State, file: &File, width: f32) -> El {
+    let (color, icon) = kind(file);
+    let (url, name) = (file.url_private.clone(), file.name.clone());
     let head = row()
         .w_full()
+        .padding(12.0)
         .gap(12.0)
         .items_center()
         .child(
@@ -391,7 +432,7 @@ fn card(s: &State, file: &File, width: f32) -> El {
                         .truncate(),
                 )
                 .child(
-                    text(kind)
+                    text(kind_name(file))
                         .font(theme::LABEL)
                         .color(theme::time())
                         .w_full()
@@ -406,20 +447,24 @@ fn card(s: &State, file: &File, width: f32) -> El {
         .hover_group()
         .w(width)
         .max_w_full()
-        .padding(12.0)
         .radius(12.0)
         .fill(theme::bg())
         .border(1.0, theme::border())
         .hover_border(theme::edge())
         .child(head);
     if !file.thumb_pdf.is_empty() {
-        let size = [file.thumb_pdf_w, file.thumb_pdf_h];
+        let shape = file.thumb_pdf_w.max(1) as f32 / file.thumb_pdf_h.max(1) as f32;
+        let mut page = el().w_full().aspect_ratio(shape).fill(theme::white(1.0));
+        if let Some(picture) = s.pictures.get(&file.thumb_pdf) {
+            page = page.pixels_fit(picture.pixels(), SurfaceFit::Fill);
+        }
+        // The top of the page shows.
         card = card.child(
-            el().mt(12.0)
-                .w_full()
-                .max_h(220.0)
-                .clip_rounded(8.0)
-                .child(image(s, &file.thumb_pdf, size, [400.0, 600.0], 8.0)),
+            el().w_full()
+                .h(200.0)
+                .clip_corners([0.0, 0.0, 11.0, 11.0])
+                .border_sides([1.0, 0.0, 0.0, 0.0], theme::border())
+                .child(page),
         );
     }
     card.on_press(move |s: &mut State, tx: &mut Tx| {

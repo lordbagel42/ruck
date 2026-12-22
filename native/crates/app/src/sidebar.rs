@@ -44,7 +44,7 @@ pub struct Ui {
 struct Cache {
     order: u64,
     sections: Rc<[SidebarSection]>,
-    seen: Option<(u64, Page, (usize, usize))>,
+    seen: Option<(u64, Page, (usize, (usize, usize)))>,
     list: Rc<List>,
     waiting: Waiting,
 }
@@ -102,7 +102,7 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
         cache.sections = store.sidebar().into();
         cache.seen = None;
     }
-    let shown = (s.prefs.collapsed.len(), crate::drafts::count(s));
+    let shown = (s.prefs.collapsed.len(), crate::drafts::counts(&store));
     let seen = (store.sidebar_version, s.page.clone(), shown);
     if cache.seen.as_ref() != Some(&seen) {
         cache.seen = Some(seen);
@@ -115,7 +115,7 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
         if threads && on("enable_threads_view", true) || s.page == Page::Threads {
             rows.push(Row::Threads);
         }
-        let drafts = crate::drafts::count(s) > 0 || on("enable_sent_view", false);
+        let drafts = shown.1 != (0, 0) || on("enable_sent_view", false);
         if drafts || s.page == Page::Drafts {
             rows.push(Row::Drafts);
         }
@@ -550,19 +550,20 @@ fn draw(s: &State, line: &Row, sections: &[SidebarSection]) -> El {
         }
         Row::Drafts => {
             let selected = s.page == Page::Drafts;
-            let count = crate::drafts::count(s);
-            entry(s, "drafts", "Drafts & sent", Icon::Drafts, selected, false)
-                .children((count > 0).then(|| {
+            let (drafts, later) = crate::drafts::counts(&s.store());
+            let color = ink(s, selected, false).1;
+            let count = |icon: Icon, count: usize| {
+                (count > 0).then(|| {
                     row()
-                        .gap(4.0)
+                        .gap(2.0)
                         .center_y()
-                        .child(
-                            text(count.to_string())
-                                .font(theme::LABEL)
-                                .color(ink(s, selected, false).1),
-                        )
-                        .child(Icon::Edit.el(14.0, ink(s, selected, false).1))
-                }))
+                        .child(icon.el(14.0, color))
+                        .child(text(count.to_string()).font(theme::BODY).color(color))
+                })
+            };
+            entry(s, "drafts", "Drafts & sent", Icon::Drafts, selected, false)
+                .children(count(Icon::Edit, drafts))
+                .children(count(Icon::Schedule, later))
                 .on_press(|s: &mut State, tx: &mut Tx| crate::drafts::open(s, tx))
         }
         Row::Directory => {

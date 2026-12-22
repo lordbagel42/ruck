@@ -309,7 +309,7 @@ impl State {
         changed |= self.tick(now, tx);
         settings::sync_font(self, tx);
         changed |= overlay::tick(self, now, tx);
-        changed |= composer::tick(self, now);
+        changed |= composer::tick(self, now, tx);
         changed |= canvas::tick(self, now, tx);
         let expiry = {
             let mut store = self.store_mut();
@@ -377,6 +377,7 @@ impl State {
         self.connection_changed(&notice, tx);
         messages::landed(self, &notice, tx);
         canvas::landed(self, &notice, tx);
+        composer::sync::landed(self, &notice);
         notify::landed(self, &notice);
         self.plugins.notice(&notice);
     }

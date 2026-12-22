@@ -1,24 +1,23 @@
-//! The page with messages that are not sent, that wait for their time, and that were sent.
+//! The "Drafts & sent" page: what the user wrote and did not send, what waits for its time, and
+//! what went out.
 
-use rune::{Align, Cursor, Cx, El, Side, Tx, col, el, row, text};
-use taut_slack::Id;
+use std::rc::Rc;
+
+use rune::{Align, Cursor, Cx, El, Side, TextEdit, Tx, col, el, row, text};
 use taut_slack::engine::Cmd;
-use taut_slack::model::{Channel, Draft, Message};
+use taut_slack::model::Draft;
+use taut_slack::store::Store;
+use taut_slack::{Id, Ts};
 
-use crate::cards::{self, Card, Load};
-use crate::composer::{self, Spot};
+use crate::cards::{self, Card, List, Load};
+use crate::composer::{self, draft, sync};
 use crate::icons::Icon;
-use crate::menus::{self, Item};
+use crate::menus::{self, Item, Row};
 use crate::messages::body;
-use crate::overlay::{self, Confirm};
+use crate::overlay::{self, Confirm, Overlay};
 use crate::state::{Page, State};
-use crate::{sidebar, theme, times, ui};
-
-#[derive(Default)]
-pub struct Ui {
-    here: Tab,
-    sent: cards::List,
-}
+use crate::ui::{self, Look};
+use crate::{sidebar, theme, times};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Tab {
@@ -28,252 +27,218 @@ enum Tab {
     Sent,
 }
 
-/// One line of the first two tabs.
-struct Unsent {
-    /// The draft in a message box of this window.
-    spot: Option<Spot>,
-    /// The draft that Slack keeps.
-    draft: Draft,
+#[derive(Default)]
+pub struct Ui {
+    tab: Tab,
+    sent: List,
+    /// The message in the dialog that changes a scheduled one.
+    editing: Option<(Draft, TextEdit)>,
 }
 
-/// The drafts of the user, those in this window first.
-fn unsent(s: &State) -> Vec<Unsent> {
-    let mut out: Vec<Unsent> = composer::unsent(s)
-        .into_iter()
-        .map(|(spot, body)| Unsent {
-            draft: Draft {
-                channel: spot.channel.clone(),
-                thread: spot.thread,
-                body,
-                ..Draft::default()
-            },
-            spot: Some(spot),
-        })
-        .collect();
-    let store = s.store();
-    let kept = store.drafts.iter().filter(|draft| draft.at == 0);
-    let kept = kept.map(|draft| Unsent {
-        spot: None,
-        draft: draft.clone(),
-    });
-    out.extend(kept);
-    out
-}
-
-/// How many messages wait for the user to finish them.
-pub fn count(s: &State) -> usize {
-    let kept = s
-        .store()
-        .drafts
-        .iter()
-        .filter(|draft| draft.at == 0)
-        .count();
-    composer::unsent_count(s) + kept
+/// How many drafts there are, and how many messages wait for their time.
+pub fn counts(store: &Store) -> (usize, usize) {
+    let later = store.drafts.iter().filter(|draft| draft.at > 0).count();
+    (store.drafts.len() - later, later)
 }
 
 pub fn open(s: &mut State, tx: &mut Tx) {
     s.send(Cmd::Drafts);
     s.go(Page::Drafts, tx);
+    if s.drafts.tab == Tab::Sent {
+        load_sent(s);
+    }
 }
 
-fn show(s: &mut State, tab: Tab) {
-    s.drafts.here = tab;
-    if tab != Tab::Sent {
-        return;
-    }
+pub fn open_scheduled(s: &mut State, tx: &mut Tx) {
+    s.drafts.tab = Tab::Scheduled;
+    open(s, tx);
+}
+
+fn load_sent(s: &mut State) {
     if s.drafts.sent.load != Load::Done {
-        s.drafts.sent = cards::List::loading();
+        s.drafts.sent = List::loading();
     }
     let params = vec![
-        ("query", "from:me".to_owned()),
-        ("count", "40".into()),
-        ("sort", "timestamp".into()),
+        ("count", "50".to_owned()),
+        ("cursor", "*".to_owned()),
+        ("view", "channel_and_thread".to_owned()),
     ];
-    s.ask("search.messages", params, |s, result, _| {
-        let cards = result.map(|found| {
-            let matches = found["messages"]["matches"]
-                .as_array()
-                .into_iter()
-                .flatten();
-            matches
-                .filter_map(|hit| {
-                    Some(Card {
-                        channel: Id::new(hit["channel"]["id"].as_str()?),
-                        message: std::sync::Arc::new(Message::from_json(hit)?),
-                    })
+    s.ask("messages.sent.list", params, |s, result, _| {
+        let found = match result {
+            Ok(found) => found,
+            Err(error) => return s.drafts.sent.land(Err(error)),
+        };
+        let items = found["items"].as_array().into_iter().flatten();
+        let places: Vec<(Id, Ts)> = items
+            .filter_map(|item| {
+                let ts = item["message_ts"].as_str().and_then(Ts::parse)?;
+                Some((Id::new(item["channel_id"].as_str()?), ts))
+            })
+            .collect();
+        if places.is_empty() {
+            return s.drafts.sent.land(Ok(Vec::new()));
+        }
+        cards::fetch(s, &places.clone(), move |s, mut found, _| {
+            let cards = places.into_iter().filter_map(|place| {
+                let message = found.remove(&place)?;
+                Some(Card {
+                    channel: place.0,
+                    message,
                 })
-                .collect()
+            });
+            let cards = cards.collect();
+            s.drafts.sent.land(Ok(cards));
         });
-        s.drafts.sent.land(cards);
     });
 }
 
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let ui = &s.drafts;
-    let drafts = unsent(s);
-    let store = s.store();
-    let mut scheduled: Vec<Unsent> = store
-        .drafts
-        .iter()
-        .filter(|draft| draft.at > 0)
-        .map(|draft| Unsent {
-            spot: None,
-            draft: draft.clone(),
-        })
-        .collect();
-    drop(store);
-    scheduled.sort_by_key(|one| one.draft.at);
-    let tab = |key: &'static str, label: &str, tab: Tab, icon: Icon, count: usize| {
-        let label = if count > 0 {
-            format!("{label} {count}")
-        } else {
-            label.to_owned()
+    let (drafts, later) = counts(&s.store());
+    let tab = |key: &'static str, label: &str, count: usize, tab: Tab| {
+        let label = match count {
+            0 => label.to_owned(),
+            count => format!("{label} {count}"),
         };
-        ui::page_tab(key, &label, icon, ui.here == tab).on_press(move |s: &mut State| show(s, tab))
+        ui::tab(key, &label, ui.tab == tab).on_press(move |s: &mut State| {
+            s.drafts.tab = tab;
+            if tab == Tab::Sent {
+                load_sent(s);
+            }
+        })
     };
-    let tabs = row()
-        .role("tablist")
-        .w_full()
-        .h(37.0)
-        .px(12.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .child(tab(
-            "drafts-tab",
-            "Drafts",
-            Tab::Drafts,
-            Icon::Edit,
-            drafts.len(),
-        ))
-        .child(tab(
-            "scheduled-tab",
-            "Scheduled",
-            Tab::Scheduled,
-            Icon::Clock,
-            scheduled.len(),
-        ))
-        .child(tab("sent-tab", "Sent", Tab::Sent, Icon::Drafts, 0));
-    let lines = |list: Vec<Unsent>| {
-        col().w_full().px(20.0).children(
-            list.into_iter()
-                .enumerate()
-                .map(|(at, one)| line(s, at, one)),
-        )
+    let list: Vec<Draft> = {
+        let store = s.store();
+        let mut list: Vec<Draft> = store
+            .drafts
+            .iter()
+            .filter(|draft| (draft.at > 0) == (ui.tab == Tab::Scheduled))
+            .cloned()
+            .collect();
+        if ui.tab == Tab::Scheduled {
+            list.sort_by_key(|draft| draft.at);
+        }
+        list
     };
-    let list = match ui.here {
-        Tab::Drafts if drafts.is_empty() => ui::notice(
+    let content = match ui.tab {
+        Tab::Drafts if list.is_empty() => ui::notice(
             Icon::Edit,
-            "Draft messages to send when you are ready",
-            "Start to write a message anywhere, then find it here.",
+            "Draft messages to send when you’re ready",
+            "Start typing a message anywhere, then find it here.",
         ),
-        Tab::Scheduled if scheduled.is_empty() => ui::notice(
-            Icon::Clock,
+        Tab::Scheduled if list.is_empty() => ui::notice(
+            Icon::Schedule,
             "Write now, send later",
-            "Pick a time with the arrow beside the send button.",
+            "Schedule messages to be sent at a later date.",
         ),
-        Tab::Drafts => lines(drafts),
-        Tab::Scheduled => lines(scheduled),
-        Tab::Sent => cards::view(
-            s,
-            &ui.sent,
-            Icon::Drafts,
-            "Nothing sent yet",
-            "The messages you send show here.",
-        ),
+        Tab::Sent => {
+            let notice = ui.sent.load.view(
+                ui.sent.cards.is_empty(),
+                Icon::Send,
+                "Nothing sent yet",
+                "The messages that you send show here.",
+            );
+            notice.unwrap_or_else(|| {
+                col()
+                    .w_full()
+                    .gap(15.0)
+                    .children(ui.sent.cards.iter().map(|card| sent_card(s, card)))
+            })
+        }
+        _ => col()
+            .w_full()
+            .gap(15.0)
+            .children(list.iter().map(|draft| draft_card(s, draft))),
     };
     col()
         .w_full()
-        .grow(1.0)
+        .h_full()
         .min_h(0.0)
-        .child(ui::page_title("Drafts & sent"))
-        .child(tabs)
-        .child(ui::scroller("drafts-list").grow(1.0).py(16.0).child(list))
+        .fill(theme::raised())
+        .child(
+            ui::page_header("Drafts & sent")
+                .fill(theme::bg())
+                .border_sides([0.0; 4], theme::CLEAR),
+        )
+        .child(ui::tabs([
+            tab("tab-drafts", "Drafts", drafts, Tab::Drafts),
+            tab("tab-scheduled", "Scheduled", later, Tab::Scheduled),
+            tab("tab-sent", "Sent", 0, Tab::Sent),
+        ]))
+        .child(
+            ui::scroller("drafts-list")
+                .grow(1.0)
+                .child(col().w_full().padding(20.0).child(content)),
+        )
 }
 
-fn mark(s: &State, channel: &Channel) -> El {
-    let picture = match &channel.user {
-        Some(user) => ui::avatar(&s.pictures, s.store().user(user).map(|user| &**user), 36.0),
-        None if channel.is_dm() => ui::faces(s, &channel.people, 36.0),
+/// One message of the page: where it goes, its text and its time.
+fn card(
+    s: &State,
+    key: String,
+    channel: &Id,
+    thread: bool,
+    words: El,
+    when: String,
+    tools: Vec<El>,
+) -> El {
+    let known = s.store().channel(channel).cloned();
+    let person = known.as_ref().and_then(|channel| channel.user.clone());
+    let tile = match &person {
+        Some(user) => {
+            let user = s.store().user(user).cloned();
+            ui::avatar(&s.pictures, user.as_deref(), 36.0)
+        }
         None => el()
             .size(36.0, 36.0)
-            .radius(8.0)
             .center()
+            .radius(8.0)
             .fill(theme::surface())
-            .child(sidebar::channel_mark(s, channel, theme::muted())),
+            .children(
+                known
+                    .as_ref()
+                    .map(|channel| sidebar::channel_mark(s, channel, theme::text())),
+            ),
     };
-    el().child(picture)
-}
-
-fn line(s: &State, at: usize, one: Unsent) -> El {
-    let Unsent { spot, draft } = one;
-    let channel = s.store().channel(&draft.channel).cloned();
-    let name = match &channel {
-        Some(channel) if !channel.is_dm() => format!("#{}", s.channel_name(&draft.channel)),
-        Some(_) => s.channel_name(&draft.channel).to_string(),
-        None => "No recipient yet".to_owned(),
+    let name = if known.as_ref().is_none_or(|channel| channel.is_dm()) {
+        s.channel_name(channel).to_string()
+    } else {
+        format!("#{}", s.channel_name(channel))
     };
-    let words = body::plain(s, &draft.body).replace('\n', " ");
-    let when = (draft.at > 0).then(|| format!("Sends {}", times::name(s, draft.at)));
-    let (opened, thrown) = ((spot.clone(), draft.clone()), (spot, draft.clone()));
-    let timed = draft.clone();
-    let button = |part: &str, label: &str, icon: Icon| {
-        ui::icon_button(format!("draft-{at}-{part}"), label, icon)
+    let name = if thread {
+        format!("Thread in {name}")
+    } else {
+        name
     };
-    let mut tools = row()
-        .px(2.0)
-        .py(2.0)
-        .radius(8.0)
-        .fill(theme::bg())
-        .border(1.0, theme::edge())
-        .group_opacity(0.0, 1.0);
-    if draft.at > 0 {
-        tools = tools
-            .child(button("now", "Send now", Icon::Send).on_press({
-                let draft = draft.clone();
-                move |s: &mut State, tx: &mut Tx| send_now(s, &draft, tx)
-            }))
-            .child(button("time", "Change the time", Icon::Clock).on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    let rows = times::schedule(s).into_iter().map(|(label, at)| {
-                        let draft = timed.clone();
-                        Item::plain(label, move |s, _| {
-                            let draft = Draft {
-                                at,
-                                ..draft.clone()
-                            };
-                            s.send(Cmd::SaveDraft(Box::new(draft)));
-                        })
-                        .into()
-                    });
-                    menus::show(s, rows.collect(), [0.0, 0.0], tx);
-                    menus::beside(s, format!("draft-{at}-time"), Side::Bottom, Align::End);
-                },
-            ));
-    }
-    let tools = tools.child(
-        button("delete", "Delete", Icon::Trash)
-            .on_press(move |s: &mut State| ask_delete(s, thrown.clone())),
-    );
+    let bar = (!tools.is_empty()).then(|| {
+        row()
+            .pin(None, Some(11.0), Some(11.0), None)
+            .h(38.0)
+            .px(2.0)
+            .radius(6.0)
+            .fill(theme::bg())
+            .border(1.0, theme::border())
+            .center_y()
+            .group_opacity(0.0, 1.0)
+            .children(tools)
+    });
     row()
-        .key(format!("draft-{at}"))
+        .key(key)
         .role("link")
-        .label(format!("{name}: {words}"))
+        .label(name.clone())
         .hover_group()
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w_full()
-        .min_h(68.0)
-        .px(12.0)
-        .py(12.0)
-        .gap(12.0)
+        .padding(12.0)
+        .gap(10.0)
         .items_start()
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .hover_fill(theme::hover())
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            let (spot, draft) = opened.clone();
-            edit(s, spot, draft, tx);
-        })
-        .children(channel.map(|channel| mark(s, &channel)))
+        .radius(12.0)
+        .fill(theme::bg())
+        .border(1.0, theme::border())
+        .hover_border(theme::edge())
+        .child(tile)
         .child(
             col()
                 .grow(1.0)
@@ -287,68 +252,251 @@ fn line(s: &State, at: usize, one: Unsent) -> El {
                             text(name)
                                 .font(theme::NAME)
                                 .color(theme::text())
+                                .grow(1.0)
                                 .shrink()
                                 .truncate(),
                         )
-                        .children(
-                            draft
-                                .thread
-                                .map(|_| text("Thread").font(theme::LABEL).color(theme::muted())),
-                        )
-                        .children(
-                            when.map(|when| text(when).font(theme::LABEL).color(theme::muted())),
-                        ),
+                        .child(text(when).font(theme::LABEL).color(theme::muted())),
                 )
-                .child(
-                    text(words)
-                        .font(theme::BODY)
-                        .color(theme::muted())
-                        .wrap()
-                        .max_lines(2),
-                ),
+                .child(words),
         )
-        .child(el().child(tools).pin(None, Some(10.0), Some(12.0), None))
+        .children(bar)
 }
 
-/// Opens the message box that has the draft. A draft that Slack keeps moves into the box.
-fn edit(s: &mut State, spot: Option<Spot>, draft: Draft, tx: &mut Tx) {
-    if draft.channel.is_empty() {
-        return;
-    }
-    if spot.is_none() {
-        composer::take_draft(s, &draft);
-        s.send(Cmd::DropDraft(Box::new(draft.clone())));
-        s.store_mut().drafts.retain(|known| known.id != draft.id);
-    }
-    s.open_channel(&draft.channel, tx);
-    if let Some(root) = draft.thread {
-        s.open_thread(&draft.channel, root, tx);
-    }
+fn words(line: String) -> El {
+    text(line)
+        .font(theme::BODY)
+        .color(theme::muted())
+        .w_full()
+        .wrap()
+        .max_lines(2)
 }
 
-fn send_now(s: &mut State, draft: &Draft, tx: &mut Tx) {
-    let text: String = taut_slack::body::to_mrkdwn(&draft.body);
-    s.send_text(draft.channel.clone(), draft.thread, text);
-    s.send(Cmd::DropDraft(Box::new(draft.clone())));
-    s.store_mut().drafts.retain(|known| known.id != draft.id);
-    s.toast("Sent the message".into(), tx);
+fn sent_card(s: &State, card: &Card) -> El {
+    let (channel, message) = (card.channel.clone(), &card.message);
+    let (ts, root) = (message.ts, message.thread_ts.filter(|_| message.is_reply()));
+    self::card(
+        s,
+        format!("sent-{channel}-{ts}"),
+        &channel,
+        root.is_some(),
+        words(cards::words(s, message)),
+        ui::when(ts),
+        Vec::new(),
+    )
+    .on_press(move |s: &mut State, tx: &mut Tx| match root {
+        Some(root) => s.open_reply(&channel, root, ts, tx),
+        None => s.open_message(&channel, ts, tx),
+    })
 }
 
-fn ask_delete(s: &mut State, (spot, draft): (Option<Spot>, Draft)) {
+fn draft_card(s: &State, draft: &Draft) -> El {
+    let key = format!("draft-{}", draft.id);
+    let tool = |name: &str, label: &str, icon: Icon| {
+        ui::icon_button(format!("{key}-{name}"), label, icon).size(32.0, 32.0)
+    };
+    let (edited, planned, sent, gone) =
+        (draft.clone(), draft.clone(), draft.clone(), draft.clone());
+    let later = format!("{key}-later");
+    let plan = tool(
+        "later",
+        if draft.at > 0 {
+            "Reschedule"
+        } else {
+            "Schedule for later"
+        },
+        Icon::Schedule,
+    )
+    .on_press(move |s: &mut State, tx: &mut Tx| reschedule(s, planned.clone(), later.clone(), tx));
+    let send = tool("send", "Send now", Icon::Drafts)
+        .on_press(move |s: &mut State, _: &mut Tx| confirm_send(s, sent.clone()));
+    let edit = tool("edit", "Edit draft", Icon::Edit)
+        .on_press(move |s: &mut State, tx: &mut Tx| change_text(s, &edited, tx));
+    let tools = if draft.at > 0 {
+        let under = format!("{key}-more");
+        let more = tool("more", "More actions", Icon::More);
+        let more = more.on_press(move |s: &mut State, tx: &mut Tx| {
+            let (kept, gone) = (gone.clone(), gone.clone());
+            let rows: Vec<Row> = vec![
+                Item::plain("Cancel schedule and save to drafts", move |s, _| {
+                    // Slack keeps the time of a draft that it knows, so this makes a new one.
+                    sync::remove(s, kept.clone());
+                    s.send(Cmd::SaveDraft(Box::new(Draft {
+                        id: String::new(),
+                        updated: String::new(),
+                        at: 0,
+                        ..kept.clone()
+                    })));
+                })
+                .into(),
+                Item::plain("Delete", move |s, _| confirm_delete(s, gone.clone()))
+                    .danger()
+                    .into(),
+            ];
+            menus::show(s, rows, [0.0; 2], tx);
+            menus::beside(s, under.clone(), Side::Bottom, Align::End);
+        });
+        vec![edit, plan, send, more]
+    } else {
+        let gone = tool("delete", "Delete draft", Icon::Trash)
+            .on_press(move |s: &mut State, _: &mut Tx| confirm_delete(s, gone.clone()));
+        vec![gone, edit, plan, send]
+    };
+    let when = if draft.at > 0 {
+        let when = times::on(s, draft.at);
+        format!("Send {}", when.strip_prefix("on ").unwrap_or(&when))
+    } else {
+        Ts::parse(&draft.updated).map(ui::when).unwrap_or_default()
+    };
+    let opened = draft.clone();
+    card(
+        s,
+        key.clone(),
+        &draft.channel,
+        draft.thread.is_some(),
+        words(body::plain(s, &draft.body).replace('\n', " ")),
+        when,
+        tools,
+    )
+    .on_press(move |s: &mut State, tx: &mut Tx| change_text(s, &opened, tx))
+}
+
+/// A draft opens in its message box. What waits for its time opens in a dialog, because it must
+/// still go out when the user closes the app.
+fn change_text(s: &mut State, draft: &Draft, tx: &mut Tx) {
+    if draft.at == 0 {
+        return sync::show(s, draft, tx);
+    }
+    let text = draft::fill(s, &draft.body);
+    s.drafts.editing = Some((draft.clone(), text));
+    tx.instant();
+    tx.focus_when_shown("scheduled-text", false);
+    overlay::push(s, Overlay::Scheduled);
+}
+
+pub fn edit_view(s: &State) -> El {
+    let Some((_, edit)) = &s.drafts.editing else {
+        return col();
+    };
+    let field = composer::rich_input(s, edit)
+        .key("scheduled-text")
+        .label("Message")
+        .w_full()
+        .min_h(100.0)
+        .max_h(320.0)
+        .px(12.0)
+        .py(8.0)
+        .radius(8.0)
+        .border(1.0, theme::input_edge())
+        .on_edit_opt(|s: &mut State| s.drafts.editing.as_mut().map(|(_, edit)| edit));
+    ui::modal(
+        "scheduled",
+        "Edit scheduled message",
+        520.0,
+        vec![field],
+        vec![
+            rune::spacer(),
+            ui::button("scheduled-cancel", "Cancel", Look::Plain).on_press(overlay::close),
+            ui::button("scheduled-save", "Save", Look::Primary).on_press(
+                |s: &mut State, tx: &mut Tx| {
+                    if let Some((draft, edit)) = s.drafts.editing.take() {
+                        let body = draft::read(&edit);
+                        if !body.is_empty() {
+                            change(s, Draft { body, ..draft });
+                        }
+                    }
+                    overlay::close(s, tx);
+                },
+            ),
+        ],
+        overlay::close,
+    )
+}
+
+/// Shows a change at once, then tells Slack.
+fn change(s: &mut State, draft: Draft) {
+    let mut store = s.store_mut();
+    if let Some(known) = store.drafts.iter_mut().find(|known| known.id == draft.id) {
+        *known = draft.clone();
+    }
+    drop(store);
+    s.send(Cmd::SaveDraft(Box::new(draft)));
+}
+
+fn reschedule(s: &mut State, draft: Draft, anchor: String, tx: &mut Tx) {
+    let mut rows = vec![Row::Heading("Schedule message".to_owned())];
+    for (label, at) in times::schedule(s) {
+        let draft = draft.clone();
+        rows.push(
+            Item::plain(label, move |s, _| {
+                change(
+                    s,
+                    Draft {
+                        at,
+                        ..draft.clone()
+                    },
+                );
+            })
+            .into(),
+        );
+    }
+    rows.push(Row::Line);
+    rows.push(
+        Item::plain("Custom time", move |s, tx| {
+            let draft = draft.clone();
+            let then = Rc::new(move |s: &mut State, at, _: &mut Tx| {
+                change(
+                    s,
+                    Draft {
+                        at,
+                        ..draft.clone()
+                    },
+                );
+            });
+            times::ask(s, "Schedule message", "Schedule Message", then, tx);
+        })
+        .into(),
+    );
+    menus::show(s, rows, [0.0; 2], tx);
+    menus::beside(s, anchor, Side::Bottom, Align::End);
+    menus::width(s, 260.0);
+}
+
+fn confirm_send(s: &mut State, draft: Draft) {
+    let place = ui::place_name(s, &draft.channel);
     overlay::confirm(
         s,
         Confirm {
-            title: "Delete this message?".into(),
-            text: "You cannot get it back.".into(),
+            title: "Send message now?".into(),
+            text: format!("This sends the message to {place}."),
+            ok: "Send now".into(),
+            danger: false,
+            run: Rc::new(move |s, tx| {
+                sync::discard(s, draft.clone());
+                composer::send_draft(s, &draft, tx);
+            }),
+        },
+    );
+}
+
+fn confirm_delete(s: &mut State, draft: Draft) {
+    let later = draft.at > 0;
+    let place = ui::place_name(s, &draft.channel);
+    overlay::confirm(
+        s,
+        Confirm {
+            title: if later {
+                "Delete scheduled message?".into()
+            } else {
+                "Delete draft?".into()
+            },
+            text: format!(
+                "Are you sure you want to delete this {} to {place}?",
+                if later { "message" } else { "draft" }
+            ),
             ok: "Delete".into(),
             danger: true,
-            run: std::rc::Rc::new(move |s, _| match &spot {
-                Some(spot) => composer::forget(s, spot),
-                None => {
-                    s.send(Cmd::DropDraft(Box::new(draft.clone())));
-                    s.store_mut().drafts.retain(|known| known.id != draft.id);
-                }
-            }),
+            run: Rc::new(move |s, _| sync::discard(s, draft.clone())),
         },
     );
 }

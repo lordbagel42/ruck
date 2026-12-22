@@ -5,6 +5,7 @@ pub mod draft;
 pub mod forward;
 pub mod link;
 pub mod rules;
+pub mod sync;
 mod upload;
 
 use std::rc::Rc;
@@ -67,6 +68,12 @@ pub struct Draft {
     pub files: Vec<upload::Attached>,
     /// Also show the reply in the channel.
     pub broadcast: bool,
+    /// The copy that Slack has.
+    saved: Option<taut_slack::model::Draft>,
+    /// When to look whether Slack needs a new copy.
+    due: Option<f64>,
+    /// When the text changed last.
+    touched: f64,
 }
 
 impl Default for Draft {
@@ -75,6 +82,9 @@ impl Default for Draft {
             text: draft::blank(),
             files: Vec::new(),
             broadcast: false,
+            saved: None,
+            due: None,
+            touched: 0.0,
         }
     }
 }
@@ -91,6 +101,7 @@ pub struct Ui {
     forward: forward::Ui,
     link: link::Ui,
     upload: upload::Ui,
+    sync: sync::Ui,
 }
 
 impl Default for Ui {
@@ -105,6 +116,7 @@ impl Default for Ui {
             forward: forward::Ui::default(),
             link: link::Ui::default(),
             upload: upload::Ui::default(),
+            sync: sync::Ui::default(),
         }
     }
 }
@@ -132,32 +144,10 @@ impl Ui {
     }
 }
 
-/// What the user wrote and did not send, by message box.
-pub fn unsent(s: &State) -> Vec<(Spot, Body)> {
-    let mut out: Vec<_> = waiting(s)
-        .map(|(spot, draft)| (spot.clone(), draft::read(&draft.text)))
-        .collect();
-    out.sort_by(|(a, _), (b, _)| (&a.channel, a.thread).cmp(&(&b.channel, b.thread)));
-    out
-}
-
-pub fn unsent_count(s: &State) -> usize {
-    waiting(s).count()
-}
-
 fn waiting(s: &State) -> impl Iterator<Item = (&Spot, &Draft)> {
     s.composer.drafts.iter().filter(|(spot, draft)| {
         spot.edit.is_none() && (!draft.text.text.trim().is_empty() || !draft.files.is_empty())
     })
-}
-
-/// Puts a draft that Slack kept into its message box.
-pub fn take_draft(s: &mut State, kept: &taut_slack::model::Draft) {
-    let spot = Spot::new(&kept.channel, kept.thread);
-    let text = draft::fill(s, &kept.body);
-    let draft = s.composer.draft_mut(&spot);
-    draft.text = text;
-    draft.broadcast = kept.broadcast;
 }
 
 /// Throws a draft away.
@@ -193,6 +183,7 @@ fn in_code(edit: &TextEdit) -> bool {
 /// Another conversation opened.
 pub fn opened(s: &mut State, tx: &mut Tx) {
     s.composer.complete.close();
+    sync::flush(s, tx);
     if let Some(channel) = s.shared.open.borrow().channel.clone() {
         s.composer.last = Some(Spot::new(&channel, None));
     }
@@ -226,7 +217,7 @@ pub fn insert(s: &mut State, text: &str, tx: &mut Tx) {
         Some((id, label)) => edit.insert_pill(id, &label),
         None => edit.insert(text),
     }
-    changed(s, &spot, tx);
+    edited(s, &spot, tx);
     tx.focus(key(&spot), false);
 }
 
@@ -238,7 +229,7 @@ pub fn insert_emoji(s: &mut State, name: &str, more: bool, tx: &mut Tx) {
         edit.insert_pill(id, &label);
         edit.insert(" ");
     }
-    changed(s, &spot, tx);
+    edited(s, &spot, tx);
     // The picker keeps the keyboard while the user picks more.
     if !more {
         tx.focus(key(&spot), false);
@@ -342,7 +333,8 @@ pub fn uploaded(s: &mut State, id: u64, progress: &Progress, _: &mut Tx) {
 }
 
 /// Runs what waits for a time. Returns whether something visible changed.
-pub fn tick(s: &mut State, now: f64) -> bool {
+pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    sync::tick(s, now, tx);
     complete::tick(s, now)
 }
 
@@ -383,7 +375,7 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
             }
         }
     }
-    changed(s, spot, tx);
+    edited(s, spot, tx);
     if spot.edit.is_none() && !s.composer.text_mut(spot).text.trim().is_empty() {
         notify(s, spot, tx.clock());
     }
@@ -417,7 +409,13 @@ fn emoticon(s: &mut State, spot: &Spot) {
     });
 }
 
-/// Call after each change to the text or the caret.
+/// Call after each change to the text.
+fn edited(s: &mut State, spot: &Spot, tx: &mut Tx) {
+    sync::touch(s, spot, tx);
+    changed(s, spot, tx);
+}
+
+/// Call after each move of the caret.
 fn changed(s: &mut State, spot: &Spot, tx: &mut Tx) {
     if s.composer.last.as_ref() != Some(spot) {
         s.composer.last = Some(spot.clone());
@@ -457,7 +455,7 @@ fn toggle(s: &mut State, spot: &Spot, format: Format, tx: &mut Tx) {
                 edit.insert("\n");
                 edit.set_block(Line::Paragraph);
             });
-            changed(s, spot, tx);
+            edited(s, spot, tx);
         }
         Format::Link => return link::open(s, spot, tx),
     }
@@ -524,7 +522,7 @@ fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
                 mods: rune::Mods::NONE,
             };
             edit.key(&plain, None);
-            changed(s, spot, tx);
+            edited(s, spot, tx);
             true
         }
         Key::Enter if !mods.alt => {
@@ -727,10 +725,7 @@ fn schedule(s: &mut State, spot: &Spot, at: i64, tx: &mut Tx) {
                 at,
                 ..Default::default()
             })));
-            let when = times::name(s, at);
-            let place = s.channel_name(&spot.channel).to_string();
             clear(s, spot);
-            s.toast(format!("The message to {place} goes out {when}"), tx);
         }
         Outcome::Taken => clear(s, spot),
         Outcome::Cancel | Outcome::Ask { .. } => {}
@@ -739,8 +734,22 @@ fn schedule(s: &mut State, spot: &Spot, at: i64, tx: &mut Tx) {
 }
 
 fn clear(s: &mut State, spot: &Spot) {
-    s.composer.drafts.remove(spot);
+    let mut draft = s.composer.drafts.remove(spot).unwrap_or_default();
+    sync::finished(s, spot, &mut draft);
     s.composer.typed = None;
+}
+
+/// Sends what waited on the page of drafts.
+pub fn send_draft(s: &mut State, draft: &taut_slack::model::Draft, tx: &mut Tx) {
+    let spot = Spot::new(&draft.channel, draft.thread);
+    let written = body::to_mrkdwn(&draft.body);
+    let (text, content) = match s.plugins.before_send(&spot.open(), &written) {
+        Outcome::Cancel | Outcome::Taken => return,
+        Outcome::Send(text) if text != written => (text, None),
+        Outcome::Send(_) | Outcome::Ask { .. } => (written, Some(draft.body.clone())),
+    };
+    tx.instant();
+    upload::send_message(s, &spot, text, content, draft.broadcast, Vec::new());
 }
 
 /// Gives the plugins their say, then sends.
@@ -773,7 +782,8 @@ fn send(s: &mut State, spot: &Spot, content: Body, tx: &mut Tx) {
 }
 
 fn deliver(s: &mut State, spot: &Spot, text: String, content: Option<Body>, tx: &mut Tx) {
-    let draft = s.composer.drafts.remove(spot).unwrap_or_default();
+    let mut draft = s.composer.drafts.remove(spot).unwrap_or_default();
+    sync::finished(s, spot, &mut draft);
     s.composer.typed = None;
     tx.instant();
     upload::send_message(s, spot, text, content, draft.broadcast, draft.files);
@@ -808,6 +818,7 @@ pub fn view(s: &State, channel: &Id, thread: Option<Ts>, cx: &mut Cx<State>) -> 
         area = area.children(s.plugins.composer_banner::<State>(&spot.open(), &text));
     }
     area.children(upload::progress_view(s, &spot))
+        .children(scheduled_note(s, &spot))
         // Slack lets the box take half of the window.
         .child(message_box(
             s,
@@ -817,6 +828,53 @@ pub fn view(s: &State, channel: &Id, thread: Option<Ts>, cx: &mut Cx<State>) -> 
         ))
         .child(status_line(s, &spot))
         .gap(0.0)
+}
+
+/// The strip over the box that says when Slack sends what waits here.
+fn scheduled_note(s: &State, spot: &Spot) -> Option<El> {
+    let (count, at) = {
+        let store = s.store();
+        let waiting = store.drafts.iter().filter(|draft| {
+            draft.at > 0 && draft.channel == spot.channel && draft.thread == spot.thread
+        });
+        let times: Vec<i64> = waiting.map(|draft| draft.at).collect();
+        (times.len(), times.into_iter().min()?)
+    };
+    let line = if count > 1 {
+        format!("You have {count} scheduled messages.")
+    } else {
+        format!("Your message will be sent {}.", times::on(s, at))
+    };
+    let link = text("See all scheduled messages")
+        .key(format!("{}-scheduled", key(spot)))
+        .role("link")
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .font(theme::LABEL_BOLD)
+        .color(theme::link())
+        .on_press(crate::drafts::open_scheduled);
+    Some(
+        row()
+            .w_full()
+            // It ends under the round corners of the box.
+            .h(50.0)
+            .mb(-8.0)
+            .pb(8.0)
+            .px(12.0)
+            .gap(12.0)
+            .center_y()
+            .radius(8.0)
+            .fill(theme::raised())
+            .child(Icon::Schedule.el(18.0, theme::muted()))
+            .child(
+                row()
+                    .shrink()
+                    .gap(4.0)
+                    .child(text(line).font(theme::LABEL).color(theme::body()))
+                    .child(link),
+            ),
+    )
 }
 
 /// The box that takes the place of a message's content while the user edits it.
@@ -1223,7 +1281,7 @@ fn headings(s: &State, spot: &Spot, block: Line) -> El {
                 let on = now.unwrap_or_default() == line;
                 Item::new(label, icon, move |s, tx| {
                     s.composer.text_mut(&spot).set_block(line);
-                    changed(s, &spot, tx);
+                    edited(s, &spot, tx);
                     tx.focus(key(&spot), false);
                 })
                 .checked(on)
@@ -1267,9 +1325,10 @@ fn broadcast(s: &State, spot: &Spot, on: bool) -> El {
         .center_y()
         .child(mark)
         .child(text(label).font(theme::LABEL).color(theme::muted()))
-        .on_press(move |s: &mut State, _: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             let draft = s.composer.draft_mut(&spot);
             draft.broadcast = !draft.broadcast;
+            sync::touch(s, &spot, tx);
         })
 }
 
@@ -1318,7 +1377,7 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>) -> El {
                     let before = edit.text[..edit.range().0].chars().next_back();
                     let space = before.is_some_and(|c| !c.is_whitespace());
                     edit.insert(if space { " @" } else { "@" });
-                    changed(s, &named, tx);
+                    edited(s, &named, tx);
                     tx.focus(key(&named), false);
                 },
             ),
@@ -1331,7 +1390,7 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>) -> El {
         } else {
             slash.on_press(move |s: &mut State, tx: &mut Tx| {
                 s.composer.text_mut(&slashed).insert("/");
-                changed(s, &slashed, tx);
+                edited(s, &slashed, tx);
                 tx.focus(key(&slashed), false);
             })
         };
@@ -1371,7 +1430,23 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>) -> El {
                     .on_press(move |s: &mut State, tx: &mut Tx| save_edit(s, &saved, tx)),
             );
     }
-    line.child(send_buttons(spot, ready))
+    line.children(written.then(|| {
+        let (anchor, spot) = (at("drafts"), spot.clone());
+        let open = menus::is_open(s, &anchor);
+        let button = face(anchor.clone(), "Manage drafts")
+            .size(34.0, 28.0)
+            .mr(4.0)
+            .child(Icon::Edit.el(18.0, theme::muted()))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                sync::menu(s, &spot, anchor.clone(), tx);
+            });
+        if open {
+            button.fill(theme::surface())
+        } else {
+            button
+        }
+    }))
+    .child(send_buttons(spot, ready))
 }
 
 /// The round button that adds something to the message.

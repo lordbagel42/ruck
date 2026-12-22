@@ -137,6 +137,27 @@ pub fn name(s: &State, secs: i64) -> String {
     format!("{name} at {}", clock(s, (secs - at(day, 0)) / 60))
 }
 
+/// `tomorrow at 9:00 AM`, or `on December 28th at 9:00 AM`.
+pub fn on(s: &State, secs: i64) -> String {
+    let day = day_of(secs);
+    let time = clock(s, (secs - at(day, 0)) / 60);
+    match day - day_of(now()) {
+        0 => format!("today at {time}"),
+        1 => format!("tomorrow at {time}"),
+        _ => {
+            let (_, month, day) = date(day);
+            let end = match (day % 10, day / 10) {
+                (1, tens) if tens != 1 => "st",
+                (2, tens) if tens != 1 => "nd",
+                (3, tens) if tens != 1 => "rd",
+                _ => "th",
+            };
+            let month = MONTHS[month as usize - 1];
+            format!("on {month} {day}{end} at {time}")
+        }
+    }
+}
+
 /// The mornings that Slack offers: this one or the next one, and Monday's.
 fn mornings(s: &State, early: bool) -> Vec<(String, i64)> {
     let now = now();

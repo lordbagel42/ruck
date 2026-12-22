@@ -1,4 +1,4 @@
-//! What the pages around the conversations load: activity, saved messages, drafts, links and the
+//! What the pages around the conversations load: activity, saved messages, links and the
 //! sections of the sidebar.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -271,6 +271,24 @@ impl World {
                     out.insert(id.to_owned(), found.collect());
                 }
                 Ok(json!({"messages": out}))
+            }
+            "messages.sent.list" => {
+                let mine = self.channels.iter().flat_map(|(id, channel)| {
+                    let mine = channel.messages.iter().filter(|(_, message)| {
+                        message["user"] == me && message["subtype"].is_null()
+                    });
+                    mine.map(move |(at, message)| {
+                        (*at, json!({"channel_id": id, "message_ts": message["ts"], "thread_ts": message["thread_ts"]}))
+                    })
+                });
+                let mut mine: Vec<(u64, Value)> = mine.collect();
+                mine.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+                let count = params
+                    .get("count")
+                    .and_then(|count| count.parse().ok())
+                    .unwrap_or(25);
+                let items: Vec<Value> = mine.into_iter().take(count).map(|(_, one)| one).collect();
+                Ok(json!({"items": items, "pagination": {"next_cursor": ""}}))
             }
             "activity.feed" => Ok(self.activity(me, params)),
             "activity.markRead" | "activity.markAllRead" | "activity.mark" => {

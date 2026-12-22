@@ -607,7 +607,10 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                     "last_updated_ts": ts(crate::world::now()), "is_from_composer": true,
                     "is_deleted": false, "is_sent": false,
                 });
-                world.drafts.insert(key, draft.clone());
+                world.drafts.insert(key.clone(), draft.clone());
+                if due > 0 {
+                    tokio::spawn(send_later(state.clone(), key, due));
+                }
                 let kind = if new { "draft_create" } else { "draft_update" };
                 world.outbox.push(Broadcast {
                     audience: Audience::User(me.into()),
@@ -1253,6 +1256,30 @@ async fn answer(state: State, channel: String, me: String, message: Value) {
         reply["thread_ts"] = json!(thread);
     }
     state.change(|world| world.post(&channel, reply)).ok();
+}
+
+/// Posts a scheduled message when its time comes, if it still waits for that time.
+async fn send_later(state: State, key: (String, String), due: i64) {
+    let left = due.saturating_mul(1_000_000) as u64;
+    sleep(Duration::from_micros(left.saturating_sub(now()))).await;
+    let sent = state.change(|world| {
+        let waits = |draft: &Value| draft["date_scheduled"] == due;
+        if !world.drafts.get(&key).is_some_and(waits) {
+            return Err("draft_not_found");
+        }
+        let draft = world.drafts.remove(&key).ok_or("draft_not_found")?;
+        let to = &draft["destinations"][0];
+        let mut message = json!({"user": key.0, "text": "", "blocks": draft["blocks"]});
+        if to["thread_ts"].is_string() {
+            message["thread_ts"] = to["thread_ts"].clone();
+        }
+        world.outbox.push(Broadcast {
+            audience: Audience::User(key.0.clone()),
+            event: json!({"type": "draft_send", "draft_id": key.1}),
+        });
+        world.post(to["channel_id"].as_str().unwrap_or_default(), message)
+    });
+    sent.ok();
 }
 
 /// Other people talk, type and react.

@@ -828,8 +828,8 @@ fn ink(s: &State, selected: bool, unread: bool) -> (rune::TextStyle, rune::Color
 
 pub fn entry(
     s: &State,
-    key: &'static str,
-    label: &'static str,
+    key: impl rune::IntoMemoKey,
+    label: &str,
     icon: Icon,
     selected: bool,
     unread: bool,
@@ -838,11 +838,11 @@ pub fn entry(
     shell(s, selected)
         .key(key)
         .role("link")
-        .label(label)
+        .label(label.to_owned())
         .pl(6.0)
         .child(el().size(20.0, 20.0).center().child(icon.el(16.0, color)))
         .child(
-            text(label)
+            text(label.to_owned())
                 .font(font)
                 .color(color)
                 .grow(1.0)

@@ -64,6 +64,7 @@ pub fn name(s: &State, item: &Inline) -> String {
         Inline::User(user, _) => format!("@{}", s.user_name(user)),
         Inline::Channel { id, name, .. } => format!("#{}", channel_label(s, id, name.as_deref())),
         Inline::Usergroup { handle, .. } => group_label(handle.as_deref()),
+        Inline::Token { id, .. } => crate::builder::label(s, id),
         _ => String::new(),
     }
 }
@@ -707,6 +708,10 @@ impl<'a> Run<'a> {
             Inline::Usergroup { id, handle } => {
                 let label = group_label(handle.as_deref());
                 self.mention(&label, format!("g:{id}"), Style::default(), false);
+            }
+            Inline::Token { id, .. } => {
+                let label = crate::builder::label(self.s, id);
+                self.mention(&label, String::new(), Style::default(), false);
             }
             Inline::Broadcast(kind) => {
                 let label = format!("@{}", kind.name());

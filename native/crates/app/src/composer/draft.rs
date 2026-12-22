@@ -65,6 +65,10 @@ pub fn pill(s: &State, item: &Inline) -> Option<(String, String)> {
             )
         }
         Inline::Broadcast(kind) => (format!("!{}", kind.name()), format!("@{}", kind.name())),
+        Inline::Token { id, kind } => {
+            let label = crate::builder::label(s, id);
+            (format!("{id}{kind}"), format!("{{ }} {label}"))
+        }
         Inline::Emoji(name) => {
             let glyph = emoji::unicode(name);
             let shown = glyph.unwrap_or_else(|| format!(":{name}:"));
@@ -84,6 +88,13 @@ pub fn pill_item(id: &str, style: Style) -> Option<Inline> {
             name: None,
             style,
         },
+        "{" => {
+            let end = id.find("}}")? + 2;
+            Inline::Token {
+                id: id[..end].to_owned(),
+                kind: id[end..].to_owned(),
+            }
+        }
         ":" => Inline::Emoji(rest.trim_end_matches(':').to_owned()),
         "!" => match rest {
             "here" => Inline::Broadcast(Broadcast::Here),

@@ -5,6 +5,7 @@
 
 mod activity;
 mod blocks;
+mod builder;
 mod canvas;
 mod cards;
 mod channel_admin;

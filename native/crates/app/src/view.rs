@@ -10,9 +10,10 @@ use crate::state::{Page, Pane, State, Tab};
 use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
-    activity, canvas, channel_tabs, chrome, compose, composer, details, directory, documents,
-    drafts, files, header, huddle, lists, messages, overlay, own_theme, peek, plugin_ui, profile,
-    search, settings, shortcuts, sidebar, sign_in, simple, switcher, theme, ui, unreads, workflows,
+    activity, builder, canvas, channel_tabs, chrome, compose, composer, details, directory,
+    documents, drafts, files, header, huddle, lists, messages, overlay, own_theme, peek, plugin_ui,
+    profile, search, settings, shortcuts, sidebar, sign_in, simple, switcher, theme, ui, unreads,
+    workflows,
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -177,6 +178,10 @@ pub const SCENES: &[Scene] = &[
     }),
     ("workflow-consent", |s| {
         s.scene = Some(|s, tx| start_workflow(s, "Ft0SUMMARY00", tx));
+    }),
+    ("workflow-new", |s| s.scene = Some(builder::create)),
+    ("workflow-builder", |s| {
+        s.scene = Some(|s, tx| builder::open(s, "Wf0GOODMORNING", tx));
     }),
     ("compose", |s| {
         s.scene = Some(compose::open);
@@ -836,6 +841,8 @@ pub fn page(s: &State, cx: &mut Cx<State>) -> El {
         Page::Drafts => page.child(drafts::view(s, cx)),
         Page::Files => page.child(files::view(s, cx)),
         Page::Workflows => page.child(workflows::view(s, cx)),
+        Page::Workflow(_) => page.child(builder::view(s, cx)),
+        Page::Runs(_) => page.child(builder::runs_view(s)),
         Page::Apps => page.child(workflows::apps_view(s)),
         Page::Unreads => page.child(unreads::view(s, cx)),
         Page::Blank => page.child(blank(s)),

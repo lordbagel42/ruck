@@ -16,7 +16,7 @@ use crate::messages::when;
 use crate::overlay::{self, Confirm, Overlay};
 use crate::state::{Page, State};
 use crate::ui::{self, Look};
-use crate::{blocks, cards, channel_tabs, sidebar, theme};
+use crate::{blocks, builder, cards, channel_tabs, sidebar, theme};
 
 const ROW: f32 = 71.0;
 /// How many seconds the user must pause before Slack searches.
@@ -343,6 +343,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) {
     if s.engine.is_none() || !s.store().booted {
         return;
     }
+    builder::tick(s);
     if let Some(id) = s.here() {
         let channel = s.store().channel(&id).cloned();
         let mut ids: Vec<String> = channel
@@ -503,7 +504,8 @@ fn load_mine(s: &mut State) {
 
 // ---- lines ----
 
-fn words(label: &str, font: rune::TextStyle, color: rune::Color) -> El {
+/// Words in one line, which end with dots where they do not fit.
+pub fn words(label: &str, font: rune::TextStyle, color: rune::Color) -> El {
     text(label.to_owned())
         .font(font)
         .color(color)
@@ -640,13 +642,9 @@ fn actions(s: &State, one: &Rc<Workflow>, spot: &Spot) -> Vec<Row> {
         });
     }
     if one.owners.contains(&s.store().me) && !one.workflow.is_empty() {
-        let path = format!("workflow/{}", one.workflow);
+        let id = one.workflow.clone();
         rows.push(Row::Line);
-        rows.push(
-            Item::plain("Edit workflow", move |s, tx| builder(s, &path, tx))
-                .icon(Icon::External)
-                .into(),
-        );
+        rows.push(Item::plain("Edit workflow", move |s, tx| builder::open(s, &id, tx)).into());
     }
     rows
 }
@@ -679,19 +677,6 @@ fn bookmark(s: &mut State, one: &Workflow) {
             ("shortcut_id", one.id.clone()),
         ],
     );
-}
-
-/// Opens Slack's builder in the browser, because Taut has none.
-fn builder(s: &mut State, path: &str, tx: &mut Tx) {
-    let team = s.store().team.id.clone();
-    s.open_url(
-        &format!("https://app.slack.com/workflow-builder/{team}/{path}"),
-        tx,
-    );
-}
-
-pub fn build(s: &mut State, tx: &mut Tx) {
-    builder(s, "workflow/create-empty", tx);
 }
 
 /// The lines for the composer's menu.
@@ -827,7 +812,7 @@ pub fn channel_page(s: &State, channel: &Id) -> El {
                 .font(theme::BODY)
                 .color(theme::text()),
         )
-        .child(ui::link("build-workflow", "Build from scratch").on_press(build));
+        .child(ui::link("build-workflow", "Build from scratch").on_press(builder::create));
     col()
         .w_full()
         .px(16.0)
@@ -978,7 +963,7 @@ pub fn add_view(s: &State) -> El {
             ui::scroller("pick-list").w_full().h(300.0).child(list),
         ],
         vec![
-            ui::button("pick-build", "Create a Workflow", Look::Plain).on_press(build),
+            ui::button("pick-build", "Create a Workflow", Look::Plain).on_press(builder::create),
             spacer(),
             ui::button("pick-cancel", "Cancel", Look::Plain).on_press(overlay::close),
             ok,
@@ -1120,13 +1105,14 @@ pub fn sidebar(s: &State) -> El {
                     ui::plain_button("build-workflow", "New workflow")
                         .size(28.0, 28.0)
                         .hover_fill(s.prefs.chrome().hover())
-                        .on_press(build)
+                        .on_press(builder::create)
                         .child(Icon::Plus.el(18.0, s.prefs.chrome().text)),
                 ),
         )
         .child(el().h(4.0))
         .child(entry("Workflows", Icon::Run, Page::Workflows).on_press(open))
         .child(entry("Apps", Icon::Apps, Page::Apps).on_press(open_apps))
+        .children(builder::sidebar(s))
 }
 
 fn title(label: &str, button: El) -> El {
@@ -1211,7 +1197,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         .gap(6.0)
         .child(Icon::Plus.el(16.0, theme::on_color()))
         .child(text("New").font(theme::LABEL_BOLD).color(theme::on_color()))
-        .on_press(build);
+        .on_press(builder::create);
     col()
         .w_full()
         .grow(1.0)

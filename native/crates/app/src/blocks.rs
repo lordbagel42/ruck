@@ -906,7 +906,7 @@ fn date(s: &State, owner: &Rc<Owner>, control: &Control, large: bool) -> El {
 }
 
 /// `2026-12-24` as a day counted from 1970.
-fn read_day(date: &str) -> Option<i64> {
+pub fn read_day(date: &str) -> Option<i64> {
     let mut parts = date.splitn(3, '-');
     let year = parts.next()?.parse().ok()?;
     let month = parts

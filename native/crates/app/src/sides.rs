@@ -437,6 +437,7 @@ impl State {
         self.split.clear();
         self.in_split = false;
         self.overlay = None;
+        self.builder = Default::default();
         self.compose = Default::default();
         self.directory = Default::default();
         self.dms = Default::default();

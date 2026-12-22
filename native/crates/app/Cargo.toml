@@ -25,6 +25,7 @@ taut-mock.workspace = true
 taut-plugins.workspace = true
 taut-slack.workspace = true
 tokio.workspace = true
+tzdb = "0.7.4"
 
 # It compiles the bundled plugins when the app is built.
 [build-dependencies]

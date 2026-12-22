@@ -174,6 +174,8 @@ pub struct Ui {
     link: link::Ui,
     pub snippet: snippet::Ui,
     note: Option<Spot>,
+    /// What the empty box of a note says, where it is part of something else than a message.
+    note_hint: Option<&'static str>,
     preview: preview::Ui,
     upload: upload::Ui,
     sync: sync::Ui,
@@ -195,6 +197,7 @@ impl Default for Ui {
             link: link::Ui::default(),
             snippet: snippet::Ui::default(),
             note: None,
+            note_hint: None,
             preview: preview::Ui::default(),
             upload: upload::Ui::default(),
             sync: sync::Ui::default(),
@@ -304,6 +307,37 @@ fn current(s: &State) -> Option<Spot> {
 pub fn start_note(s: &mut State, channel: &Id) {
     take_note(s);
     s.composer.note = Some(Spot::note(channel));
+    s.composer.note_hint = None;
+}
+
+/// The same with words in it, for what a workflow writes.
+pub fn start_words(s: &mut State, hint: &'static str, words: &Body) {
+    let near = {
+        let store = s.store();
+        let near = store.channels().find(|channel| channel.is_member);
+        near.map(|channel| channel.id.clone()).unwrap_or_default()
+    };
+    start_note(s, &near);
+    s.composer.note_hint = Some(hint);
+    let edit = filled(s, words);
+    if let Some(note) = s.composer.note.clone() {
+        *s.composer.text_mut(&note) = edit;
+    }
+}
+
+/// Puts a pill at the caret of the box of [`note_view`].
+pub fn insert_pill(s: &mut State, item: &Inline, tx: &mut Tx) {
+    let Some((id, label)) = draft::pill(s, item) else {
+        return;
+    };
+    let Some(spot) = s.composer.note.clone() else {
+        return;
+    };
+    let edit = s.composer.text_mut(&spot);
+    edit.insert_pill(id, &label);
+    edit.insert(" ");
+    edited(s, &spot, tx);
+    tx.focus(key(&spot), false);
 }
 
 /// Ends the box of [`note_view`], and gives what the user wrote there.
@@ -1430,14 +1464,19 @@ fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, tallest: f3
             if spot.edit.is_some() {
                 "Edit message".to_owned()
             } else if spot.note {
-                "Add a message, if you’d like.".to_owned()
+                let hint = s.composer.note_hint;
+                hint.unwrap_or("Add a message, if you’d like.").to_owned()
             } else {
                 placeholder(s, spot, channel)
             },
             theme::faint(),
         )
         .w_full()
-        .min_h(if spot.note { 76.0 } else { 39.5 })
+        .min_h(if spot.note && s.composer.note_hint.is_none() {
+            76.0
+        } else {
+            39.5
+        })
         .px(13.0)
         .pt(9.0)
         .pb(8.0)
@@ -1476,6 +1515,14 @@ pub fn picture(s: &State, name: &str) -> Option<rune::InlineImage> {
 pub fn pill_style(id: &str, me: &str) -> PillStyle {
     if id.starts_with(':') {
         return PillStyle::new().bg(theme::CLEAR).pad_x(0.0).margin_x(0.0);
+    }
+    if id.starts_with('{') {
+        return PillStyle::new()
+            .bg(theme::link_wash())
+            .fg(theme::link())
+            .radius(3.0)
+            .pad_x(4.0)
+            .margin_x(0.0);
     }
     let loud = id.starts_with('!') || id.strip_prefix('@') == Some(me);
     let (fg, bg) = if loud {
@@ -1825,7 +1872,7 @@ fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
     line = line
         .children((!plain && shows("formatting")).then_some(format))
         .children(shows("emoji").then_some(emoji));
-    if spot.edit.is_none() {
+    if spot.edit.is_none() && !(spot.note && s.composer.note_hint.is_some()) {
         let mention = tool(at("mention"), "Mention someone", Icon::Mention, false).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 let edit = s.composer.text_mut(&named);

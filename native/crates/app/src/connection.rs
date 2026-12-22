@@ -543,6 +543,7 @@ impl State {
             Page::Files => "Files".to_owned(),
             Page::Unreads => "All unreads".to_owned(),
             Page::Workflows => "Workflows".to_owned(),
+            Page::Workflow(_) | Page::Runs(_) => "Workflow Builder".to_owned(),
             Page::Apps => "Apps".to_owned(),
             Page::Blank => String::new(),
             Page::Empty => String::new(),

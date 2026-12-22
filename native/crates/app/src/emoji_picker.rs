@@ -53,6 +53,25 @@ pub enum Target {
     Search {
         mine: bool,
     },
+    /// Whatever asked for it.
+    Ask(Then),
+}
+
+/// What to do with the name of the emoji.
+#[derive(Clone)]
+#[allow(clippy::type_complexity)]
+pub struct Then(pub std::rc::Rc<dyn Fn(&mut State, String, &mut Tx)>);
+
+impl PartialEq for Then {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for Then {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Then")
+    }
 }
 
 enum Line {
@@ -252,7 +271,7 @@ fn pick(s: &mut State, at: usize, tx: &mut Tx) {
     // Shift keeps the picker open for more, as in Slack.
     let once = matches!(
         target,
-        Target::Status | Target::Section | Target::Field | Target::Search { .. }
+        Target::Status | Target::Section | Target::Field | Target::Search { .. } | Target::Ask(_)
     );
     let stay = tx.mods().shift && !once;
     if !stay {
@@ -280,6 +299,7 @@ fn pick(s: &mut State, at: usize, tx: &mut Tx) {
         Target::Field => crate::lists::set_field_emoji(s, name),
         Target::Huddle => crate::huddle::react(s, &name),
         Target::Search { mine } => crate::search::with_reaction(s, &name, mine, tx),
+        Target::Ask(then) => (then.0)(s, name, tx),
     }
 }
 

@@ -9,7 +9,8 @@ use crate::menus::{self, Item, Row};
 use crate::overlay::Overlay;
 use crate::state::{Page, State, Tab};
 use crate::{
-    directory, invite, keys, notify, settings, sidebar, sign_in, switcher, theme, ui, workflows,
+    builder, directory, invite, keys, notify, settings, sidebar, sign_in, switcher, theme, ui,
+    workflows,
 };
 use taut_plugins::{Entry, Place, Target};
 
@@ -874,7 +875,7 @@ pub fn open_create_menu(s: &mut State, tx: &mut Tx) {
             theme::tomato_plate(),
             "Workflow",
             "Automate everyday tasks",
-            workflows::build,
+            builder::create,
         ),
         Row::Line,
         Item::new("Invite people", Icon::AddPerson, invite::open)

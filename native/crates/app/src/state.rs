@@ -22,10 +22,10 @@ use crate::overlay::Overlay;
 use crate::persist::{self, Files, Prefs, Workspaces};
 use crate::sides::Side;
 use crate::{
-    activity, blocks, canvas, channel_tabs, compose, composer, create, details, directory, dms,
-    documents, drafts, emoji_add, emoji_picker, files, gifs, huddle, invite, later, lists, menus,
-    messages, notify, overlay, plugin_ui, profile, search, section_share, sections, settings,
-    sidebar, sign_in, sweep, switcher, times, unreads, workflows,
+    activity, blocks, builder, canvas, channel_tabs, compose, composer, create, details, directory,
+    dms, documents, drafts, emoji_add, emoji_picker, files, gifs, huddle, invite, later, lists,
+    menus, messages, notify, overlay, plugin_ui, profile, search, section_share, sections,
+    settings, sidebar, sign_in, sweep, switcher, times, unreads, workflows,
 };
 
 /// What the middle of the window shows.
@@ -47,6 +47,10 @@ pub enum Page {
     /// Every unread message, by conversation.
     Unreads,
     Workflows,
+    /// The builder with a workflow.
+    Workflow(String),
+    /// The activity log of a workflow.
+    Runs(String),
     Apps,
     /// Nothing is picked yet in a tab's list.
     Blank,
@@ -139,6 +143,7 @@ pub struct State {
 
     pub activity: activity::Ui,
     pub blocks: blocks::Ui,
+    pub builder: builder::Ui,
     pub compose: compose::Ui,
     pub create: create::Ui,
     pub canvas: canvas::Ui,
@@ -269,6 +274,7 @@ impl State {
             trail: Trail::default(),
             activity: activity::Ui::default(),
             blocks: blocks::Ui::default(),
+            builder: builder::Ui::default(),
             compose: compose::Ui::default(),
             create: create::Ui::default(),
             canvas: canvas::Ui::default(),

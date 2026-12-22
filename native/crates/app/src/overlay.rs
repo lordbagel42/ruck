@@ -9,8 +9,8 @@ use taut_slack::{Id, Ts};
 use crate::state::State;
 use crate::ui::{self, Look};
 use crate::{
-    blocks, chrome, composer, details, documents, emoji_add, emoji_picker, header, huddle, lists,
-    menus, messages, profile, settings, switcher, theme, times,
+    blocks, builder, chrome, composer, details, documents, emoji_add, emoji_picker, header, huddle,
+    lists, menus, messages, profile, settings, switcher, theme, times,
 };
 
 /// How many seconds a toast stays.
@@ -45,6 +45,8 @@ pub enum Overlay {
     AddWorkflow,
     /// What is known about a workflow.
     Workflow,
+    /// A window of the workflow builder.
+    Builder(builder::Window),
     Details,
     /// The advanced notification settings of a conversation, and whether the ones for the phone
     /// are open.
@@ -310,6 +312,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::ChannelLink => crate::channel_tabs::link_view(s),
         Overlay::AddWorkflow => crate::workflows::add_view(s),
         Overlay::Workflow => crate::workflows::details_view(s),
+        Overlay::Builder(window) => builder::window(s, *window, cx),
         Overlay::Sweep => crate::sweep::view(s),
         Overlay::ShareSection => crate::section_share::view(s),
         Overlay::CreateChannel => crate::create::view(s),

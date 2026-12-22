@@ -252,7 +252,6 @@ impl State {
         self.store_mut().reset();
         self.link = Link::default();
         self.recent.clear();
-        self.trail = Default::default();
         self.activity = Default::default();
         self.canvas = Default::default();
         self.lists = Default::default();

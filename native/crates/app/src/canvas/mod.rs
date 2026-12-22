@@ -508,7 +508,7 @@ fn delete(s: &mut State, id: &Id) {
                     s.open_pane(None, tx);
                 }
                 if s.page == Page::Canvas(gone.clone()) {
-                    s.travel(false, tx);
+                    s.leave_page(tx);
                 }
             }),
         },

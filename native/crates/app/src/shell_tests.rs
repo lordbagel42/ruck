@@ -2,6 +2,7 @@
 
 use rune::{A11yAuditRule, Key, Mods};
 use taut_mock::{ME, Mock, Options};
+use taut_slack::Id;
 use taut_slack::model::Message;
 
 use crate::channel_tabs::{self, Tab};
@@ -1118,7 +1119,10 @@ fn an_app_is_no_person_to_talk_with() {
     window.frame();
     assert!(shows(&window, "huddle"));
     window.run(|s, tx| s.open_channel(&app, tx));
-    window.until("the app", |s| s.store().user("UDEPLOY").is_some());
+    window.until("the names", |s| {
+        let store = s.store();
+        store.user("UDEPLOY").is_some() && store.user("UADA").is_some()
+    });
     window.frame();
     assert!(!shows(&window, "huddle"));
     window.run(|s, tx| s.open_channel(&person, tx));
@@ -1437,4 +1441,104 @@ fn what_changes_shows_at_once() {
         let (_, opacity) = window.rt.presented(&key).unwrap();
         assert_eq!(opacity, 1.0);
     }
+}
+
+#[test]
+fn a_click_on_more_unreads_acknowledges_them() {
+    let mut window = Window::sized(1280.0, 420.0);
+    let settle = |window: &mut Window| {
+        for _ in 0..120 {
+            window.rt.invalidate();
+            window.frame();
+        }
+    };
+    let say = |window: &mut Window, id: &Id, text: &str| {
+        let before = window.rt.state.store().channel(id).unwrap().latest;
+        let mock = window.rt.state.mock.as_ref().unwrap();
+        mock.say(id, serde_json::json!({ "user": "UADA", "text": text }));
+        window.until("the message", |s| {
+            s.store().channel(id).unwrap().latest > before
+        });
+        settle(window);
+    };
+    let scroll_to = |window: &mut Window, id: &Id| {
+        let row = format!("channel-{id}");
+        window.run(|_, tx| tx.scroll_center_in("sidebar", row));
+        settle(window);
+    };
+    let pills =
+        |window: &Window| ["unread-above", "unread-below"].map(|key| window.rt.find(key).is_some());
+    let state = &window.rt.state;
+    let mut public = crate::sidebar::order(state);
+    public.retain(|id| {
+        // An open conversation is never unread.
+        state.page != Page::Channel(id.clone()) && !state.store().channel(id).unwrap().is_dm()
+    });
+    let [first, second, .., last] = public.as_slice() else {
+        panic!("too few channels");
+    };
+    let middle = &public[public.len() / 2];
+    for id in [first, second, last] {
+        say(&mut window, id, "news");
+    }
+    scroll_to(&mut window, middle);
+    assert_eq!(pills(&window), [true, true]);
+
+    // One click goes past all that is above, and it stays away there and back in the middle.
+    window.click("unread-above");
+    settle(&mut window);
+    assert!(!pills(&window)[0]);
+    assert!(window.rt.find(&format!("channel-{first}")).is_some());
+    scroll_to(&mut window, middle);
+    assert_eq!(pills(&window), [false, true]);
+    window.click("unread-below");
+    settle(&mut window);
+    scroll_to(&mut window, middle);
+    assert_eq!(pills(&window), [false, false]);
+
+    // More of the same is not new, but a mention is.
+    say(&mut window, first, "more news");
+    assert_eq!(pills(&window), [false, false]);
+    say(&mut window, first, "<@U0ME> look");
+    assert_eq!(pills(&window), [true, false]);
+    window.click("unread-above");
+    settle(&mut window);
+    scroll_to(&mut window, middle);
+    assert_eq!(pills(&window), [false, false]);
+
+    // What was read since then can be unread again.
+    let read = window
+        .rt
+        .state
+        .store_mut()
+        .mark_channel_read(first)
+        .is_some();
+    assert!(read);
+    settle(&mut window);
+    say(&mut window, first, "news again");
+    assert_eq!(pills(&window), [true, false]);
+    window.click("unread-above");
+    settle(&mut window);
+
+    // The line of a thread goes away with a click too.
+    scroll_to(&mut window, middle);
+    let mock = window.rt.state.mock.as_ref().unwrap();
+    let root = mock.say(
+        last,
+        serde_json::json!({ "user": "UADA", "text": "a thread" }),
+    );
+    let text = format!("<@{ME}> see this");
+    mock.say(
+        last,
+        serde_json::json!({ "user": "UADA", "text": text, "thread_ts": root }),
+    );
+    window.until("the thread", |s| {
+        !s.store().unread_threads.of(last).is_empty()
+    });
+    settle(&mut window);
+    assert_eq!(pills(&window), [false, true]);
+    window.click("unread-below");
+    settle(&mut window);
+    scroll_to(&mut window, middle);
+    assert_eq!(pills(&window), [false, false]);
 }

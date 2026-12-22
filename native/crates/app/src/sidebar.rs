@@ -8,10 +8,10 @@ use rune::{
     Cursor, Cx, El, GrowthSpec, Key, KeyEvent, PointerPress, ScrollSpec, TextEdit, Tx, col, el,
     memo, row, text, text_input,
 };
-use rustc_hash::FxHashSet;
-use taut_slack::Id;
+use rustc_hash::{FxHashMap, FxHashSet};
 use taut_slack::model::{Channel, ChannelKind};
 use taut_slack::store::{SidebarSection, Store};
+use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::messages::body;
@@ -76,6 +76,9 @@ struct Cache {
     seen: Option<Seen>,
     list: Rc<List>,
     waiting: Waiting,
+    /// The unread conversations and threads that a click on "More unreads" went past, with their
+    /// mentions at that time. They do not bring it back until they were read, or have more mentions.
+    acknowledged: FxHashMap<(Id, Option<Ts>), u32>,
 }
 
 /// What waits for the user, for the marks on the rail.
@@ -90,10 +93,24 @@ pub struct Waiting {
 struct List {
     rows: Vec<Row>,
     version: u64,
-    /// The rows that wait for the user, and whether they hold a mention.
+    /// The rows that wait for the user and that nobody acknowledged, and whether they hold a mention.
     unread: Vec<(usize, bool)>,
     /// The row of the first section.
     first_section: usize,
+}
+
+impl List {
+    /// Where "More unreads" goes above and below the rows in view. As in Slack, this is the
+    /// farthest mention, or else the farthest unread conversation.
+    fn beyond(&self, seen: &Range<usize>) -> [Option<(usize, bool)>; 2] {
+        let above = || self.unread.iter().filter(|(at, _)| *at < seen.start);
+        let below = || self.unread.iter().rev().filter(|(at, _)| *at >= seen.end);
+        [
+            above().find(|(_, mention)| *mention).or(above().next()),
+            below().find(|(_, mention)| *mention).or(below().next()),
+        ]
+        .map(Option::<&_>::copied)
+    }
 }
 
 enum Row {
@@ -204,6 +221,18 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
         if !rows.is_empty() {
             rows.push(Row::Divider);
         }
+        cache.acknowledged.retain(|(id, root), known| {
+            // The conversations of another workspace stay as they are.
+            store.channel(id).is_none()
+                || unread_mentions(&store, id, *root).is_some_and(|mentions| {
+                    *known = mentions.min(*known);
+                    true
+                })
+        });
+        let is_new = |id: &Id, root| {
+            let known = cache.acknowledged.get(&(id.clone(), root));
+            unread_mentions(&store, id, root).is_some_and(|now| known.is_none_or(|it| now > *it))
+        };
         let boost = on("boost_mentions", false);
         let mut unread = Vec::new();
         for (at, section) in cache.sections.iter().enumerate() {
@@ -248,7 +277,7 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
                 if !shown && !open {
                     continue;
                 }
-                if waits && !open {
+                if !open && is_new(id, None) {
                     unread.push((rows.len(), mention));
                 }
                 rows.push(Row::Channel(id.clone(), at));
@@ -256,6 +285,7 @@ fn list(s: &State) -> (Rc<List>, Rc<[SidebarSection]>) {
                     for line in side_threads::lines(s, id) {
                         if let Line::Thread { root, .. } = &line
                             && let Some(thread) = threads.iter().find(|one| one.root == *root)
+                            && is_new(id, Some(*root))
                         {
                             unread.push((rows.len(), thread.mentions > 0));
                         }
@@ -348,6 +378,32 @@ pub fn unread(s: &State) -> Vec<Id> {
 pub fn waiting(s: &State) -> Waiting {
     list(s);
     s.sidebar.cache.borrow().waiting
+}
+
+/// How many mentions wait in a conversation, or in one of its threads. None if all is read.
+fn unread_mentions(store: &Store, id: &Id, root: Option<Ts>) -> Option<u32> {
+    if let Some(root) = root {
+        return Some(store.unread_threads.get(id, root)?.mentions);
+    }
+    let channel = store.channel(id)?;
+    store.is_unread(channel).then_some(channel.mentions)
+}
+
+/// Remembers that the user knows about what is unread in these rows.
+fn acknowledge(s: &State, rows: &[Row]) {
+    let store = s.store();
+    let mut cache = s.sidebar.cache.borrow_mut();
+    for row in rows {
+        let (id, root) = match row {
+            Row::Channel(id, _) => (id, None),
+            Row::Thread(id, Line::Thread { root, .. }) => (id, Some(*root)),
+            _ => continue,
+        };
+        if let Some(mentions) = unread_mentions(&store, id, root) {
+            cache.acknowledged.insert((id.clone(), root), mentions);
+        }
+    }
+    cache.seen = None;
 }
 
 /// Scrolls to the open conversation.
@@ -709,18 +765,17 @@ fn conversations(s: &State) -> El {
         return skeleton(s);
     }
     let chrome = s.prefs.chrome();
-    let seen = &s.sidebar.visible;
     let pills = s.sidebar.picked.is_none() && !finding && !theme::is_focus();
-    let above = list.unread.iter().rfind(|(at, _)| *at < seen.start);
-    let below = list.unread.iter().find(|(at, _)| *at >= seen.end);
-    let jump = |key: &'static str, icon: Icon, (at, mention): &(usize, bool)| {
-        let target = list.rows[*at].key(&sections);
-        let label = if *mention {
+    let [above, below] = list.beyond(&s.sidebar.visible);
+    let jump = |key: &'static str, icon: Icon, (at, mention): (usize, bool)| {
+        let target = list.rows[at].key(&sections);
+        let shown = list.clone();
+        let label = if mention {
             "Unread mentions"
         } else {
             "More unreads"
         };
-        let (fill, ink, edge) = if *mention {
+        let (fill, ink, edge) = if mention {
             (chrome.badge, chrome.on_badge, 0.0)
         } else {
             (chrome.window, chrome.on_window, 1.0)
@@ -740,7 +795,13 @@ fn conversations(s: &State) -> El {
             .border(edge, theme::alpha(ink, 0.22))
             .hover_brightness(1.08)
             .shadow(2.0, 8.0, theme::shadow())
-            .on_press(move |_: &mut State, tx: &mut Tx| tx.scroll_center(target.clone()))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                // What the user saw until now, and all that the list scrolls past.
+                let seen = &s.sidebar.visible;
+                let end = seen.end.clamp(at + 1, shown.rows.len());
+                acknowledge(s, &shown.rows[seen.start.min(at)..end]);
+                tx.scroll_center(target.clone());
+            })
             .child(icon.el(13.0, ink))
             .child(text(label).font(theme::LABEL_BOLD).color(ink))
     };
@@ -793,12 +854,7 @@ fn conversations(s: &State) -> El {
                 .virtual_rows_version((version, wide))
                 .virtual_row_heights_version((version, wide))
                 .on_visible_rows(move |s: &mut State, now: Range<usize>| {
-                    let sides = |range: &Range<usize>| {
-                        let above = unread.unread.iter().rfind(|(at, _)| *at < range.start);
-                        let below = unread.unread.iter().find(|(at, _)| *at >= range.end);
-                        (above.copied(), below.copied())
-                    };
-                    let changed = sides(&s.sidebar.visible) != sides(&now);
+                    let changed = unread.beyond(&s.sidebar.visible) != unread.beyond(&now);
                     s.sidebar.visible = now;
                     changed
                 }),

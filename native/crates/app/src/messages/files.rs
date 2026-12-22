@@ -96,14 +96,14 @@ pub fn fitted(s: &State, picture: &body::Picture, max: [f32; 2], radius: f32) ->
     .on_press(move |s: &mut State, tx: &mut Tx| viewer::open_picture(s, &shown, tx))
 }
 
-/// The files of a message.
-pub fn view(s: &State, spot: &Spot, message: &Message) -> Vec<El> {
-    list(s, spot, message.ts, &message.files)
+/// The files of a message. `under_words` tells whether its text stands above them.
+pub fn view(s: &State, spot: &Spot, message: &Message, under_words: bool) -> Vec<El> {
+    list(s, spot, message.ts, &message.files, under_words)
 }
 
 /// The files of a quoted message.
 pub fn of_attachment(s: &State, spot: &Spot, ts: Ts, attachment: &Attachment) -> Vec<El> {
-    list(s, spot, ts, &attachment.files)
+    list(s, spot, ts, &attachment.files, true)
 }
 
 /// A file on its own, outside a message.
@@ -121,14 +121,14 @@ pub fn single(s: &State, file: &File) -> El {
     }
 }
 
-fn list(s: &State, spot: &Spot, ts: Ts, files: &[File]) -> Vec<El> {
+fn list(s: &State, spot: &Spot, ts: Ts, files: &[File], under_words: bool) -> Vec<El> {
     let channel = &spot.channel;
     let Some(first) = files.first() else {
         return Vec::new();
     };
     // Without pictures in line, the reader opens each one.
     let folded = s.messages.folded.contains(&first.id) == s.store().prefs.show_files;
-    let mut out = vec![files_title(files, folded)];
+    let mut out = vec![files_title(files, folded, under_words)];
     if folded {
         return out;
     }
@@ -236,7 +236,7 @@ fn lines<'a>(images: &[&'a File]) -> Vec<Vec<&'a File>> {
 }
 
 /// The name of a file, or how many there are, over the files. It folds them away.
-fn files_title(files: &[File], folded: bool) -> El {
+fn files_title(files: &[File], folded: bool, under_words: bool) -> El {
     let label = match files {
         [file] if file.is_audio() => "Audio".to_owned(),
         [file] if file.is_image() || file.is_video() || file.is_snippet() => {
@@ -245,7 +245,9 @@ fn files_title(files: &[File], folded: bool) -> El {
         [file] => kind_name(file),
         files => format!("{} attachments", files.len()),
     };
-    let mut line = fold(&files[0].id, label, folded).mt(5.0);
+    // Slack leaves 4 points under words, and none under the name of the author.
+    let space = if under_words { 5.0 } else { 1.0 };
+    let mut line = fold(&files[0].id, label, folded).mt(space);
     if files.len() > 1 {
         let all: Vec<(String, String)> = files
             .iter()

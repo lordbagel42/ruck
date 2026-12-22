@@ -120,6 +120,33 @@ impl Reader {
     }
 }
 
+/// Slack leaves room between words and the name of a file, and none between a person and it.
+#[test]
+fn a_file_without_words_stands_right_under_its_author() {
+    let mut reader = Reader::new("general");
+    // Slack's own places for the middle of the name, from the top of the photo.
+    for (user, words, name, middle) in [
+        ("UBRAM", "", "alone.png", 29.75),
+        ("UCHIYO", "Look at this", "below.png", 56.25),
+    ] {
+        let file = json!({"id": name, "name": name, "mimetype": "image/png", "thumb_360": "x"});
+        let ts = reader.post(json!({"user": user, "text": words, "files": [file]}));
+        let rect = |key: String| {
+            let mut all = reader.window.rt.elements().into_iter();
+            all.find(|it| it.key.as_ref() == Some(&key))
+                .expect(&key)
+                .rect
+        };
+        let photo = rect(format!("photo-{}", reader.spot.key(ts)));
+        let title = rect(format!("fold-{name}"));
+        let found = title[1] + title[3] / 2.0 - photo[1];
+        assert!(
+            (found - middle).abs() < 0.6,
+            "{name}: {found}, not {middle}"
+        );
+    }
+}
+
 #[test]
 fn older_messages_load_above_without_moving_what_shows() {
     let mut reader = Reader::new("general");

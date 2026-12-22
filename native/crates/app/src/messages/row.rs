@@ -935,9 +935,10 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, moves: &[Mov
         content = &short;
     }
     let small = !moves.is_empty() || (notice(message).is_some() && !s.store().prefs.compact);
+    let has_words = !message.is_deleted() && (!content.is_empty() || paint.edited);
     if small {
         out.push(notice_view(s, spot, message, look, moves));
-    } else if !message.is_deleted() && (!content.is_empty() || paint.edited) {
+    } else if has_words {
         let blocks = body::draw(s, content, paint);
         if is_tall(&message.text) {
             // The marks go a little over the text, and not over other messages.
@@ -947,7 +948,7 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, moves: &[Mov
             out.extend(blocks);
         }
     }
-    out.extend(files::view(s, spot, message));
+    out.extend(files::view(s, spot, message, has_words));
     let held = look.decoration.hold_previews.as_deref();
     out.extend(attachments::view(s, spot, message, held));
     if s.plugins.draws(Hook::MessageFooter) {
@@ -985,7 +986,7 @@ fn is_tall(words: &str) -> bool {
 /// The files and previews of a message, for a card outside its conversation.
 pub fn attached(s: &State, channel: &Id, message: &Message) -> Vec<El> {
     let spot = Spot::new(s, channel, None);
-    let mut out = files::view(s, &spot, message);
+    let mut out = files::view(s, &spot, message, true);
     out.extend(attachments::view(s, &spot, message, None));
     out
 }

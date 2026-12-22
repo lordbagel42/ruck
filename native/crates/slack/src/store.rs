@@ -12,14 +12,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::body::{Body, Broadcast, Inline};
+use crate::body::{Body, Inline};
 use crate::client::Error;
 use crate::engine::{Cmd, Event, Outgoing, PAGE};
 use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
 use crate::model::{
-    AppAction, Boot, Channel, ChannelKind, Command, CustomEmoji, Delivery, Draft, Message, Prefs,
-    Reaction, Section, Team, ThreadPreview, User, Usergroup,
+    AppAction, Boot, Channel, ChannelKind, ChannelPrefs, Command, CustomEmoji, Delivery, Draft,
+    Message, Prefs, Reaction, Section, Team, ThreadPreview, User, Usergroup,
 };
 
 /// How many conversations stay in memory after the user leaves them.
@@ -259,7 +259,7 @@ pub struct Store {
     sections: Vec<Section>,
     muted: FxHashSet<Id>,
     /// The channels that tell the user about every message.
-    loud: FxHashSet<Id>,
+    channel_prefs: ChannelPrefs,
     active: FxHashSet<Id>,
     /// The huddles that run, by conversation.
     huddles: FxHashMap<Id, Huddle>,
@@ -477,10 +477,34 @@ impl Store {
     pub fn level(&self, channel: &str) -> Level {
         if self.muted.contains(channel) {
             Level::Muted
-        } else if self.loud.contains(channel) {
+        } else if self.push_level(channel, "desktop") == "everything" {
             Level::All
         } else {
             Level::Mentions
+        }
+    }
+
+    /// The user's own setting for one conversation, where it differs from the one for all.
+    pub fn channel_pref(&self, channel: &str, name: &str) -> &Value {
+        let prefs = self.channel_prefs.get(channel);
+        prefs
+            .and_then(|prefs| prefs.get(name))
+            .unwrap_or(&Value::Null)
+    }
+
+    /// What a conversation sends to a `desktop` or `mobile`: `everything`, `mentions_dms` or
+    /// `nothing`.
+    pub fn push_level(&self, channel: &str, device: &str) -> &str {
+        let global = if device == "mobile" {
+            "global_mobile"
+        } else {
+            "global_desktop"
+        };
+        let own = self.channel_pref(channel, device).as_str();
+        match own.unwrap_or_else(|| self.pref_text(global)) {
+            "everything" => "everything",
+            "nothing" => "nothing",
+            _ => "mentions_dms",
         }
     }
 
@@ -570,14 +594,15 @@ impl Store {
             return false;
         }
         let direct = self.channels.get(channel).is_some_and(Channel::is_dm);
+        let quiet =
+            self.is_muted(channel) || *self.channel_pref(channel, "suppress_at_channel") == true;
         direct
             || message.body.iter().any(|block| {
                 use crate::body::Block;
                 let hit = |items: &Vec<Inline>| {
                     items.iter().any(|item| match item {
                         Inline::User(user, _) => *user == self.me,
-                        Inline::Broadcast(Broadcast::Here) => true,
-                        Inline::Broadcast(_) => true,
+                        Inline::Broadcast(_) => !quiet,
                         _ => false,
                     })
                 };
@@ -813,27 +838,51 @@ impl Store {
         if self.is_muted(channel) != (level == Level::Muted) {
             out.push(self.set_muted(channel, level == Level::Muted));
         }
-        let loud = level == Level::All;
-        if level != Level::Muted && self.loud.contains(channel) != loud {
-            if loud {
-                self.loud.insert(channel.clone());
-            } else {
-                self.loud.remove(channel);
+        if level != Level::Muted && self.level(channel) != level {
+            let value = match level {
+                Level::All => "everything",
+                _ => "mentions_dms",
+            };
+            // The phone does the same as the computer until the user says otherwise.
+            self.keep_channel_pref(channel, "mobile", value.into());
+            let mut cmd = self.set_channel_pref(channel, "desktop", value);
+            if let Cmd::Act { params, .. } = &mut cmd {
+                params.push(("sync", "true".into()));
             }
-            let value = if loud { "everything" } else { "mentions" };
-            out.push(Cmd::Act {
-                what: "change the notifications",
-                method: "users.prefs.setNotifications",
-                params: vec![
-                    ("channel_id", channel.to_string()),
-                    ("name", "desktop".into()),
-                    ("value", value.into()),
-                    ("global", "false".into()),
-                ],
-                refresh: None,
-            });
+            out.push(cmd);
         }
         out
+    }
+
+    fn keep_channel_pref(&mut self, channel: &Id, name: &'static str, value: Value) {
+        let prefs = self.channel_prefs.entry(channel.clone()).or_default();
+        prefs.insert(name.into(), value);
+        self.sidebar_version += 1;
+    }
+
+    /// Changes one of the user's notification settings for one conversation.
+    pub fn set_channel_pref(
+        &mut self,
+        channel: &Id,
+        name: &'static str,
+        value: impl Into<Value>,
+    ) -> Cmd {
+        let value = value.into();
+        let sent = value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned);
+        self.keep_channel_pref(channel, name, value);
+        Cmd::Act {
+            what: "change the notifications",
+            method: "users.prefs.setNotifications",
+            params: vec![
+                ("channel_id", channel.to_string()),
+                ("name", name.into()),
+                ("value", sent),
+                ("global", "false".into()),
+            ],
+            refresh: None,
+        }
     }
 
     /// Moves a channel into the starred section, or out of it. `None` where Slack sent none.
@@ -1389,7 +1438,7 @@ impl Store {
             }
             Event::NotifyPrefs(prefs) => {
                 self.muted = prefs.muted.into_iter().collect();
-                self.loud = prefs.loud.into_iter().collect();
+                self.channel_prefs = prefs.channels;
                 self.settings.extend(prefs.global);
                 self.sidebar_version += 1;
             }
@@ -1656,7 +1705,7 @@ impl Store {
         self.team = boot.team;
         self.sections = boot.sections;
         self.muted = boot.muted.into_iter().collect();
-        self.loud = boot.loud.into_iter().collect();
+        self.channel_prefs = boot.channel_prefs;
         self.emoji_use = boot.emoji_use;
         self.skin_tone = boot.skin_tone;
         for (name, value) in boot.settings {

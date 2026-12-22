@@ -8,7 +8,6 @@ use rune_notify::{Click, Identity, Notification};
 use rustc_hash::{FxHashMap, FxHashSet};
 use taut_slack::engine::Event;
 use taut_slack::model::Message;
-use taut_slack::store::Level;
 use taut_slack::{Id, Store, Ts};
 
 use crate::menus::{Item, Row};
@@ -234,16 +233,21 @@ fn shows_text(s: &State) -> bool {
 /// Whether a message deserves a notification.
 fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
     let store = s.store();
-    let level = store.pref_text("global_desktop");
-    if !store.pref_on("global_desktop_push_enabled", true) || level == "nothing" {
+    let level = store.push_level(channel, "desktop");
+    let own = store
+        .channel_pref(channel, "desktop_push_enabled")
+        .as_bool();
+    let on = own.unwrap_or_else(|| store.pref_on("global_desktop_push_enabled", true));
+    if !on || level == "nothing" {
         return false;
     }
     if !s.prefs.notifications || message.is_system() || message.ephemeral || message.is_deleted() {
         return false;
     }
-    if message.user.as_ref() == Some(&store.me) || store.is_muted(channel) {
+    if message.user.as_ref() == Some(&store.me) {
         return false;
     }
+    let muted = store.is_muted(channel);
     let thread = message.thread_ts.filter(|_| message.is_reply());
     let open = s.shared.open.borrow();
     let on_screen = !s.link.aside
@@ -270,10 +274,13 @@ fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
     if paused && !(vip && store.pref_on("priority_dnd_override", false)) {
         return false;
     }
-    let deserves = followed && store.pref_on("threads_everything", true)
-        || thread.is_none() && (level == "everything" || store.level(channel) == Level::All)
-        || store.mentions_me(channel, message)
-        || has_keyword(&store, &body::plain(s, &message.body));
+    let every_thread = *store.channel_pref(channel, "follow_all_threads") == true;
+    let deserves = store.mentions_me(channel, message)
+        || !muted
+            && (followed && store.pref_on("threads_everything", true)
+                || thread.is_some() && every_thread
+                || thread.is_none() && level == "everything"
+                || has_keyword(&store, &body::plain(s, &message.body)));
     deserves && s.plugins.allow_notification(channel, message)
 }
 

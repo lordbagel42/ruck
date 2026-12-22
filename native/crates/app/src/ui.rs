@@ -879,6 +879,23 @@ pub fn track(on: bool) -> El {
     }
 }
 
+/// The larger switch of a dialog, an outline while it is off.
+pub fn wide_track(on: bool) -> El {
+    let knob = el().size(20.0, 20.0).radius(10.0);
+    let track = row().w(54.0).h(30.0).px(6.0).center_y().radius(15.0);
+    if on {
+        track
+            .fill(theme::green())
+            .gap(6.0)
+            .child(Icon::Check.el(16.0, theme::on_color()))
+            .child(knob.fill(theme::on_color()))
+    } else {
+        track
+            .border(1.0, theme::input_edge())
+            .child(knob.fill(theme::muted()))
+    }
+}
+
 /// The pictures of two people of a group, one over the other.
 pub fn faces(s: &State, people: &[Id], size: f32) -> El {
     let store = s.store();

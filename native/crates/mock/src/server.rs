@@ -596,11 +596,25 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 });
                 return Ok(json!({}));
             }
-            if name != "muted" {
-                return Err("invalid_arguments");
+            let channel = need("channel_id")?;
+            if name == "muted" {
+                state.change(|world| world.mute(me, channel, value == "true"));
+                return Ok(json!({}));
             }
-            let (channel, on) = (need("channel_id")?, value == "true");
-            state.change(|world| world.mute(me, channel, on));
+            let value = typed(value);
+            state.change(|world| {
+                let own = world.channel_notify.entry(channel);
+                let own = own.or_insert_with(|| json!({}));
+                if text("sync") == "true" {
+                    own["mobile"] = value.clone();
+                }
+                own[&name] = value;
+                let all = world.notifications();
+                world.outbox.push(Broadcast {
+                    audience: Audience::User(me.into()),
+                    event: json!({"type": "pref_change", "name": "all_notifications_prefs", "value": all}),
+                });
+            });
             Ok(json!({}))
         }
         "users.channelSections.channels.bulkUpdate" => {

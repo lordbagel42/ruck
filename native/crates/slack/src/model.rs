@@ -925,6 +925,9 @@ impl Draft {
     }
 }
 
+/// The settings that differ from the ones for all conversations, by Slack's names.
+pub type ChannelPrefs = FxHashMap<Id, serde_json::Map<String, Value>>;
+
 /// Everything a session starts with.
 #[derive(Clone, Debug, Default)]
 pub struct Boot {
@@ -934,7 +937,8 @@ pub struct Boot {
     pub users: Vec<User>,
     pub sections: Vec<Section>,
     pub muted: Vec<Id>,
-    pub loud: Vec<Id>,
+    /// The user's notification settings for single conversations, by Slack's names.
+    pub channel_prefs: ChannelPrefs,
     pub counts: Vec<Count>,
     pub threads_unread: bool,
     pub thread_mentions: u32,

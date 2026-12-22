@@ -4,13 +4,13 @@ use std::rc::Rc;
 
 use rune::{Cx, El, Tx, col, el, row, text};
 use taut_plugins::Modal;
-use taut_slack::Ts;
+use taut_slack::{Id, Ts};
 
 use crate::state::State;
 use crate::ui::{self, Look};
 use crate::{
-    blocks, chrome, composer, details, documents, emoji_add, emoji_picker, huddle, lists, menus,
-    messages, profile, settings, switcher, theme, times,
+    blocks, chrome, composer, details, documents, emoji_add, emoji_picker, header, huddle, lists,
+    menus, messages, profile, settings, switcher, theme, times,
 };
 
 /// How many seconds a toast stays.
@@ -42,6 +42,9 @@ pub enum Overlay {
     /// What is known about a workflow.
     Workflow,
     Details,
+    /// The advanced notification settings of a conversation, and whether the ones for the phone
+    /// are open.
+    Notifications(Id, bool),
     /// Asks before something happens.
     Confirm(Confirm),
     /// The same with another word on the button that closes it.
@@ -290,6 +293,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::AddPeople => crate::invite::people_view(s),
         Overlay::History => chrome::history_menu(s),
         Overlay::Details => details::view(s, cx),
+        Overlay::Notifications(id, phone) => header::notify_view(s, id, *phone),
         Overlay::Section => crate::sections::edit_view(s),
         Overlay::ChannelLink => crate::channel_tabs::link_view(s),
         Overlay::AddWorkflow => crate::workflows::add_view(s),

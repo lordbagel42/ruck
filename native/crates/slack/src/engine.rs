@@ -20,8 +20,8 @@ use crate::emoji;
 use crate::huddles::{Entry, Huddle};
 use crate::id::{Id, Ts};
 use crate::model::{
-    AppAction, Boot, Channel, Command, Count, CustomEmoji, Draft, Message, SearchHit, Section,
-    Team, ThreadPreview, User, Usergroup, View, decode_each,
+    AppAction, Boot, Channel, ChannelPrefs, Command, Count, CustomEmoji, Draft, Message, SearchHit,
+    Section, Team, ThreadPreview, User, Usergroup, View, decode_each,
 };
 
 pub const PAGE: usize = 60;
@@ -851,7 +851,7 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
         users,
         sections: self::sections(&listed["sections"]),
         muted,
-        loud: notify.loud,
+        channel_prefs: notify.channels,
         emoji_use,
         skin_tone: skin_tone(&prefs["preferred_skin_tone"]),
         settings,
@@ -870,8 +870,7 @@ fn muted_list(value: &Value) -> Vec<Id> {
 #[derive(Clone, Debug, Default)]
 pub struct NotifyPrefs {
     pub muted: Vec<Id>,
-    /// The channels whose every message notifies the user.
-    pub loud: Vec<Id>,
+    pub channels: ChannelPrefs,
     /// The settings for all channels.
     pub global: Map<String, Value>,
 }
@@ -884,8 +883,8 @@ fn notify_prefs(value: &Value) -> Option<NotifyPrefs> {
         if prefs["muted"] == true {
             out.muted.push(Id::new(id));
         }
-        if prefs["desktop"] == "everything" {
-            out.loud.push(Id::new(id));
+        if let Some(prefs) = prefs.as_object() {
+            out.channels.insert(Id::new(id), prefs.clone());
         }
     }
     if let Value::Object(global) = all["global"].take() {

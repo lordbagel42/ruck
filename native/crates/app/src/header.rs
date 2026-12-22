@@ -10,8 +10,9 @@ use crate::details;
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body;
+use crate::overlay::{self, Overlay};
 use crate::state::State;
-use crate::{keys, search, sidebar, switcher, theme, ui};
+use crate::{keys, search, settings, sidebar, switcher, theme, ui};
 
 pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
     let head = col()
@@ -147,6 +148,14 @@ pub fn notify_rows(s: &State, id: &Id) -> Vec<Row> {
             .into()
         })
         .collect();
+    let id = id.clone();
+    rows.push(Row::Line);
+    rows.push(
+        Item::new("Advanced options", Icon::Sliders, move |s, _| {
+            overlay::push(s, Overlay::Notifications(id.clone(), false));
+        })
+        .into(),
+    );
     rows.push(Row::Line);
     rows.push(
         Item::plain("Edit default preferences", |s, _| {
@@ -155,6 +164,215 @@ pub fn notify_rows(s: &State, id: &Id) -> Vec<Row> {
         .into(),
     );
     rows
+}
+
+/// The notification settings of one conversation that its bell menu leaves out.
+pub fn notify_view(s: &State, id: &Id, phone_open: bool) -> El {
+    let store = s.store();
+    let level = store.level(id);
+    let on = |name: &str| *store.channel_pref(id, name) == true;
+    let own = store.channel_pref(id, "desktop_push_enabled").as_bool();
+    let desktop = own.unwrap_or_else(|| store.pref_on("global_desktop_push_enabled", true));
+    let phone = store.push_level(id, "mobile");
+    let (icon, now) = match level {
+        Level::All => (Icon::BellRing, "Notifications set to all new posts"),
+        Level::Mentions => (Icon::Bell, "Notifications set to just mentions"),
+        Level::Muted => (Icon::BellOff, "Notifications are muted"),
+    };
+    let quiet = |label: &str| text(label).font(theme::BODY).color(theme::muted()).wrap();
+    let change = |name: &'static str, value: serde_json::Value| {
+        let id = id.clone();
+        move |s: &mut State, _: &mut Tx| {
+            let cmd = s.store_mut().set_channel_pref(&id, name, value.clone());
+            s.send(cmd);
+        }
+    };
+    let line = |key: &'static str, label: &str, note: Option<&str>, on: bool| {
+        row()
+            .key(key)
+            .role("switch")
+            .label(label)
+            .checked(on)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .w_full()
+            .gap(16.0)
+            .center_y()
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .child(text(label).font(theme::BODY_BOLD).color(theme::text()))
+                    .children(note.map(quiet)),
+            )
+            .child(ui::wide_track(on))
+    };
+    let phone_next = match (phone, level) {
+        ("nothing", Level::All) => "everything",
+        ("nothing", _) => "mentions_dms",
+        _ => "nothing",
+    };
+    let toggle = id.clone();
+    let more = (level != Level::Muted && phone != "nothing").then(|| {
+        let word = if phone_open { "Hide" } else { "Show" };
+        let label = format!("{word} advanced mobile overrides");
+        row()
+            .key("notify-phone")
+            .role("button")
+            .label(&label)
+            .expanded(phone_open)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .gap(6.0)
+            .center_y()
+            .child(text(label).font(theme::BODY).color(theme::link()))
+            .child(if phone_open { Icon::Up } else { Icon::Down }.el(16.0, theme::link()))
+            .on_press(move |s: &mut State| {
+                s.overlay = Some(Overlay::Notifications(toggle.clone(), !phone_open));
+            })
+    });
+    let choice = |value: &'static str, label: &str, note: &str| {
+        settings::option(value, label, note, phone == value, true)
+            .on_press(change("mobile", value.into()))
+    };
+    let phone_part = col()
+        .w_full()
+        .gap(4.0)
+        .child(
+            line(
+                "notify-mobile",
+                "Mobile notifications",
+                None,
+                phone != "nothing",
+            )
+            .on_press(change("mobile", phone_next.into())),
+        )
+        .children(more)
+        .children(
+            (phone_open && phone != "nothing" && level != Level::Muted).then(|| {
+                col()
+                    .w_full()
+                    .pt(12.0)
+                    .gap(8.0)
+                    .child(
+                        text("Get different push notifications on mobile")
+                            .font(theme::BODY_BOLD)
+                            .color(theme::text()),
+                    )
+                    .child(choice(
+                        "everything",
+                        "All new posts",
+                        "Messages and threads you follow",
+                    ))
+                    .child(choice(
+                        "mentions_dms",
+                        "Just mentions",
+                        "@you, @channel, @here",
+                    ))
+            }),
+        );
+    let silent = (level == Level::All && !desktop && phone == "nothing").then(|| {
+        row()
+            .w_full()
+            .px(16.0)
+            .py(12.0)
+            .gap(10.0)
+            .radius(8.0)
+            .border(1.0, theme::yellow())
+            .child(Icon::Warning.el(20.0, theme::yellow()))
+            .child(
+                text(
+                    "If you want to be notified about all new posts, you\u{2019}ll need to turn \
+                     desktop or mobile notifications on.",
+                )
+                .font(theme::BODY)
+                .color(theme::text())
+                .shrink()
+                .wrap(),
+            )
+    });
+    let mut body = Vec::from_iter(silent);
+    body.push(
+        line(
+            "notify-desktop",
+            "Desktop notifications",
+            Some("You\u{2019}ll see a banner when new messages come in."),
+            desktop,
+        )
+        .on_press(change("desktop_push_enabled", (!desktop).into())),
+    );
+    body.push(phone_part);
+    if level != Level::Muted {
+        let threads = on("follow_all_threads");
+        let quiet_all = on("suppress_at_channel");
+        body.push(ui::separator());
+        body.push(
+            line(
+                "notify-threads",
+                "Follow every thread",
+                Some("Get notified about every new thread and its replies."),
+                threads,
+            )
+            .on_press(change("follow_all_threads", (!threads).into())),
+        );
+        if level == Level::Mentions {
+            body.push(
+                line(
+                    "notify-broadcast",
+                    "Get broadcast messages",
+                    Some("Be notified anytime someone uses @channel or @here."),
+                    !quiet_all,
+                )
+                .on_press(change("suppress_at_channel", (!quiet_all).into())),
+            );
+        }
+    }
+    let head = row()
+        .w_full()
+        .pl(28.0)
+        .pr(20.0)
+        .pt(20.0)
+        .pb(16.0)
+        .gap(18.0)
+        .center_y()
+        .child(
+            el().size(40.0, 40.0)
+                .center()
+                .child(icon.el(24.0, theme::text())),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .child(
+                    text("Advanced options")
+                        .role("heading")
+                        .font(theme::TITLE)
+                        .color(theme::text()),
+                )
+                .child(text(now).font(theme::LABEL).color(theme::text())),
+        )
+        .child(
+            ui::icon_button("close-dialog", "Close", Icon::Close)
+                .size(36.0, 36.0)
+                .on_press(overlay::close),
+        );
+    ui::dialog(
+        "notify-dialog",
+        "Advanced options",
+        600.0,
+        [
+            head,
+            ui::scroller("notify-options")
+                .px(28.0)
+                .pt(12.0)
+                .pb(28.0)
+                .gap(20.0)
+                .children(body),
+        ],
+    )
 }
 
 fn title(s: &State, channel: &Channel) -> El {

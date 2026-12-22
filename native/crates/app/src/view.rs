@@ -162,6 +162,9 @@ pub const SCENES: &[Scene] = &[
             header::notify_menu(s, &id, tx);
         });
     }),
+    ("notify-options", |s| {
+        s.scene = Some(|s, _| s.overlay = Some(Overlay::Notifications(here(s), true)));
+    }),
     ("sign-in", |s| {
         s.scene = Some(|s, _| s.sign_in = sign_in::Ui::more());
     }),

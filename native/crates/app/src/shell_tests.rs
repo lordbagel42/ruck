@@ -422,3 +422,31 @@ fn a_search_finds_the_people_of_another_company() {
     }
     panic!("Robin is not found");
 }
+
+#[test]
+fn a_channel_can_keep_broadcasts_quiet() {
+    let mut window = Window::new();
+    let code = "C0004CODE";
+    let mentions = |s: &State| s.store().channel(code).unwrap().mentions;
+    let say = |window: &Window, text: &str| {
+        let message = serde_json::json!({"user": "UADA", "text": text});
+        window.rt.state.mock.as_ref().unwrap().say(code, message);
+    };
+    let before = mentions(&window.rt.state);
+    say(&window, "<!here> lunch");
+    window.until("the first call", |s| mentions(s) == before + 1);
+
+    window.run(|s, _| s.overlay = Some(Overlay::Notifications(code.into(), false)));
+    window.click("notify-broadcast");
+    window.click("notify-mobile");
+    window.until("the changes", |s| {
+        let store = s.store();
+        *store.channel_pref(code, "suppress_at_channel") == true
+            && store.push_level(code, "mobile") == "nothing"
+            && store.push_level(code, "desktop") == "mentions_dms"
+    });
+    say(&window, "<!channel> dessert");
+    say(&window, &format!("<@{ME}> yours is here"));
+    window.until("the mention", |s| mentions(s) > before + 1);
+    assert_eq!(mentions(&window.rt.state), before + 2);
+}

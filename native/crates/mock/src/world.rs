@@ -67,6 +67,8 @@ pub struct World {
     pub said: BTreeMap<String, (String, Option<String>)>,
     /// The settings for all notifications.
     pub notify: serde_json::Map<String, serde_json::Value>,
+    /// The same for single channels.
+    pub channel_notify: serde_json::Map<String, serde_json::Value>,
     pub active: BTreeSet<String>,
     /// `(user, channel)` to the last message read.
     pub reads: HashMap<(String, String), u64>,
@@ -565,10 +567,10 @@ impl World {
 
     /// What Slack keeps in `all_notifications_prefs`.
     pub fn notifications(&self) -> String {
-        let muted = self.muted.iter();
-        let channels: serde_json::Map<_, _> = muted
-            .map(|id| (id.clone(), json!({"muted": true})))
-            .collect();
+        let mut channels = self.channel_notify.clone();
+        for id in &self.muted {
+            channels.entry(id.as_str()).or_insert_with(|| json!({}))["muted"] = json!(true);
+        }
         json!({"channels": channels, "global": self.notify}).to_string()
     }
 

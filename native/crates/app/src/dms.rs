@@ -9,7 +9,7 @@ use crate::icons::Icon;
 use crate::messages::body;
 use crate::plugin_ui::{blur_of, blurred};
 use crate::state::{Page, State};
-use crate::{sidebar, theme, ui};
+use crate::{profile, sidebar, theme, ui};
 
 const ROW: f32 = 74.0;
 
@@ -199,6 +199,10 @@ fn draw(s: &State, id: &Id) -> El {
                             )
                             .shrink(),
                         )
+                        .children(channel.user.as_ref().and_then(|user| {
+                            let chrome = s.prefs.chrome();
+                            profile::vip_mark(s, user, chrome.text, chrome.sidebar)
+                        }))
                         .child(rune::spacer())
                         .children((!channel.latest.is_zero()).then(|| {
                             text(ui::when(channel.latest))

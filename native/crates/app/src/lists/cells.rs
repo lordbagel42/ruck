@@ -144,8 +144,8 @@ pub fn day(column: &Column, day: &str) -> String {
         return day.to_owned();
     };
     let name = || {
-        let at = month.parse::<usize>().unwrap_or(1).clamp(1, 12);
-        times::MONTHS[at - 1]
+        let at = month.parse::<u32>().unwrap_or(1).clamp(1, 12);
+        crate::lang::open().month(at)
     };
     match column.date_format.as_str() {
         "DD/MM/YYYY" => format!("{day}/{month}/{year}"),
@@ -154,7 +154,10 @@ pub fn day(column: &Column, day: &str) -> String {
         "DD MMMM YYYY" => format!("{day} {} {year}", name()),
         "default" => {
             let day = day.trim_start_matches('0');
-            format!("{} {day}, {year}", &name()[..3])
+            format!(
+                "{} {day}, {year}",
+                name().chars().take(3).collect::<String>()
+            )
         }
         _ => format!("{month}/{day}/{year}"),
     }

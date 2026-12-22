@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use rune::{LocalTime, Tx};
 use rune_notify::{Click, Identity, Notification};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use taut_slack::engine::Event;
 use taut_slack::model::Message;
 use taut_slack::store::Level;
@@ -14,7 +14,7 @@ use taut_slack::{Id, Store, Ts};
 use crate::menus::{Item, Row};
 use crate::messages::body;
 use crate::state::{Page, State};
-use crate::{settings, times, ui};
+use crate::{settings, sounds, times, ui};
 
 /// Longer texts do not fit in a notification.
 const MAX_TEXT: usize = 280;
@@ -24,6 +24,8 @@ pub struct Notifier {
     clicks: Option<mpsc::Receiver<Click>>,
     /// Conversations with a notification on the screen.
     shown: FxHashSet<Id>,
+    /// When each conversation or thread last made a sound.
+    pub heard: FxHashMap<(Id, Option<Ts>), Instant>,
 }
 
 /// When the pause ends, in words.
@@ -211,19 +213,18 @@ fn has_keyword(store: &Store, text: &str) -> bool {
 
 /// Shows what a notification looks like.
 pub fn example(s: &mut State, tx: &mut Tx) {
-    let mut example = Notification::new("example", "Nice! This is a notification").sound(sounds(s));
+    let mut example = Notification::new("example", "Nice! This is a notification").sound(false);
     if shows_text(s) {
         example = example.body("You will see the message here.");
+    }
+    if let Some(sound) = sounds::chosen(s, "desktop_sound").filter(|_| !sounds::mutes(s)) {
+        sound.play();
     }
     if rune::is_headless() {
         s.toast("Nice! This is a notification".into(), tx);
     } else {
         std::thread::spawn(move || rune_notify::post(&example));
     }
-}
-
-fn sounds(s: &State) -> bool {
-    s.prefs.notification_sound && !s.store().pref_on("mute_sounds", false)
 }
 
 fn shows_text(s: &State) -> bool {
@@ -288,6 +289,15 @@ pub fn landed(s: &mut State, event: &Event) {
             .unnamed
             .push((channel.clone(), message.clone(), Instant::now()));
     }
+    if let Event::Message { channel, message } = event
+        && s.window_focused
+        && s.page == Page::Channel(channel.clone())
+        && !message.is_reply()
+        && !message.is_system()
+        && message.user.as_ref() != Some(&s.store().me)
+    {
+        sounds::message(s, false);
+    }
     let waiting = std::mem::take(&mut s.link.unnamed);
     for (channel, message, since) in waiting {
         let named = message.username.is_some()
@@ -308,6 +318,7 @@ fn show(s: &mut State, channel: &Id, message: &Message) {
         return;
     };
     s.notifier.shown.insert(channel.clone());
+    sounds::notify(s, channel, message);
     if !rune::is_headless() {
         // The system's notification service can be slow to answer.
         std::thread::spawn(move || rune_notify::post(&notification));
@@ -324,9 +335,12 @@ pub fn huddle(s: &mut State, channel: &Id, from: &Id) {
     let notification = Notification::new(format!("{channel}-huddle"), title)
         .body(place(s, channel))
         .group(channel.as_str())
-        .sound(sounds(s))
+        .sound(false)
         .info("channel", channel.as_str());
     s.notifier.shown.insert(channel.clone());
+    if let Some(sound) = sounds::chosen(s, "desktop_sound").filter(|_| !sounds::mutes(s)) {
+        sound.play();
+    }
     if !rune::is_headless() {
         std::thread::spawn(move || rune_notify::post(&notification));
     }
@@ -369,7 +383,8 @@ fn compose(s: &State, channel: &Id, message: &Message) -> Option<Notification> {
     let mut notification = Notification::new(format!("{channel}-{}", message.ts), title)
         .body(text)
         .group(channel.as_str())
-        .sound(sounds(s))
+        // Taut plays the sound that the user picked.
+        .sound(false)
         .info("team", team.id.as_str())
         .info("channel", channel.as_str())
         .info("ts", message.ts.to_string());

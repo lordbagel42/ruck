@@ -219,6 +219,7 @@ pub fn send_message(
         without_preview: draft.without_preview,
     });
     s.send(cmd);
+    crate::sounds::message(s, true);
 }
 
 /// The cards of files that are on their way, above the message box.

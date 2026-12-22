@@ -299,6 +299,7 @@ pub const PREFS_TITLE: TextStyle = style(18.0, 700.0, 22.5);
 pub const PREFS: TextStyle = style(15.0, 400.0, 22.5);
 pub const PREFS_BOLD: TextStyle = style(15.0, 700.0, 22.5);
 pub const HEADING: TextStyle = style(22.0, 900.0, 28.0);
+pub const HEADING_PLAIN: TextStyle = style(22.0, 400.0, 28.0);
 pub const TINY_BOLD: TextStyle = style(11.0, 700.0, 12.0);
 pub const HEADER: TextStyle = style(18.0, 900.0, 22.0);
 pub const HEADER_MEDIUM: TextStyle = style(16.0, 900.0, 22.0);

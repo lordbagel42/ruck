@@ -20,6 +20,9 @@ use crate::{chrome, directory, menus, theme, ui};
 
 const MIN_WIDTH: f32 = 180.0;
 const ROW: f32 = 28.0;
+/// In the simplified layout, a row is a wide button with a gap below it.
+const WIDE_ROW: f32 = 56.0;
+const WIDE_SECTION: f32 = 44.0;
 const SECTION: f32 = 38.0;
 /// The first section has less room above it.
 const FIRST: f32 = 33.0;
@@ -305,7 +308,7 @@ pub fn drawer(s: &State) -> Option<El> {
     })
 }
 
-fn view(s: &State) -> El {
+pub fn view(s: &State) -> El {
     let panel = col()
         .key("sidebar")
         .role("navigation")
@@ -315,12 +318,22 @@ fn view(s: &State) -> El {
         .min_h(0.0)
         .fill(s.prefs.chrome().sidebar)
         .border_sides([0.0, 1.0, 0.0, 0.0], s.prefs.chrome().edge());
-    match s.tab {
-        Tab::Home => panel.child(top(s)).child(conversations(s)),
-        Tab::Dms => panel.child(crate::dms::view(s)),
-        Tab::Activity => panel.child(crate::activity::view(s)),
-        Tab::Files => panel.child(crate::files::sidebar(s)),
-        Tab::Later => panel.child(crate::later::view(s)),
+    panel.child(of_tab(s, s.tab))
+}
+
+/// What a tab shows in the sidebar.
+pub fn of_tab(s: &State, tab: Tab) -> El {
+    match tab {
+        Tab::Home => col()
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(top(s))
+            .child(conversations(s)),
+        Tab::Dms => crate::dms::view(s),
+        Tab::Activity => crate::activity::view(s),
+        Tab::Files => crate::files::sidebar(s),
+        Tab::Later => crate::later::view(s),
     }
 }
 
@@ -467,6 +480,7 @@ fn conversations(s: &State) -> El {
             .child(text(label).font(theme::LABEL_BOLD).color(ink))
     };
     let count = list.rows.len();
+    let wide = s.prefs.simple;
     let version = list.version;
     let (keys, rows, heights) = (list.clone(), list.clone(), list.clone());
     let (key_sections, row_sections) = (sections.clone(), sections.clone());
@@ -494,13 +508,15 @@ fn conversations(s: &State) -> El {
                     move |s: &State, at| draw(s, &rows.rows[at], &row_sections),
                 )
                 .virtual_row_heights(move |_: &State, at| match heights.rows[at] {
+                    Row::Section(_) if wide => WIDE_SECTION,
                     Row::Section(0) if at == 0 => FIRST,
                     Row::Section(_) => SECTION,
                     Row::Divider => 13.0,
+                    _ if wide => WIDE_ROW,
                     _ => ROW,
                 })
-                .virtual_rows_version(version)
-                .virtual_row_heights_version(version)
+                .virtual_rows_version((version, wide))
+                .virtual_row_heights_version((version, wide))
                 .on_visible_rows(move |s: &mut State, now: Range<usize>| {
                     let sides = |range: &Range<usize>| {
                         let above = unread.unread.iter().rfind(|(at, _)| *at < range.start);
@@ -598,13 +614,28 @@ fn draw(s: &State, line: &Row, sections: &[SidebarSection]) -> El {
         Row::Browse => browse(s),
         Row::Section(at) => {
             let first = *at == 0 && s.sidebar.cache.borrow().list.first_section == 0;
-            section(s, &sections[*at]).h(if first { FIRST } else { SECTION })
+            section(s, &sections[*at]).h(if s.prefs.simple {
+                WIDE_SECTION
+            } else if first {
+                FIRST
+            } else {
+                SECTION
+            })
         }
         Row::Channel(id, at) => channel(s, id, &sections[*at].id),
     }
 }
 
 fn shell(s: &State, selected: bool) -> El {
+    if s.prefs.simple {
+        return crate::simple::plate(s)
+            .h(WIDE_ROW - 12.0)
+            .mb(12.0)
+            .mx(12.0)
+            .pr(6.0)
+            .gap(6.0)
+            .radius(6.0);
+    }
     let row = row()
         .focusable(true)
         .press_on_return()
@@ -880,7 +911,7 @@ fn channel(s: &State, id: &Id, section: &str) -> El {
         .filter(|one| !one.people.is_empty())
         .cloned();
     let facts = (
-        (s.look(), s.store().order_version, draft),
+        (s.look(), s.store().order_version, draft, s.prefs.simple),
         (selected, unread, active),
         s.prefs.sidebar_theme.clone(),
         channel.mentions,

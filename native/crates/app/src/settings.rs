@@ -6,6 +6,7 @@
 mod appearance;
 mod custom_theme;
 mod effects;
+mod email;
 mod pages;
 mod plugins;
 
@@ -44,6 +45,8 @@ pub struct Ui {
     fields: FxHashMap<String, TextEdit>,
     plugins: plugins::Ui,
     custom: custom_theme::Ui,
+    /// Where emails for the user can go.
+    addresses: Vec<email::Address>,
     /// The font that the window has now, as in `Prefs::font`.
     font: String,
     /// Whether animated pictures stand still.
@@ -211,6 +214,9 @@ fn tab(page: &'static pages::Page, open: &pages::Page) -> El {
 fn open_page(s: &mut State, title: &'static str) {
     if title == "Taut" {
         s.plugins.read_all();
+    }
+    if title == "Messages & media" {
+        email::load(s);
     }
     s.settings.page = title;
     s.settings.plugins.close();

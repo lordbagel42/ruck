@@ -52,6 +52,72 @@ fn a_setting_changes_the_window_behind_it_and_stays() {
 }
 
 #[test]
+fn an_address_for_emails_is_made_and_disabled() {
+    let mut window = Window::new();
+    window.run(|s, _| open(s, "Messages & media"));
+    window.run(|_, tx| tx.scroll_into_view("get-address"));
+    window.click("get-address");
+    window.until("Slack makes an address", |s| {
+        !s.settings.addresses.is_empty()
+    });
+    assert!(texts(&mut window).contains("k3x9@test.example.com"));
+    // It is still there when the page opens again.
+    window.run(|s, _| {
+        s.settings.addresses.clear();
+        open(s, "Messages & media");
+    });
+    window.until("Slack tells the address", |s| {
+        !s.settings.addresses.is_empty()
+    });
+    window.run(|_, tx| tx.scroll_into_view("disable-address"));
+    window.click("disable-address");
+    window.click("confirm-ok");
+    window.until("the address is gone", |s| s.settings.addresses.is_empty());
+}
+
+#[test]
+fn dates_follow_the_language() {
+    let mut window = Window::new();
+    let friday = 1_704_456_000;
+    let day = |_: &State| crate::messages::when::long_day(friday);
+    assert_eq!(day(&window.rt.state), "January 5, 2024");
+    window.run(|s, _| set(s, "locale", "de-DE"));
+    window.frame();
+    assert_eq!(day(&window.rt.state), "5. Januar 2024");
+    window.run(|s, _| set(s, "locale", "en-US"));
+    window.frame();
+}
+
+#[test]
+fn the_simplified_layout_shows_one_part_at_a_time() {
+    let mut window = Window::new();
+    window.run(crate::simple::start);
+    for _ in 0..3 {
+        window.click("tour-next");
+    }
+    assert!(!texts(&mut window).contains("Welcome to Simplified"));
+    window.click("tab-home");
+    let shown = texts(&mut window);
+    assert!(shown.contains("Browse all channels") || shown.contains("Starred"));
+    assert!(!shown.contains("Activity\n"), "{shown}");
+    let general = {
+        let store = window.rt.state.store();
+        let mut channels = store.channels();
+        let general = channels.find(|channel| &*channel.name == "general");
+        general.expect("a channel").id.clone()
+    };
+    window.click(&format!("channel-{general}"));
+    let shown = texts(&mut window);
+    assert!(shown.contains("#general") && !shown.contains("Starred"));
+    window.click("back");
+    assert!(texts(&mut window).contains("Starred"));
+    window.click("back");
+    assert!(texts(&mut window).contains("Activity\n"));
+    window.click("exit-simple");
+    assert!(!window.rt.state.prefs.simple);
+}
+
+#[test]
 fn a_new_plugin_loads_and_shows_its_mistakes() {
     let data = std::env::temp_dir().join(format!("taut-new-plugin-{}", std::process::id()));
     std::fs::remove_dir_all(&data).ok();

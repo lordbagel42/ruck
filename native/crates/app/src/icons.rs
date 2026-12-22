@@ -140,6 +140,10 @@ pub enum Icon {
     Video,
     Heading(u8),
     Vip,
+    /// Leaves a mode.
+    Exit,
+    /// The letters alone, for the filled mark.
+    VipLetters,
     Rail,
     /// Two companies in one conversation.
     Shared,
@@ -451,6 +455,12 @@ impl Icon {
             }
             Self::Vip => {
                 "M4.5 3h11A1.5 1.5 0 0 1 17 4.5v11a1.5 1.500 0 0 1-1.500 1.500h-11A1.500 1.500 0 0 1 3 15.500v-11A1.500 1.500 0 0 1 4.500 3zM5.500 8l1.500 4 1.500-4M10.500 8v4M12.500 12V8h1a1.200 1.200 0 0 1 0 2.400h-1"
+            }
+            Self::Exit => {
+                "M10.500 3.500H6A1.500 1.500 0 0 0 4.500 5v10A1.500 1.500 0 0 0 6 16.500h4.500M8.500 10h8.300M13.800 6.800L17 10l-3.200 3.200"
+            }
+            Self::VipLetters => {
+                "M5 7.700l1.700 4.600 1.700-4.600M10.600 7.700v4.600M13 12.300V7.700h1.200a1.400 1.400 0 0 1 0 2.800h-1.200"
             }
             Self::Shared => {
                 "M7.500 4.500L2 10l5.500 5.500L13 10zM12.500 4.500L7 10l5.500 5.500L18 10z"

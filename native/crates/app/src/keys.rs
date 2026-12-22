@@ -8,7 +8,7 @@ use taut_slack::Id;
 
 use crate::overlay::{self, Overlay};
 use crate::state::{Page, State, Tab};
-use crate::{directory, menus, messages, search, settings, sidebar, switcher};
+use crate::{directory, menus, messages, search, settings, sidebar, simple, switcher};
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -59,6 +59,10 @@ pub fn list() -> Vec<(&'static str, Vec<(&'static str, String)>)> {
                 ("Channel details", name("Shift+I")),
                 ("Set your status", name("Shift+Y")),
                 ("Preferences", name(",")),
+                ("Zoom in", name("+")),
+                ("Zoom out", name("-")),
+                ("Usual size", name("0")),
+                ("Back to main, in Simplified layout", alt("Home")),
                 ("Keyboard shortcuts", name("/")),
             ],
         ),
@@ -104,6 +108,10 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if s.overlay.is_some() {
         return false;
     }
+    if s.prefs.simple && event.mods.alt && event.key == Key::Home {
+        simple::home(s, tx);
+        return true;
+    }
     let arrow = match event.key {
         Key::Up => Some(false),
         Key::Down => Some(true),
@@ -127,10 +135,14 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             };
             switcher::open_search(s, &query, tx);
         }
+        ('[', false) if s.prefs.simple => simple::back(s, tx),
         ('[', false) => s.travel(false, tx),
         (']', false) => s.travel(true, tx),
         ('n', false) => crate::compose::open(s, tx),
         (',', false) => settings::open(s, ""),
+        ('+' | '=', _) => simple::zoom_by(s, 1),
+        ('-', false) => simple::zoom_by(s, -1),
+        ('0', false) => simple::zoom_by(s, 0),
         ('/', false) => s.overlay = Some(Overlay::Shortcuts),
         ('.', false) if s.pane.is_some() => s.open_pane(None, tx),
         ('l', true) => directory::open(s, tx),
@@ -205,6 +217,7 @@ pub fn unhandled(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             );
         }
         Key::Escape if s.pane.is_some() => s.open_pane(None, tx),
+        Key::Escape if !simple::shows_page(s) => return false,
         Key::Escape => {
             let Page::Channel(channel) = s.page.clone() else {
                 return false;

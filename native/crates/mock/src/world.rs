@@ -61,6 +61,8 @@ pub struct World {
     /// Messages that are not sent, by their owner and id.
     pub drafts: BTreeMap<(String, String), serde_json::Value>,
     pub prefs: serde_json::Map<String, serde_json::Value>,
+    /// The address for emails, as Slack sends it.
+    pub email_token: Option<serde_json::Value>,
     /// The settings for all notifications.
     pub notify: serde_json::Map<String, serde_json::Value>,
     pub active: BTreeSet<String>,

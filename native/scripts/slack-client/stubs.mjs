@@ -63,7 +63,7 @@ const channel = (c) => ({
   ...c,
   context_team_id: TEAM,
   updated: 1700000000000,
-  properties: {},
+  properties: c.properties ?? {},
   unlinked: 0,
   is_channel: !c.is_im && !c.is_mpim,
   is_group: false,
@@ -201,7 +201,13 @@ export default {
     misc: {},
     stats: {},
     features: {},
-    team_prefs: { toplevel_prefs: { allow_lists: 'full' } },
+    team_prefs: {
+      toplevel_prefs: {
+        allow_lists: 'full',
+        allow_spaceship: 'full',
+        canvas_version_history_enabled: true,
+      },
+    },
   }),
   'conversations.view': async (_, form) => {
     const h = await call('conversations.history', {

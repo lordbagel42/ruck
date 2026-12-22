@@ -54,6 +54,8 @@ pub enum Overlay {
     /// Picks a colour of the user's theme, beside its field.
     Color(String),
     ThemeImport,
+    /// The first steps in the simplified layout.
+    Simple,
     /// Sets the user's own status.
     Status,
     /// Changes the user's own profile.
@@ -152,7 +154,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.overlay.is_none() {
         s.overlays.below.clear();
     }
-    let card = profile::tick(s, now);
+    let card = profile::tick(s, now) | crate::peek::tick(s, now);
     let toasts = &mut s.overlays.toasts;
     let before = toasts.len();
     toasts.retain(|toast| toast.until > now);
@@ -216,6 +218,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
     if !composer::has_note(s) {
         out.extend(suggestions.take());
     }
+    out.extend(crate::peek::view(s));
     out.extend(profile::card_view(s, cx));
     if let Some(top) = &s.overlay {
         let below = s.overlays.below.iter().chain([top]);
@@ -257,6 +260,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Link => composer::link::view(s, cx),
         Overlay::Color(anchor) => settings::color_view(s, anchor),
         Overlay::ThemeImport => settings::import_view(s),
+        Overlay::Simple => crate::simple::tour(s),
         Overlay::Status => profile::status_view(s, cx),
         Overlay::Profile => profile::edit_view(s, cx),
         Overlay::FileName => composer::rename_view(s),

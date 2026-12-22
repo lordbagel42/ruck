@@ -3,29 +3,7 @@
 use rune::LocalTime;
 use taut_slack::Ts;
 
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-const DAYS: [&str; 7] = [
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-];
+use crate::lang;
 
 pub fn local(secs: i64) -> LocalTime {
     LocalTime::at(secs * 1000)
@@ -51,28 +29,12 @@ pub fn clock(secs: i64, hours_24: bool) -> String {
     format!("{hour}:{:02} {half}", time.minute)
 }
 
-fn ordinal(day: u32) -> String {
-    let ending = match (day % 10, day % 100) {
-        (_, 11..=13) => "th",
-        (1, _) => "st",
-        (2, _) => "nd",
-        (3, _) => "rd",
-        _ => "th",
-    };
-    format!("{day}{ending}")
-}
-
 fn relative(secs: i64, today: i64) -> Option<&'static str> {
-    match today - day(secs) {
-        0 => Some("Today"),
-        1 => Some("Yesterday"),
-        -1 => Some("Tomorrow"),
-        _ => None,
-    }
+    lang::open().near(day(secs) - today)
 }
 
 fn weekday(secs: i64) -> &'static str {
-    DAYS[day(secs).rem_euclid(7) as usize]
+    lang::open().weekday(day(secs))
 }
 
 /// `Today`, or `Tuesday, March 4th`, for the line between two days.
@@ -81,23 +43,17 @@ pub fn divider(secs: i64, today: i64) -> String {
         return name.to_owned();
     }
     let time = local(secs);
-    let mut out = format!(
-        "{}, {} {}",
-        weekday(secs),
-        MONTHS[time.month as usize - 1],
-        ordinal(time.day)
-    );
-    if today - day(secs) > 300 {
-        out.push_str(&format!(", {}", time.year));
-    }
-    out
+    let year = (today - day(secs) > 300).then_some(time.year);
+    let lang = lang::open();
+    let date = lang.date(time.month, time.day, year, false, true);
+    lang.with_weekday(weekday(secs), &date)
 }
 
 /// `Today at 9:41 AM`, or `Mar 4 at 9:41 AM`.
 pub fn short(secs: i64, hours_24: bool) -> String {
     let clock = clock(secs, hours_24);
     let day = relative(secs, today()).map_or_else(|| month_day(secs), str::to_owned);
-    format!("{day} at {clock}")
+    format!("{day}{}{clock}", lang::open().at)
 }
 
 /// `Yesterday at 9:41 AM`, `Sunday at 9:41 AM` or `Mar 4th at 9:41 AM`, and only the time for today.
@@ -105,28 +61,24 @@ pub fn long(secs: i64, hours_24: bool) -> String {
     let clock = clock(secs, hours_24);
     let day = match today() - day(secs) {
         0 => return clock,
-        1 => "Yesterday".to_owned(),
+        1 => lang::open().near(-1).unwrap_or_default().to_owned(),
         2..7 => weekday(secs).to_owned(),
         _ => month_day(secs),
     };
-    format!("{day} at {clock}")
+    format!("{day}{}{clock}", lang::open().at)
 }
 
 /// `March 4, 2026`.
 pub fn long_day(secs: i64) -> String {
     let time = local(secs);
-    let month = MONTHS[time.month as usize - 1];
-    format!("{month} {}, {}", time.day, time.year)
+    lang::open().date(time.month, time.day, Some(time.year), false, false)
 }
 
 /// `Mar 4`, with the year where it is another one.
 pub fn month_day(secs: i64) -> String {
     let time = local(secs);
-    let month = &MONTHS[time.month as usize - 1][..3];
-    if today() - day(secs) > 300 {
-        return format!("{month} {}, {}", time.day, time.year);
-    }
-    format!("{month} {}", time.day)
+    let year = (today() - day(secs) > 300).then_some(time.year);
+    lang::open().date(time.month, time.day, year, true, false)
 }
 
 /// `Tuesday, March 4th at 9:41:07 AM`, for a tooltip.
@@ -135,7 +87,7 @@ pub fn full(secs: i64, hours_24: bool) -> String {
     let clock = clock(secs, hours_24);
     let (hours, half) = clock.split_once(' ').unwrap_or((&clock, ""));
     let day = divider(secs, today());
-    format!("{day} at {hours}:{:02} {half}", time.second)
+    format!("{day}{}{hours}:{:02} {half}", lang::open().at, time.second)
         .trim_end()
         .to_owned()
 }
@@ -172,7 +124,8 @@ pub fn last_reply(secs: i64, count: u32, hours_24: bool) -> String {
 /// Fills in Slack's date format, such as `{date_short} at {time}`.
 pub fn format(secs: i64, format: &str, hours_24: bool) -> String {
     let time = local(secs);
-    let month = MONTHS[time.month as usize - 1];
+    let lang = lang::open();
+    let date = |short, nth| lang.date(time.month, time.day, Some(time.year), short, nth);
     let mut out = String::with_capacity(format.len() + 16);
     let mut rest = format;
     while let Some(open) = rest.find('{') {
@@ -201,23 +154,16 @@ pub fn format(secs: i64, format: &str, hours_24: bool) -> String {
                 "date_slash" => {
                     out.push_str(&format!("{:02}/{:02}/{}", time.month, time.day, time.year));
                 }
-                "date" => {
-                    out.push_str(&format!("{month} {}, {}", ordinal(time.day), time.year));
+                "date" => out.push_str(&date(false, true)),
+                "date_short" => out.push_str(&date(true, false)),
+                "date_long" => {
+                    out.push_str(&lang.with_weekday(weekday(secs), &date(false, true)));
                 }
-                "date_short" => {
-                    out.push_str(&format!("{} {}, {}", &month[..3], time.day, time.year));
-                }
-                "date_long" => out.push_str(&format!(
-                    "{}, {month} {}, {}",
-                    weekday(secs),
-                    ordinal(time.day),
-                    time.year
-                )),
                 "day_divider" => out.push_str(&divider(secs, today())),
                 "time" => out.push_str(&clock(secs, hours_24)),
                 "time_secs" => out.push_str(
                     full(secs, hours_24)
-                        .rsplit_once(" at ")
+                        .rsplit_once(lang.at)
                         .map_or("", |(_, time)| time),
                 ),
                 "ago" => out.push_str(&ago(secs)),
@@ -261,7 +207,7 @@ mod tests {
             "On 2024-01-01 at 12:00 {x}"
         );
         assert_eq!(
-            [1, 2, 3, 4, 11, 13, 21, 22].map(ordinal).join(" "),
+            [1, 2, 3, 4, 11, 13, 21, 22].map(lang::ordinal).join(" "),
             "1st 2nd 3rd 4th 11th 13th 21st 22nd"
         );
     }

@@ -123,6 +123,14 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
     place
         .role("list")
         .label("Messages")
+        .focusable(true)
+        .no_focus_ring()
+        .on_key({
+            let spot = spot.clone();
+            move |s: &mut State, event: &rune::KeyEvent, tx: &mut Tx| {
+                super::on_list_key(s, &spot, event, tx)
+            }
+        })
         .w_full()
         .min_h(0.0)
         .scroll(ScrollSpec {

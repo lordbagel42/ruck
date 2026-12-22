@@ -13,6 +13,8 @@ use crate::{messages::body, ui};
 /// Uses what changes the whole window, at the start and after each change.
 pub fn sync(s: &mut State, tx: &mut Tx) {
     super::appearance::sync_font(s, tx);
+    let locale = s.store().pref_text("locale").to_owned();
+    crate::lang::set(&locale);
     let still = !s.store().pref_on("a11y_animations", true);
     if s.settings.still != still {
         s.settings.still = still;

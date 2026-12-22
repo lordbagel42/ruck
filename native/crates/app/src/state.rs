@@ -100,6 +100,8 @@ pub struct State {
     pub sides: Vec<Side>,
     pub kept: Kept,
     pub notifier: Notifier,
+    pub simple: crate::simple::Ui,
+    pub peek: Option<crate::peek::Peek>,
     /// Conversations the user opened, newest first.
     pub recent: Vec<Id>,
     pub trail: Trail,
@@ -212,6 +214,8 @@ impl State {
             sides: Vec::new(),
             kept: Kept::default(),
             notifier: Notifier::default(),
+            simple: Default::default(),
+            peek: None,
             recent: Vec::new(),
             trail: Trail::default(),
             activity: activity::Ui::default(),
@@ -520,6 +524,10 @@ impl State {
     pub fn go(&mut self, page: Page, tx: &mut Tx) {
         tx.instant();
         self.sidebar.drawer = false;
+        crate::simple::page_opened(self, page != self.page);
+        if self.prefs.simple {
+            self.pane = None;
+        }
         if page != self.page {
             messages::leaving(self, tx);
             let left = std::mem::replace(&mut self.page, page);
@@ -574,6 +582,10 @@ impl State {
         }
         // In a narrow window the tab's list has no other place.
         self.sidebar.drawer = sidebar::is_narrow(self);
+        if self.prefs.simple {
+            tx.instant();
+            crate::simple::tab_opened(self);
+        }
         self.prefs.sidebar_hidden = false;
     }
 
@@ -796,7 +808,9 @@ impl State {
     /// message's `revision`, as the version of a memoized row.
     pub fn look(&self) -> (u64, u64) {
         let light = u64::from(crate::theme::is_light());
-        (self.store().names_version, self.plugins.epoch() * 2 + light)
+        let lang = crate::lang::version() as u64;
+        let paint = self.plugins.epoch() * 32 + lang * 2 + light;
+        (self.store().names_version, paint)
     }
 
     pub fn on_focus(&mut self, focused: bool, _: &mut Tx) {

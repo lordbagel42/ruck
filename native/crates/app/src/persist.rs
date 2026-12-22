@@ -28,7 +28,6 @@ use crate::theme::{self, Chrome, Look, Mode};
 pub struct Prefs {
     /// Show a desktop notification for direct messages and mentions.
     pub notifications: bool,
-    pub notification_sound: bool,
     pub sidebar_hidden: bool,
     pub sidebar_width: f32,
     /// The width of the lists on the tabs beside Home, which hold more.
@@ -40,6 +39,12 @@ pub struct Prefs {
     /// The name of a font in the preferences. Empty for Lato.
     pub font: String,
     pub spellcheck: bool,
+    /// The size of everything, as one of `simple::ZOOMS`.
+    pub zoom: i8,
+    /// Slack's simplified layout.
+    pub simple: bool,
+    /// In that layout, the actions of a message show under the pointer, not behind a button.
+    pub simple_hover: bool,
     /// IDs of the sidebar sections that are closed.
     pub collapsed: BTreeSet<String>,
     /// What the user searched for, newest first.
@@ -53,7 +58,6 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             notifications: true,
-            notification_sound: true,
             sidebar_hidden: false,
             sidebar_width: 289.0,
             list_width: 457.0,
@@ -62,6 +66,9 @@ impl Default for Prefs {
             sidebar_theme: String::new(),
             font: String::new(),
             spellcheck: true,
+            zoom: 0,
+            simple: false,
+            simple_hover: false,
             collapsed: BTreeSet::new(),
             searches: Vec::new(),
             microphone: None,

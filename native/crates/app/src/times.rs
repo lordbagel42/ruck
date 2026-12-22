@@ -9,34 +9,10 @@ use crate::icons::Icon;
 use crate::menus::{self, Item, Row, Target};
 use crate::overlay::{self, Overlay};
 use crate::state::State;
-use crate::theme;
 use crate::ui::{self, Look};
+use crate::{lang, theme};
 
 const DAY: i64 = 86_400;
-const DAYS: [&str; 7] = [
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-];
-pub const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-
 /// What to do with the time that the user picks, in Unix seconds.
 pub type Then = Rc<dyn Fn(&mut State, i64, &mut Tx)>;
 /// What to do with the day that the user picks, counted from 1970.
@@ -114,15 +90,13 @@ pub fn clock(s: &State, minute: i64) -> String {
 
 /// `Today`, `Tomorrow` or `Dec 24, 2026`.
 pub fn day_name(day: i64) -> String {
-    match day - day_of(now()) {
-        0 => "Today".to_owned(),
-        1 => "Tomorrow".to_owned(),
-        -1 => "Yesterday".to_owned(),
-        _ => {
+    let lang = lang::open();
+    lang.near(day - day_of(now()))
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
             let (year, month, day) = date(day);
-            format!("{} {day}, {year}", &MONTHS[month as usize - 1][..3])
-        }
-    }
+            lang.date(month, day, Some(year), true, false)
+        })
 }
 
 /// `Tomorrow at 9:00 AM`.
@@ -130,11 +104,12 @@ pub fn name(s: &State, secs: i64) -> String {
     let day = day_of(secs);
     let ahead = day - day_of(now());
     let name = if (2..7).contains(&ahead) {
-        DAYS[day.rem_euclid(7) as usize].to_owned()
+        lang::open().weekday(day).to_owned()
     } else {
         day_name(day)
     };
-    format!("{name} at {}", clock(s, (secs - at(day, 0)) / 60))
+    let clock = clock(s, (secs - at(day, 0)) / 60);
+    format!("{name}{}{clock}", lang::open().at)
 }
 
 /// `tomorrow at 9:00 AM`, or `on December 28th at 9:00 AM`.
@@ -146,14 +121,8 @@ pub fn on(s: &State, secs: i64) -> String {
         1 => format!("tomorrow at {time}"),
         _ => {
             let (_, month, day) = date(day);
-            let end = match (day % 10, day / 10) {
-                (1, tens) if tens != 1 => "st",
-                (2, tens) if tens != 1 => "nd",
-                (3, tens) if tens != 1 => "rd",
-                _ => "th",
-            };
-            let month = MONTHS[month as usize - 1];
-            format!("on {month} {day}{end} at {time}")
+            let date = lang::open().date(month, day, None, false, true);
+            format!("on {date} at {time}")
         }
     }
 }
@@ -361,7 +330,7 @@ pub fn calendar_view(s: &State) -> El {
                 .on_press(|s: &mut State| turn(s, -1)),
         )
         .child(
-            text(format!("{} {}", MONTHS[open.month as usize - 1], open.year))
+            text(format!("{} {}", lang::open().month(open.month), open.year))
                 .font(theme::BODY_BOLD)
                 .color(theme::text())
                 .grow(1.0)

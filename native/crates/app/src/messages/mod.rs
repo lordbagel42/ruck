@@ -175,6 +175,68 @@ pub fn hovered(s: &State) -> Option<(Id, Ts)> {
     Some((spot.channel.clone(), *ts))
 }
 
+/// Moves the keyboard to the newest message of a conversation or a thread.
+pub fn pick_last(s: &mut State, channel: &Id, thread: Option<Ts>, tx: &mut Tx) -> bool {
+    let spot = Spot {
+        channel: channel.clone(),
+        thread,
+    };
+    s.messages.hovered = None;
+    let picked = step(s, &spot, false, tx);
+    if picked {
+        tx.focus(list::viewport_key(&spot), false);
+    }
+    picked
+}
+
+/// Takes the message before or after the one that the user is at, as if the pointer were there.
+fn step(s: &mut State, spot: &Spot, down: bool, tx: &mut Tx) -> bool {
+    let next = {
+        let store = s.store();
+        let Some(timeline) = timeline(&store, spot) else {
+            return false;
+        };
+        let messages = &timeline.messages;
+        let at = s.messages.hovered.as_ref().and_then(|(place, ts)| {
+            let here = place == spot;
+            messages
+                .iter()
+                .position(|message| here && message.ts == *ts)
+        });
+        let next = match (at, down) {
+            (None, _) => messages.len().checked_sub(1),
+            (Some(at), true) => Some(at + 1),
+            (Some(at), false) => at.checked_sub(1),
+        };
+        next.and_then(|at| messages.get(at)).map(|next| next.ts)
+    };
+    let Some(ts) = next else {
+        return false;
+    };
+    s.messages.hovered = Some((spot.clone(), ts));
+    s.messages.hover_held = false;
+    tx.scroll_into_view_in(list::viewport_key(spot), spot.key(ts));
+    true
+}
+
+/// The arrows walk through the messages. After the newest one comes the message box.
+fn on_list_key(s: &mut State, spot: &Spot, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    let mods = &event.mods;
+    if mods.cmd || mods.ctrl || mods.alt || mods.shift {
+        return false;
+    }
+    let down = match event.key {
+        rune::Key::Up => false,
+        rune::Key::Down => true,
+        _ => return false,
+    };
+    if !step(s, spot, down, tx) && down {
+        s.messages.hovered = None;
+        crate::composer::focus_new(&spot.channel, spot.thread, tx);
+    }
+    true
+}
+
 /// The element of the message under the pointer, to put a menu beside.
 pub fn hovered_key(s: &State) -> Option<String> {
     let (spot, ts) = s.messages.hovered.as_ref()?;

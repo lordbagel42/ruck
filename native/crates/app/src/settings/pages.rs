@@ -8,9 +8,10 @@ use super::{
 };
 use crate::icons::Icon;
 use crate::messages::when;
+use crate::sounds::{self, Sound};
 use crate::state::State;
-use crate::theme;
 use crate::ui::{self, Look};
+use crate::{simple, theme};
 
 pub struct Page {
     pub title: &'static str,
@@ -230,28 +231,55 @@ const NOTIFICATIONS: &[Part] = &[
     check("mute_sounds", false, "Mute all messaging sounds from Slack"),
     Part::Gap(4.0),
     Part::Text("Notification sound (messages)"),
-    Part::Own(|s, _| {
-        let on = s.prefs.notification_sound;
-        let label = |on| {
-            if on {
-                "The sound of this computer"
-            } else {
-                "None"
-            }
-        };
-        let items = [false, true].map(|to| {
-            let set = move |s: &mut State, _: &mut Tx| s.prefs.notification_sound = to;
-            (label(to).to_owned(), on == to, set)
-        });
-        select("sound", 262.0, label(on), items.into())
-    }),
-    Part::Gap(12.0),
+    Part::Own(|s, _| sound_select(s, "desktop_sound", false)),
+    Part::Gap(4.0),
+    Part::Text("Notification sound (VIP messages only)"),
+    Part::Own(vip_sound),
+    Part::Gap(4.0),
+    Part::Text("Notification sound (sending a message)"),
+    Part::Own(|s, _| sound_select(s, "a11y_play_sound_for_sent_dm_choice", false)),
+    Part::Gap(4.0),
+    Part::Text("Notification sound (receiving a message while in the conversation)"),
+    Part::Own(|s, _| sound_select(s, "a11y_play_sound_for_incoming_dm_choice", false)),
+    Part::Gap(8.0),
     check(
         "mute_huddle_sounds",
         false,
         "Mute all huddle sounds from Slack",
     ),
 ];
+
+/// Plays each sound that the user picks.
+fn sound_select(s: &State, setting: &'static str, off: bool) -> El {
+    let now = sounds::chosen(s, setting);
+    let pick = |value: &'static str| {
+        move |s: &mut State, _: &mut Tx| {
+            set(s, setting, value);
+            if let Some(sound) = Sound::find(value) {
+                sound.play();
+            }
+        }
+    };
+    let mut items = vec![("None".to_owned(), now.is_none(), pick(""))];
+    // The last one is only for huddles.
+    items.extend(sounds::SOUNDS.iter().take(13).map(|sound| {
+        let on = now.is_some_and(|now| now.value == sound.value);
+        (sound.name.to_owned(), on, pick(sound.value))
+    }));
+    let field = select(setting, 225.0, now.map_or("None", |now| now.name), items);
+    if off {
+        field.disabled(true).opacity(0.5)
+    } else {
+        field
+    }
+}
+
+fn vip_sound(s: &State, _: &mut Cx<State>) -> El {
+    let nobody = vips(s).is_empty();
+    let hint = nobody.then(|| small("[Add to your VIP list](VIP) to enable sound"));
+    let field = sound_select(s, "priority_desktop_sound", nobody);
+    col().w_full().gap(4.0).children(hint).child(field)
+}
 
 fn what_to_notify(s: &State, _: &mut Cx<State>) -> El {
     let everything = holds(&s.store(), "global_desktop", "everything") == Some(true);
@@ -886,6 +914,13 @@ const MESSAGES: &[Part] = &[
         true,
         "Show text previews of linked websites",
     ),
+    Part::Line,
+    Part::Head("Bring emails into Slack"),
+    Part::Text(
+        "You can upload any important email to Slack by forwarding it to a unique email address. Slack will deliver the email, and you can keep it private or share it with your team.",
+    ),
+    Part::Gap(8.0),
+    Part::Own(super::email::view),
 ];
 
 /// A message as the settings above it draw one.
@@ -982,7 +1017,9 @@ const LANGUAGE: &[Part] = &[
         ],
     ),
     Part::Gap(8.0),
-    Part::Text("Choose the language you’d like to use with Slack. ~Taut itself has only English.~"),
+    Part::Text(
+        "Choose the language you’d like to use with Slack. ~Taut writes dates in it. Its other text is English.~",
+    ),
     Part::Gap(20.0),
     Part::Head("Time zone"),
     check("set_tz_automatically", true, "Set time zone automatically"),
@@ -995,7 +1032,7 @@ const LANGUAGE: &[Part] = &[
     Part::Head("Spellcheck"),
     Part::Check(Check {
         setting: Setting::App(|p| p.spellcheck, |p, on| p.spellcheck = on),
-        label: "Enable spellcheck on your messages",
+        label: "Enable spellcheck on your messages and canvases",
         note: "",
         default: true,
         indent: false,
@@ -1096,6 +1133,18 @@ pub fn zone_select(s: &State, width: f32) -> El {
 const ACCESSIBILITY: &[Part] = &[
     Part::Title("Display"),
     Part::Gap(6.0),
+    Part::Head("Simplified layout mode"),
+    Part::Text(
+        "All of Slack’s functionality in a compact, more predictable layout designed to be easier to navigate and promote focus.",
+    ),
+    Part::Gap(8.0),
+    Part::Own(simple_layout),
+    Part::Gap(16.0),
+    Part::Head("Zoom"),
+    Part::Gap(4.0),
+    Part::Own(|s, _| col().w_full().children(simple::zooms(s, 0))),
+    Part::Text("You can also change the zoom level by pressing `Ctrl` `+` or `Ctrl` `-`"),
+    Part::Gap(16.0),
     Part::Head("Alt text reminders"),
     check(
         "a11y_show_alt_text_reminders",
@@ -1104,6 +1153,11 @@ const ACCESSIBILITY: &[Part] = &[
     ),
     Part::Gap(16.0),
     Part::Head("Other display options"),
+    check(
+        "a11y_peeks_enabled_on_mouse_enter",
+        true,
+        "Show previews when hovering over tabs",
+    ),
     check("underline_links", false, "Underline links to websites"),
     explained(
         "a11y_animations",
@@ -1125,6 +1179,11 @@ const ACCESSIBILITY: &[Part] = &[
             Choice(
                 "1",
                 "*Move focus to the message list*",
+                "The most recent message in the list will be selected",
+            ),
+            Choice(
+                "2",
+                "*Move focus to the message list, only if the message field is empty*",
                 "The most recent message in the list will be selected",
             ),
             Choice(
@@ -1167,6 +1226,15 @@ const ACCESSIBILITY: &[Part] = &[
 ];
 
 /// The parts of a message that a screen reader can say, in Slack's order.
+fn simple_layout(s: &State, _: &mut Cx<State>) -> El {
+    let on = s.prefs.simple;
+    let label = if on { "Turn Off" } else { "Turn On" };
+    let button = ui::button("simple-layout", label, Look::Plain).w_fit();
+    let button = button.on_press(if on { simple::stop } else { simple::start });
+    let actions = on.then(|| simple::actions(s).mt(12.0));
+    col().w_full().child(button).children(actions)
+}
+
 const SPOKEN: &[(&str, &str, &str)] = &[
     ("sender", "Sender", "Can be reordered, but not turned off."),
     (

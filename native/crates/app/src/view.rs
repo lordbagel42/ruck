@@ -10,8 +10,8 @@ use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
     canvas, channel_tabs, chrome, compose, composer, details, directory, drafts, files, header,
-    huddle, lists, messages, overlay, own_theme, plugin_ui, profile, search, settings, sidebar,
-    sign_in, switcher, theme, ui, unreads,
+    huddle, lists, messages, overlay, own_theme, peek, plugin_ui, profile, search, settings,
+    sidebar, sign_in, simple, switcher, theme, ui, unreads,
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -250,6 +250,25 @@ pub const SCENES: &[Scene] = &[
             settings::open(s, "Appearance");
         });
     }),
+    ("simple", |s| {
+        s.scene = Some(|s, _| s.prefs.simple = true);
+    }),
+    ("simple-tabs", |s| {
+        s.scene = Some(|s, tx| {
+            simple::start(s, tx);
+            s.overlay = None;
+        });
+    }),
+    ("peek", |s| {
+        s.scene = Some(|s, tx| peek::hover(s, Tab::Dms, "tab-dms", true, tx));
+    }),
+    ("simple-tour", |s| s.scene = Some(simple::start)),
+    ("simple-list", |s| {
+        s.scene = Some(|s, tx| {
+            s.prefs.simple = true;
+            s.open_tab(Tab::Home, tx);
+        });
+    }),
     ("preferences-messages", |s| {
         s.scene = Some(|s, _| settings::open(s, "Messages & media"));
     }),
@@ -293,6 +312,19 @@ fn here(s: &State) -> taut_slack::Id {
 /// The least width in which a page is still useful beside the side pane.
 const MIN_PAGE: f32 = 360.0;
 
+/// What the side pane holds.
+pub fn pane(s: &State, pane: &Pane, cx: &mut Cx<State>) -> El {
+    match pane {
+        Pane::Thread { channel, root } => {
+            let thread = messages::thread::view(s, channel, *root, cx);
+            composer::drop_zone(s, thread, channel, Some(*root))
+        }
+        Pane::Profile(user) => profile::view(s, user, cx),
+        Pane::Canvas(id) => canvas::pane(s, id, cx),
+        Pane::Item { list, record } => lists::pane(s, list, record, cx),
+    }
+}
+
 /// Picks the dark or the light colours for the view that comes next.
 pub fn set_mode(s: &State, cx: &Cx<State>) {
     theme::set_light(match s.prefs.mode {
@@ -303,6 +335,7 @@ pub fn set_mode(s: &State, cx: &Cx<State>) {
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    cx.zoom(simple::zoom(s));
     if huddle::is_window(s, cx) {
         return huddle::window_view(s, cx);
     }
@@ -317,19 +350,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         return root.child(sign_in::view(s, cx));
     }
     sidebar::measure(s, cx);
+    if s.prefs.simple {
+        let shell = simple::view(s, cx);
+        return over(s, root.child(shell), cx);
+    }
     let room = cx.window_width() - chrome::RAIL - 4.0;
     let pane_width = s.prefs.pane_width.clamp(300.0, (room * 0.6).max(300.0));
     let pane_alone = s.pane.is_some() && room - pane_width < MIN_PAGE;
     let pane = s.pane.as_ref().map(|pane| {
-        let content = match pane {
-            Pane::Thread { channel, root } => {
-                let thread = messages::thread::view(s, channel, *root, cx);
-                composer::drop_zone(s, thread, channel, Some(*root))
-            }
-            Pane::Profile(user) => profile::view(s, user, cx),
-            Pane::Canvas(id) => canvas::pane(s, id, cx),
-            Pane::Item { list, record } => lists::pane(s, list, record, cx),
-        };
+        let content = self::pane(s, pane, cx);
         let edge = chrome::edge(
             "pane-edge",
             "Side pane width",
@@ -365,7 +394,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(sidebar::docked(s))
         .children((!pane_alone).then(|| page(s, cx)))
         .children(pane);
-    let mut root = root.child(
+    let root = root.child(
         col()
             .key("shell")
             .w_full()
@@ -384,9 +413,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             )
             .children(huddle::bar(s)),
     );
-    root = root
-        .children(sidebar::drawer(s))
-        .children(huddle::invites(s));
+    let root = root.children(sidebar::drawer(s));
+    over(s, root, cx)
+}
+
+/// Adds what lies over every part of the window.
+fn over(s: &State, mut root: El, cx: &mut Cx<State>) -> El {
+    root = root.children(huddle::invites(s));
     if s.plugins.draws(Hook::WindowOverlay) {
         root = root
             .children(s.plugins.window_overlay::<State>())
@@ -396,7 +429,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(overlay::view(s, cx))
 }
 
-fn page(s: &State, cx: &mut Cx<State>) -> El {
+pub fn page(s: &State, cx: &mut Cx<State>) -> El {
     let page = col()
         .key("page")
         .role("main")

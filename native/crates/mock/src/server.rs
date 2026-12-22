@@ -771,6 +771,22 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             });
             Ok(json!({}))
         }
+        "users.emailtoken.get" => state.change(|world| match &world.email_token {
+            Some(token) => Ok(json!({"email_forwarding_addresses": [token]})),
+            None => Err("no_emailtoken"),
+        }),
+        "users.emailtoken.create" => {
+            let token = json!({
+                "token_id": 7, "token": "k3x9", "email_address": "k3x9@test.example.com",
+            });
+            state.change(|world| world.email_token = Some(token.clone()));
+            Ok(token)
+        }
+        "users.emailtoken.delete" => {
+            need("email_token_id")?;
+            let gone = state.change(|world| world.email_token.take());
+            gone.map(|_| json!({})).ok_or("no_emailtoken")
+        }
         "usergroups.list" => Ok(json!({"usergroups": usergroups()})),
         "usergroups.users.list" => {
             let id = need("usergroup")?;

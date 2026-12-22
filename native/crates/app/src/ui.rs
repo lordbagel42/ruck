@@ -11,7 +11,7 @@ use taut_slack::{Id, Ts};
 use crate::icons::Icon;
 use crate::images::Pictures;
 use crate::state::State;
-use crate::theme;
+use crate::{lang, theme};
 
 pub fn avatar(pictures: &Pictures, user: Option<&User>, size: f32) -> El {
     let square = el()
@@ -844,30 +844,15 @@ pub fn when(ts: Ts) -> String {
     let half = if then.hour < 12 { "AM" } else { "PM" };
     match ago {
         ..=0 => format!("{}:{:02} {half}", (then.hour + 11) % 12 + 1, then.minute),
-        1 => "Yesterday".to_owned(),
+        1 => lang::open().near(-1).unwrap_or_default().to_owned(),
         2..=6 => {
-            let day = days(ts.secs(), then.offset).rem_euclid(7);
-            let names = [
-                "Thursday",
-                "Friday",
-                "Saturday",
-                "Sunday",
-                "Monday",
-                "Tuesday",
-                "Wednesday",
-            ];
-            names[day as usize].to_owned()
+            let day = days(ts.secs(), then.offset);
+            lang::open().weekday(day).to_owned()
         }
         _ => {
-            let months = [
-                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-            ];
-            let month = months[(then.month as usize - 1).min(11)];
-            if LocalTime::at(now * 1000).year == then.year {
-                format!("{month} {}", then.day)
-            } else {
-                format!("{month} {}, {}", then.day, then.year)
-            }
+            let this_year = LocalTime::at(now * 1000).year == then.year;
+            let year = (!this_year).then_some(then.year);
+            lang::open().date(then.month, then.day, year, true, false)
         }
     }
 }

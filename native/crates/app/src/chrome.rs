@@ -29,52 +29,7 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
             button.disabled(true).opacity(0.5)
         }
     };
-    let team = s.store().team.name.clone();
-    let chrome = s.prefs.chrome();
-    let query = match s.page {
-        Page::Search => s.search.query().to_owned(),
-        _ => String::new(),
-    };
-    let label = if query.is_empty() {
-        format!("Search {team}")
-    } else {
-        query.clone()
-    };
-    let field = row()
-        .key("top-search")
-        .role("button")
-        .label(format!("Search {team}"))
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Text)
-        .grow(1.0)
-        .shrink()
-        .h(28.0)
-        .pl(11.0)
-        .pr(6.0)
-        .gap(8.0)
-        .center_y()
-        .radius(6.0)
-        .fill(chrome.plate(0.3))
-        .hover_fill(chrome.plate(0.38))
-        .on_press({
-            let query = query.clone();
-            move |s: &mut State, tx: &mut Tx| switcher::open_search(s, &query, tx)
-        })
-        .child(Icon::Search.el(16.0, chrome.plate(0.8)))
-        .child(
-            text(label)
-                .font(theme::LABEL)
-                .color(chrome.on_window)
-                .grow(1.0)
-                .shrink()
-                .truncate(),
-        )
-        .children((!query.is_empty()).then(|| {
-            small_button(s, "clear-search", "Clear the search", Icon::Close)
-                .size(20.0, 20.0)
-                .on_press(|s: &mut State, tx: &mut Tx| s.travel(false, tx))
-        }));
+    let field = search_field(s);
     let (left, wide) = search_place(s, cx);
     row()
         .key("top-bar")
@@ -113,6 +68,56 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
                 .help_keys([keys::name("/")])
                 .on_press(|s: &mut State| s.overlay = Some(Overlay::Shortcuts)),
         )
+}
+
+/// The field that opens the search.
+pub fn search_field(s: &State) -> El {
+    let team = s.store().team.name.clone();
+    let chrome = s.prefs.chrome();
+    let query = match s.page {
+        Page::Search => s.search.query().to_owned(),
+        _ => String::new(),
+    };
+    let label = if query.is_empty() {
+        format!("Search {team}")
+    } else {
+        query.clone()
+    };
+    row()
+        .key("top-search")
+        .role("button")
+        .label(format!("Search {team}"))
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Text)
+        .grow(1.0)
+        .shrink()
+        .h(28.0)
+        .pl(11.0)
+        .pr(6.0)
+        .gap(8.0)
+        .center_y()
+        .radius(6.0)
+        .fill(chrome.plate(0.3))
+        .hover_fill(chrome.plate(0.38))
+        .on_press({
+            let query = query.clone();
+            move |s: &mut State, tx: &mut Tx| switcher::open_search(s, &query, tx)
+        })
+        .child(Icon::Search.el(16.0, chrome.plate(0.8)))
+        .child(
+            text(label)
+                .font(theme::LABEL)
+                .color(chrome.on_window)
+                .grow(1.0)
+                .shrink()
+                .truncate(),
+        )
+        .children((!query.is_empty()).then(|| {
+            small_button(s, "clear-search", "Clear the search", Icon::Close)
+                .size(20.0, 20.0)
+                .on_press(|s: &mut State, tx: &mut Tx| s.travel(false, tx))
+        }))
 }
 
 /// Where the search field begins and how wide it is. It begins where the page does, as in Slack.
@@ -225,6 +230,7 @@ pub fn rail(s: &State) -> El {
         };
         button
             .children(mark)
+            .on_hover_change(move |s: &mut State, on, tx| crate::peek::hover(s, tab, key, on, tx))
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_tab(tab, tx))
     };
     let name = team.name.clone();

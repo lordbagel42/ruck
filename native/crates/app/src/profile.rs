@@ -20,7 +20,7 @@ use crate::menus;
 use crate::messages::body;
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{search, theme};
+use crate::{lang, search, theme};
 
 #[derive(Default)]
 pub struct Ui {
@@ -92,6 +92,27 @@ pub fn is_vip(s: &State, id: &Id) -> bool {
     let store = s.store();
     let mut people = store.pref_text("vip_users").split(',');
     people.any(|known| known == id.as_str())
+}
+
+/// The mark beside the name of a VIP, unless a plugin hides it.
+pub fn vip_mark(s: &State, id: &Id, color: rune::Color, under: rune::Color) -> Option<El> {
+    if !is_vip(s, id) || s.plugins.flag("vip.hidden") {
+        return None;
+    }
+    Some(
+        el().size(18.0, 18.0)
+            .center()
+            .role("img")
+            .label("VIP")
+            .help("VIP")
+            .child(
+                el().size(15.0, 15.0)
+                    .radius(3.0)
+                    .center()
+                    .fill(color)
+                    .child(Icon::VipLetters.el(17.0, under)),
+            ),
+    )
 }
 
 /// Shows the change at once. Slack keeps the list, and the mock and the real client send it back.
@@ -517,14 +538,14 @@ fn about(s: &State, user: &User) -> Option<El> {
 
 /// `2024-03-18` as `March 18, 2024`.
 fn long_date(date: &str) -> Option<String> {
-    let mut parts = date.splitn(3, '-').map(str::parse::<usize>);
+    let mut parts = date.splitn(3, '-').map(str::parse::<u32>);
     let (year, month, day) = (
         parts.next()?.ok()?,
         parts.next()?.ok()?,
         parts.next()?.ok()?,
     );
-    let month = crate::times::MONTHS.get(month.checked_sub(1)?)?;
-    Some(format!("{month} {day}, {year}"))
+    let known = (1..=12).contains(&month);
+    known.then(|| lang::open().date(month, day, i32::try_from(year).ok(), false, false))
 }
 
 fn plugins(s: &State, user: &User) -> Option<El> {

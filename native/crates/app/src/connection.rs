@@ -466,12 +466,10 @@ impl State {
         }
     }
 
-    fn title(&self) -> String {
+    /// The name of the open page.
+    pub fn page_name(&self) -> String {
         let store = self.store();
-        if self.engine.is_none() || store.team.name.is_empty() {
-            return "Taut".to_owned();
-        }
-        let page = match &self.page {
+        match &self.page {
             Page::Channel(id) => match store.channel(id) {
                 Some(channel) if channel.is_dm() => self.channel_name(id).to_string(),
                 Some(_) => format!("#{}", self.channel_name(id)),
@@ -488,7 +486,15 @@ impl State {
             Page::Unreads => "All unreads".to_owned(),
             Page::Blank => String::new(),
             Page::Empty => String::new(),
-        };
+        }
+    }
+
+    fn title(&self) -> String {
+        let store = self.store();
+        if self.engine.is_none() || store.team.name.is_empty() {
+            return "Taut".to_owned();
+        }
+        let page = self.page_name();
         let count = match (store.total_mentions(), store.any_unread()) {
             (0, false) => String::new(),
             (0, true) => "• ".to_owned(),

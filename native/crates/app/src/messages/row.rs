@@ -375,7 +375,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
                 .w_full()
                 .gap(8.0)
                 .items_start()
-                .children(named.then(|| head(s, look)))
+                .children(named.then(|| head(s, spot, look)))
                 .child(col().grow(1.0).shrink().min_w(0.0).children(contents(
                     s,
                     spot,
@@ -386,7 +386,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         );
     } else {
         content = content
-            .children(named.then(|| timed_head(s, message, look, spot.thread.is_some())))
+            .children(named.then(|| timed_head(s, spot, message, look)))
             .children(contents(s, spot, message, look, &above.crowd));
     }
 
@@ -420,7 +420,10 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
     } else if let Some(tint) = tint {
         out = out.fill(tint);
     }
-    if hovered && !edits && message.delivery == Delivery::Sent && !message.is_deleted() {
+    let menu_only = s.prefs.simple && !s.prefs.simple_hover;
+    if menu_only && !message.is_deleted() && message.delivery == Delivery::Sent {
+        out = out.child(actions_button(spot, message.ts));
+    } else if hovered && !edits && message.delivery == Delivery::Sent && !message.is_deleted() {
         out = out.child(toolbar(s, spot, message));
     }
     out
@@ -503,7 +506,7 @@ fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::C
 }
 
 /// The author's name and marks.
-fn head(s: &State, look: &Look) -> El {
+fn head(s: &State, spot: &Spot, look: &Look) -> El {
     let name = look.name.to_string();
     let end = name.len();
     let mut span = Span::new(0, end);
@@ -527,6 +530,14 @@ fn head(s: &State, look: &Look) -> El {
             .on_link_secondary(|s: &mut State, id, at, tx| body::link_menu(s, id, at, tx));
     }
     let mut line = row().h(22.5).gap(4.0).items_center().child(label);
+    // In a direct message, everybody knows who writes.
+    if let Some(user) = look
+        .user
+        .as_ref()
+        .filter(|_| !spot.channel.starts_with('D'))
+    {
+        line = line.children(profile::vip_mark(s, user, theme::muted(), theme::bg()));
+    }
     if look.is_app {
         line = line.child(
             el().h(14.0)
@@ -550,8 +561,11 @@ fn head(s: &State, look: &Look) -> El {
 }
 
 /// The line over a message: the author and the time.
-fn timed_head(s: &State, message: &Message, look: &Look, in_thread: bool) -> El {
-    head(s, look).w_full().child(time(s, message, in_thread))
+fn timed_head(s: &State, spot: &Spot, message: &Message, look: &Look) -> El {
+    let in_thread = spot.thread.is_some();
+    head(s, spot, look)
+        .w_full()
+        .child(time(s, message, in_thread))
 }
 
 fn time(s: &State, message: &Message, in_thread: bool) -> El {
@@ -796,6 +810,28 @@ fn quick(s: &State) -> Vec<String> {
 }
 
 /// The buttons over a hovered message.
+/// The one button for every action, in the simplified layout.
+fn actions_button(spot: &Spot, ts: Ts) -> El {
+    let key = spot.more_key(ts);
+    let target = menus::Target::Message {
+        channel: spot.channel.clone(),
+        ts,
+    };
+    let anchor = key.clone();
+    ui::plain_button(key, "Message actions")
+        .pin(None, Some(8.0), Some(16.0), None)
+        .size(28.0, 28.0)
+        .radius(8.0)
+        .fill(theme::bg())
+        .hover_fill(theme::raised())
+        .border(1.0, theme::border())
+        .child(Icon::More.el(18.0, theme::time()))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            menus::open(s, target.clone(), [0.0; 2], tx);
+            menus::beside(s, anchor.clone(), rune::Side::Bottom, rune::Align::End);
+        })
+}
+
 fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
     let (prefix, ts) = (spot.prefix(), message.ts);
     let mut bar = row()

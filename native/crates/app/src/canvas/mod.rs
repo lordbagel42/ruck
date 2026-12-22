@@ -683,6 +683,7 @@ fn field(s: &State, spot: &Spot, edit: &TextEdit, font: TextStyle, editable: boo
         })
         .collect();
     let field = text_input(edit, font)
+        .spellcheck(s.prefs.spellcheck)
         .key(spot.key())
         .no_focus_ring()
         .caret(theme::text(), theme::selection())

@@ -30,7 +30,7 @@ use crate::icons::Icon;
 use crate::menus::{self, Item};
 use crate::overlay::{self, Confirm, Never, Overlay};
 use crate::state::State;
-use crate::{blocks, emoji_picker, huddle, sections, theme, times, ui};
+use crate::{blocks, emoji_picker, huddle, messages, sections, theme, times, ui};
 
 pub use complete::view as suggestions;
 use upload::Attached;
@@ -270,6 +270,11 @@ pub fn take_note(s: &mut State) -> Body {
 
 pub fn has_note(s: &State) -> bool {
     s.composer.note.is_some()
+}
+
+/// Puts the keyboard into the box for a new message.
+pub fn focus_new(channel: &Id, thread: Option<Ts>, tx: &mut Tx) {
+    tx.focus(key(&Spot::new(channel, thread)), false);
 }
 
 pub fn focus_note(s: &State, tx: &mut Tx) {
@@ -618,19 +623,33 @@ fn on_key(s: &mut State, spot: &Spot, event: &KeyEvent, tx: &mut Tx) -> bool {
         toggle(s, spot, format, tx);
         return true;
     }
-    let (new_line, code_lines, up_edits) = {
+    let (new_line, code_lines, up_does) = {
         let store = s.store();
         (
             store.pref_on("msg_input_send_btn", false),
             store.pref_on("enter_is_special_in_tbt", false),
-            store.pref_text("composer_up_arrow_shortcut") != "1",
+            // Slack sends a number, and the preferences save a text.
+            match store.pref("composer_up_arrow_shortcut") {
+                serde_json::Value::String(text) => text.parse().unwrap_or(3),
+                number => number.as_i64().unwrap_or(3),
+            },
         )
     };
     let edit = s.composer.text_mut(spot);
     // Whether Return writes a line here. Shift with it then does the other thing.
     let in_code = in_code_block(edit) && (code_lines || spot.edit.is_some());
     let writes = !command && (new_line || spot.note || in_code != mods.shift);
+    let up_edits = !matches!(up_does, 1 | 2);
     match &event.key {
+        Key::Up
+            if !up_edits
+                && !mods.shift
+                && !command
+                && spot.is_new()
+                && (edit.text.is_empty() || up_does == 1 && edit.range() == (0, 0)) =>
+        {
+            messages::pick_last(s, &spot.channel, spot.thread, tx)
+        }
         Key::Enter if writes => {
             // The editor's own Return continues a list or a quote.
             let plain = KeyEvent {

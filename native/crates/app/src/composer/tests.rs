@@ -285,3 +285,36 @@ fn an_older_app_hears_its_button() {
         shown(s).is_some_and(|(_, text)| text == "<@U0ME> chose approve")
     });
 }
+
+#[test]
+fn the_up_key_can_go_to_the_message_list() {
+    let mut window = Window::new();
+    window.until("the messages load", |s| {
+        let open = s.shared.open.borrow().channel.clone().unwrap_or_default();
+        let store = s.store();
+        store
+            .timeline(&open)
+            .is_some_and(|timeline| !timeline.messages.is_empty())
+    });
+    window.run(|s, tx| {
+        let cmd = s.store_mut().set_pref("composer_up_arrow_shortcut", 2);
+        s.send(cmd);
+        let crate::state::Page::Channel(open) = s.page.clone() else {
+            panic!("no channel is open");
+        };
+        super::focus_new(&open, None, tx);
+    });
+    let at = |window: &Window| crate::messages::hovered(&window.rt.state).map(|(_, ts)| ts);
+    assert_eq!(at(&window), None);
+    window.press(Key::Up);
+    let newest = at(&window).expect("the newest message");
+    window.press(Key::Up);
+    assert!(at(&window).expect("the one before") < newest);
+    window.press(Key::Down);
+    window.press(Key::Down);
+    assert_eq!(at(&window), None);
+    // The keyboard is in the box again.
+    window.write("hi");
+    window.press(Key::Up);
+    assert_eq!(at(&window), None);
+}

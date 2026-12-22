@@ -1644,10 +1644,16 @@ pub async fn chatter(state: State, seed: u64) {
         sleep(Duration::from_millis(3_000 + rng.draw() % 6_000)).await;
         let (channel, author) = {
             let world = state.lock();
+            // Only where someone else is and has something to react to.
             let open: Vec<&String> = world
                 .channels
-                .keys()
-                .filter(|id| id.starts_with('C'))
+                .iter()
+                .filter(|(id, channel)| {
+                    id.starts_with('C')
+                        && !channel.messages.is_empty()
+                        && channel.members.iter().any(|user| *user != world.me)
+                })
+                .map(|(id, _)| id)
                 .collect();
             // The first channel is where someone who just opened the app looks.
             let channel = if rng.chance(40) {

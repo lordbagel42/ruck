@@ -127,7 +127,7 @@ pub fn take_paths<P: AsRef<Path>>(s: &mut State, paths: &[P], tx: &mut Tx) {
 }
 
 /// The files of the field, and the button that asks for more.
-pub fn field(s: &State, owner: &Rc<Owner>, control: &Control) -> El {
+pub(super) fn field(s: &State, owner: &Rc<Owner>, control: &Control) -> El {
     let key = owner.key(control);
     let held = s.blocks.files.get(&key).into_iter().flatten();
     let lines = held.map(|held| {

@@ -697,7 +697,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let room = cx.window_width() - chrome::RAIL - 4.0;
     // The split card takes its room from the page and the side pane.
     let room = split.map_or(room, |split| room - split - GAP - sidebar::docked_width(s));
-    let pane_width = s.prefs.pane_width.clamp(300.0, (room * 0.6).max(300.0));
+    let pane_width = pane_width(s, cx.window_width() - chrome::RAIL - 4.0, room);
     let pane_alone = s.pane.is_some() && room - pane_width < MIN_PAGE;
     let split_alone = split.is_some() && room < MIN_CARD;
     let page_width = room.min(cx.window_width() - chrome::RAIL - 4.0 - sidebar::docked_width(s));
@@ -790,14 +790,20 @@ pub fn side(s: &State, width: f32, alone: bool, cx: &mut Cx<State>) -> Option<El
         "pane-edge",
         "Side pane width",
         -1.0,
-        |s| s.prefs.pane_width,
-        |s, width| s.prefs.pane_width = width.clamp(300.0, 900.0).round(),
+        |s| s.card_width[2].get(),
+        |s, width| s.prefs.pane_width = Some(width.clamp(300.0, 1000.0).round()),
     );
     let place = place
         .w(width)
         .border_sides([0.0, 0.0, 0.0, 1.0], theme::border())
         .child(edge.pin(Some(-4.0), Some(0.0), None, Some(0.0)));
     Some(place)
+}
+
+/// The width of the side pane in this room. As in Slack, it takes 30 % of the window at first.
+pub fn pane_width(s: &State, window: f32, room: f32) -> f32 {
+    let width = s.prefs.pane_width.unwrap_or((window * 0.3).round());
+    width.clamp(300.0, (room * 0.6).max(300.0))
 }
 
 /// The width of the split card, or the one that it will have. The defaults are those of Slack's client.

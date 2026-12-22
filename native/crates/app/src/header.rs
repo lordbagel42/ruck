@@ -141,7 +141,8 @@ pub fn notify_menu(s: &mut State, id: &Id, tx: &mut Tx) {
     let mut rows = vec![Row::Heading("Notify you about…".into())];
     rows.extend(notify_rows(s, id));
     menus::show(s, rows, [0.0, 0.0], tx);
-    menus::beside(s, "notifications", Side::Bottom, Align::End);
+    menus::beside(s, "notifications", Side::Bottom, Align::Center);
+    menus::gap(s, -2.0);
 }
 
 /// What a conversation tells the user about.

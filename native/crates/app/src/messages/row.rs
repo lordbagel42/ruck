@@ -115,7 +115,8 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
     s.look().hash(&mut hash);
     (above.joined, &above.day, above.floats).hash(&mut hash);
     (above.new, &above.crowd).hash(&mut hash);
-    ui.is_hovered(spot, message.ts).hash(&mut hash);
+    let hovered = ui.is_hovered(spot, message.ts);
+    (hovered, hovered && s.overlay.is_some()).hash(&mut hash);
     ui.is_marked(spot, message.ts).hash(&mut hash);
     ui.folds().hash(&mut hash);
     ui.media.version(spot, message.ts).hash(&mut hash);
@@ -480,6 +481,9 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         out = out.fill(theme::mention_wash());
     } else if let Some(tint) = tint {
         out = out.fill(tint);
+    } else if hovered && s.overlay.is_some() {
+        // The menu on its buttons covers the page, so nothing is under the pointer.
+        out = out.fill(theme::surface());
     }
     let menu_only = s.prefs.simple && !s.prefs.simple_hover;
     if menu_only && !message.is_deleted() && message.delivery == Delivery::Sent {

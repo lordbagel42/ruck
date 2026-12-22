@@ -706,12 +706,10 @@ pub fn open_account_menu(s: &mut State, tx: &mut Tx) {
     let me = s.store().me.clone();
     let active = s.store().is_active(&me);
     let mut rows = vec![Row::View(account_head), Row::View(status_box)];
-    let presence = if active {
-        "Set yourself as away"
-    } else {
-        "Set yourself as active"
-    };
-    rows.push(Item::plain(presence, move |s, _| s.send(Cmd::SetAway(active))).into());
+    let word = if active { "away" } else { "active" };
+    let presence = format!("Set yourself as {word}");
+    let presence = Item::plain(presence, move |s, _| s.send(Cmd::SetAway(active)));
+    rows.push(presence.bold(word).into());
     let paused = notify::paused_until(s);
     let pause = Item::more("Pause notifications", notify::pause_rows);
     rows.push(
@@ -730,7 +728,8 @@ pub fn open_account_menu(s: &mut State, tx: &mut Tx) {
     let domain = s.store().team.domain.clone();
     if !domain.is_empty() {
         let url = format!("https://{domain}.slack.com/account/settings");
-        rows.push(Item::plain("Account settings", move |s, tx| s.open_url(&url, tx)).into());
+        let account = Item::plain("Account settings", move |s, tx| s.open_url(&url, tx));
+        rows.push(account.outside().into());
     }
     rows.push(Row::Line);
     let team = s.store().team.name.clone();

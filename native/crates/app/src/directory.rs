@@ -1257,7 +1257,7 @@ pub fn width(s: &State, cx: &Cx<State>) -> f32 {
         0.0
     };
     let pane = if s.pane.is_some() {
-        s.prefs.pane_width
+        s.card_width[2].get()
     } else {
         0.0
     };

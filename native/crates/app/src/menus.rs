@@ -55,6 +55,10 @@ pub struct Item {
     /// The keys that do the same, at the right. One letter also works while the menu is open.
     pub keys: Option<String>,
     pub more: Option<More>,
+    /// Leads out of the app. An icon at the right says so.
+    pub outside: bool,
+    /// The last word of the label, when it is bold.
+    pub bold: &'static str,
     /// Shows a switch at the right.
     pub switch: Option<bool>,
     /// Shows a checkbox. The menu stays open, so that the user can change more than one.
@@ -83,6 +87,8 @@ impl Item {
             detail: None,
             keys: None,
             more: None,
+            outside: false,
+            bold: "",
             switch: None,
             tick: None,
             plate: false,
@@ -105,6 +111,16 @@ impl Item {
             more: Some(Rc::new(rows)),
             ..Self::plain(label, |_, _| {})
         }
+    }
+
+    pub fn outside(mut self) -> Self {
+        self.outside = true;
+        self
+    }
+
+    pub fn bold(mut self, word: &'static str) -> Self {
+        self.bold = word;
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -278,7 +294,8 @@ pub fn open(s: &mut State, target: Target, at: [f32; 2], tx: &mut Tx) {
 pub fn more_actions(s: &mut State, channel: &Id, ts: Ts, button: String, tx: &mut Tx) {
     let rows = message(s, channel, ts, false);
     show(s, rows, [0.0; 2], tx);
-    beside(s, button, Side::Bottom, Align::End);
+    beside(s, button, Side::Left, Align::Start);
+    gap(s, -8.0);
     s.menus.target = Some(Target::Message {
         channel: channel.clone(),
         ts,
@@ -288,10 +305,11 @@ pub fn more_actions(s: &mut State, channel: &Id, ts: Ts, button: String, tx: &mu
 /// Runs the action of a message that has this key, such as `e` to edit it.
 pub fn message_key(s: &mut State, channel: &Id, ts: Ts, key: &str, tx: &mut Tx) -> bool {
     let mut rows = message(s, channel, ts, true);
-    let inner = rows.iter().find_map(|row| match row {
-        Row::Item(item) if item.label == "Organize" => item.more.clone(),
+    let inner = rows.iter().filter_map(|row| match row {
+        Row::Item(item) if ["Organize", "Remind me"].contains(&&*item.label) => item.more.clone(),
         _ => None,
     });
+    let inner: Vec<_> = inner.collect();
     rows.extend(inner.into_iter().flat_map(|more| more(s)));
     let found = rows.into_iter().find_map(|row| match row {
         Row::Item(item) if item.has_key(key) => Some(item),
@@ -587,6 +605,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut levels = open.levels.iter().enumerate().map(|(depth, level)| {
         let list = ui::scroller(format!("menu-list-{depth}"));
         let rows = level.rows.iter().enumerate();
+        // In a menu that explains its rows, the icons are larger.
+        let large = level
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::Item(item) if item.detail.is_some() && !item.plate));
         list.children(rows.map(|(at, line)| {
             match line {
                 Row::Line => el()
@@ -597,12 +620,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .font(theme::LABEL)
                     .color(theme::muted())
                     .w_full()
-                    .h(28.0)
+                    .h(25.0)
                     .px(24.0)
                     .align_y(Align::Center)
                     .truncate(),
                 Row::View(view) => view(s),
-                Row::Item(item) => entry(s, item, depth, at, level.active == Some(at)),
+                Row::Item(item) => entry(s, item, depth, at, level.active == Some(at), large),
             }
         }))
     });
@@ -641,7 +664,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         face()
             .key(format!("menu-{}", above + 1))
             .label("More actions")
-            .w(240.0)
+            .min_w(198.0)
+            .max_w(360.0)
             .anchored_fit(edge_key(above, from), Side::Right, Align::Start, 0.0)
             .child(list)
     });
@@ -685,13 +709,14 @@ fn finder(find: &Find, active: String) -> El {
     )
 }
 
-fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
+fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool, large: bool) -> El {
     let active = active && !item.off;
     let (color, faint) = match (active, item.danger, item.active) {
         _ if item.off => (theme::faint(), theme::faint()),
         (true, ..) => (theme::on_color(), theme::on_color()),
-        (false, true, _) => (theme::danger(), theme::danger()),
+        (false, true, _) => (theme::danger(), theme::faint()),
         (false, false, true) => (theme::link(), theme::link()),
+        (false, false, false) if large => (theme::text(), theme::muted()),
         (false, false, false) => (theme::text(), theme::faint()),
     };
     let mut line = row()
@@ -706,7 +731,7 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
         .w_full()
         .min_h(28.0)
         .px(24.0)
-        .gap(10.0)
+        .gap(if large { 16.0 } else { 10.0 })
         .center_y()
         .cursor(rune::Cursor::Pointer)
         .on_hover(move |s: &mut State| hover(s, depth, at))
@@ -760,7 +785,7 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
                     .fill(fill)
                     .child(icon.el(20.0, ink))
             } else {
-                icon.el(18.0, color)
+                icon.el(if large { 20.0 } else { 18.0 }, color)
             }
         }))
         .child(
@@ -768,8 +793,11 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
                 .grow(1.0)
                 .shrink()
                 .py(if item.detail.is_some() { 3.0 } else { 0.0 })
-                .child(
-                    text(item.label.clone())
+                .child(match item.label.strip_suffix(item.bold) {
+                    Some(start) if !item.bold.is_empty() => row()
+                        .child(text(start.to_owned()).font(theme::BODY).color(color))
+                        .child(text(item.bold).font(theme::BODY_BOLD).color(color)),
+                    _ => text(item.label.clone())
                         .font(if item.plate {
                             theme::BODY_BOLD
                         } else {
@@ -778,7 +806,7 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
                         .color(color)
                         .shrink()
                         .truncate(),
-                )
+                })
                 .children(item.detail.clone().map(|detail| quiet(detail).wrap())),
         );
     if item.more.is_some() {
@@ -789,11 +817,12 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
                 .pin(Some(0.0), Some(-13.0), Some(0.0), None);
         line = line
             .children(item.keys.clone().map(quiet))
-            .child(Icon::Right.el(15.0, color))
+            .child(Icon::Right.el(14.0, faint))
             .child(edge);
     } else {
         line = line
             .children(item.keys.clone().map(quiet))
+            .children(item.outside.then(|| Icon::External.el(16.0, faint)))
             .children(item.switch.map(ui::track));
     }
     line
@@ -825,6 +854,8 @@ fn plugin_rows<T: Clone + 'static>(
             detail: None,
             keys: None,
             more: None,
+            outside: false,
+            bold: "",
             plate: false,
             switch: None,
             tick: None,
@@ -887,6 +918,13 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
     let root = message.thread_ts.unwrap_or(ts);
     let writable = !message.is_deleted() && !message.ephemeral;
     let mut rows: Vec<Row> = Vec::new();
+    if mine && writable && !message.is_system() {
+        let at = id.clone();
+        let edit = Item::new("Edit message", Icon::Edit, move |s, tx| {
+            composer::edit(s, &at, ts, tx);
+        });
+        rows.extend([edit.keys("E").into(), Row::Line]);
+    }
     if all && writable {
         let (react, reply, forward, save) = (id.clone(), id.clone(), id.clone(), id.clone());
         let saved = message.saved;
@@ -948,16 +986,15 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
     if writable {
         rows.push(
             Item::more("Remind me", times::reminders)
-                .icon(Icon::Clock)
-                .keys("M")
+                .icon(Icon::Reminder)
                 .into(),
         );
         let (at, first) = (id.clone(), s.store().message(channel, root).cloned());
         let on = first.is_some_and(|first| first.subscribed);
-        let label = match (on, message.reply_count > 0 || message.is_reply()) {
-            (true, _) => "Turn off notifications for replies",
-            (false, true) => "Get notified about new replies",
-            (false, false) => "Get notified about replies",
+        let label = if on {
+            "Turn off notifications for replies"
+        } else {
+            "Get notified about new replies"
         };
         rows.push(
             Item::new(
@@ -1016,22 +1053,12 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
     }
     if writable && (mine || admin) && !message.is_system() {
         rows.push(Row::Line);
-        if mine {
-            let at = id.clone();
-            rows.push(
-                Item::new("Edit message", Icon::Edit, move |s, tx| {
-                    composer::edit(s, &at, ts, tx);
-                })
-                .keys("E")
-                .into(),
-            );
-        }
         let at = id.clone();
         rows.push(
-            Item::new("Delete message…", Icon::Trash, move |s, _| {
+            Item::plain("Delete message…", move |s, _| {
                 confirm_delete(s, &at, ts);
             })
-            .keys("Delete")
+            .keys("delete")
             .danger()
             .into(),
         );
@@ -1269,9 +1296,9 @@ fn profile_rows(s: &State, id: &Id) -> Vec<Row> {
     if me {
         let active = s.store().is_active(id);
         let away = if active {
-            "Set yourself as away"
+            "Set yourself away"
         } else {
-            "Set yourself as active"
+            "Set yourself active"
         };
         rows.extend([
             Item::plain("View preferences", |s, _| {
@@ -1282,6 +1309,7 @@ fn profile_rows(s: &State, id: &Id) -> Vec<Row> {
                 let link = format!("{}/account/settings", base(s));
                 s.open_url(&link, tx);
             })
+            .outside()
             .into(),
             Row::Line,
             Item::plain("View your files", files).into(),
@@ -1315,7 +1343,7 @@ fn profile_rows(s: &State, id: &Id) -> Vec<Row> {
         .into(),
     );
     if !me && !user.is_bot {
-        rows.extend([Row::Line, hide_row(s, &user)]);
+        rows.push(hide_row(s, &user));
     }
     person_end(s, rows, &user)
 }
@@ -1529,6 +1557,7 @@ pub fn header(s: &mut State, id: &Id, button: &str, tx: &mut Tx) {
     let rows = header_rows(s, id);
     show(s, rows, [0.0; 2], tx);
     beside(s, button, Side::Bottom, Align::End);
+    gap(s, -5.0);
 }
 
 /// How many rows of the notification menu say when to notify.

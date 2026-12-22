@@ -131,7 +131,9 @@ pub fn header_button(s: &State, channel: &Id) -> El {
         .on_press(move |s: &mut State, tx: &mut Tx| {
             let rows = menu_rows(s, &from);
             menus::show(s, rows, [0.0; 2], tx);
-            menus::beside(s, "huddle-menu", Side::Bottom, Align::End);
+            menus::beside(s, "huddle-menu", Side::Bottom, Align::Center);
+            menus::gap(s, -5.0);
+            menus::width(s, 198.0);
         });
     let button = row().center_y().radius(6.0).child(main).child(more);
     if on {

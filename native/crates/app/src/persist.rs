@@ -32,7 +32,8 @@ pub struct Prefs {
     pub sidebar_width: f32,
     /// The width of the lists on the tabs beside Home, which hold more.
     pub list_width: f32,
-    pub pane_width: f32,
+    /// The width of the side pane, or none for one that follows the window.
+    pub pane_width: Option<f32>,
     /// The width of the split card, or none for one that follows the window.
     pub split_width: Option<f32>,
     pub mode: Mode,
@@ -84,7 +85,7 @@ impl Default for Prefs {
             sidebar_hidden: false,
             sidebar_width: 289.0,
             list_width: 457.0,
-            pane_width: 400.0,
+            pane_width: None,
             split_width: None,
             mode: Mode::default(),
             sidebar_theme: String::new(),

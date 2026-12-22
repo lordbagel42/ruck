@@ -286,7 +286,9 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                 control,
             )),
             Block::Table(rows) => out.push(table(s, rows, paint)),
-            Block::Aside { text, control } => out.push(apps::aside(s, text, control, paint).mt(above)),
+            Block::Aside { text, control } => {
+                out.push(apps::aside(s, text, control, paint).mt(above))
+            }
             Block::Alert { level, text } => out.push(apps::alert(s, level, text, paint)),
             Block::Cards(cards) => out.push(apps::cards(s, cards, paint)),
             Block::Video(video) => out.push(apps::video(s, video, paint)),

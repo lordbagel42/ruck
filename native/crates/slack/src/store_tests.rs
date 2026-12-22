@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::engine::{NotifyPrefs, live_event};
+use crate::model::{Count, ThreadsState};
 
 fn message(ts: &str, user: &str, text: &str) -> Value {
     json!({"type": "message", "channel": "C1", "ts": ts, "user": user, "text": text})
@@ -707,4 +708,128 @@ fn a_hidden_person_goes_quiet_until_the_user_wants_them_back() {
     let cmds = store.set_hidden(&"U2".into(), false);
     assert!(saved(&cmds, "U3"), "{cmds:?}");
     assert!(!store.is_hidden("U2") && !store.is_muted("D1"));
+}
+
+/// Slack often names only what changed, and the rest must stay.
+#[test]
+fn a_part_of_an_answer_keeps_the_rest() {
+    let mut store = store();
+    let whole = json!({"id": "C1", "name": "general", "is_member": true, "is_private": true,
+        "topic": {"value": "Be kind"}, "creator": "U2", "created": 5, "is_archived": false,
+        "is_ext_shared": true, "properties": {"canvas": {"file_id": "F1"}}});
+    let apply = |store: &mut Store, value: &Value| {
+        let channel = Channel::from_json(value).unwrap();
+        store.apply(Event::Channel(Box::new(channel)), Instant::now());
+    };
+    apply(&mut store, &whole);
+    let known = store.channel("C1").unwrap().clone();
+    apply(&mut store, &json!({"id": "C1"}));
+    assert_eq!(*store.channel("C1").unwrap(), known);
+    apply(
+        &mut store,
+        &json!({"id": "C1", "topic": {"value": ""}, "is_private": false}),
+    );
+    let channel = store.channel("C1").unwrap();
+    assert_eq!(
+        (channel.topic.as_str(), channel.kind),
+        ("", ChannelKind::Public)
+    );
+    assert_eq!(channel.name, "general");
+
+    // News of the socket.
+    live(
+        &mut store,
+        &json!({"type": "channel_rename", "channel": {"id": "C1", "name": "all"}}),
+    );
+    live(
+        &mut store,
+        &json!({"type": "channel_archive", "channel": "C1", "user": "U2"}),
+    );
+    let channel = store.channel("C1").unwrap();
+    assert_eq!((channel.name.as_str(), channel.is_archived), ("all", true));
+    assert!(channel.is_member);
+    live(
+        &mut store,
+        &json!({"type": "channel_unarchive", "channel": "C1", "user": "U2"}),
+    );
+    assert!(!store.channel("C1").unwrap().is_archived);
+    live(&mut store, &json!({"type": "im_close", "channel": "D1"}));
+    assert!(!store.channel("D1").unwrap().is_open);
+    live(
+        &mut store,
+        &json!({"type": "im_open", "channel": "D1", "user": "U2"}),
+    );
+    assert!(store.channel("D1").unwrap().is_open);
+
+    // The list of channels comes again, but the sections and the counts fail.
+    let boot = |sections, counts, threads| {
+        let boot = Boot {
+            me: "UME".into(),
+            channels: vec![Channel::from_json(&json!({"id": "C1", "is_member": true})).unwrap()],
+            sections,
+            counts,
+            threads,
+            ..Boot::default()
+        };
+        Event::BootAgain(Box::new(boot))
+    };
+    let section = Section {
+        id: "S1".into(),
+        ..Section::default()
+    };
+    let count = Count {
+        id: "C1".into(),
+        latest: Ts::parse("9.0").unwrap(),
+        last_read: Ts::parse("8.0").unwrap(),
+        mention_count: 3,
+        has_unreads: true,
+    };
+    let threads = ThreadsState {
+        unread: true,
+        mentions: 2,
+    };
+    let full = boot(Some(vec![section]), Some(vec![count]), Some(threads));
+    store.apply(full, Instant::now());
+    store.apply(boot(None, None, None), Instant::now());
+    assert_eq!((store.sections.len(), store.thread_mentions), (1, 2));
+    let channel = store.channel("C1").unwrap();
+    assert_eq!((channel.mentions, channel.name.as_str()), (3, "all"));
+    // Without counts, a mark in the middle leaves the mentions and one at the end clears them.
+    live(
+        &mut store,
+        &json!({"type": "channel_marked", "channel": "C1", "ts": "8.5"}),
+    );
+    assert_eq!(store.channel("C1").unwrap().mentions, 3);
+    live(
+        &mut store,
+        &json!({"type": "channel_marked", "channel": "C1", "ts": "9.0"}),
+    );
+    let channel = store.channel("C1").unwrap();
+    assert_eq!((channel.mentions, channel.has_unreads), (0, false));
+}
+
+#[test]
+fn a_changed_message_keeps_what_the_news_leaves_out() {
+    let mut store = store();
+    let mut first = message("5.0", "U2", "hello");
+    first["reactions"] = json!([{"name": "wave", "count": 1, "users": ["U2"]}]);
+    first["pinned_to"] = json!(["C1"]);
+    first["edited"] = json!({"user": "U2", "ts": "5.1"});
+    first["attachments"] = json!([{"text": "a preview"}]);
+    store.apply(
+        Event::History {
+            channel: "C1".into(),
+            messages: page(&[first]),
+            has_more: false,
+            before: None,
+            after: None,
+            around: None,
+        },
+        Instant::now(),
+    );
+    let news = json!({"type": "message", "subtype": "message_changed", "channel": "C1", "message": message("5.0", "U2", "hello")});
+    live(&mut store, &news);
+    let shown = &store.timeline("C1").unwrap().messages[0];
+    assert_eq!((shown.reactions.len(), shown.attachments.len()), (1, 0));
+    assert!(shown.pinned_by.is_some() && shown.edited.is_some());
 }

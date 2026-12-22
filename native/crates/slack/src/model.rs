@@ -281,11 +281,23 @@ pub struct Channel {
     pub mentions: u32,
 }
 
-/// Slack's directory leaves out what a channel is to the user. The store then keeps what it knows.
+/// What an answer leaves out about a channel. The store then keeps what it knows, as Slack's client
+/// does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Unsaid {
     pub is_member: bool,
     pub is_open: bool,
+    kind: bool,
+    name: bool,
+    topic: bool,
+    purpose: bool,
+    is_archived: bool,
+    /// Whether other organizations or workspaces have the channel too.
+    shares: bool,
+    is_read_only: bool,
+    is_thread_only: bool,
+    /// Tabs, workflows, and who may post.
+    properties: bool,
 }
 
 /// The people a channel's managers let post.
@@ -359,6 +371,7 @@ impl Channel {
             body::unescape(text.unwrap_or_default())
         };
         let only_huddle = value["properties"]["huddles"]["is_huddle_channel"] == true;
+        let unsaid = |keys: &[&str]| keys.iter().all(|key| value[*key].is_null());
         Some(Self {
             id: Id::new(id),
             kind,
@@ -382,6 +395,15 @@ impl Channel {
             unsaid: Unsaid {
                 is_member: !value["is_member"].is_boolean(),
                 is_open: !value["is_open"].is_boolean(),
+                kind: unsaid(&["is_channel", "is_group", "is_im", "is_mpim", "is_private"]),
+                name: unsaid(&["name"]),
+                topic: unsaid(&["topic"]),
+                purpose: unsaid(&["purpose"]),
+                is_archived: unsaid(&["is_archived"]),
+                shares: unsaid(&["is_ext_shared", "is_org_shared", "is_shared"]),
+                is_read_only: unsaid(&["is_read_only"]),
+                is_thread_only: unsaid(&["is_thread_only"]),
+                properties: !value["properties"].is_object(),
             },
             is_archived: flag("is_archived"),
             is_external: flag("is_ext_shared"),
@@ -418,6 +440,36 @@ impl Channel {
             has_unreads: value["unread_count_display"].as_u64().unwrap_or(0) > 0,
             mentions: value["mention_count"].as_u64().unwrap_or(0) as u32,
         })
+    }
+
+    /// Fills in from `known` what the answer left out.
+    pub(crate) fn complete(&mut self, known: &Self) {
+        let unsaid = std::mem::take(&mut self.unsaid);
+        macro_rules! keep {
+            ($unsaid:expr => $($field:ident),+) => {
+                if $unsaid {
+                    $(self.$field.clone_from(&known.$field);)+
+                }
+            };
+        }
+        keep!(unsaid.is_member => is_member);
+        keep!(unsaid.is_open => is_open);
+        keep!(unsaid.kind => kind);
+        keep!(unsaid.name => name);
+        keep!(unsaid.topic => topic);
+        keep!(unsaid.purpose => purpose);
+        keep!(unsaid.is_archived => is_archived);
+        keep!(unsaid.shares => is_external, is_shared, teams);
+        keep!(unsaid.is_read_only => is_read_only);
+        keep!(unsaid.is_thread_only => is_thread_only);
+        keep!(unsaid.properties => canvas, tabs, workflows, managed_tabs, posting, replying, is_huddle);
+        keep!(self.user.is_none() => user);
+        keep!(self.people.is_empty() => people);
+        keep!(self.creator.is_none() => creator);
+        keep!(self.created == 0 => created);
+        keep!(self.members.is_none() => members);
+        self.is_general |= known.is_general;
+        self.is_hidden |= known.is_hidden;
     }
 }
 
@@ -1269,6 +1321,22 @@ impl Draft {
 /// The settings that differ from the ones for all conversations, by Slack's names.
 pub type ChannelPrefs = FxHashMap<Id, serde_json::Map<String, Value>>;
 
+/// What is unread in all threads together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThreadsState {
+    pub unread: bool,
+    pub mentions: u32,
+}
+
+impl ThreadsState {
+    pub fn from_json(value: &Value) -> Option<Self> {
+        Some(Self {
+            unread: value["has_unreads"].as_bool()?,
+            mentions: value["mention_count"].as_u64().unwrap_or(0) as u32,
+        })
+    }
+}
+
 /// Everything a session starts with.
 #[derive(Clone, Debug, Default)]
 pub struct Boot {
@@ -1278,13 +1346,14 @@ pub struct Boot {
     pub is_away: bool,
     pub channels: Vec<Channel>,
     pub users: Vec<User>,
-    pub sections: Vec<Section>,
+    /// `None` where the answer has none, as when Slack could not read them.
+    pub sections: Option<Vec<Section>>,
     pub muted: Vec<Id>,
     /// The user's notification settings for single conversations, by Slack's names.
     pub channel_prefs: ChannelPrefs,
-    pub counts: Vec<Count>,
-    pub threads_unread: bool,
-    pub thread_mentions: u32,
+    /// `None` where Slack did not answer.
+    pub counts: Option<Vec<Count>>,
+    pub threads: Option<ThreadsState>,
     pub emoji_use: FxHashMap<String, u32>,
     /// 0 for the yellow skin, or Slack's 2 to 6.
     pub skin_tone: u8,

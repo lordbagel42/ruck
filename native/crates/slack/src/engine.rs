@@ -23,7 +23,7 @@ use crate::huddles::{Entry, Huddle};
 use crate::id::{Id, Ts};
 use crate::model::{
     AppAction, Boot, Channel, ChannelKind, ChannelPrefs, Command, Count, CustomEmoji, Draft,
-    Extras, Message, SearchHit, Section, Team, ThreadPreview, Unsaid, User, Usergroup, View,
+    Extras, Message, SearchHit, Section, Team, ThreadPreview, ThreadsState, User, Usergroup, View,
     decode_each,
 };
 use crate::report;
@@ -373,6 +373,10 @@ pub enum Event {
     Channel(Box<Channel>),
     Channels(Vec<Channel>),
     ChannelGone(Id),
+    /// News that names only this about a channel. It says nothing about an unknown one.
+    ChannelNews(Id, ChannelNews),
+    /// What is unread in all threads together.
+    ThreadsState(ThreadsState),
     Sections(Vec<Section>),
     /// Slack did not move this conversation to another section.
     Unmoved(Id),
@@ -453,7 +457,8 @@ pub enum Event {
     Marked {
         channel: Id,
         ts: Ts,
-        mentions: u32,
+        /// `None` where the news does not say.
+        mentions: Option<u32>,
         unread: bool,
     },
     ThreadMarked {
@@ -465,6 +470,7 @@ pub enum Event {
         channel: Id,
         root: Ts,
         on: bool,
+        last_read: Option<Ts>,
     },
     Joined {
         channel: Id,
@@ -855,15 +861,10 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
         client.call("client.counts", &COUNT_PARAMS),
     );
     let (boot, listed) = (boot?, listed?);
-    // Counts make the sidebar better, but the client works without them.
-    let counts = counts.unwrap_or_default();
     let mut channels = Vec::new();
-    let open: FxHashSet<&str> = listed["channels"]["is_open"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let open = listed["channels"]["is_open"].as_array();
+    let open: Option<FxHashSet<&str>> =
+        open.map(|ids| ids.iter().filter_map(Value::as_str).collect());
     // Every conversation in this answer is one that the user is in.
     for kind in ["channels", "ims", "mpims"] {
         channels.extend(
@@ -874,8 +875,11 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
                 .filter_map(Channel::from_json)
                 .map(|mut channel| {
                     channel.is_member = true;
-                    channel.is_open = !channel.is_dm() || open.contains(channel.id.as_str());
-                    channel.unsaid = Unsaid::default();
+                    channel.unsaid.is_member = false;
+                    if let Some(open) = &open {
+                        channel.is_open = !channel.is_dm() || open.contains(channel.id.as_str());
+                        channel.unsaid.is_open = false;
+                    }
                     channel
                 }),
         );
@@ -925,15 +929,30 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
         emoji_use,
         skin_tone: skin_tone(&prefs["preferred_skin_tone"]),
         settings,
-        threads_unread: counts["threads"]["has_unreads"] == true,
-        thread_mentions: counts["threads"]["mention_count"].as_u64().unwrap_or(0) as u32,
-        counts: self::counts(counts),
+        // Counts make the sidebar better, but the client works without them.
+        threads: counts
+            .as_ref()
+            .ok()
+            .and_then(|counts| ThreadsState::from_json(&counts["threads"])),
+        counts: counts.ok().map(self::counts),
     })
 }
 
 fn muted_list(value: &Value) -> Vec<Id> {
     let list = value.as_str().unwrap_or_default().split(',');
     list.filter(|id| !id.is_empty()).map(Id::new).collect()
+}
+
+/// News about one thing of a channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChannelNews {
+    Renamed(String),
+    Archived,
+    Unarchived {
+        by: Option<Id>,
+    },
+    /// A direct message is in the sidebar again.
+    Opened,
 }
 
 /// What `all_notifications_prefs` holds.
@@ -1050,9 +1069,8 @@ fn counts(mut value: Value) -> Vec<Count> {
 
 /// `users.channelSections.list` sends sections as a linked list with pages of channels.
 /// `client.channels` sends them in order with their channels. This reads both.
-fn sections(value: &Value) -> Vec<Section> {
-    let raw = value["channel_sections"].as_array();
-    let raw: Vec<&Value> = raw.into_iter().flatten().collect();
+fn sections(value: &Value) -> Option<Vec<Section>> {
+    let raw: Vec<&Value> = value["channel_sections"].as_array()?.iter().collect();
     let id = |section: &Value| section["channel_section_id"].as_str().map(str::to_owned);
     fn next(section: &Value) -> Option<&str> {
         section["next_channel_section_id"].as_str()
@@ -1075,7 +1093,7 @@ fn sections(value: &Value) -> Vec<Section> {
             order.push(section);
         }
     }
-    order
+    let sections = order
         .into_iter()
         .map(|section| Section {
             id: id(section).unwrap_or_default(),
@@ -1087,7 +1105,8 @@ fn sections(value: &Value) -> Vec<Section> {
                 ids => ids.clone(),
             }),
         })
-        .collect()
+        .collect();
+    Some(sections)
 }
 
 // ---- requests ----
@@ -2666,6 +2685,15 @@ async fn listen(
                     kind if kind.starts_with("channel_section") => {
                         tokio::spawn(refresh_sections(client.clone(), out.clone()));
                     }
+                    // The event names only the person.
+                    "user_change" | "user_profile_changed" | "user_status_changed"
+                        if !value["user"]["profile"].is_object() =>
+                    {
+                        let user = &value["user"];
+                        if let Some(id) = user["id"].as_str().or(user.as_str()) {
+                            tokio::spawn(user_info(client.clone(), Id::new(id), out.clone()));
+                        }
+                    }
                     // The event names only a part of what changed.
                     "channel_updated" => {
                         let one = value["channel"].as_str().into_iter();
@@ -2719,6 +2747,14 @@ async fn channel_info(client: Client, channel: Id, out: Out) {
     }
 }
 
+async fn user_info(client: Client, user: Id, out: Out) {
+    let args = json!({"include_profile_only_users": true, "updated_ids": {user.as_str(): 0}});
+    let found = users(&found(&client, "users/info", args).await["results"]);
+    if !found.is_empty() {
+        out.send(Event::Users(found));
+    }
+}
+
 async fn count_members(client: &Client, channel: Id, out: &Out) {
     let args = json!({"channel": channel, "as_admin": false});
     if let Ok(found) = client.edge("users/counts", args).await
@@ -2734,8 +2770,10 @@ async fn count_members(client: &Client, channel: Id, out: &Out) {
 }
 
 async fn refresh_sections(client: Client, out: Out) {
-    if let Ok(value) = client.call("users.channelSections.list", &[]).await {
-        out.send(Event::Sections(sections(&value)));
+    if let Ok(value) = client.call("users.channelSections.list", &[]).await
+        && let Some(sections) = sections(&value)
+    {
+        out.send(Event::Sections(sections));
     }
 }
 
@@ -2804,7 +2842,7 @@ pub fn live_event(value: &Value) -> Option<Event> {
             mentions: value["mention_count_display"]
                 .as_u64()
                 .or_else(|| value["mention_count"].as_u64())
-                .unwrap_or(0) as u32,
+                .map(|count| count as u32),
             unread: value["unread_count_display"].as_u64().unwrap_or(0) > 0,
         },
         "thread_marked" => Event::ThreadMarked {
@@ -2816,8 +2854,13 @@ pub fn live_event(value: &Value) -> Option<Event> {
             channel: Id::new(value["subscription"]["channel"].as_str()?),
             root: ts(&value["subscription"]["thread_ts"])?,
             on: kind == "thread_subscribed",
+            last_read: ts(&value["subscription"]["last_read"]),
         },
-        "user_change" | "team_join" | "user_profile_changed" | "user_status_changed" => {
+        "update_global_thread_state" => Event::ThreadsState(ThreadsState::from_json(value)?),
+        // Without a profile there is nothing to show yet.
+        "user_change" | "team_join" | "user_profile_changed" | "user_status_changed"
+            if value["user"]["profile"].is_object() =>
+        {
             Event::Users(vec![User::from_json(&value["user"])?])
         }
         "channel_created" | "channel_joined" | "group_joined" | "im_created" | "mpim_joined" => {
@@ -2825,8 +2868,20 @@ pub fn live_event(value: &Value) -> Option<Event> {
             channel.is_member = kind != "channel_created" || channel.is_member;
             Event::Channel(Box::new(channel))
         }
-        "channel_left" | "group_left" | "channel_deleted" | "group_deleted" | "channel_archive"
-        | "group_archive" | "im_close" | "mpim_close" => Event::ChannelGone(id("channel")?),
+        "channel_left" | "group_left" | "channel_deleted" | "group_deleted" | "im_close"
+        | "mpim_close" => Event::ChannelGone(id("channel")?),
+        "channel_archive" | "group_archive" => {
+            Event::ChannelNews(id("channel")?, ChannelNews::Archived)
+        }
+        "channel_unarchive" | "group_unarchive" => {
+            Event::ChannelNews(id("channel")?, ChannelNews::Unarchived { by: id("user") })
+        }
+        "im_open" | "mpim_open" => Event::ChannelNews(id("channel")?, ChannelNews::Opened),
+        "channel_rename" | "group_rename" => {
+            let channel = &value["channel"];
+            let name = channel["name"].as_str()?.to_owned();
+            Event::ChannelNews(Id::new(channel["id"].as_str()?), ChannelNews::Renamed(name))
+        }
         "member_joined_channel" | "member_left_channel" => Event::Joined {
             channel: id("channel")?,
             user: id("user")?,
@@ -2939,6 +2994,7 @@ mod tests {
              "channel_ids_page": {"channel_ids": ["C1", "C2"]}},
         ]});
         let names: Vec<_> = sections(&value)
+            .unwrap()
             .into_iter()
             .map(|section| section.name)
             .collect();
@@ -2951,6 +3007,6 @@ mod tests {
             {"channel_section_id": "A", "next_channel_section_id": "B", "name": "a"},
             {"channel_section_id": "B", "next_channel_section_id": "A", "name": "b"},
         ]});
-        assert_eq!(sections(&value).len(), 2);
+        assert_eq!(sections(&value).unwrap().len(), 2);
     }
 }

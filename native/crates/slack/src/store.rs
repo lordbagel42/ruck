@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use crate::body::{Body, Inline};
 use crate::client::Error;
 use crate::emoji;
-use crate::engine::{Cmd, Event, Outgoing, PAGE};
+use crate::engine::{ChannelNews, Cmd, Event, Outgoing, PAGE};
 use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
 use crate::model::{
@@ -1805,6 +1805,28 @@ impl Store {
                 self.order_version += 1;
                 self.sidebar_version += 1;
             }
+            Event::ChannelNews(id, news) => {
+                if let Some(channel) = self.channels.get_mut(&id) {
+                    match news {
+                        ChannelNews::Renamed(name) => channel.name = name,
+                        ChannelNews::Archived => channel.is_archived = true,
+                        ChannelNews::Unarchived { by } => {
+                            channel.is_archived = false;
+                            channel.is_member |= by.as_ref() == Some(&self.me);
+                        }
+                        ChannelNews::Opened => channel.is_open = true,
+                    }
+                    self.names_version += 1;
+                    self.detail_version += 1;
+                    self.order_version += 1;
+                    self.sidebar_version += 1;
+                }
+            }
+            Event::ThreadsState(state) => {
+                self.threads_unread = state.unread;
+                self.thread_mentions = state.mentions;
+                self.sidebar_version += 1;
+            }
             Event::Counts(counts) => self.count(counts),
             Event::Members { channel, users } => {
                 self.members.insert(channel, users);
@@ -1932,16 +1954,26 @@ impl Store {
             } => {
                 if let Some(channel) = self.channels.get_mut(&channel) {
                     channel.last_read = ts;
-                    channel.mentions = mentions;
                     channel.has_unreads = unread || channel.latest > ts;
+                    if let Some(mentions) = mentions.or((!channel.has_unreads).then_some(0)) {
+                        channel.mentions = mentions;
+                    }
                     self.sidebar_version += 1;
                 }
             }
             Event::ThreadMarked { channel, root, ts } => {
                 self.edit(&channel, root, |message| message.last_read = Some(ts));
             }
-            Event::ThreadSubscribed { channel, root, on } => {
-                self.edit(&channel, root, |message| message.subscribed = on);
+            Event::ThreadSubscribed {
+                channel,
+                root,
+                on,
+                last_read,
+            } => {
+                self.edit(&channel, root, |message| {
+                    message.subscribed = on;
+                    message.last_read = message.last_read.max(last_read);
+                });
             }
             Event::Joined {
                 channel,
@@ -2072,7 +2104,9 @@ impl Store {
         self.me = boot.me;
         self.team = boot.team;
         self.is_away = boot.is_away;
-        self.sections = boot.sections;
+        if let Some(sections) = boot.sections {
+            self.sections = sections;
+        }
         self.muted = boot.muted.into_iter().collect();
         self.channel_prefs = boot.channel_prefs;
         self.emoji_use = boot.emoji_use;
@@ -2080,8 +2114,10 @@ impl Store {
         for (name, value) in boot.settings {
             self.put_pref(name, value);
         }
-        self.threads_unread = boot.threads_unread;
-        self.thread_mentions = boot.thread_mentions;
+        if let Some(threads) = boot.threads {
+            self.threads_unread = threads.unread;
+            self.thread_mentions = threads.mentions;
+        }
         self.booted = true;
         // The list is complete, so a channel from an old snapshot that is not in it was left.
         for channel in self.channels.values_mut() {
@@ -2096,14 +2132,25 @@ impl Store {
         // The socket can open before the list is here. It asked for counts of its own, which are
         // still on their way.
         let uncounted = self.uncounted.clone().filter(|_| !counted);
-        self.count(boot.counts);
-        self.uncounted = uncounted;
+        if let Some(counts) = boot.counts {
+            self.count(counts);
+            self.uncounted = uncounted;
+        }
         self.names_version += 1;
         self.order_version += 1;
     }
 
-    fn put_user(&mut self, user: User) {
+    fn put_user(&mut self, mut user: User) {
         let known = self.users.get(&user.id);
+        if let Some(known) = known {
+            if user.color.is_empty() {
+                user.color.clone_from(&known.color);
+            }
+            // Slack shows people their own address only in some answers.
+            if user.id == self.me && user.email.is_empty() {
+                user.email.clone_from(&known.email);
+            }
+        }
         if known.is_some_and(|known| **known == user) {
             return;
         }
@@ -2130,13 +2177,7 @@ impl Store {
             channel.latest = channel.latest.max(known.latest);
             channel.has_unreads |= known.has_unreads;
             channel.mentions = channel.mentions.max(known.mentions);
-            channel.members = channel.members.or(known.members);
-            if channel.unsaid.is_member {
-                channel.is_member = known.is_member;
-            }
-            if channel.unsaid.is_open {
-                channel.is_open = known.is_open;
-            }
+            channel.complete(known);
             // Sorting thousands of channels takes long, and a new topic moves none of them.
             let place = |channel: &Channel| {
                 let marks = (channel.latest, channel.has_unreads, channel.mentions);
@@ -2382,8 +2423,15 @@ impl Store {
             next.subscribed |= message.subscribed;
             next.saved |= message.saved;
             next.last_read = next.last_read.max(message.last_read);
+            next.edited = next.edited.or(message.edited);
+            next.pinned_by = next.pinned_by.or_else(|| message.pinned_by.take());
+            next.metadata = next.metadata.or_else(|| message.metadata.take());
             if next.reply_users.is_empty() {
                 next.reply_users = std::mem::take(&mut message.reply_users);
+            }
+            // The news about reactions comes apart.
+            if next.reactions.is_empty() {
+                next.reactions = std::mem::take(&mut message.reactions);
             }
             next.client_msg_id = next.client_msg_id.or_else(|| message.client_msg_id.take());
             *message = next;

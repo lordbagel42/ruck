@@ -41,6 +41,9 @@ pub struct Prefs {
     pub mode: Mode,
     /// The name of one of `looks::LOOKS`.
     pub sidebar_theme: String,
+    /// The name of a font in the preferences. Empty for Lato.
+    pub font: String,
+    pub spellcheck: bool,
     /// IDs of the sidebar sections that are closed.
     pub collapsed: BTreeSet<String>,
     /// What the user searched for, newest first.
@@ -70,6 +73,8 @@ impl Default for Prefs {
             dm_photos: true,
             mode: Mode::default(),
             sidebar_theme: String::new(),
+            font: String::new(),
+            spellcheck: true,
             collapsed: BTreeSet::new(),
             searches: Vec::new(),
         }

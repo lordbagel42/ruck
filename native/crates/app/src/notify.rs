@@ -2,13 +2,13 @@
 
 use std::sync::{Mutex, mpsc};
 
-use rune::Tx;
+use rune::{LocalTime, Tx};
 use rune_notify::{Click, Identity, Notification};
 use rustc_hash::FxHashSet;
 use taut_slack::engine::Event;
 use taut_slack::model::Message;
 use taut_slack::store::Level;
-use taut_slack::{Id, Ts};
+use taut_slack::{Id, Store, Ts};
 
 use crate::messages::body;
 use crate::state::{Page, State};
@@ -75,9 +75,79 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
+/// Reads `08:30` as the minutes since the day began.
+pub fn minutes(time: &str) -> Option<u32> {
+    let (hour, minute) = time.split_once(':')?;
+    Some(hour.parse::<u32>().ok()? * 60 + minute.parse::<u32>().ok()?)
+}
+
+/// Whether the user's notification schedule keeps this moment quiet.
+fn is_quiet(store: &Store, now: i64) -> bool {
+    if !store.pref_on("dnd_enabled", false) {
+        return false;
+    }
+    let at = LocalTime::at(now * 1000);
+    // The first day of 1970 was a Thursday. Monday is 0.
+    let weekday = ((now + i64::from(at.offset)).div_euclid(86_400) + 3).rem_euclid(7);
+    if store.pref_text("dnd_days") == "weekdays" && weekday >= 5 {
+        return true;
+    }
+    let time = |name| minutes(store.pref_text(name));
+    let (Some(from), Some(to)) = (time("dnd_start_hour"), time("dnd_end_hour")) else {
+        return false;
+    };
+    let now = at.hour * 60 + at.minute;
+    if from <= to {
+        (from..to).contains(&now)
+    } else {
+        now >= from || now < to
+    }
+}
+
+/// Whether the text has one of the user's keywords, as whole words.
+fn has_keyword(store: &Store, text: &str) -> bool {
+    let words = store.pref_text("global_keywords").split(',');
+    let mut words = words.map(str::trim).filter(|word| !word.is_empty());
+    let text = text.to_lowercase();
+    words.any(|word| {
+        let word = word.to_lowercase();
+        text.match_indices(&word).any(|(at, found)| {
+            let before = text[..at].chars().next_back();
+            let after = text[at + found.len()..].chars().next();
+            let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+            edge(before) && edge(after)
+        })
+    })
+}
+
+/// Shows what a notification looks like.
+pub fn example(s: &mut State, tx: &mut Tx) {
+    let mut example = Notification::new("example", "Nice! This is a notification").sound(sounds(s));
+    if shows_text(s) {
+        example = example.body("You will see the message here.");
+    }
+    if rune::is_headless() {
+        s.toast("Nice! This is a notification".into(), tx);
+    } else {
+        std::thread::spawn(move || rune_notify::post(&example));
+    }
+}
+
+fn sounds(s: &State) -> bool {
+    s.prefs.notification_sound && !s.store().pref_on("mute_sounds", false)
+}
+
+fn shows_text(s: &State) -> bool {
+    !s.store().pref_on("no_text_in_notifications", false)
+}
+
 /// Whether a message deserves a notification.
 fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
     let store = s.store();
+    let level = store.pref_text("global_desktop");
+    if !store.pref_on("global_desktop_push_enabled", true) || level == "nothing" {
+        return false;
+    }
     if !s.prefs.notifications || message.is_system() || message.ephemeral || message.is_deleted() {
         return false;
     }
@@ -96,8 +166,22 @@ fn wanted(s: &State, channel: &Id, message: &Message) -> bool {
             .message(channel, root)
             .is_some_and(|root| root.subscribed)
     });
-    !on_screen
-        && (followed || store.level(channel) == Level::All || store.mentions_me(channel, message))
+    if on_screen {
+        return false;
+    }
+    let author = message.user.as_deref().unwrap_or_default();
+    let vip = store
+        .pref_text("vip_users")
+        .split(',')
+        .any(|id| id == author);
+    let paused = is_quiet(&store, Ts::now().secs());
+    if paused && !(vip && store.pref_on("priority_dnd_override", false)) {
+        return false;
+    }
+    followed && store.pref_on("threads_everything", true)
+        || thread.is_none() && (level == "everything" || store.level(channel) == Level::All)
+        || store.mentions_me(channel, message)
+        || has_keyword(&store, &body::plain(s, &message.body))
 }
 
 /// A message arrived and is in the store.
@@ -128,7 +212,9 @@ fn compose(s: &State, channel: &Id, message: &Message) -> Option<Notification> {
         (false, true) => format!("{author} in a thread in {}", place(s, channel)),
     };
     let mut text = body::plain(s, &message.body);
-    if text.trim().is_empty() {
+    if !shows_text(s) {
+        text = "Sent a message".to_owned();
+    } else if text.trim().is_empty() {
         let file = message.files.first().map(|file| file.label());
         let attached = message.attachments.first();
         let attached = attached.and_then(|attachment| attachment.title.as_deref());
@@ -141,7 +227,7 @@ fn compose(s: &State, channel: &Id, message: &Message) -> Option<Notification> {
     let mut notification = Notification::new(format!("{channel}-{}", message.ts), title)
         .body(text)
         .group(channel.as_str())
-        .sound(s.prefs.notification_sound)
+        .sound(sounds(s))
         .info("channel", channel.as_str())
         .info("ts", message.ts.to_string());
     if let Some(root) = message.thread_ts.filter(|_| message.is_reply()) {

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use rustc_hash::FxHashSet;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::tungstenite;
@@ -17,7 +17,7 @@ use crate::canvas::{self, Canvas, Change};
 use crate::client::{Client, Error, Fetch, Fetched, Session};
 use crate::id::{Id, Ts};
 use crate::model::{
-    Boot, Channel, Command, Count, CustomEmoji, Draft, Message, Prefs, SearchHit, Section, Team,
+    Boot, Channel, Command, Count, CustomEmoji, Draft, Message, SearchHit, Section, Team,
     ThreadPreview, User, Usergroup, decode_each,
 };
 
@@ -275,8 +275,6 @@ pub enum Event {
     ChannelGone(Id),
     Sections(Vec<Section>),
     Muted(Vec<Id>),
-    /// The channels that notify about every message.
-    Loud(Vec<Id>),
     Counts(Vec<Count>),
     Members {
         channel: Id,
@@ -379,6 +377,8 @@ pub enum Event {
     DraftGone(String),
     /// Another client changed one of the user's settings.
     Pref(String, Value),
+    /// The settings for all notifications changed.
+    NotifyPrefs(NotifyPrefs),
     Upload {
         id: u64,
         progress: Progress,
@@ -649,13 +649,13 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
     let users = Vec::from_iter(User::from_json(&boot["self"]));
     let prefs = &boot["prefs"];
     let mut muted = muted_list(&prefs["muted_channels"]);
-    muted.extend(muted_prefs(&prefs["all_notifications_prefs"]).unwrap_or_default());
-    let mut switches = Prefs::default();
-    for (name, value) in prefs.as_object().into_iter().flatten() {
-        if let Some(on) = value.as_bool() {
-            switches.set(name, on);
-        }
-    }
+    let mut settings = prefs.as_object().cloned().unwrap_or_default();
+    // These are large, and the app has them in a better shape.
+    settings.remove("emoji_use");
+    settings.remove("all_notifications_prefs");
+    let notify = notify_prefs(&prefs["all_notifications_prefs"]).unwrap_or_default();
+    muted.extend(notify.muted);
+    settings.extend(notify.global);
     let emoji_use = json_text(&prefs["emoji_use"]);
     let emoji_use = emoji_use
         .as_object()
@@ -680,11 +680,10 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
         users,
         sections: self::sections(&listed["sections"]),
         muted,
-        loud: loud_prefs(&prefs["all_notifications_prefs"]),
+        loud: notify.loud,
         emoji_use,
         skin_tone: skin_tone(&prefs["preferred_skin_tone"]),
-        prefs: switches,
-        settings: prefs.as_object().cloned().unwrap_or_default(),
+        settings,
         threads_unread: counts["threads"]["has_unreads"] == true,
         thread_mentions: counts["threads"]["mention_count"].as_u64().unwrap_or(0) as u32,
         counts: self::counts(counts),
@@ -696,23 +695,44 @@ fn muted_list(value: &Value) -> Vec<Id> {
     list.filter(|id| !id.is_empty()).map(Id::new).collect()
 }
 
-/// The muted channels in `all_notifications_prefs`, which Slack keeps as JSON inside a string.
-fn muted_prefs(value: &Value) -> Option<Vec<Id>> {
-    let all: Value = serde_json::from_str(value.as_str()?).ok()?;
-    let channels = all["channels"].as_object()?;
-    let muted = channels.iter().filter(|(_, prefs)| prefs["muted"] == true);
-    Some(muted.map(|(id, _)| Id::new(id)).collect())
+/// What `all_notifications_prefs` holds.
+#[derive(Clone, Debug, Default)]
+pub struct NotifyPrefs {
+    pub muted: Vec<Id>,
+    /// The channels whose every message notifies the user.
+    pub loud: Vec<Id>,
+    /// The settings for all channels.
+    pub global: Map<String, Value>,
 }
 
-/// The channels whose every message notifies the user.
-fn loud_prefs(value: &Value) -> Vec<Id> {
-    let all = json_text(value);
-    let channels = all["channels"].as_object().into_iter().flatten();
-    channels
-        .filter(|(_, prefs)| prefs["desktop"] == "everything")
-        .map(|(id, _)| Id::new(id))
-        .collect()
+/// Reads `all_notifications_prefs`, which Slack keeps as JSON inside a string.
+fn notify_prefs(value: &Value) -> Option<NotifyPrefs> {
+    let mut all: Value = serde_json::from_str(value.as_str()?).ok()?;
+    let mut out = NotifyPrefs::default();
+    for (id, prefs) in all["channels"].as_object().into_iter().flatten() {
+        if prefs["muted"] == true {
+            out.muted.push(Id::new(id));
+        }
+        if prefs["desktop"] == "everything" {
+            out.loud.push(Id::new(id));
+        }
+    }
+    if let Value::Object(global) = all["global"].take() {
+        out.global = global;
+    }
+    Some(out)
 }
+
+/// The settings that Slack keeps in `all_notifications_prefs`.
+const NOTIFY_PREFS: [&str; 7] = [
+    "global_desktop",
+    "global_desktop_push_enabled",
+    "global_mobile",
+    "global_keywords",
+    "threads_everything",
+    "no_text_in_notifications",
+    "push_idle_wait",
+];
 
 /// Reads a preference that Slack keeps as JSON inside a string.
 fn json_text(value: &Value) -> Value {
@@ -1389,8 +1409,18 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             }
         }
         Cmd::Pref { name, value } => {
-            let params = [("name", name), ("value", value.as_str())];
-            if let Err(error) = client.call("users.prefs.set", &params).await {
+            let params = [
+                ("name", name),
+                ("value", value.as_str()),
+                ("global", "true"),
+                ("sync", "false"),
+            ];
+            let call = if NOTIFY_PREFS.contains(&name) {
+                client.call("users.prefs.setNotifications", &params).await
+            } else {
+                client.call("users.prefs.set", &params[..2]).await
+            };
+            if let Err(error) = call {
                 out.send(failed("save a setting", error));
             }
         }
@@ -2003,8 +2033,9 @@ pub fn live_event(value: &Value) -> Option<Event> {
         }
         "pref_change" => match value["name"].as_str()? {
             "muted_channels" => Event::Muted(muted_list(&value["value"])),
-            "all_notifications_prefs" => Event::Muted(muted_prefs(&value["value"])?),
+            "all_notifications_prefs" => Event::NotifyPrefs(notify_prefs(&value["value"])?),
             "preferred_skin_tone" => Event::SkinTone(skin_tone(&value["value"])),
+            "emoji_use" => return None,
             name => Event::Pref(name.to_owned(), value["value"].clone()),
         },
         "file_change" | "file_public" => Event::FileChanged(id("file_id")?),

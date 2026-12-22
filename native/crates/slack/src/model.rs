@@ -794,8 +794,7 @@ pub struct Boot {
     pub emoji_use: FxHashMap<String, u32>,
     /// 0 for the yellow skin, or Slack's 2 to 6.
     pub skin_tone: u8,
-    pub prefs: Prefs,
-    /// The user's settings in Slack, by Slack's names.
+    /// The user's settings in Slack, by Slack's names, with the ones for all notifications.
     pub settings: serde_json::Map<String, Value>,
 }
 

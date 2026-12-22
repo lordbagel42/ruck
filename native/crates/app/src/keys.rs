@@ -6,7 +6,7 @@ use taut_slack::Id;
 
 use crate::overlay::Overlay;
 use crate::state::{Page, State, Tab};
-use crate::{directory, menus, messages, search, sidebar, switcher};
+use crate::{directory, menus, messages, search, settings, sidebar, switcher};
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -118,7 +118,7 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         ('[', false) => s.travel(false, tx),
         (']', false) => s.travel(true, tx),
         ('n', false) => switcher::open_people(s, tx),
-        (',', false) => s.overlay = Some(Overlay::Settings),
+        (',', false) => settings::open(s, ""),
         ('/', false) => s.overlay = Some(Overlay::Shortcuts),
         ('.', false) if s.pane.is_some() => s.open_pane(None, tx),
         ('l', true) => directory::open(s, tx),

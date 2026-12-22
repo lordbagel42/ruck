@@ -819,13 +819,13 @@ fn message_box(s: &State, spot: &Spot, channel: &Channel, tallest: f32) -> El {
 const FORMAT_PREF: &str = "msg_input_sticky_composer";
 
 fn shows_format(s: &State) -> bool {
-    s.store().is_on(FORMAT_PREF)
+    s.store().pref_on(FORMAT_PREF, false)
 }
 
 /// Shows or hides the formatting buttons. Slack keeps the choice.
 fn toggle_format(s: &mut State, _: &mut Tx) {
     let on = shows_format(s);
-    let cmd = s.store_mut().set_pref(FORMAT_PREF, (!on).into());
+    let cmd = s.store_mut().set_pref(FORMAT_PREF, !on);
     s.send(cmd);
 }
 

@@ -1,0 +1,1489 @@
+//! What each page of the Preferences dialog has, in Slack's order and with Slack's words.
+
+use rune::{Cx, El, Tx, col, el, row, text};
+
+use super::{
+    Check, Choice, Part, Setting, appearance, check, explained, field, holds, inverse, option,
+    parts, plugins, select, set, small, words,
+};
+use crate::icons::Icon;
+use crate::messages::when;
+use crate::state::State;
+use crate::theme;
+use crate::ui::{self, Look};
+
+pub struct Page {
+    pub title: &'static str,
+    pub icon: Icon,
+    pub view: fn(&State, &mut Cx<State>) -> Vec<El>,
+}
+
+pub const PAGES: &[Page] = &[
+    Page {
+        title: "Notifications",
+        icon: Icon::Bell,
+        view: |s, cx| parts(s, cx, NOTIFICATIONS),
+    },
+    Page {
+        title: "VIP",
+        icon: Icon::Vip,
+        view: |s, cx| parts(s, cx, VIP),
+    },
+    Page {
+        title: "Navigation",
+        icon: Icon::Rail,
+        view: |s, cx| parts(s, cx, NAVIGATION),
+    },
+    Page {
+        title: "Home",
+        icon: Icon::Home,
+        view: |s, cx| parts(s, cx, HOME),
+    },
+    Page {
+        title: "Appearance",
+        icon: Icon::Brush,
+        view: appearance::view,
+    },
+    Page {
+        title: "Messages & media",
+        icon: Icon::Message,
+        view: |s, cx| parts(s, cx, MESSAGES),
+    },
+    Page {
+        title: "Language & region",
+        icon: Icon::Globe,
+        view: |s, cx| parts(s, cx, LANGUAGE),
+    },
+    Page {
+        title: "Accessibility",
+        icon: Icon::Laptop,
+        view: |s, cx| parts(s, cx, ACCESSIBILITY),
+    },
+    Page {
+        title: "Mark as read",
+        icon: Icon::CheckCircle,
+        view: |s, cx| parts(s, cx, MARK_AS_READ),
+    },
+    Page {
+        title: "Audio & video",
+        icon: Icon::Video,
+        view: |s, cx| parts(s, cx, AUDIO),
+    },
+    Page {
+        title: "Connected accounts",
+        icon: Icon::Plug,
+        view: |s, cx| parts(s, cx, ACCOUNTS),
+    },
+    Page {
+        title: "Privacy & visibility",
+        icon: Icon::Lock,
+        view: |s, cx| parts(s, cx, PRIVACY),
+    },
+    Page {
+        title: "Advanced",
+        icon: Icon::Gear,
+        view: |s, cx| parts(s, cx, ADVANCED),
+    },
+    Page {
+        title: "Taut",
+        icon: Icon::Puzzle,
+        view: plugins::view,
+    },
+];
+
+// ---- Notifications ----
+
+const NOTIFICATIONS: &[Part] = &[
+    Part::Title("Messaging defaults"),
+    Part::Text(
+        "~Tell us what you’d generally like to be notified about. You can also set specific rules for specific conversations.~",
+    ),
+    Part::Gap(10.0),
+    Part::Head("How to notify you"),
+    Part::Text("~These appear as a banner on your desktop or mobile device.~"),
+    check("global_desktop_push_enabled", true, "Desktop notifications"),
+    Part::Check(Check {
+        setting: Setting::Slack("global_mobile", "mentions_dms", "nothing"),
+        label: "Mobile notifications",
+        note: "",
+        default: true,
+        indent: false,
+    }),
+    Part::Gap(16.0),
+    Part::Head("What to notify you about"),
+    Part::Own(what_to_notify),
+    Part::Gap(20.0),
+    Part::Head("Also notify you about:"),
+    check("threads_everything", true, "Thread replies"),
+    check(
+        "priority_dnd_override",
+        false,
+        "Messages from VIPs, even if notifications are paused",
+    ),
+    check("huddles_allow_smart_notif", false, "New huddles"),
+    check(
+        "activity_include_threads_in_badge_count",
+        false,
+        "Include thread replies in badge counts on Activity",
+    ),
+    Part::Gap(16.0),
+    Part::Head("Channel keywords"),
+    Part::Text(
+        "~These act like mentions but can be set for topics that are important to you.~ [Learn more.](https://slack.com/help/articles/201355156)",
+    ),
+    Part::Own(|s, _| {
+        let words = s.store().pref_text("global_keywords").to_owned();
+        let save = |s: &mut State, text: String, _: &mut Tx| set(s, "global_keywords", &text);
+        field(s, "keywords", "Channel keywords", "", &words, 4.0, save)
+    }),
+    Part::Gap(4.0),
+    Part::Note("Use commas to separate each keyword. Keywords are not case sensitive."),
+    Part::Line,
+    Part::Title("Notification schedule"),
+    Part::Gap(6.0),
+    Part::Head("Allow notifications:"),
+    Part::Own(schedule),
+    Part::Gap(18.0),
+    Part::Head("Set a default time for reminder notifications:"),
+    Part::Own(|s, _| {
+        let now = s.store().pref_text("reminder_notification_time").to_owned();
+        let label = if now.is_empty() {
+            "Time".into()
+        } else {
+            clock(s, &now)
+        };
+        let items = HOURS.iter().map(|time| {
+            let set = move |s: &mut State, _: &mut Tx| set(s, "reminder_notification_time", time);
+            (clock(s, time), now == *time, set)
+        });
+        select("reminder_notification_time", 200.0, &label, items.collect())
+    }),
+    Part::Gap(6.0),
+    Part::Note(
+        "Reminders you set for a specific day (like “tomorrow”) will be sent at the time you select.",
+    ),
+    Part::Gap(16.0),
+    Part::Head("When you’re not active on desktop…"),
+    Part::Text("Send notifications to my *mobile devices*:"),
+    Part::Select(
+        "push_idle_wait",
+        "0",
+        523.0,
+        &[
+            Choice("-1", "Immediately, even if I’m active", ""),
+            Choice("0", "As soon as I’m inactive", ""),
+            Choice("1", "After I’ve been inactive for 1 minute", ""),
+            Choice("2", "After I’ve been inactive for 2 minutes", ""),
+            Choice("5", "After I’ve been inactive for 5 minutes", ""),
+            Choice("10", "After I’ve been inactive for 10 minutes", ""),
+            Choice("15", "After I’ve been inactive for 15 minutes", ""),
+            Choice("20", "After I’ve been inactive for 20 minutes", ""),
+            Choice("30", "After I’ve been inactive for 30 minutes", ""),
+        ],
+    ),
+    Part::Gap(18.0),
+    check(
+        "inactive_user_summary_notification",
+        false,
+        "If I’m not active for more than 2 weeks, send me a mobile notification, summarizing activity I’ve missed",
+    ),
+    Part::Gap(16.0),
+    Part::Text(
+        "Set email notifications, including for when you’re not active on desktop, in your account settings",
+    ),
+    Part::Own(|s, _| {
+        let domain = s.store().team.domain.clone();
+        ui::button("email-settings", "Set Email Notifications", Look::Plain)
+            .w_fit()
+            .gap(8.0)
+            .child(Icon::External.el(16.0, theme::text()))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                let page = format!("https://{domain}.slack.com/account/notifications");
+                s.open_url(&page, tx);
+            })
+    }),
+    Part::Line,
+    Part::Title("Sounds & appearance"),
+    Part::Gap(8.0),
+    Part::Own(|_, _| {
+        ui::small_button("show-example", "Show an Example", Look::Plain)
+            .w_fit()
+            .on_press(|s: &mut State, tx: &mut Tx| crate::notify::example(s, tx))
+    }),
+    Part::Gap(14.0),
+    Part::Own(|_, _| {
+        let help = "Turn them off here to keep them on for your other computers.";
+        small(help)
+    }),
+    Part::Check(Check {
+        setting: Setting::App(|p| p.notifications, |p, on| p.notifications = on),
+        label: "Show notifications on this computer",
+        note: "",
+        default: true,
+        indent: false,
+    }),
+    inverse(
+        "no_text_in_notifications",
+        "Include a preview of the message in each notification ~(disable this for extra privacy)~",
+        "",
+    ),
+    check("mute_sounds", false, "Mute all messaging sounds from Slack"),
+    Part::Gap(4.0),
+    Part::Text("Notification sound (messages)"),
+    Part::Own(|s, _| {
+        let on = s.prefs.notification_sound;
+        let label = |on| {
+            if on {
+                "The sound of this computer"
+            } else {
+                "None"
+            }
+        };
+        let items = [false, true].map(|to| {
+            let set = move |s: &mut State, _: &mut Tx| s.prefs.notification_sound = to;
+            (label(to).to_owned(), on == to, set)
+        });
+        select("sound", 262.0, label(on), items.into())
+    }),
+    Part::Gap(12.0),
+    check(
+        "mute_huddle_sounds",
+        false,
+        "Mute all huddle sounds from Slack",
+    ),
+];
+
+fn what_to_notify(s: &State, _: &mut Cx<State>) -> El {
+    let everything = holds(&s.store(), "global_desktop", "everything") == Some(true);
+    let names = ["Everything", "Mentions and direct messages"];
+    let items = ["everything", "mentions_dms"].iter().zip(names);
+    let items = items.map(|(value, name)| {
+        let set = move |s: &mut State, _: &mut Tx| {
+            set(s, "global_desktop", value);
+            // The two devices have one rule, unless the phone gets nothing.
+            let phone = holds(&s.store(), "global_mobile", "nothing") != Some(true);
+            if phone {
+                set(s, "global_mobile", value);
+            }
+        };
+        (name.to_owned(), everything == (*value == "everything"), set)
+    });
+    let now = names[usize::from(!everything)];
+    select("global_desktop", 300.0, now, items.collect())
+}
+
+/// Slack writes the end of the day as its last minute.
+const MIDNIGHT: u32 = 23 * 60 + 59;
+
+/// Each half hour of a day, as Slack writes them.
+const HOURS: [&str; 48] = [
+    "00:00", "00:30", "01:00", "01:30", "02:00", "02:30", "03:00", "03:30", "04:00", "04:30",
+    "05:00", "05:30", "06:00", "06:30", "07:00", "07:30", "08:00", "08:30", "09:00", "09:30",
+    "10:00", "10:30", "11:00", "11:30", "12:00", "12:30", "13:00", "13:30", "14:00", "14:30",
+    "15:00", "15:30", "16:00", "16:30", "17:00", "17:30", "18:00", "18:30", "19:00", "19:30",
+    "20:00", "20:30", "21:00", "21:30", "22:00", "22:30", "23:00", "23:30",
+];
+
+fn clock(s: &State, time: &str) -> String {
+    let minutes = crate::notify::minutes(time).unwrap_or(0);
+    if minutes == MIDNIGHT {
+        return "Midnight".to_owned();
+    }
+    let (hour, minute) = (minutes / 60, minutes % 60);
+    if s.store().prefs.hours_24 {
+        format!("{hour:02}:{minute:02}")
+    } else {
+        let half = if hour < 12 { "AM" } else { "PM" };
+        format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
+    }
+}
+
+/// Slack saves the quiet hours: from `dnd_start_hour` to `dnd_end_hour`. The page shows the others.
+fn schedule(s: &State, _: &mut Cx<State>) -> El {
+    let (on, days, from, to) = {
+        let store = s.store();
+        let time = |name: &str, default: &str| match store.pref_text(name) {
+            "" => default.to_owned(),
+            time => time.to_owned(),
+        };
+        (
+            store.pref_on("dnd_enabled", false),
+            store.pref_text("dnd_days") == "weekdays",
+            time("dnd_end_hour", "08:00"),
+            time("dnd_start_hour", "22:00"),
+        )
+    };
+    let (from, to) = if on {
+        (from, to)
+    } else {
+        ("00:00".to_owned(), "23:59".to_owned())
+    };
+    let change = |s: &mut State, from: &str, to: &str| {
+        set(s, "dnd_end_hour", from);
+        set(s, "dnd_start_hour", to);
+        let quiet = from != "00:00" || to != "23:59";
+        set(s, "dnd_enabled", if quiet { "true" } else { "false" });
+    };
+    let same = |a: &str, b: &str| crate::notify::minutes(a) == crate::notify::minutes(b);
+    let names = ["Every day", "Weekdays"];
+    let day_items = names.iter().enumerate().map(|(at, name)| {
+        let set = move |s: &mut State, _: &mut Tx| {
+            set(s, "dnd_days", ["every_day", "weekdays"][at]);
+        };
+        ((*name).to_owned(), days == (at == 1), set)
+    });
+    let starts = HOURS.iter().map(|time| {
+        let to = to.clone();
+        let set = move |s: &mut State, _: &mut Tx| change(s, time, &to);
+        (clock(s, time), same(&from, time), set)
+    });
+    let ends = HOURS[1..].iter().chain(&["23:59"]).map(|time| {
+        let from = from.clone();
+        let set = move |s: &mut State, _: &mut Tx| change(s, &from, time);
+        (clock(s, time), same(&to, time), set)
+    });
+    let day = names[usize::from(days)];
+    row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(select("dnd_days", 160.0, day, day_items.collect()).mr(8.0))
+        .child(select(
+            "dnd_from",
+            130.0,
+            &clock(s, &from),
+            starts.collect(),
+        ))
+        .child(text("to").font(theme::BODY).color(theme::text()))
+        .child(select("dnd_to", 130.0, &clock(s, &to), ends.collect()))
+}
+
+// ---- VIP ----
+
+const VIP: &[Part] = &[
+    Part::Head("VIP Notifications"),
+    Part::Gap(12.0),
+    explained(
+        "priority_dnd_override",
+        false,
+        "Always allow notifications from VIPs",
+        "Still get message notifications from your VIPs, even when general notifications are paused",
+    ),
+    Part::Gap(8.0),
+    Part::Text(
+        "Change the sound for VIP notifications from [your notification sound settings](Notifications)",
+    ),
+    Part::Line,
+    Part::Head("VIP List"),
+    Part::Gap(10.0),
+    Part::Text(
+        "Decide who or what you want prioritized at the top of your Home, DMs and Activity.",
+    ),
+    Part::Gap(8.0),
+    Part::Own(vip_list),
+];
+
+fn vips(s: &State) -> Vec<String> {
+    let store = s.store();
+    let ids = store.pref_text("vip_users").split(',');
+    ids.filter(|id| !id.is_empty()).map(str::to_owned).collect()
+}
+
+fn vip_list(s: &State, _: &mut Cx<State>) -> El {
+    let people = vips(s);
+    let edit = super::field_text(s, "vip", "");
+    let query = edit.text.trim().to_owned();
+    let search = ui::field(
+        &edit,
+        "vip",
+        "Add a VIP",
+        "Search to add people, apps and workflows",
+    )
+    .border(1.0, theme::input_edge())
+    .on_edit(|s: &mut State| s.settings.fields.entry("vip".to_owned()).or_default());
+    let mut found = Vec::new();
+    if !query.is_empty() {
+        let ids = s.store().find_users(&query, 5, |_| 0);
+        found.extend(
+            ids.into_iter()
+                .filter(|id| !people.contains(&id.to_string())),
+        );
+    }
+    let person = |id: &str, action: &'static str, add: bool| {
+        let user = s.store().user(id).cloned();
+        let owner = id.to_owned();
+        row()
+            .key(format!("vip-{id}"))
+            .w_full()
+            .h(44.0)
+            .gap(10.0)
+            .center_y()
+            .child(ui::avatar(&s.pictures, user.as_deref(), 32.0))
+            .child(
+                text(s.user_name(id).to_string())
+                    .font(theme::BODY_BOLD)
+                    .color(theme::text())
+                    .grow(1.0)
+                    .shrink()
+                    .truncate(),
+            )
+            .child(
+                ui::small_button(format!("vip-{action}-{id}"), action, Look::Plain).on_press(
+                    move |s: &mut State| {
+                        let mut people = vips(s);
+                        people.retain(|known| *known != owner);
+                        if add {
+                            people.push(owner.clone());
+                            s.settings.fields.remove("vip");
+                        }
+                        set(s, "vip_users", &people.join(","));
+                    },
+                ),
+            )
+    };
+    let list = col()
+        .w_full()
+        .child(search)
+        .children(found.iter().map(|id| person(id, "Add", true)))
+        .child(
+            text("Added to your VIP list")
+                .font(theme::LABEL_BOLD)
+                .color(theme::text())
+                .pt(24.0)
+                .pb(8.0),
+        );
+    if people.is_empty() {
+        let none = text("No VIPs added yet")
+            .font(theme::BODY)
+            .color(theme::text());
+        return list.child(row().w_full().justify_center().pt(16.0).child(none));
+    }
+    list.children(people.iter().map(|id| person(id, "Remove", false)))
+}
+
+// ---- Navigation ----
+
+const NAVIGATION: &[Part] = &[
+    Part::Head("Configure these tabs in the navigation bar:"),
+    Part::Note(
+        "Select the tabs you want to show. At smaller window sizes, not all selected tabs may appear.",
+    ),
+    Part::Gap(6.0),
+    Part::Own(rail_tabs),
+    Part::Gap(24.0),
+    Part::Head("Navigation Tab Appearance"),
+    Part::Radio(
+        "ia4_compact_mode",
+        "false",
+        &[
+            Choice("false", "Icons & text", ""),
+            Choice(
+                "true",
+                "Icons only",
+                "Makes navigation tabs smaller, and automatically turns off numerical badges.",
+            ),
+        ],
+    ),
+];
+
+/// The tabs of the rail: Slack's name, the label, the icon and whether the user can hide it.
+const RAIL: &[(&str, &str, Icon, bool)] = &[
+    ("home", "Home", Icon::Home, false),
+    ("dms", "DMs", Icon::Dms, true),
+    ("activity", "Activity", Icon::Bell, false),
+    ("unified-files", "Files", Icon::Files, true),
+];
+
+/// Whether the rail shows a tab. Slack keeps all of them in one setting.
+pub fn shows_tab(s: &State, name: &str) -> bool {
+    let store = s.store();
+    let saved = store.pref_text("tab_rail_customization");
+    let saved: serde_json::Value = serde_json::from_str(saved).unwrap_or_default();
+    saved[name].as_bool().unwrap_or(true)
+}
+
+fn rail_tabs(s: &State, _: &mut Cx<State>) -> El {
+    col()
+        .w_full()
+        .pl(24.0)
+        .gap(12.0)
+        .children(RAIL.iter().map(|(name, label, icon, can_hide)| {
+            let on = shows_tab(s, name);
+            let ink = if *can_hide {
+                theme::text()
+            } else {
+                theme::faint()
+            };
+            let line = row()
+                .key(*name)
+                .role("checkbox")
+                .label(*label)
+                .checked(on)
+                .w_full()
+                .h(28.0)
+                .gap(12.0)
+                .center_y()
+                .child(super::mark(on, false, *can_hide))
+                .child(
+                    row()
+                        .gap(5.0)
+                        .center_y()
+                        .child(icon.el(16.0, ink))
+                        .child(text(*label).font(theme::BODY).color(ink)),
+                );
+            if !can_hide {
+                return line;
+            }
+            line.focusable(true)
+                .press_on_return()
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut State, _: &mut Tx| {
+                    let saved = s.store().pref_text("tab_rail_customization").to_owned();
+                    let mut tabs: serde_json::Map<String, serde_json::Value> =
+                        serde_json::from_str(&saved).unwrap_or_default();
+                    tabs.insert((*name).to_owned(), (!on).into());
+                    let tabs = serde_json::Value::Object(tabs).to_string();
+                    set(s, "tab_rail_customization", &tabs);
+                })
+        }))
+}
+
+// ---- Home ----
+
+const HOME: &[Part] = &[
+    Part::Head("Channel organization"),
+    Part::Gap(4.0),
+    check(
+        "channel_join_experience_enabled",
+        true,
+        "Get recommendations to organize your channels",
+    ),
+    Part::Line,
+    Part::Head("Show activity"),
+    Part::Gap(4.0),
+    check(
+        "home_unread_dot",
+        true,
+        "Show a dot on the Home icon when there is unread activity",
+    ),
+    Part::Line,
+    Part::Head("Always show in the sidebar:"),
+    Part::Gap(4.0),
+    check("enable_unread_view", false, "Unreads"),
+    check("enable_huddles_home_view", false, "Huddles"),
+    check("enable_threads_view", true, "Threads"),
+    check("enable_sent_view", false, "Drafts & sent"),
+    check("enable_unified_directory_view", false, "Directories"),
+    Part::Line,
+    Part::Head("Show…"),
+    Part::Gap(4.0),
+    Part::Radio(
+        "sidebar_behavior",
+        "",
+        &[
+            Choice("", "All your conversations", ""),
+            Choice("hide_read_channels", "Unreads only", ""),
+            Choice("show_mentions_only", "Mentions only", ""),
+            Choice(
+                "hide_read_channels_unless_starred",
+                "Custom, depending on the section",
+                "Choose your settings for each section from the sidebar",
+            ),
+        ],
+    ),
+    Part::Line,
+    Part::Head("Sort…"),
+    Part::Gap(4.0),
+    Part::Radio(
+        "channel_sort",
+        "default",
+        &[
+            Choice("default", "Alphabetically", ""),
+            Choice("recent", "By most recent", ""),
+            Choice("priority", "By priority", ""),
+        ],
+    ),
+    Part::Gap(12.0),
+    Part::Note(
+        "You can also choose how individual sections are sorted directly from your sidebar.",
+    ),
+    Part::Line,
+    check(
+        "show_sidebar_avatars",
+        false,
+        "Show profile photos next to DMs",
+    ),
+    check(
+        "separate_private_channels",
+        false,
+        "Separate private channels from public ones in sidebar",
+    ),
+    check(
+        "undo_channel_intermix",
+        true,
+        "Separate direct messages and apps from channels in sidebar",
+    ),
+    check(
+        "boost_mentions",
+        false,
+        "Move items with unread mentions to top of sections",
+    ),
+    check(
+        "should_show_connect_section",
+        false,
+        "Organize external conversations into the External Connections section",
+    ),
+    check(
+        "show_muted_items_outside_sidebar_menus",
+        false,
+        "Display muted items outside of sidebar menus",
+    ),
+];
+
+// ---- Messages & media ----
+
+const MESSAGES: &[Part] = &[
+    Part::Head("Theme"),
+    Part::Gap(4.0),
+    Part::Radio(
+        "messages_theme",
+        "default",
+        &[
+            Choice("default", "Clean", ""),
+            Choice("dense", "Compact", ""),
+        ],
+    ),
+    Part::Gap(8.0),
+    Part::Own(|s, _| example(s, "Feeling great!")),
+    Part::Line,
+    Part::Head("Names"),
+    Part::Gap(4.0),
+    Part::Radio(
+        "display_real_names_override",
+        "0",
+        &[
+            Choice("1", "Full & display names", ""),
+            Choice("0", "Just display names", ""),
+        ],
+    ),
+    Part::Gap(8.0),
+    Part::Own(|s, _| {
+        let me = s.store().me.clone();
+        let name = s.user_name(&me);
+        example(s, &format!("👋 Hi, I’m [@{name}](Profile)"))
+    }),
+    Part::Gap(14.0),
+    Part::Text("To change your full or display name, head to [your profile](Profile)."),
+    Part::Line,
+    Part::Head("Additional options"),
+    Part::Gap(4.0),
+    check(
+        "show_typing",
+        true,
+        "Display information about who is currently typing a message",
+    ),
+    check("time24", false, "Show times with 24-hour clock"),
+    inverse(
+        "hide_hex_swatch",
+        "Display color swatches next to hexadecimal values",
+        "",
+    ),
+    Part::Line,
+    Part::Head("Emoji"),
+    Part::Gap(4.0),
+    Part::Text("Default Skin Tone"),
+    Part::Note(
+        "Choose the default skin tone that will be used whenever you use certain emojis in reactions and messages.",
+    ),
+    Part::Gap(10.0),
+    Part::Own(skin_tones),
+    Part::Gap(18.0),
+    Part::Check(Check {
+        setting: Setting::Slack("emoji_mode", "as_text", "default"),
+        label: "Display emoji as plain text",
+        note: "",
+        default: false,
+        indent: false,
+    }),
+    explained(
+        "jumbomoji",
+        true,
+        "Show *JUMBOMOJI*",
+        "Display the jumbo versions of emoji (up to 23 at a time!) in messages without text.",
+    ),
+    check(
+        "convert_emoticons",
+        true,
+        "Convert my typed emoticons to emoji, so :D becomes 😄",
+    ),
+    Part::Check(Check {
+        setting: Setting::Slack("user_customized_quick_reactions_display_feature", "1", "0"),
+        label: "Show one-click reactions on messages",
+        note: "",
+        default: true,
+        indent: false,
+    }),
+    Part::Line,
+    Part::Head("Inline media & links"),
+    Part::Gap(4.0),
+    check(
+        "expand_internal_inline_imgs",
+        true,
+        "Show images and files uploaded to Slack",
+    ),
+    check(
+        "expand_inline_imgs",
+        true,
+        "Show images and files from linked websites",
+    ),
+    Part::Check(Check {
+        setting: Setting::Slack("obey_inline_img_limit", "false", "true"),
+        label: "Even if they’re larger than 20MB",
+        note: "",
+        default: false,
+        indent: true,
+    }),
+    check(
+        "expand_non_media_attachments",
+        true,
+        "Show text previews of linked websites",
+    ),
+];
+
+/// A message as the settings above it draw one.
+fn example(s: &State, message: &str) -> El {
+    let me = s.store().me.clone();
+    let user = s.store().user(&me).cloned();
+    let time = when::clock(taut_slack::Ts::now().secs(), s.store().prefs.hours_24);
+    let name = text(s.user_name(&me).to_string())
+        .font(theme::NAME)
+        .color(theme::text());
+    let time = text(time).font(theme::SMALL).color(theme::time());
+    let body = words(message, theme::body(), false);
+    let card = row()
+        .w_full()
+        .px(16.0)
+        .radius(4.0)
+        .fill(theme::raised())
+        .border(1.0, theme::border());
+    let card = if holds(&s.store(), "messages_theme", "dense") == Some(true) {
+        let body = el().grow(1.0).shrink().child(body);
+        card.py(10.0)
+            .gap(8.0)
+            .child(time.pt(4.0))
+            .child(name)
+            .child(body)
+    } else {
+        let head = row().gap(8.0).items_end().child(name).child(time);
+        let body = col().grow(1.0).shrink().child(head).child(body);
+        let face = ui::avatar(&s.pictures, user.as_deref(), 36.0);
+        card.py(14.0).gap(10.0).child(face).child(body)
+    };
+    col()
+        .w_full()
+        .child(small("Here’s an example:").pb(8.0))
+        .child(card)
+}
+
+fn skin_tones(s: &State, _: &mut Cx<State>) -> El {
+    let now = s.store().skin_tone.max(1);
+    let hands = ["✋", "✋🏻", "✋🏼", "✋🏽", "✋🏾", "✋🏿"];
+    row()
+        .role("radiogroup")
+        .gap(12.0)
+        .children((1..=6).zip(hands).map(|(tone, hand)| {
+            let on = tone == now;
+            let mut font = theme::BODY;
+            (font.size, font.line_height) = (20.0, 24.0);
+            el().key(format!("tone-{tone}"))
+                .role("radio")
+                .label(format!("Skin tone {tone}"))
+                .checked(on)
+                .focusable(true)
+                .press_on_return()
+                .cursor(rune::Cursor::Pointer)
+                .size(40.0, 40.0)
+                .center()
+                .radius(4.0)
+                .border(
+                    if on { 1.5 } else { 1.0 },
+                    if on { theme::accent() } else { theme::border() },
+                )
+                .hover_fill(theme::hover())
+                .child(text(hand).font(font))
+                .on_press(move |s: &mut State, _: &mut Tx| {
+                    let cmd = s.store_mut().set_skin_tone(tone);
+                    s.send(cmd);
+                })
+        }))
+}
+
+// ---- Language & region ----
+
+const LANGUAGE: &[Part] = &[
+    Part::Head("Language"),
+    Part::Gap(4.0),
+    Part::Select(
+        "locale",
+        "en-US",
+        523.0,
+        &[
+            Choice("en-US", "English (US)", ""),
+            Choice("de-DE", "Deutsch (Deutschland)", ""),
+            Choice("en-GB", "English (UK)", ""),
+            Choice("es-ES", "Español (España)", ""),
+            Choice("es-LA", "Español (Latinoamérica)", ""),
+            Choice("fr-FR", "Français (France)", ""),
+            Choice("it-IT", "Italiano (Italia)", ""),
+            Choice("pt-BR", "Português (Brasil)", ""),
+            Choice("ja-JP", "日本語", ""),
+            Choice("zh-CN", "简体中文", ""),
+            Choice("zh-TW", "繁體中文", ""),
+            Choice("ko-KR", "한국어", ""),
+        ],
+    ),
+    Part::Gap(8.0),
+    Part::Text("Choose the language you’d like to use with Slack. ~Taut itself has only English.~"),
+    Part::Gap(20.0),
+    Part::Head("Time zone"),
+    check("set_tz_automatically", true, "Set time zone automatically"),
+    Part::Own(time_zone),
+    Part::Gap(8.0),
+    Part::Text(
+        "Slack uses your time zone to send summary and notification emails, for times in your activity feeds, and for reminders.",
+    ),
+    Part::Gap(20.0),
+    Part::Head("Spellcheck"),
+    Part::Check(Check {
+        setting: Setting::App(|p| p.spellcheck, |p, on| p.spellcheck = on),
+        label: "Enable spellcheck on your messages",
+        note: "",
+        default: true,
+        indent: false,
+    }),
+];
+
+const ZONES: &[(&str, &str)] = &[
+    ("Pacific/Honolulu", "(UTC-10:00) Hawaii"),
+    ("America/Anchorage", "(UTC-09:00) Alaska"),
+    (
+        "America/Los_Angeles",
+        "(UTC-08:00) Pacific Time (US and Canada)",
+    ),
+    ("America/Phoenix", "(UTC-07:00) Arizona"),
+    (
+        "America/Denver",
+        "(UTC-07:00) Mountain Time (US and Canada), Navajo Nation",
+    ),
+    (
+        "America/Chicago",
+        "(UTC-06:00) Central Time (US and Canada)",
+    ),
+    (
+        "America/Mexico_City",
+        "(UTC-06:00) Guadalajara, Mexico City, Monterrey",
+    ),
+    (
+        "America/New_York",
+        "(UTC-05:00) Eastern Time (US and Canada)",
+    ),
+    ("America/Bogota", "(UTC-05:00) Bogota, Lima, Quito"),
+    ("America/Halifax", "(UTC-04:00) Atlantic Time (Canada)"),
+    ("America/Sao_Paulo", "(UTC-03:00) Brasilia"),
+    ("Atlantic/Azores", "(UTC-01:00) Azores"),
+    ("Europe/London", "(UTC) Dublin, Edinburgh, Lisbon, London"),
+    ("Africa/Lagos", "(UTC+01:00) West Central Africa"),
+    (
+        "Europe/Amsterdam",
+        "(UTC+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna",
+    ),
+    (
+        "Europe/Paris",
+        "(UTC+01:00) Brussels, Copenhagen, Madrid, Paris",
+    ),
+    ("Europe/Athens", "(UTC+02:00) Athens"),
+    ("Africa/Cairo", "(UTC+02:00) Cairo"),
+    ("Africa/Johannesburg", "(UTC+02:00) Harare, Pretoria"),
+    ("Europe/Istanbul", "(UTC+03:00) Istanbul"),
+    ("Africa/Nairobi", "(UTC+03:00) Nairobi"),
+    ("Asia/Dubai", "(UTC+04:00) Abu Dhabi, Muscat"),
+    ("Asia/Karachi", "(UTC+05:00) Islamabad, Karachi"),
+    (
+        "Asia/Kolkata",
+        "(UTC+05:30) Chennai, Kolkata, Mumbai, New Delhi",
+    ),
+    ("Asia/Dhaka", "(UTC+06:00) Dhaka"),
+    ("Asia/Bangkok", "(UTC+07:00) Bangkok, Hanoi, Jakarta"),
+    ("Asia/Shanghai", "(UTC+08:00) Beijing, Chongqing, Hong Kong"),
+    ("Asia/Singapore", "(UTC+08:00) Kuala Lumpur, Singapore"),
+    ("Australia/Perth", "(UTC+08:00) Perth"),
+    ("Asia/Tokyo", "(UTC+09:00) Osaka, Sapporo, Tokyo"),
+    ("Asia/Seoul", "(UTC+09:00) Seoul"),
+    ("Australia/Adelaide", "(UTC+09:30) Adelaide"),
+    ("Australia/Brisbane", "(UTC+10:00) Brisbane"),
+    (
+        "Australia/Sydney",
+        "(UTC+10:00) Canberra, Melbourne, Sydney",
+    ),
+    ("Pacific/Auckland", "(UTC+12:00) Auckland, Wellington"),
+];
+
+fn time_zone(s: &State, _: &mut Cx<State>) -> El {
+    let (now, own) = {
+        let store = s.store();
+        let own = store.user(&store.me).map(|me| me.tz_label.clone());
+        (store.pref_text("tz").to_owned(), own.unwrap_or_default())
+    };
+    let label = ZONES.iter().find(|(zone, _)| *zone == now);
+    let label = label.map_or(if now.is_empty() { &*own } else { &*now }, |(_, label)| {
+        label
+    });
+    let items = ZONES.iter().map(|(zone, label)| {
+        let set = move |s: &mut State, _: &mut Tx| {
+            set(s, "set_tz_automatically", "false");
+            set(s, "tz", zone);
+        };
+        ((*label).to_owned(), *zone == now, set)
+    });
+    select("tz", 523.0, label, items.collect())
+}
+
+// ---- Accessibility ----
+
+const ACCESSIBILITY: &[Part] = &[
+    Part::Title("Display"),
+    Part::Gap(6.0),
+    Part::Head("Alt text reminders"),
+    check(
+        "a11y_show_alt_text_reminders",
+        false,
+        "Remind me to add an image description on image uploads",
+    ),
+    Part::Gap(16.0),
+    Part::Head("Other display options"),
+    check("underline_links", false, "Underline links to websites"),
+    explained(
+        "a11y_animations",
+        true,
+        "Allow animations",
+        "Applies to emoji animation, GIFs, and reactions & effects in huddles and across Slack",
+    ),
+    Part::Line,
+    Part::Title("Keyboard"),
+    Part::Text(
+        "You can improve the way you use Slack by learning our [handy keyboard shortcuts](Shortcuts).",
+    ),
+    Part::Gap(6.0),
+    Part::Head("Press `↑` in the empty message field to:"),
+    Part::Radio(
+        "composer_up_arrow_shortcut",
+        "3",
+        &[
+            Choice(
+                "1",
+                "*Move focus to the message list*",
+                "The most recent message in the list will be selected",
+            ),
+            Choice(
+                "3",
+                "*Edit your last message*",
+                "The last message you sent will be selected and in editing mode",
+            ),
+        ],
+    ),
+    Part::Text("Note: You can always press `Ctrl` + `↑` to edit your last message."),
+    Part::Line,
+    Part::Title("Screen reader"),
+    Part::Text("Customize your screen reader experience"),
+    Part::Gap(6.0),
+    Part::Head("Message format"),
+    Part::Text("~What a screen reader says for each message in Slack’s other apps.~"),
+    Part::Own(verbosity),
+    Part::Gap(16.0),
+    Part::Head("Screen reader announcements"),
+    check(
+        "a11y_dm_read_out",
+        true,
+        "Automatically read new messages in the current conversation",
+    ),
+    check(
+        "huddles_reactions_read_out_loud",
+        false,
+        "Read emoji reactions received in a huddle",
+    ),
+    check(
+        "huddles_reactions_play_sound",
+        false,
+        "Play a sound when an emoji is sent or received in a huddle",
+    ),
+    Part::Text("To change notification sounds, go to [Notifications](Notifications)."),
+    Part::Line,
+    Part::Text(
+        "Looking to change the font? Check out *Font* under [Appearance](Appearance) preferences.",
+    ),
+];
+
+/// The parts of a message that a screen reader can say, in Slack's order.
+const SPOKEN: &[(&str, &str, &str)] = &[
+    ("sender", "Sender", "Can be reordered, but not turned off."),
+    (
+        "message_text",
+        "Message",
+        "Can be reordered, but not turned off.",
+    ),
+    ("alt_text", "Image alt text", ""),
+    ("date_time", "Date and time", ""),
+    ("reaction_count", "Reaction count", ""),
+    (
+        "reply_count",
+        "Reply count",
+        "Number of replies and scheduled replies.",
+    ),
+    ("link_count", "Link count", ""),
+    (
+        "attachment_count",
+        "Attachment count",
+        "Number of attachments including (but not limited to) images, videos, files, canvases and message unfurls.",
+    ),
+    ("has_draft_reply", "Has draft reply", ""),
+    ("pinned_state", "Pinned", ""),
+    ("edited_state", "Edited", ""),
+    (
+        "later_state",
+        "Saved for later",
+        "Message is saved for later or set as a reminder.",
+    ),
+    (
+        "broadcast_state",
+        "Also sent to conversation",
+        "Indicates a reply in a thread has also been sent to the conversation.",
+    ),
+    (
+        "broadcast_thread_root_message",
+        "Root message of a reply",
+        "",
+    ),
+    ("translated_state", "Translated", ""),
+];
+
+fn verbosity(s: &State, _: &mut Cx<State>) -> El {
+    const NAME: &str = "a11y_message_verbosity_settings";
+    let saved: Vec<serde_json::Value> =
+        serde_json::from_str(s.store().pref_text(NAME)).unwrap_or_default();
+    let is_on = move |id: &str| {
+        let item = saved.iter().find(|item| item["id"] == *id);
+        item.is_none_or(|item| item["enabled"] != false)
+    };
+    let is_on = std::rc::Rc::new(is_on);
+    col()
+        .w_full()
+        .children(SPOKEN[2..].iter().map(|(id, label, note)| {
+            let (on, all) = (is_on(id), is_on.clone());
+            option(*id, label, note, on, false).on_press(move |s: &mut State, _: &mut Tx| {
+                let items = SPOKEN.iter().map(|(item, ..)| {
+                    let enabled = if item == id { !on } else { all(item) };
+                    serde_json::json!({"id": item, "enabled": enabled})
+                });
+                set(
+                    s,
+                    NAME,
+                    &serde_json::Value::Array(items.collect()).to_string(),
+                );
+            })
+        }))
+}
+
+// ---- Mark as read ----
+
+const MARK_AS_READ: &[Part] = &[
+    Part::Text(
+        "Slack marks a channel read as soon as you view it. You can change this if you’d like.",
+    ),
+    Part::Gap(10.0),
+    Part::Head("When I view a channel:"),
+    Part::Gap(4.0),
+    Part::Radio(
+        "mark_msgs_read_immediately+start_scroll_at_oldest",
+        "true+true",
+        &[
+            Choice(
+                "true+true",
+                "Start me where I left off, and mark the channel read",
+                "",
+            ),
+            Choice(
+                "true+false",
+                "Start me at the newest message, and mark the channel read",
+                "",
+            ),
+            Choice(
+                "false+false",
+                "Start me at the newest message, but leave unseen messages unread",
+                "",
+            ),
+        ],
+    ),
+    Part::Gap(12.0),
+    Part::Head("When I mark everything as read:"),
+    check("confirm_clear_all_unreads", true, "Prompt to confirm"),
+    Part::Gap(16.0),
+    Part::Head("Keyboard shortcuts"),
+    Part::Gap(4.0),
+    Part::Text("Mark all messages in current channel as read `Esc`"),
+    Part::Text("Mark all messages as read `Shift` `Esc`"),
+    Part::Text("Mark a message as unread `Alt` and click message"),
+    Part::Gap(12.0),
+    Part::Own(|_, _| {
+        let keys = crate::keys::name("/");
+        let words = format!(
+            "And that’s just the beginning. To view the full list of [keyboard shortcuts](Shortcuts), just press `{keys}`",
+        );
+        super::words(&words, theme::body(), false)
+    }),
+];
+
+// ---- Audio & video ----
+
+const AUDIO: &[Part] = &[
+    Part::Text("~Taut has no huddles yet. These settings are for Slack’s other apps.~"),
+    Part::Gap(10.0),
+    Part::Head("When joining a huddle…"),
+    Part::Gap(6.0),
+    explained(
+        "huddles_set_status",
+        false,
+        "Set my status to “🎧 In a huddle…”",
+        "If you already have a status set, Slack won’t change it.",
+    ),
+    check("huddles_mute_by_default", false, "Mute my microphone"),
+    check(
+        "huddles_cc_by_default",
+        false,
+        "Automatically turn on captions when you’re in a huddle",
+    ),
+    check(
+        "huddles_show_shouty_rooster",
+        false,
+        "Send a warning if you’re starting a huddle in a channel with more than 150 members",
+    ),
+    Part::Gap(16.0),
+    Part::Head("Huddle motion"),
+    Part::Gap(6.0),
+    check(
+        "huddles_reaction_explosions",
+        true,
+        "Allow for reactions & effects",
+    ),
+    Part::Gap(16.0),
+    Part::Head("When alone in a huddle…"),
+    Part::Gap(6.0),
+    check("huddles_play_music_when_last", false, "Play music"),
+];
+
+// ---- Connected accounts ----
+
+const ACCOUNTS: &[Part] = &[
+    Part::Title("Connected accounts"),
+    Part::Text(
+        "You can connect your Slack account with other apps and services for faster sign-in, rich previews of links and more. [Learn more](https://slack.com/help/articles/360001537467)",
+    ),
+    Part::Line,
+    Part::Head("Your apps and accounts"),
+    Part::Text("Slack shows and changes these on its website."),
+    Part::Gap(6.0),
+    Part::Own(|s, _| {
+        let domain = s.store().team.domain.clone();
+        ui::button("connected", "Open Connected Accounts", Look::Plain)
+            .w_fit()
+            .gap(8.0)
+            .child(Icon::External.el(16.0, theme::text()))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.open_url(&format!("https://{domain}.slack.com/account/settings"), tx);
+            })
+    }),
+];
+
+// ---- Privacy & visibility ----
+
+const PRIVACY: &[Part] = &[
+    Part::Head("Slack Connect discoverability"),
+    Part::Text(
+        "Choose who can find you via Slack search. They’ll only be able to see that you’re on Slack - no personal or workspace details will be shared. [Learn more](https://slack.com/help/articles/1500012572621)",
+    ),
+    Part::Gap(6.0),
+    Part::Radio(
+        "who_can_see_account_by_searching_email",
+        "EVERYONE",
+        &[
+            Choice("EVERYONE", "Anyone with your email address", ""),
+            Choice("NO_ONE", "No one", ""),
+        ],
+    ),
+    Part::Gap(16.0),
+    Part::Own(|_, _| {
+        row()
+            .w_full()
+            .px(18.0)
+            .py(14.0)
+            .gap(12.0)
+            .items_start()
+            .radius(8.0)
+            .fill(theme::link_wash())
+            .child(Icon::Info.el(20.0, theme::link()))
+            .child(col().grow(1.0).shrink().children([
+                words("Preferences only apply to this workspace", theme::body(), true),
+                words(
+                    "To make sure no one can search for you, you’ll need to change this preference across all your workspaces.",
+                    theme::body(),
+                    false,
+                ),
+            ]))
+    }),
+    Part::Line,
+    Part::Head("Contact sharing"),
+    Part::Own(|s, _| {
+        let team = s.store().team.name.clone();
+        let text = format!(
+            "Choose who’s allowed to share your contact info — so they can introduce you to people outside {team}. [Learn more](https://slack.com/help/articles/11400564146963)",
+        );
+        words(&text, theme::body(), false)
+    }),
+    Part::Gap(14.0),
+    Part::Radio(
+        "who_can_share_contact_card",
+        "EVERYONE",
+        &[
+            Choice(
+                "EVERYONE",
+                "All your contacts",
+                "Includes people from this workspace and any external people you’re using Slack Connect to work with.",
+            ),
+            Choice("TEAM_MEMBERS", "Only people at this workspace", ""),
+            Choice("NO_ONE", "No one", ""),
+        ],
+    ),
+    Part::Line,
+    Part::Head("Invitations you’ve blocked"),
+    Part::Text("You’ve stopped receiving Slack Connect invitations from these people."),
+    Part::Own(|s, _| {
+        let domain = s.store().team.domain.clone();
+        ui::button("blocked", "See Them on Slack’s Website", Look::Plain)
+            .w_fit()
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.open_url(&format!("https://{domain}.slack.com/account/settings"), tx);
+            })
+    }),
+    Part::Line,
+    Part::Head("People you’ve hidden"),
+    Part::Text(
+        "You won’t get notifications or see messages from these people. [Learn more](https://slack.com/help/articles/16651905985939)",
+    ),
+    Part::Gap(16.0),
+    Part::Own(hidden_people),
+];
+
+fn hidden_people(s: &State, _: &mut Cx<State>) -> El {
+    let hidden: Vec<String> = {
+        let store = s.store();
+        let ids = store.pref_text("hidden_users").split(',');
+        ids.filter(|id| !id.is_empty()).map(str::to_owned).collect()
+    };
+    if hidden.is_empty() {
+        let none = text("You haven’t hidden anyone yet.")
+            .font(theme::BODY)
+            .color(theme::text());
+        return row().w_full().justify_center().child(none);
+    }
+    col().w_full().gap(8.0).children(hidden.iter().map(|id| {
+        let name = text(s.user_name(id).to_string())
+            .font(theme::BODY)
+            .color(theme::text());
+        row()
+            .key(id.clone())
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(name)
+    }))
+}
+
+// ---- Advanced ----
+
+const ADVANCED: &[Part] = &[
+    Part::Head("Input options"),
+    Part::Gap(12.0),
+    inverse(
+        "disable_smart_symbols",
+        "Enable smart quotes and symbols",
+        "Type quotation marks `\" \"` to create curly ones `“ ”`, `--` to create an em-dash `—`, `...` to create an ellipsis `…`, `->` and `<-` to create arrows `→` `←`",
+    ),
+    explained(
+        "enter_is_special_in_tbt",
+        false,
+        "When typing code with ```, `Enter` should not send the message.",
+        "With this checked use `Shift` `Enter` to send.",
+    ),
+    explained(
+        "plain_text_mode",
+        false,
+        "Format messages with markup",
+        "The text formatting toolbar won’t show in the composer.",
+    ),
+    inverse(
+        "disable_link_truncation",
+        "Shorten external links",
+        "When pasting links to places outside Slack, URLs will be shortened.",
+    ),
+    Part::Gap(16.0),
+    Part::Head("When writing a message, press `Enter` to…"),
+    Part::Gap(4.0),
+    Part::Radio(
+        "msg_input_send_btn",
+        "false",
+        &[
+            Choice("false", "Send the message", ""),
+            Choice("true", "Start a new line (use `Ctrl` `Enter` to send)", ""),
+        ],
+    ),
+    Part::Line,
+    Part::Head("Search options"),
+    Part::Gap(4.0),
+    Part::Own(excluded),
+    Part::Gap(20.0),
+    Part::Head("Sort option default:"),
+    Part::Radio(
+        "stick_user_sort",
+        "false",
+        &[
+            Choice("false", "Most relevant", ""),
+            Choice(
+                "true",
+                "Last used:",
+                "Each new search defaults you to the option you last used",
+            ),
+        ],
+    ),
+    Part::Line,
+    Part::Head("Confirmations and warnings"),
+    Part::Gap(12.0),
+    check(
+        "confirm_user_marked_away",
+        false,
+        "Ask if I want to toggle my away status when I log in after having set myself away",
+    ),
+    inverse(
+        "suppress_link_warning",
+        "Warn me about potentially malicious links",
+        "",
+    ),
+    inverse(
+        "hide_sc_files_sharing_speed_bump",
+        "Warn me when sharing files with external organizations",
+        "",
+    ),
+    inverse(
+        "hide_external_members_canvas_sharing_speed_bump",
+        "Warn me when sharing canvases with external organizations",
+        "",
+    ),
+    Part::Line,
+    Part::Head("Other options"),
+    Part::Gap(12.0),
+    check(
+        "overloaded_message_enabled",
+        false,
+        "Send me occasional channel suggestions",
+    ),
+    explained(
+        "in_prod_surveys_enabled",
+        false,
+        "Send me occasional surveys",
+        "We’re always working to make Slack better, and we’d love your thoughts.",
+    ),
+];
+
+/// The channels that a search leaves out.
+fn excluded(s: &State, _: &mut Cx<State>) -> El {
+    const NAME: &str = "search_exclude_channels";
+    let ids = |s: &State| -> Vec<String> {
+        let store = s.store();
+        let ids = store.pref_text(NAME).split(',');
+        ids.filter(|id| !id.is_empty()).map(str::to_owned).collect()
+    };
+    let now = ids(s);
+    let edit = super::field_text(s, "exclude", "");
+    let query = edit.text.trim().trim_start_matches('#').to_lowercase();
+    let mut found = Vec::new();
+    if !query.is_empty() {
+        let store = s.store();
+        let mut channels: Vec<_> = store
+            .channels()
+            .filter(|channel| !channel.is_dm() && channel.is_member)
+            .filter(|channel| {
+                channel.name.contains(&query) && !now.contains(&channel.id.to_string())
+            })
+            .map(|channel| (channel.name.clone(), channel.id.clone()))
+            .collect();
+        channels.sort_unstable();
+        found.extend(channels.into_iter().take(5));
+    }
+    let chip = |id: &String| {
+        let owner = id.clone();
+        row()
+            .key(format!("excluded-{id}"))
+            .h(28.0)
+            .pl(8.0)
+            .gap(2.0)
+            .center_y()
+            .radius(4.0)
+            .fill(theme::blue_wash())
+            .child(
+                text(format!("#{}", s.channel_name(id)))
+                    .font(theme::BODY)
+                    .color(theme::link()),
+            )
+            .child(
+                ui::icon_button(format!("include-{id}"), "Remove", Icon::Close)
+                    .size(24.0, 24.0)
+                    .on_press(move |s: &mut State| {
+                        let mut now = ids(s);
+                        now.retain(|known| *known != owner);
+                        set(s, NAME, &now.join(","));
+                    }),
+            )
+    };
+    let field = ui::field(
+        &edit,
+        "exclude",
+        "Exclude a channel",
+        "Type a channel name…",
+    )
+    .border(1.0, theme::input_edge())
+    .on_edit(|s: &mut State| s.settings.fields.entry("exclude".to_owned()).or_default());
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(words(
+            "Exclude these channels from search results:",
+            theme::body(),
+            true,
+        ))
+        .children((!now.is_empty()).then(|| {
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(6.0)
+                .children(now.iter().map(chip))
+        }))
+        .child(field)
+        .children(found.into_iter().map(|(name, id)| {
+            ui::menu_item(format!("exclude-{id}"), Some(Icon::Hash), &name).on_press(
+                move |s: &mut State| {
+                    let mut now = ids(s);
+                    now.push(id.to_string());
+                    s.settings.fields.remove("exclude");
+                    set(s, NAME, &now.join(","));
+                },
+            )
+        }))
+}

@@ -10,7 +10,7 @@ use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
     canvas, channel_tabs, chrome, compose, composer, directory, drafts, files, header, messages,
-    overlay, plugin_ui, profile, search, sidebar, sign_in, switcher, theme, ui, unreads,
+    overlay, plugin_ui, profile, search, settings, sidebar, sign_in, switcher, theme, ui, unreads,
 };
 
 /// States for `--scene NAME --snap FILE`, reached from a loaded workspace. Use `--mock --quiet`.
@@ -111,6 +111,51 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("picture", |s| s.scene = Some(messages::scenes::picture)),
     ("edit", |s| s.scene = Some(messages::scenes::edit)),
     ("dates", |s| s.scene = Some(messages::scenes::dates)),
+    ("preferences", |s| {
+        s.scene = Some(|s, _| settings::open(s, "Notifications"));
+    }),
+    ("preferences-vip", |s| {
+        s.scene = Some(|s, _| settings::open(s, "VIP"));
+    }),
+    ("preferences-navigation", |s| {
+        s.scene = Some(|s, _| settings::open(s, "Navigation"));
+    }),
+    ("preferences-home", |s| {
+        s.scene = Some(|s, _| settings::open(s, "Home"));
+    }),
+    ("preferences-appearance", |s| {
+        s.scene = Some(|s, _| settings::open(s, "Appearance"));
+    }),
+    ("preferences-messages", |s| {
+        s.scene = Some(|s, _| settings::open(s, "Messages & media"));
+    }),
+    ("preferences-language", |s| {
+        s.scene = Some(|s, _| settings::open(s, "Language & region"));
+    }),
+    ("preferences-accessibility", |s| {
+        s.scene = Some(|s, _| settings::open(s, "Accessibility"));
+    }),
+    ("preferences-mark", |s| {
+        s.scene = Some(|s, _| settings::open(s, "Mark as read"));
+    }),
+    ("preferences-audio", |s| {
+        s.scene = Some(|s, _| settings::open(s, "Audio & video"));
+    }),
+    ("preferences-connected", |s| {
+        s.scene = Some(|s, _| settings::open(s, "Connected accounts"));
+    }),
+    ("preferences-privacy", |s| {
+        s.scene = Some(|s, _| settings::open(s, "Privacy & visibility"));
+    }),
+    ("preferences-advanced", |s| {
+        s.scene = Some(|s, _| settings::open(s, "Advanced"));
+    }),
+    ("preferences-taut", |s| {
+        s.scene = Some(|s, _| settings::open(s, "Taut"));
+    }),
+    ("preferences-plugin", |s| {
+        s.scene = Some(|s, _| settings::open_plugin(s, "Nicknames"));
+    }),
     ("offline", |s| {
         s.scene = Some(|s, _| s.link.offline = true);
     }),
@@ -135,7 +180,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("root")
         .w_full()
         .h_full()
-        .fill(s.prefs.chrome().window);
+        .child(settings::backdrop(s, cx.window_size()));
     if s.engine.is_none() || s.sign_in.open {
         return root.child(sign_in::view(s, cx));
     }

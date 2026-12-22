@@ -234,6 +234,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             });
             if me == ME {
                 prefs["muted_channels"] = world.muted.join(",").into();
+                prefs["all_notifications_prefs"] = world.notifications().into();
                 for (name, value) in &world.prefs {
                     prefs[name] = value.clone();
                 }
@@ -395,10 +396,23 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             Ok(json!({}))
         }
         "users.prefs.setNotifications" => {
-            let (channel, on) = (need("channel_id")?, need("value")? == "true");
-            if need("name")? != "muted" {
+            let (name, value) = (need("name")?.to_owned(), need("value")?);
+            if text("global") == "true" {
+                let value = typed(value);
+                state.change(|world| {
+                    world.notify.insert(name, value);
+                    let all = world.notifications();
+                    world.outbox.push(Broadcast {
+                        audience: Audience::User(me.into()),
+                        event: json!({"type": "pref_change", "name": "all_notifications_prefs", "value": all}),
+                    });
+                });
+                return Ok(json!({}));
+            }
+            if name != "muted" {
                 return Err("invalid_arguments");
             }
+            let (channel, on) = (need("channel_id")?, value == "true");
             state.change(|world| world.mute(me, channel, on));
             Ok(json!({}))
         }
@@ -610,12 +624,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             })
         }
         "users.prefs.set" => {
-            let (name, value) = (need("name")?.to_owned(), need("value")?);
-            let value = match value {
-                "true" => json!(true),
-                "false" => json!(false),
-                value => json!(value),
-            };
+            let (name, value) = (need("name")?.to_owned(), typed(need("value")?));
             state.change(|world| {
                 world.outbox.push(Broadcast {
                     audience: Audience::User(me.into()),
@@ -1467,5 +1476,14 @@ async fn control(
     match answer {
         Ok(value) => Json(value).into_response(),
         Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),
+    }
+}
+
+/// A setting as Slack sends it back: `true` and not `"true"`.
+fn typed(value: &str) -> Value {
+    match value {
+        "true" => true.into(),
+        "false" => false.into(),
+        text => text.into(),
     }
 }

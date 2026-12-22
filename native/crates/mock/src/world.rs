@@ -59,6 +59,8 @@ pub struct World {
     /// Messages that are not sent, by their owner and id.
     pub drafts: BTreeMap<(String, String), serde_json::Value>,
     pub prefs: serde_json::Map<String, serde_json::Value>,
+    /// The settings for all notifications.
+    pub notify: serde_json::Map<String, serde_json::Value>,
     pub active: BTreeSet<String>,
     /// `(user, channel)` to the last message read.
     pub reads: HashMap<(String, String), u64>,
@@ -543,6 +545,15 @@ impl World {
             Audience::User(user.into()),
             json!({"type": "pref_change", "name": "muted_channels", "value": muted}),
         );
+    }
+
+    /// What Slack keeps in `all_notifications_prefs`.
+    pub fn notifications(&self) -> String {
+        let muted = self.muted.iter();
+        let channels: serde_json::Map<_, _> = muted
+            .map(|id| (id.clone(), json!({"muted": true})))
+            .collect();
+        json!({"channels": channels, "global": self.notify}).to_string()
     }
 
     /// Takes channels out of sidebar sections and puts them into others.

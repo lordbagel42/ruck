@@ -7,7 +7,7 @@ use taut_slack::engine::Cmd;
 use crate::icons::Icon;
 use crate::overlay::Overlay;
 use crate::state::{Page, State, Tab};
-use crate::{directory, keys, sidebar, sign_in, switcher, theme, ui};
+use crate::{directory, keys, settings, sidebar, sign_in, switcher, theme, ui};
 
 pub const TOP: f32 = 40.0;
 pub const RAIL: f32 = 71.0;
@@ -478,7 +478,7 @@ pub fn workspace_menu(s: &State) -> El {
     .child(
         ui::menu_item("preferences", None, "Preferences")
             .child(ui::menu_keys(&keys::name(",")))
-            .on_press(|s: &mut State| s.overlay = Some(Overlay::Settings)),
+            .on_press(|s: &mut State| settings::open(s, "")),
     )
     .child(
         ui::menu_item("browse-channels", None, "Browse channels")
@@ -631,7 +631,7 @@ pub fn account_menu(s: &State) -> El {
     .child(
         ui::menu_item("preferences", None, "Preferences")
             .child(ui::menu_keys(&keys::name(",")))
-            .on_press(|s: &mut State| s.overlay = Some(Overlay::Settings)),
+            .on_press(|s: &mut State| settings::open(s, "")),
     )
 }
 

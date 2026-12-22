@@ -230,6 +230,10 @@ pub const BODY_BOLD: TextStyle = style(15.0, 700.0, 22.5);
 pub const NAME: TextStyle = style(15.0, 900.0, 22.5);
 pub const TITLE: TextStyle = style(18.0, 900.0, 24.0);
 pub const DISPLAY: TextStyle = style(32.0, 900.0, 40.0);
+/// The title of a group in the preferences.
+pub const PREFS_TITLE: TextStyle = style(18.0, 700.0, 22.5);
+pub const PREFS: TextStyle = style(15.0, 400.0, 22.5);
+pub const PREFS_BOLD: TextStyle = style(15.0, 700.0, 22.5);
 pub const HEADING: TextStyle = style(22.0, 900.0, 28.0);
 /// The label under a tab of the rail.
 pub const TINY: TextStyle = style(11.0, 400.0, 16.0);

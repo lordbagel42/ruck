@@ -497,6 +497,21 @@ impl Plugins {
         self.shared.refresh();
     }
 
+    /// Whether the open workspace is Hack Club's.
+    pub fn is_hack_club(&self) -> bool {
+        self.hack_club
+    }
+
+    /// Whether the plugin can work in the open workspace.
+    pub fn runs_here(&self, plugin: &Plugin) -> bool {
+        self.hack_club || !plugin.meta.hack_club_only
+    }
+
+    /// Where the user's own plugins are.
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
     pub fn get(&self, id: &str) -> Option<&Plugin> {
         self.list.iter().find(|plugin| &*plugin.id == id)
     }

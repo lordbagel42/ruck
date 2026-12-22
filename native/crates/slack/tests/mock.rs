@@ -394,3 +394,29 @@ fn a_canvas_is_read_and_changed() {
     assert_eq!(after[0].markdown(), "- [ ] a\\*b");
     assert_eq!(after[1], before[1]);
 }
+
+#[test]
+fn settings_reach_the_users_other_clients_and_come_back() {
+    let mock = mock();
+    let mut here = App::new(&mock, ME);
+    let mut there = App::new(&mock, ME);
+    assert!(!here.store.pref_on("time24", false));
+    for (name, value) in [
+        ("time24", "true"),
+        ("sidebar_behavior", "show_mentions_only"),
+        // Slack keeps this one among the settings for notifications.
+        ("no_text_in_notifications", "true"),
+    ] {
+        let cmd = here.store.set_pref(name, value);
+        here.engine.send(cmd);
+    }
+    assert!(here.store.pref_on("time24", false));
+    let changed = |app: &App| {
+        app.store.pref_on("time24", false)
+            && app.store.pref_text("sidebar_behavior") == "show_mentions_only"
+            && app.store.pref_on("no_text_in_notifications", false)
+    };
+    there.until("the other client has the settings", changed);
+    assert!(there.store.is_muted("C0012INFRAALERTS"));
+    assert!(changed(&App::new(&mock, ME)));
+}

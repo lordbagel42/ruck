@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::body::{Body, Broadcast, Inline};
 use crate::client::Error;
@@ -170,7 +171,7 @@ pub struct Store {
     pub skin_tone: u8,
     pub prefs: Prefs,
     /// The user's settings in Slack, by Slack's names.
-    settings: serde_json::Map<String, serde_json::Value>,
+    settings: Map<String, Value>,
     /// What the user wrote and did not send, newest first, with the messages that go out later.
     pub drafts: Vec<Draft>,
     users: FxHashMap<Id, Arc<User>>,
@@ -880,6 +881,51 @@ impl Store {
         .filter(|_| !state.last_read.is_zero())
     }
 
+    /// One of the user's settings in Slack, by Slack's name.
+    pub fn pref(&self, name: &str) -> &Value {
+        self.settings.get(name).unwrap_or(&Value::Null)
+    }
+
+    /// Whether a setting is on. Slack sends some as text or numbers.
+    pub fn pref_on(&self, name: &str, default: bool) -> bool {
+        match self.pref(name) {
+            Value::Bool(on) => *on,
+            Value::Number(number) => number.as_f64() != Some(0.0),
+            Value::String(text) => match text.as_str() {
+                "true" | "1" => true,
+                "false" | "0" => false,
+                _ => default,
+            },
+            _ => default,
+        }
+    }
+
+    /// A setting that is one of several words.
+    pub fn pref_text(&self, name: &str) -> &str {
+        self.pref(name).as_str().unwrap_or_default()
+    }
+
+    /// Changes one of the user's settings in Slack.
+    pub fn set_pref(&mut self, name: &'static str, value: impl Into<Value>) -> Cmd {
+        let value = value.into();
+        let sent = match &value {
+            Value::String(text) => text.clone(),
+            value => value.to_string(),
+        };
+        self.put_pref(name.to_owned(), value);
+        Cmd::Pref { name, value: sent }
+    }
+
+    fn put_pref(&mut self, name: String, value: Value) {
+        self.prefs.set(&name, value == true || value == "true");
+        self.settings.insert(name, value);
+        // Settings change names, times and the order of the sidebar. They change so rarely that
+        // everything can draw again.
+        self.names_version += 1;
+        self.order_version += 1;
+        self.sidebar_version += 1;
+    }
+
     /// The skin tone of the emoji that the user picks, from 2 to 6. 1 has none.
     pub fn set_skin_tone(&mut self, tone: u8) -> Cmd {
         self.skin_tone = tone;
@@ -891,27 +937,6 @@ impl Store {
                 String::new()
             },
         }
-    }
-
-    /// One of the user's settings in Slack, by Slack's name.
-    pub fn pref(&self, name: &str) -> &serde_json::Value {
-        self.settings.get(name).unwrap_or(&serde_json::Value::Null)
-    }
-
-    /// Whether a setting is on. Slack sends `true` in two forms.
-    pub fn is_on(&self, name: &str) -> bool {
-        let value = self.pref(name);
-        value == true || value == "true"
-    }
-
-    /// Changes one of the user's settings in Slack.
-    pub fn set_pref(&mut self, name: &'static str, value: serde_json::Value) -> Cmd {
-        let sent = match &value {
-            serde_json::Value::String(text) => text.clone(),
-            value => value.to_string(),
-        };
-        self.settings.insert(name.to_owned(), value);
-        Cmd::Pref { name, value: sent }
     }
 
     /// Marks a conversation unread from one message on.
@@ -1067,11 +1092,17 @@ impl Store {
                 self.order_version += 1;
                 self.sidebar_version += 1;
             }
-            Event::Loud(loud) => self.loud = loud.into_iter().collect(),
             Event::Muted(muted) => {
                 self.muted = muted.into_iter().collect();
                 self.sidebar_version += 1;
             }
+            Event::NotifyPrefs(prefs) => {
+                self.muted = prefs.muted.into_iter().collect();
+                self.loud = prefs.loud.into_iter().collect();
+                self.settings.extend(prefs.global);
+                self.sidebar_version += 1;
+            }
+            Event::Pref(name, value) => self.put_pref(name, value),
             Event::ChannelGone(id) => {
                 if let Some(channel) = self.channels.get_mut(&id) {
                     if channel.is_dm() {
@@ -1269,13 +1300,6 @@ impl Store {
                 self.drafts.insert(0, *draft);
             }
             Event::DraftGone(id) => self.drafts.retain(|draft| draft.id != id),
-            Event::Pref(name, value) => {
-                let on = value == true || value == "true";
-                if self.prefs.set(&name, on) {
-                    self.names_version += 1;
-                }
-                self.settings.insert(name, value);
-            }
             Event::SignedOut(_)
             | Event::AllChannels(_)
             | Event::Upload { .. }
@@ -1303,7 +1327,9 @@ impl Store {
         self.loud = boot.loud.into_iter().collect();
         self.emoji_use = boot.emoji_use;
         self.skin_tone = boot.skin_tone;
-        self.settings = boot.settings;
+        for (name, value) in boot.settings {
+            self.put_pref(name, value);
+        }
         self.threads_unread = boot.threads_unread;
         self.thread_mentions = boot.thread_mentions;
         self.booted = true;
@@ -1319,6 +1345,7 @@ impl Store {
         }
         self.count(boot.counts);
         self.names_version += 1;
+        self.order_version += 1;
     }
 
     fn put_user(&mut self, user: User) {
@@ -1602,6 +1629,7 @@ impl Store {
             sections: self.sections.clone(),
             muted: self.muted.iter().cloned().collect(),
             emoji: self.emoji.clone(),
+            settings: self.settings.clone(),
             messages,
         }
     }
@@ -1616,6 +1644,9 @@ impl Store {
         self.sections = snapshot.sections;
         self.muted = snapshot.muted.into_iter().collect();
         self.emoji = snapshot.emoji;
+        for (name, value) in snapshot.settings {
+            self.put_pref(name, value);
+        }
         self.users = snapshot
             .users
             .into_iter()
@@ -1661,6 +1692,8 @@ pub struct Snapshot {
     sections: Vec<Section>,
     muted: Vec<Id>,
     emoji: CustomEmoji,
+    #[serde(default)]
+    settings: Map<String, Value>,
     messages: Vec<(Id, Vec<Arc<Message>>)>,
 }
 

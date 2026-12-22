@@ -241,6 +241,7 @@ fn trip(s: &mut State, url: &str, name: String, context: Value, agreed: Option<b
                 });
             }
             Ok(answer) => {
+                ran(s, &url);
                 let words = if agreed == Some(true) {
                     "You started a workflow. This workflow has an AI step and may take longer to run."
                         .to_owned()
@@ -444,6 +445,11 @@ pub fn open(s: &mut State, tx: &mut Tx) {
     s.tab = crate::state::Tab::Tools;
     s.workflows.find.asked = None;
     s.go(Page::Workflows, tx);
+    load_recent(s);
+    load_mine(s);
+}
+
+fn load_recent(s: &mut State) {
     s.ask(
         "workflows.triggers.listRecentlyRunForUser",
         Vec::new(),
@@ -454,7 +460,21 @@ pub fn open(s: &mut State, tx: &mut Tx) {
             }
         },
     );
-    load_mine(s);
+}
+
+/// Puts a workflow that the user started before the others that ran.
+fn ran(s: &mut State, url: &str) {
+    let ui = &mut s.workflows;
+    // The page asks for them when it opens.
+    let Some(recent) = &mut ui.recent else {
+        return;
+    };
+    let mut all = recent.iter().chain(&ui.find.list);
+    let Some(one) = all.find(|one| one.url == url).cloned() else {
+        return load_recent(s);
+    };
+    recent.retain(|known| known.id != one.id);
+    recent.insert(0, one);
 }
 
 fn load_mine(s: &mut State) {

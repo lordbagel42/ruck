@@ -8,6 +8,7 @@ pub mod canvas;
 pub mod client;
 pub mod emoji;
 pub mod engine;
+pub mod huddles;
 pub mod id;
 pub mod lists;
 pub mod markdown;

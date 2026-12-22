@@ -9,7 +9,7 @@ mod call;
 mod playout;
 pub mod signal;
 
-pub use audio::{Device, Devices, Fake};
+pub use audio::{Device, Devices, Fake, Voice};
 use tokio::sync::mpsc;
 
 /// What a meeting gives to one attendee. The token is a secret.

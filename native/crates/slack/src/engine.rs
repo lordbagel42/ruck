@@ -16,6 +16,7 @@ use crate::body::{self, Body};
 use crate::canvas::{self, Canvas, Change};
 use crate::client::{Client, Error, Fetch, Fetched, NewFile, Session};
 use crate::emoji;
+use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
 use crate::model::{
     AppAction, Boot, Channel, Command, Count, CustomEmoji, Draft, Message, SearchHit, Section,
@@ -443,6 +444,20 @@ pub enum Event {
         /// `None` where the pin is gone.
         by: Option<Id>,
     },
+    /// Every huddle that runs.
+    Huddles(Vec<Huddle>),
+    /// A huddle started, changed or ended.
+    Huddle {
+        huddle: Box<Huddle>,
+        /// Who came in or went out, if that is what changed.
+        user: Option<(Id, bool)>,
+    },
+    /// Somebody asks the user to come into a huddle.
+    HuddleInvite {
+        channel: Id,
+        from: Id,
+    },
+    HuddleInviteGone(Id),
     /// A file is on the disk.
     Saved {
         path: PathBuf,
@@ -1973,6 +1988,16 @@ async fn socket(client: Client, mut frames: UnboundedReceiver<Signal>, out: Out)
     }
 }
 
+async fn refresh_huddles(client: Client, out: Out) {
+    // Without an answer the socket's events still tell about each change.
+    if let Ok(answer) = client.edge("huddles/list", json!({})).await {
+        let huddles = answer["huddles"].as_array().into_iter().flatten();
+        out.send(Event::Huddles(
+            huddles.filter_map(Huddle::from_json).collect(),
+        ));
+    }
+}
+
 async fn listen(
     client: &Client,
     frames: &mut UnboundedReceiver<Signal>,
@@ -2047,6 +2072,7 @@ async fn listen(
                             stream.send(subscribe(presence)).await.map_err(network)?;
                         }
                         refresh_counts(client.clone(), out.clone());
+                        tokio::spawn(refresh_huddles(client.clone(), out.clone()));
                     }
                     "goodbye" => return Ok(()),
                     // These events say too little, so the list loads again.
@@ -2238,6 +2264,23 @@ pub fn live_event(value: &Value) -> Option<Event> {
             ))
             .collect(),
         ),
+        "sh_room_join" | "sh_room_leave" | "sh_room_update" => {
+            let mut huddle = Huddle::from_json(&value["room"])?;
+            if let Some(channel) = value["huddle"]["channel_id"].as_str() {
+                huddle.channel = Id::new(channel);
+            }
+            Event::Huddle {
+                huddle: Box::new(huddle),
+                user: (kind != "sh_room_update")
+                    .then(|| Some((id("user")?, kind == "sh_room_join")))
+                    .flatten(),
+            }
+        }
+        "huddle_invite" => Event::HuddleInvite {
+            channel: id("channel_id")?,
+            from: id("sender_user_id")?,
+        },
+        "huddle_invite_cancel" => Event::HuddleInviteGone(id("channel_id")?),
         // Only these. Others, such as `reconnect_url`, carry credentials.
         "manual_presence_change"
         | "view_closed"

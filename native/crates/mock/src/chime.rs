@@ -26,13 +26,14 @@ use str0m::{
     net::{Protocol, Receive},
 };
 use taut_huddle::signal::{self, Duplex, Frame, Kind, Media, PingKind};
+use taut_huddle::{Credentials, Devices, Fake, Voice};
 use tokio::{
     net::UdpSocket,
     sync::mpsc,
     time::{interval, sleep_until},
 };
 
-use crate::server::State;
+use crate::{seed::ME, server::State};
 
 /// How long a dropped attendee keeps its place, and an empty huddle stays open.
 const GRACE: Duration = Duration::from_secs(4);
@@ -139,6 +140,109 @@ fn people(streams: Vec<signal::AudioStream>) -> Frame {
     Frame {
         audio_streams: Some(signal::AudioStreams { streams }),
         ..Frame::new(Kind::AudioStreamIdInfo)
+    }
+}
+
+/// A made-up person in a huddle, who uses the real client with a made-up voice.
+pub struct Guest {
+    meeting: String,
+    user: String,
+    _call: taut_huddle::Call,
+}
+
+impl State {
+    /// Lets another user come into a channel's huddle, which starts when there is none.
+    pub(crate) fn join_as(
+        &self,
+        user: &str,
+        channel: &str,
+        voice: Voice,
+        muted: bool,
+    ) -> Result<(), &'static str> {
+        let answer = self.change(|world| world.join_huddle(user, channel, &self.base))?;
+        let text = |path: &str| {
+            answer
+                .pointer(path)
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let place = "/call/free_willy/meeting/MediaPlacement";
+        let credentials = Credentials {
+            attendee: text("/call/free_willy/attendee/AttendeeId"),
+            token: text("/call/free_willy/attendee/JoinToken"),
+            signaling_url: text(&format!("{place}/SignalingUrl")),
+            audio_host: text(&format!("{place}/AudioHostUrl")),
+        };
+        let devices = Devices {
+            fake: Some(Fake {
+                voice,
+                ..Fake::default()
+            }),
+            ..Devices::default()
+        };
+        let call =
+            taut_huddle::join(credentials, devices, muted, |_| {}).map_err(|_| "no_thread")?;
+        self.guests
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Guest {
+                meeting: text("/call/call_id"),
+                user: user.into(),
+                _call: call,
+            });
+        Ok(())
+    }
+
+    /// Sends one guest away, or all of them.
+    pub(crate) fn dismiss(&self, meeting: &str, user: Option<&str>) {
+        let mut guests = self.guests.lock().unwrap_or_else(|p| p.into_inner());
+        guests.retain(|guest| {
+            guest.meeting != meeting || user.is_some_and(|user| user != guest.user)
+        });
+    }
+}
+
+/// Lets a few people come into the huddles that the user starts, and go after the user left.
+pub async fn company(state: State) {
+    let mut met = std::collections::HashSet::new();
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let open: Vec<_> = {
+            let world = state.lock();
+            let rooms = world.huddles.rooms.iter().filter(|(_, room)| room.open());
+            rooms
+                .map(|(id, room)| {
+                    let members = world.channels[&room.channel].members.iter();
+                    let others: Vec<String> = members
+                        .filter(|user| *user != ME && world.users[*user]["is_bot"] != true)
+                        .cloned()
+                        .collect();
+                    (id.clone(), room.channel.clone(), room.has(ME), others)
+                })
+                .collect()
+        };
+        for (id, channel, here, others) in open {
+            if !here {
+                if met.contains(&id) {
+                    state.dismiss(&id, None);
+                }
+                continue;
+            }
+            if !met.insert(id) {
+                continue;
+            }
+            let state = state.clone();
+            tokio::spawn(async move {
+                for (user, (wait, voice)) in others.iter().zip([(2500, 150.0), (4000, 210.0)]) {
+                    tokio::time::sleep(Duration::from_millis(wait)).await;
+                    // The channel's huddle can be over by now.
+                    if state.lock().huddle_in(&channel).is_some() {
+                        let _ = state.join_as(user, &channel, Voice::Mumble(voice), false);
+                    }
+                }
+            });
+        }
     }
 }
 

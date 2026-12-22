@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::body::{self, Block, Body};
+use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
 
 /// Reads a value and treats `null` and a wrong type as the default. Slack's responses mix both in.
@@ -588,6 +589,9 @@ pub struct Message {
     pub client_msg_id: Option<String>,
     /// What the app that posted attached for programs, as JSON.
     pub metadata: Option<String>,
+    /// The huddle that this message is about.
+    #[serde(default)]
+    pub huddle: Option<Arc<Huddle>>,
     pub delivery: Delivery,
     /// Grows on every change, so a cache keyed by it never goes stale. Not from Slack.
     #[serde(skip)]
@@ -655,6 +659,7 @@ impl Message {
             metadata: value["metadata"]
                 .is_object()
                 .then(|| value["metadata"].to_string()),
+            huddle: Huddle::from_json(&value["room"]).map(Arc::new),
             app_name: value["bot_profile"]["name"].as_str().map(str::to_owned),
             username: some("username"),
             icon_url: ["image_72", "image_64", "image_48", "image_36"]

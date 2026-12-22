@@ -33,7 +33,52 @@ const listCell =
       .first()
       .click({ clickCount: times })
   }
+const mock = (action, body) =>
+  fetch(`http://127.0.0.1:4040/mock/${action}`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+const guest = (user, more) =>
+  mock('huddle', { channel: 'general', action: 'join', user, ...more })
+// Starts a huddle with two others in it. Slack opens a window for it, which becomes a frame over
+// the page here, because Playwright cannot load the styles of such a window.
+const huddle = (size, then) => async (page) => {
+  await mock('huddle', { channel: 'general', action: 'end' })
+  await page.evaluate((size) => {
+    window.open = () => {
+      const frame = document.createElement('iframe')
+      const [width, height] = size ?? [0, 0]
+      frame.id = 'huddle'
+      frame.style.cssText = `position:fixed;left:0;top:0;width:${width}px;height:${height}px;border:0;z-index:99999`
+      document.body.append(frame)
+      return frame.contentWindow
+    }
+  }, size)
+  await page.click(`${qa('huddle_channel_header_button')} button`)
+  await page.waitForTimeout(2500)
+  await guest('UADA', { tone: 300 })
+  await guest('UWREN', { silent: true, muted: true })
+  await page.waitForTimeout(2500)
+  await then?.(page.frameLocator('#huddle'), page)
+}
+const inHuddle = (name) =>
+  huddle([1100, 760], (frame) =>
+    frame
+      .locator(`[aria-label="${name}"], ${qa(name)}`)
+      .last()
+      .click()
+  )
 export default {
+  huddle: huddle(),
+  'huddle-window': huddle([565, 356]),
+  'huddle-large': huddle([1100, 760]),
+  'huddle-mic': inHuddle('Audio settings'),
+  'huddle-camera': inHuddle('Video settings'),
+  'huddle-stickers': inHuddle('Choose sticker'),
+  'huddle-reactions': inHuddle('Add reaction'),
+  'huddle-more': inHuddle('huddle_toolbar_menu_button'),
+  'huddle-network': inHuddle('Open troubleshooting panel'),
+  'huddle-people': inHuddle('View members'),
   list: listTab,
   'list-board': listView('Board'),
   'list-groups': listView('By status'),

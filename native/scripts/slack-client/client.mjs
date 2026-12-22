@@ -56,7 +56,11 @@ const MOCK = 'http://127.0.0.1:4040',
 // Answers name the mock's address, which the page must see as Slack's.
 const out = (s) =>
   s
-    .replaceAll(MOCK.replace('http', 'ws'), 'wss://wss-primary.slack.com')
+    // The media server of a huddle keeps its address, because WebRTC cannot go through here.
+    .replaceAll(
+      `${MOCK.replace('http', 'ws')}/rtm`,
+      'wss://wss-primary.slack.com/rtm'
+    )
     .replaceAll(`${MOCK}/cache/`, 'https://edgeapi.slack.com/cache/')
     .replaceAll(MOCK, 'https://test-workspace.slack.com')
 const exe = execSync(
@@ -68,11 +72,16 @@ const LC = Math.floor(Date.now() / 1000)
 const browser = await chromium.launch({
   executablePath: exe,
   args: [
+    // Huddles use a made-up microphone and camera, and a media server on this machine.
+    '--use-fake-device-for-media-stream',
+    '--use-fake-ui-for-media-stream',
+    '--disable-features=LocalNetworkAccessChecks,WebRtcHideLocalIpsWithMdns',
     '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
   ],
 })
 const context = await browser.newContext({
-  permissions: ['notifications'],
+  permissions: ['notifications', 'microphone', 'camera'],
+  bypassCSP: true,
   viewport: { width, height },
   deviceScaleFactor: 2,
   colorScheme: opt.light ? 'light' : 'dark',
@@ -141,9 +150,7 @@ await context.route('**/*', async (route) => {
   if (url.hostname === 'ca.slack-edge.com')
     return asset(`/public/avatar/${url.pathname.split('-')[1]}.png`)
   if (url.hostname === 'slack-imgs.com')
-    return asset(
-      new URL(url.searchParams.get('url'), MOCK).pathname
-    )
+    return asset(new URL(url.searchParams.get('url'), MOCK).pathname)
   if (url.hostname.endsWith('slack-edge.com')) return route.continue()
   if (
     url.hostname === 'app.slack.com' &&
@@ -238,9 +245,13 @@ await context.route('**/*', async (route) => {
   if (/^\/(files|public)\//.test(url.pathname)) {
     return asset(url.pathname)
   }
+  if (url.hostname === 'nearest-media-region.l.chime.aws')
+    return route.fulfill({ json: { region: 'us-east-1' } })
+  // A huddle goes on without Amazon's voice filter, but only when loading that fails.
+  if (url.hostname.endsWith('chime.aws')) return route.abort()
   return route.fulfill({ status: 200, body: '' })
 })
-await context.routeWebSocket(/.*/, (ws) => {
+await context.routeWebSocket(/slack\.com/, (ws) => {
   const real = new WebSocket(
     `${MOCK.replace('http', 'ws')}/rtm?token=xoxc-mock-${ME}`
   )

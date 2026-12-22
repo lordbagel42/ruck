@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use crate::body::{Body, Broadcast, Inline};
 use crate::client::Error;
 use crate::engine::{Cmd, Event, Outgoing, PAGE};
+use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
 use crate::model::{
     AppAction, Boot, Channel, ChannelKind, Command, CustomEmoji, Delivery, Draft, Message, Prefs,
@@ -209,6 +210,8 @@ pub struct Store {
     /// The channels that tell the user about every message.
     loud: FxHashSet<Id>,
     active: FxHashSet<Id>,
+    /// The huddles that run, by conversation.
+    huddles: FxHashMap<Id, Huddle>,
     typing: Vec<Typist>,
     /// Users that a view asked for and that are not loaded.
     wanted: RefCell<FxHashSet<Id>>,
@@ -261,6 +264,15 @@ impl Store {
         {
             timeline.shorten(PAGE);
         }
+    }
+
+    /// The huddle that runs in a conversation.
+    pub fn huddle(&self, channel: &str) -> Option<&Huddle> {
+        self.huddles.get(channel)
+    }
+
+    pub fn huddles(&self) -> impl Iterator<Item = &Huddle> {
+        self.huddles.values()
     }
 
     pub fn user(&self, id: &str) -> Option<&Arc<User>> {
@@ -1513,7 +1525,27 @@ impl Store {
                 self.drafts.insert(0, *draft);
             }
             Event::DraftGone(id) => self.drafts.retain(|draft| draft.id != id),
+            Event::Huddles(huddles) => {
+                self.huddles = huddles
+                    .into_iter()
+                    .map(|huddle| (huddle.channel.clone(), huddle))
+                    .collect();
+                self.sidebar_version += 1;
+            }
+            Event::Huddle { huddle, .. } => {
+                if huddle.is_open() {
+                    self.huddles.insert(huddle.channel.clone(), *huddle);
+                } else if self
+                    .huddle(&huddle.channel)
+                    .is_some_and(|open| open.id == huddle.id)
+                {
+                    self.huddles.remove(&huddle.channel);
+                }
+                self.sidebar_version += 1;
+            }
             Event::SignedOut(_)
+            | Event::HuddleInvite { .. }
+            | Event::HuddleInviteGone(_)
             | Event::AllChannels(_)
             | Event::Upload { .. }
             | Event::Notice(_)

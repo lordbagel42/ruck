@@ -7,7 +7,9 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use taut_huddle::{Call, Command, Credentials, Devices, End, Event, Fake, Person, audio::ms};
+use taut_huddle::{
+    Call, Command, Credentials, Devices, End, Event, Fake, Person, Voice, audio::ms,
+};
 use taut_mock::{Mock, Options};
 
 const CHANNEL: &str = "general";
@@ -81,7 +83,7 @@ impl Office {
             audio_host: text(&place["AudioHostUrl"]),
         };
         let fake = Fake {
-            tone: Some(tone),
+            voice: Voice::Tone(tone),
             ..Fake::default()
         };
         let devices = Devices {

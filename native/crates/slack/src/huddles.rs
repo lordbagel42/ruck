@@ -1,0 +1,134 @@
+//! Huddles as Slack describes them: who is in which one. `taut-huddle` carries the sound.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::id::{Id, Ts};
+
+/// A huddle, which Slack calls a room.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Huddle {
+    pub id: String,
+    pub channel: Id,
+    pub started_by: Id,
+    /// Its topic, or nothing.
+    pub name: String,
+    /// In Unix seconds. The end is 0 while the huddle runs.
+    pub started: i64,
+    pub ended: i64,
+    pub people: Vec<Id>,
+    /// Everyone who was in it at some time.
+    pub history: Vec<Id>,
+    pub cameras: Vec<Id>,
+    pub shares: Vec<Id>,
+    /// People who were asked to come, with Slack's word for their answer.
+    pub invited: Vec<(Id, String)>,
+    /// The message whose thread belongs to the huddle.
+    pub thread: Option<Ts>,
+    pub link: String,
+}
+
+impl Huddle {
+    /// Reads a room, or the shorter form that `huddles/list` gives.
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let text = |keys: &[&str]| {
+            let mut found = keys.iter().filter_map(|key| value[key].as_str());
+            found.find(|text| !text.is_empty()).unwrap_or_default()
+        };
+        let ids = |keys: &[&str]| -> Vec<Id> {
+            let found = keys.iter().find_map(|key| value[key].as_array());
+            let ids = found.into_iter().flatten().filter_map(Value::as_str);
+            ids.map(Id::new).collect()
+        };
+        let number = |keys: &[&str]| keys.iter().find_map(|key| value[key].as_i64()).unwrap_or(0);
+        let channel = value["channel_id"]
+            .as_str()
+            .or(value["channels"][0].as_str())?;
+        // The second list also has those who said no.
+        let mut invited: Vec<(Id, String)> = Vec::new();
+        for key in ["last_invite_status_by_user", "pending_invitees"] {
+            for (user, status) in value[key].as_object().into_iter().flatten() {
+                if !invited.iter().any(|(known, _)| **known == **user) {
+                    invited.push((Id::new(user), status.as_str().unwrap_or("pending").into()));
+                }
+            }
+        }
+        let ended = number(&["date_end"]);
+        Some(Self {
+            id: Some(text(&["id", "call_id", "room_id"]))
+                .filter(|id| !id.is_empty())?
+                .into(),
+            channel: Id::new(channel),
+            started_by: Id::new(text(&["created_by"])),
+            name: text(&["name"]).into(),
+            started: number(&["date_start", "start_date"]),
+            ended: if value["has_ended"] == true {
+                ended.max(1)
+            } else {
+                ended
+            },
+            people: ids(&["participants", "active_members"]),
+            history: ids(&["participant_history"]),
+            cameras: ids(&["participants_camera_on"]),
+            shares: ids(&["participants_screenshare_on"]),
+            invited,
+            // Slack writes a zero time where there is no thread yet.
+            thread: Ts::parse(text(&["thread_root_ts"])).filter(|ts| ts.0 > 0),
+            link: text(&["huddle_link"]).into(),
+        })
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.ended == 0
+    }
+
+    /// Whether this user was asked to come and did not answer yet.
+    pub fn rings(&self, user: &str) -> bool {
+        self.is_open()
+            && !self.people.iter().any(|id| **id == *user)
+            && self
+                .invited
+                .iter()
+                .any(|(id, status)| **id == *user && status == "pending")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn reads_both_forms_of_a_room() {
+        // The first is what the socket sends, the second what `huddles/list` answers.
+        let room = json!({
+            "id": "R1", "channels": ["C1"], "created_by": "U1", "date_start": 1794526177, "date_end": 0,
+            "has_ended": false, "participants": ["U1", "U2"], "participants_camera_on": ["U2"],
+            "last_invite_status_by_user": {"U3": "pending", "U4": "declined"},
+            "pending_invitees": {"U3": "pending"}, "thread_root_ts": "0000000000.000000",
+        });
+        let brief = json!({
+            "call_id": "R1", "channel_id": "C1", "created_by": "U1", "start_date": 1794526177,
+            "active_members": ["U1", "U2"], "pending_invitees": {"U3": "pending"},
+            "thread_root_ts": "1794526178.065219",
+        });
+        let room = Huddle::from_json(&room).unwrap();
+        let brief = Huddle::from_json(&brief).unwrap();
+        assert_eq!(
+            (&room.id, &room.channel, room.started),
+            (&brief.id, &brief.channel, brief.started)
+        );
+        assert_eq!(room.people, brief.people);
+        assert_eq!((room.thread, brief.thread.is_some()), (None, true));
+        assert!(room.rings("U3") && brief.rings("U3"));
+        assert!(!room.rings("U4") && !room.rings("U2"));
+        assert!(room.is_open() && brief.is_open());
+    }
+
+    #[test]
+    fn an_ended_room_is_closed_even_without_a_time() {
+        let room = json!({"id": "R1", "channels": ["C1"], "has_ended": true});
+        assert!(!Huddle::from_json(&room).unwrap().is_open());
+    }
+}

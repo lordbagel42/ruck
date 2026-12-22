@@ -4,6 +4,7 @@
 //! else, such as echo removal and Opus, runs on the thread of the call.
 
 use std::{
+    f32::consts::TAU,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -33,7 +34,7 @@ pub const fn ms(count: usize) -> usize {
 }
 
 /// Where a call takes its sound from, and where it plays it.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Devices {
     /// The ID of a microphone, or the one that the system uses.
     pub input: Option<String>,
@@ -43,11 +44,44 @@ pub struct Devices {
 }
 
 /// A microphone that hears a tone, and a speaker that writes down what it plays.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Fake {
-    /// The tone in Hz, or silence.
-    pub tone: Option<f32>,
+    pub voice: Voice,
     pub heard: Arc<Mutex<Vec<f32>>>,
+}
+
+/// What a fake microphone hears.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Voice {
+    #[default]
+    Silence,
+    /// A steady tone in Hz.
+    Tone(f32),
+    /// Someone with a voice at this pitch who mumbles a sentence now and then.
+    Mumble(f32),
+}
+
+impl Voice {
+    /// The sample at a time, in samples since the start.
+    fn sample(self, at: usize) -> f32 {
+        let wave =
+            |hz: f32| ((at as f64 * f64::from(hz) / f64::from(RATE)).fract() as f32 * TAU).sin();
+        match self {
+            Self::Silence => 0.0,
+            Self::Tone(hz) => 0.3 * wave(hz),
+            Self::Mumble(hz) => {
+                // The pitch also sets when a person speaks, so that two of them take turns.
+                let seconds = at as f32 / RATE as f32 + hz / 20.0;
+                if seconds % 8.0 > 2.6 {
+                    return 0.0;
+                }
+                let syllable = (seconds * 4.5 * TAU / 2.0).sin().abs();
+                let tone = [0.0, 40.0, 15.0, 60.0][(seconds * 4.5) as usize * 7 % 4];
+                0.09 * syllable
+                    * (wave(hz + tone) + 0.5 * wave(2.0 * (hz + tone)) + 0.25 * wave(900.0))
+            }
+        }
+    }
 }
 
 /// A microphone or a speaker.
@@ -240,19 +274,14 @@ impl Audio {
             {
                 heard.extend_from_slice(&out);
             }
-            if let Some(hz) = fake.tone {
-                let from = self.moved - out.len();
-                self.voice.extend((from..self.moved).map(|i| {
-                    let t = (i % RATE as usize) as f32 / RATE as f32;
-                    if self.muted {
-                        0.0
-                    } else {
-                        0.3 * (t * hz * std::f32::consts::TAU).sin()
-                    }
-                }));
+            let voice = if self.muted {
+                Voice::Silence
             } else {
-                self.voice.resize(self.voice.len() + out.len(), 0.0);
-            }
+                fake.voice
+            };
+            let from = self.moved - out.len();
+            self.voice
+                .extend((from..self.moved).map(|at| voice.sample(at)));
             return;
         }
         let Some(speaker) = &mut self.speaker else {
@@ -539,7 +568,7 @@ mod tests {
 
     #[test]
     fn a_new_rate_keeps_the_length_and_the_tone() {
-        let tone = |i: usize, rate: f32| (i as f32 / rate * 300.0 * std::f32::consts::TAU).sin();
+        let tone = |i: usize, rate: f32| (i as f32 / rate * 300.0 * TAU).sin();
         let input: Vec<f32> = (0..44_100).map(|i| tone(i, 44_100.0)).collect();
         let mut rate = Rate::new(44_100, 48_000);
         let mut output = Vec::new();
@@ -552,7 +581,7 @@ mod tests {
         let error = (100..47_000)
             .map(|i| {
                 let t = (i as f32 - late) / 48_000.0;
-                (output[i] - (t * 300.0 * std::f32::consts::TAU).sin()).abs()
+                (output[i] - (t * 300.0 * TAU).sin()).abs()
             })
             .fold(0.0, f32::max);
         assert!(error < 0.02, "{error}");

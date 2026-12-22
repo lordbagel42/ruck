@@ -37,7 +37,7 @@ struct Fault {
 #[derive(Clone)]
 pub struct State {
     world: Arc<Mutex<World>>,
-    base: String,
+    pub(crate) base: String,
     events: broadcast::Sender<Broadcast>,
     /// Counts up when every socket must close.
     kick: watch::Sender<u64>,
@@ -45,6 +45,7 @@ pub struct State {
     latency: Arc<AtomicU64>,
     calls: Arc<Mutex<HashMap<String, u64>>>,
     pub(crate) meetings: crate::chime::Meetings,
+    pub(crate) guests: Arc<Mutex<Vec<crate::chime::Guest>>>,
 }
 
 impl State {
@@ -58,6 +59,7 @@ impl State {
             latency: Arc::default(),
             calls: Arc::default(),
             meetings: Default::default(),
+            guests: Arc::default(),
         }
     }
 
@@ -1798,17 +1800,44 @@ async fn control(
             state.change(|world| world.set_presence(&text("user"), input["active"] != false));
             Ok(json!({}))
         }
+        // Somebody comes into a channel's huddle.
+        "huddle" if input["action"] == "join" => {
+            let voice = match input["tone"].as_f64() {
+                Some(hz) => taut_huddle::Voice::Tone(hz as f32),
+                None if input["silent"] == true => taut_huddle::Voice::Silence,
+                None => taut_huddle::Voice::Mumble(150.0),
+            };
+            let user = text("user");
+            let answer = state.join_as(&user, &channel, voice, input["muted"] == true);
+            answer.map(|()| json!({}))
+        }
         // Ends a channel's huddle, or cuts the connection of one user in it.
         "huddle" => {
             let id = state.lock().huddle_in(&channel).map(str::to_owned);
             match (id, input["action"].as_str()) {
                 (Some(id), Some("end")) => {
                     state.meetings.stop(&id, None, Some(410));
+                    state.dismiss(&id, None);
                     Ok(json!({}))
                 }
                 (Some(id), Some("drop")) => {
                     state.meetings.stop(&id, input["user"].as_str(), None);
                     Ok(json!({}))
+                }
+                (Some(id), Some("leave")) => {
+                    state.dismiss(&id, input["user"].as_str());
+                    Ok(json!({}))
+                }
+                // Asks the user to come.
+                (Some(id), Some("invite")) => {
+                    let params = HashMap::from([
+                        ("room_id".to_owned(), id),
+                        ("user_id".to_owned(), ME.to_owned()),
+                    ]);
+                    let from = text("user");
+                    state.change(|world| {
+                        world.huddle_call(&from, "rooms.notifyMember", &params, &state.base)
+                    })
                 }
                 (Some(id), Some("remove")) => {
                     state.meetings.stop(&id, input["user"].as_str(), Some(411));

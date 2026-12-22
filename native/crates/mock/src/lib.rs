@@ -77,6 +77,7 @@ impl Mock {
         let state = server::State::new(Arc::new(Mutex::new(world)), base);
         if options.chatter {
             runtime.spawn(server::chatter(state.clone(), options.seed));
+            runtime.spawn(chime::company(state.clone()));
         }
         runtime.spawn(server::serve(listener, state.clone()));
         Ok(Self {

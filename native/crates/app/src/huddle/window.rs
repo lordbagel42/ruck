@@ -3,7 +3,7 @@
 use rune::{Align, Cx, El, Side, Span, SpanBox, Tx, col, el, row, spacer, text};
 use taut_slack::Id;
 
-use super::{LARGE, Link, Live, Panel, RAISED_HAND, Reaction, SMALL};
+use super::{Link, Live, Panel, RAISED_HAND, Reaction};
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::{body, list, row::Spot};
@@ -93,7 +93,6 @@ fn title(s: &State, live: &Live, large: bool) -> El {
         Link::Good if large => super::people_count(live.people.len()),
         Link::Good => String::new(),
     };
-    let to = if large { SMALL } else { LARGE };
     row()
         .key("huddle-title")
         .w_full()
@@ -128,7 +127,7 @@ fn title(s: &State, live: &Live, large: bool) -> El {
             .size(26.0, 24.0)
             .hover_fill(chrome.plate(0.1))
             .child(if large { Icon::Shrink } else { Icon::Grow }.el(19.0, chrome.plate(0.75)))
-            .on_press(move |_: &mut State, tx: &mut Tx| tx.resize_window(to)),
+            .on_press(move |_: &mut State, tx: &mut Tx| super::resize(!large, tx)),
         )
 }
 
@@ -549,8 +548,9 @@ fn thread(s: &State, live: &Live, cx: &mut Cx<State>) -> El {
     };
     let replies = {
         let store = s.store();
-        let known = store.message(&live.channel, root);
-        known.map_or(0, |message| message.reply_count)
+        let known = store.thread(&live.channel, root);
+        // The first message is the huddle's own card.
+        known.map_or(0, |thread| thread.messages.len().saturating_sub(1))
     };
     let pane = if replies == 0 {
         pane.child(about(s, live))
@@ -762,7 +762,7 @@ fn toolbar(s: &State, live: &Live, large: bool, width: f32) -> El {
             if let Some(live) = &mut s.huddle.live {
                 live.shows_thread = true;
             }
-            tx.resize_window(LARGE);
+            super::resize(true, tx);
         }
     });
     let more = tool(

@@ -112,3 +112,29 @@ fn a_call_from_another_person_can_be_taken_or_declined() {
     window.until("ada and the user are together", |s| count(s) == 2);
     assert!(super::ringing(&window.rt.state).is_empty());
 }
+
+#[test]
+fn the_thread_shows_what_the_user_writes_in_it() {
+    let mut window = inside();
+    turn(&mut window);
+    window.until("the huddle has a thread", |s| {
+        s.huddle.live.as_ref().unwrap().thread.is_some()
+    });
+    let root = window.rt.state.huddle.live.as_ref().unwrap().thread;
+    window.frame();
+    window.click(&format!("composer-{}", root.unwrap()));
+    window.write("hello from here");
+    window.press(rune::Key::Enter);
+    let channel = general(&window);
+    window.until("the message is sent", |s| {
+        let store = s.store();
+        let thread = store.thread(&channel, root.unwrap());
+        thread.is_some_and(|thread| {
+            let last = thread.messages.last().unwrap();
+            thread.messages.len() == 2 && last.is_reply()
+        })
+    });
+    window.frame();
+    let mut texts = window.rt.elements().into_iter().filter_map(|it| it.text);
+    assert!(texts.any(|text| text.contains("hello from here")));
+}

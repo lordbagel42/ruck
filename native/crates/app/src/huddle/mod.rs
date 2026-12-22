@@ -481,6 +481,21 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
     }
 }
 
+/// Loads the huddle's thread when it becomes known, and again if the store let go of it.
+fn load_thread(s: &mut State) -> bool {
+    let live = s.huddle.live.as_ref();
+    let Some((channel, root)) = live.and_then(|live| Some((live.channel.clone(), live.thread?)))
+    else {
+        return false;
+    };
+    if s.store().thread(&channel, root).is_some() {
+        return false;
+    }
+    let cmd = s.store_mut().open_thread(&channel, root);
+    s.send(cmd);
+    true
+}
+
 /// Takes what the call says, and does what is due. Returns whether anything changed.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let Some(live) = &s.huddle.live else {
@@ -500,6 +515,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     for event in events {
         changed |= heard(s, event, now, tx);
     }
+    changed |= load_thread(s);
     let me = s.store().me.clone();
     let Some(live) = &mut s.huddle.live else {
         return true;
@@ -876,6 +892,36 @@ pub fn show_window(s: &mut State, tx: &mut Tx) {
             overlay::moved(s, false);
         });
     s.huddle.window = Some(tx.open_shared_window(spec));
+}
+
+/// Makes the huddle's window large or small. Where the large one does not fit on the screen, it
+/// fills the screen.
+fn resize(large: bool, tx: &mut Tx) {
+    let displays = rune::displays();
+    let display = displays.iter().find(|one| one.primary).or(displays.first());
+    let fits = display.is_none_or(|display| {
+        let ((_, _), (w, h)) = display.work_area();
+        let fits = |screen: u32, small: f32, large: f32| {
+            let screen = screen as f32 / display.scale as f32;
+            // Wayland lets no app move its window. A small one in the middle grows from its corner.
+            let room = if cfg!(target_os = "linux") {
+                f32::midpoint(screen, small)
+            } else {
+                screen
+            };
+            large + 32.0 <= room
+        };
+        fits(w, SMALL.0, LARGE.0) && fits(h, SMALL.1, LARGE.1)
+    });
+    if tx.window_maximized() != (large && !fits) {
+        tx.toggle_maximized();
+    }
+    if !large {
+        tx.resize_window(SMALL);
+    } else if fits {
+        tx.resize_window(LARGE);
+        tx.center_window();
+    }
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {

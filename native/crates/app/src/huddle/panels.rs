@@ -4,7 +4,7 @@ use rune::{Align, Cx, El, Side, TextEdit, Tx, col, el, row, spacer, text};
 use taut_huddle::Device;
 use taut_slack::Id;
 
-use super::{LARGE, Link, SMALL};
+use super::Link;
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::messages::body;
@@ -345,8 +345,8 @@ pub fn open_more(s: &mut State, tx: &mut Tx) {
         )
         .into(),
         Row::Line,
-        Item::plain("Small window", |_, tx| tx.resize_window(SMALL)).into(),
-        Item::plain("Large window", |_, tx| tx.resize_window(LARGE)).into(),
+        Item::plain("Small window", |_, tx| super::resize(false, tx)).into(),
+        Item::plain("Large window", |_, tx| super::resize(true, tx)).into(),
         Row::Line,
         Item::plain("Huddle preferences", super::open_preferences).into(),
     ];

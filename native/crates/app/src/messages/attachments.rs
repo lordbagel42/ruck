@@ -8,7 +8,7 @@ use super::{Spot, files, when};
 use crate::blocks::Host;
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{theme, ui};
+use crate::{blocks, theme, ui};
 
 const MAX_WIDTH: f32 = 600.0;
 
@@ -100,6 +100,12 @@ fn one(s: &State, spot: &Spot, message: &Message, attachment: &Attachment) -> El
         content = content.child(files::picture(s, image).mt(5.0));
     }
     content = content.children(files::of_attachment(s, spot, message.ts, attachment));
+    if !attachment.actions.is_empty() {
+        let controls = attachment.actions.iter();
+        let controls = controls.map(|control| blocks::control(s, paint.host, control, false));
+        let row = row().w_full().flex_wrap().gap(8.0).my(4.0).items_start();
+        content = content.child(row.children(controls));
+    }
     content = content.children(if quoted {
         quoted_footer(s, attachment)
     } else {

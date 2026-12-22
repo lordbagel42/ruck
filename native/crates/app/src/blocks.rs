@@ -81,6 +81,28 @@ impl Owner {
         }
     }
 
+    /// What an older app hears about its button or list in an attachment.
+    fn legacy(&self, legacy: &Value, action: &Value) -> Value {
+        let mut done = legacy["action"].clone();
+        if done["type"] == "select" {
+            let chosen = [
+                &action["selected_option"]["value"],
+                &action["selected_user"],
+                &action["selected_channel"],
+                &action["selected_conversation"],
+            ];
+            let chosen = chosen.into_iter().find(|value| value.is_string());
+            done["selected_options"] = json!([{ "value": chosen }]);
+        }
+        let on = self.container();
+        json!({
+            "actions": [done], "attachment_id": legacy["attachment_id"],
+            "callback_id": legacy["callback_id"], "channel_id": on["channel_id"],
+            "message_ts": on["message_ts"], "thread_ts": on["thread_ts"],
+            "is_ephemeral": on["is_ephemeral"], "prompt_app_install": false,
+        })
+    }
+
     /// How Slack names it.
     fn container(&self) -> Value {
         match self {
@@ -263,15 +285,22 @@ fn send(s: &mut State, owner: &Owner, control: &Control, mut action: Value, tx: 
     s.blocks.busy.insert(key.clone());
     s.blocks.version += 1;
     let team = s.store().team.id.to_string();
-    let params = vec![
+    let mut params = vec![
         ("service_id", owner.bot().to_owned()),
-        ("service_team_id", team),
         ("client_token", token(s, tx)),
-        ("actions", json!([action]).to_string()),
-        ("container", owner.container().to_string()),
-        ("state", values(s, owner).to_string()),
     ];
-    s.ask("blocks.actions", params, move |s, result, tx| {
+    let legacy = &control.json["legacy"];
+    let method = if legacy.is_object() {
+        params.push(("payload", owner.legacy(legacy, &action).to_string()));
+        "chat.attachmentAction"
+    } else {
+        params.push(("service_team_id", team));
+        params.push(("actions", json!([action]).to_string()));
+        params.push(("container", owner.container().to_string()));
+        params.push(("state", values(s, owner).to_string()));
+        "blocks.actions"
+    };
+    s.ask(method, params, move |s, result, tx| {
         s.blocks.busy.remove(&key);
         s.blocks.version += 1;
         if let Err(error) = result {

@@ -263,3 +263,25 @@ fn escape_drops_a_voice_message() {
     assert!(super::clip::length(&window.rt.state).is_none());
     assert_eq!(typed(&window), "still here");
 }
+
+#[test]
+fn an_older_app_hears_its_button() {
+    let mut window = window();
+    window.run(|s, tx| s.open_channel(&"D0009DIRECT".into(), tx));
+    let shown = |s: &State| {
+        let store = s.store();
+        let timeline = store.timeline("D0009DIRECT")?;
+        let mut messages = timeline.messages.iter();
+        let old = messages.find(|message| !message.attachments.is_empty())?;
+        Some((old.ts, to_mrkdwn(&old.attachments[0].body)))
+    };
+    window.until("the app's message loads", |s| shown(s).is_some());
+    for _ in 0..30 {
+        window.frame();
+    }
+    let ts = shown(&window.rt.state).unwrap().0;
+    window.click(&format!("app/D0009DIRECT/{ts}/attachment-1/legacy-0"));
+    window.until("the app answers", |s| {
+        shown(s).is_some_and(|(_, text)| text == "<@U0ME> chose approve")
+    });
+}

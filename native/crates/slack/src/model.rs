@@ -475,6 +475,9 @@ pub struct Attachment {
     pub image_bytes: u64,
     pub thumb: Option<String>,
     pub footer: Option<String>,
+    /// The buttons and lists of older apps.
+    #[serde(default)]
+    pub actions: Vec<body::Control>,
     /// Set where the attachment quotes a Slack message.
     pub quoted_user: Option<Id>,
     pub quoted_channel: Option<Id>,
@@ -534,6 +537,7 @@ impl Attachment {
             image_bytes: value["image_bytes"].as_u64().unwrap_or(0),
             thumb: some("thumb_url"),
             footer: some("footer"),
+            actions: body::Control::of_attachment(value),
             quoted_user: some("author_id")
                 .filter(|_| value["is_msg_unfurl"] == true)
                 .map(Id::from),

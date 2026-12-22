@@ -50,7 +50,8 @@ impl World {
             | "views.get"
             | "views.close"
             | "views.submit"
-            | "workflows.triggers.trip" => self.app_call(me, method, params),
+            | "workflows.triggers.trip"
+            | "chat.attachmentAction" => self.app_call(me, method, params),
             _ if method.starts_with("lists.") => self.list_call(me, method, params),
             "conversations.addTab" => {
                 let data: Value =

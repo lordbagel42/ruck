@@ -57,6 +57,16 @@ pub fn controls() -> Value {
         {"type": "context", "block_id": "last", "elements": [{"type": "mrkdwn", "text": "Nobody answered yet"}]}]})
 }
 
+/// A message with the controls that apps used before there were blocks.
+pub fn old_controls() -> Value {
+    let option = |text: &str| json!({"text": text, "value": text.to_lowercase()});
+    json!({"user": "UDEPLOY", "bot_id": "BDEPLOY", "app_id": "ADEPLOY", "bot_profile": {"id": "BDEPLOY", "name": "Deploy Bot", "app_id": "ADEPLOY"}, "text": "Someone needs your answer", "attachments": [
+        {"id": 1, "color": "3AA3E3", "callback_id": "quota", "title": "More disk for the build machine", "text": "Bram asks for *200 GB*.", "mrkdwn_in": ["text"], "fallback": "More disk", "fields": [{"title": "Now", "value": "500 GB", "short": true}, {"title": "Then", "value": "700 GB", "short": true}], "actions": [
+            {"id": "1", "name": "answer", "text": "Approve", "type": "button", "value": "approve", "style": "primary"},
+            {"id": "2", "name": "answer", "text": "Reject", "type": "button", "value": "reject", "style": "danger", "confirm": {"title": "Reject it?", "text": "Bram hears about it.", "ok_text": "Reject", "dismiss_text": "Go back"}},
+            {"id": "3", "name": "later", "text": "Ask me later…", "type": "select", "data_source": "static", "options": [option("Tomorrow"), option("Friday")]}]}]})
+}
+
 fn form(text: &str) -> Value {
     let input = |id: &str, label: &str, hint: &str, optional: bool, element: Value| {
         let mut out = json!({"type": "input", "block_id": id, "label": plain(label), "optional": optional, "element": element});
@@ -248,6 +258,31 @@ impl World {
                     return Err("invalid_arguments");
                 }
                 self.app_action(me, text("client_token"), &container, action)
+            }
+            "chat.attachmentAction" => {
+                let payload = parsed("payload");
+                if text("service_id") != "BDEPLOY" || payload["callback_id"] != "quota" {
+                    return Err("invalid_arguments");
+                }
+                let part = |name: &str| payload[name].as_str().ok_or("invalid_arguments");
+                let (channel, at) = (part("channel_id")?, part("message_ts")?);
+                let at = micros(at).ok_or("invalid_arguments")?;
+                let action = &payload["actions"][0];
+                let chosen = action["selected_options"][0]["value"].as_str();
+                let chosen = chosen.or_else(|| action["value"].as_str());
+                let line = format!("<@{me}> chose {}", chosen.ok_or("invalid_arguments")?);
+                let message = self.change(channel, at, |message| {
+                    let attachment = &mut message["attachments"][0];
+                    attachment["actions"] = json!([]);
+                    attachment["fields"] = json!([]);
+                    attachment["text"] = line.into();
+                    Ok(())
+                })?;
+                self.emit(
+                    Audience::Channel(channel.into()),
+                    json!({"type": "message", "subtype": "message_changed", "hidden": true, "channel": channel, "message": message}),
+                );
+                Ok(json!({}))
             }
             "workflows.triggers.trip" => {
                 if !text("url").contains("/shortcuts/Ft") {

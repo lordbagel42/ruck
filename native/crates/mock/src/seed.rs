@@ -399,6 +399,10 @@ pub fn world(options: &Options, base: &str) -> World {
     controls["ts"] = json!(ts(options.now - 49 * MINUTE));
     controls["type"] = json!("message");
     world.insert("D0009DIRECT", controls).ok();
+    let mut controls = crate::apps::old_controls();
+    controls["ts"] = json!(ts(options.now - 50 * MINUTE));
+    controls["type"] = json!("message");
+    world.insert("D0009DIRECT", controls).ok();
     let group = "G0001GROUP";
     let members = [ME, "UGRACE", "UTOMO", "UDMITRI"].map(str::to_owned).into();
     world.channels.insert(

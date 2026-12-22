@@ -172,6 +172,65 @@ impl Control {
         })
     }
 
+    /// The controls that apps put in attachments before there were blocks, as elements of a block.
+    /// `legacy` keeps what the app must get back.
+    pub fn of_attachment(attachment: &Value) -> Vec<Self> {
+        let actions = attachment["actions"].as_array().into_iter().flatten();
+        let plain = |text: &Value| json!({"type": "plain_text", "text": unescape(text.as_str().unwrap_or_default())});
+        let choice = |option: &Value| json!({"text": plain(&option["text"]), "value": option["value"], "description": option["description"].as_str().map(|_| plain(&option["description"]))});
+        let choices = |options: &Value| -> Value {
+            options
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(choice)
+                .collect()
+        };
+        let control = |(at, action): (usize, &Value)| {
+            let kind = match (str_of(action, "type"), str_of(action, "data_source")) {
+                ("select", "users") => "users_select",
+                ("select", "channels") => "channels_select",
+                ("select", "conversations") => "conversations_select",
+                // The app sends these when it is asked in a way that has no block for it.
+                ("select", "external") => return None,
+                ("select", _) => "static_select",
+                _ => "button",
+            };
+            let id = attachment["id"].as_u64().unwrap_or(1);
+            let mut element = json!({
+                "type": kind, "action_id": format!("legacy-{at}"), "value": action["value"],
+                "style": action["style"], "url": action["url"], "text": plain(&action["text"]),
+                "placeholder": plain(&action["text"]),
+                "legacy": {
+                    "action": action, "attachment_id": id.to_string(),
+                    "callback_id": attachment["callback_id"],
+                },
+            });
+            if let Some(ask) = action["confirm"].as_object() {
+                let part = |name: &str| plain(ask.get(name).unwrap_or(&Value::Null));
+                element["confirm"] = json!({
+                    "title": part("title"), "text": part("text"), "confirm": part("ok_text"),
+                    "deny": part("dismiss_text"),
+                });
+            }
+            if let Some(groups) = action["option_groups"].as_array() {
+                let group = |group: &Value| json!({"label": plain(&group["text"]), "options": choices(&group["options"])});
+                element["option_groups"] = groups.iter().map(group).collect();
+            } else if kind == "static_select" {
+                element["options"] = choices(&action["options"]);
+            }
+            if let Some(chosen) = action["selected_options"][0].as_object() {
+                element["initial_option"] = choice(&Value::Object(chosen.clone()));
+            }
+            Some(Self {
+                block: format!("attachment-{id}"),
+                json: element,
+                quiet: false,
+            })
+        };
+        actions.enumerate().filter_map(control).collect()
+    }
+
     pub fn kind(&self) -> &str {
         str_of(&self.json, "type")
     }

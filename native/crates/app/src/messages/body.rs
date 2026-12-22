@@ -310,8 +310,11 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                 let high = if icons.is_empty() { 22.5 } else { 25.5 };
                 let mut line = row().w_full().gap(4.0).min_h(high).my(4.0);
                 for icon in icons {
-                    line =
-                        line.child(files::square(s, &icon.url, 20.0, 2.0).help(icon.alt.clone()));
+                    line = line.child(
+                        files::square(s, &icon.url, 20.0, 2.0)
+                            .role("img")
+                            .help(icon.alt.clone()),
+                    );
                 }
                 let text = run(s, text, small).grow(1.0).shrink();
                 out.push(line.child(text.pt(4.0).pb(2.5)));
@@ -335,7 +338,11 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                     .mt(above)
                     .mb(below)
                     .child(run(s, text, inner(paint)).grow(1.0).shrink())
-                    .child(files::square(s, &picture.url, 88.0, 8.0).label(picture.alt.clone())),
+                    .child(
+                        files::square(s, &picture.url, 88.0, 8.0)
+                            .role("img")
+                            .label(picture.alt.clone()),
+                    ),
             ),
             Block::Controls(controls) => out.push(
                 row()

@@ -61,13 +61,10 @@ pub fn paint(s: &State, url: &str, place: El, radius: f32) -> El {
     )
 }
 
-/// A small picture that is cropped to a square.
+/// A small picture that is cropped to a square. It has no role, because the words beside it say
+/// what it is.
 pub fn square(s: &State, url: &str, size: f32, radius: f32) -> El {
-    let square = el()
-        .size(size, size)
-        .radius(radius)
-        .fill(theme::surface())
-        .role("img");
+    let square = el().size(size, size).radius(radius).fill(theme::surface());
     match s.pictures.get(url) {
         Some(picture) => square.pixels_fit(picture.pixels(), SurfaceFit::Fill),
         None => square,

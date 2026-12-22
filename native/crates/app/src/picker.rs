@@ -60,6 +60,7 @@ impl Spec {
         picker.at = 0;
         picker.to.push(target);
         (self.changed)(s, tx);
+        tx.focus(self.key, false);
     }
 
     fn on_key(self, s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -129,6 +130,10 @@ impl Spec {
             .gap(6.0)
             .center_y()
             .flex_wrap()
+            // The field would take the return key for itself.
+            .on_key_preview(move |s: &mut State, event: &KeyEvent, tx: &mut Tx| {
+                self.on_key(s, event, tx)
+            })
             .children(pills)
             .child(
                 text_input(&picker.find, theme::BODY)
@@ -142,9 +147,6 @@ impl Spec {
                     .h(30.0)
                     .align_y(Align::Center)
                     .no_focus_ring()
-                    .on_key(move |s: &mut State, event: &KeyEvent, tx: &mut Tx| {
-                        self.on_key(s, event, tx)
-                    })
                     .on_edit(move |s: &mut State| {
                         let picker = (self.of)(s);
                         picker.at = 0;
@@ -212,7 +214,6 @@ impl Spec {
             .on_hover(move |s: &mut State| (self.of)(s).at = at)
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 self.choose(s, target.clone(), tx);
-                tx.focus(self.key, false);
             })
             .child(mark)
             .child(text(name).font(theme::BODY_BOLD).color(color))

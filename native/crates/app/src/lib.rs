@@ -38,6 +38,8 @@ mod profile;
 mod search;
 mod sections;
 mod settings;
+#[cfg(test)]
+mod shell_tests;
 mod sidebar;
 mod sign_in;
 mod state;

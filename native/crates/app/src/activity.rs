@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use rune::{El, Tx, col, row};
 use serde_json::Value;
+use taut_slack::engine::Event;
 use taut_slack::model::Message;
 use taut_slack::{Id, Ts};
 
@@ -21,6 +22,8 @@ pub struct Ui {
     show: Show,
     unread_only: bool,
     open: Option<String>,
+    /// When to ask again, after something happened that belongs on the list.
+    ask_at: Option<f64>,
 }
 
 struct Item {
@@ -51,6 +54,9 @@ enum Show {
     Threads,
     Reactions,
 }
+
+/// Slack needs a moment to put news on the list, and news often comes in groups.
+const PAUSE: f64 = 2.0;
 
 const TYPES: &str =
     "thread_v2,thread_reply,message_reaction,at_user,at_user_group,at_channel,at_everyone,keyword";
@@ -122,7 +128,10 @@ pub fn open(s: &mut State) {
         let found = match result {
             Ok(found) => found,
             Err(error) => {
-                s.activity.load = Load::Failed(error);
+                // A list that is here already is better than an error.
+                if s.activity.items.is_empty() {
+                    s.activity.load = Load::Failed(error);
+                }
                 return;
             }
         };
@@ -151,6 +160,40 @@ pub fn open(s: &mut State) {
             s.activity.load = Load::Done;
         });
     });
+}
+
+/// Something arrived. A mention, a reply or a reaction belongs on the list, and Slack knows how.
+pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
+    let store = s.store();
+    let news = match event {
+        Event::Message { channel, message } => {
+            let replied = message.thread_ts.filter(|_| message.is_reply());
+            let followed = replied
+                .and_then(|root| store.message(channel, root))
+                .is_some_and(|root| root.subscribed);
+            message.user.as_ref() != Some(&store.me)
+                && (followed || store.mentions_me(channel, message))
+        }
+        Event::Reaction {
+            channel, ts, user, ..
+        } => {
+            let mine = |message: &Arc<Message>| message.user.as_ref() == Some(&store.me);
+            *user != store.me && store.message(channel, *ts).is_some_and(mine)
+        }
+        _ => false,
+    };
+    drop(store);
+    if news && s.activity.ask_at.is_none() {
+        s.activity.ask_at = Some(tx.clock() + PAUSE);
+        tx.wake_at(tx.clock() + PAUSE);
+    }
+}
+
+pub fn tick(s: &mut State, now: f64) {
+    if s.activity.ask_at.is_some_and(|at| now >= at) {
+        s.activity.ask_at = None;
+        open(s);
+    }
 }
 
 fn read(s: &mut State, key: &str) {

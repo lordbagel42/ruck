@@ -403,6 +403,7 @@ impl State {
         canvas::landed(self, &notice, tx);
         composer::sync::landed(self, &notice);
         notify::landed(self, &notice);
+        activity::landed(self, &notice, tx);
         self.plugins.notice(&notice);
     }
 

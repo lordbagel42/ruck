@@ -16,6 +16,13 @@ pub struct Ui {
     channel: Option<Id>,
 }
 
+#[cfg(test)]
+impl Ui {
+    pub fn is_ready(&self) -> bool {
+        self.channel.is_some()
+    }
+}
+
 const TO: Spec = Spec {
     key: "compose-to",
     label: "To",

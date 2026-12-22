@@ -1,5 +1,6 @@
 //! The whole app in a test: the real window without a screen, on a test workspace of its own.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime, Tx};
@@ -19,22 +20,43 @@ impl Window {
 
     /// The same with this many messages in #general.
     pub fn with_messages(messages: usize) -> Self {
-        let launch = Launch {
-            mock: Some(taut_mock::Options {
-                chatter: false,
-                messages,
-                ..taut_mock::Options::default()
-            }),
+        let options = taut_mock::Options {
+            chatter: false,
+            messages,
+            ..taut_mock::Options::default()
+        };
+        let mut window = Self::open((1280.0, 800.0), Some(options), None);
+        window.loaded();
+        window
+    }
+
+    /// The same in a window of another size.
+    pub fn sized(width: f32, height: f32) -> Self {
+        let options = taut_mock::Options {
+            chatter: false,
+            ..taut_mock::Options::default()
+        };
+        let mut window = Self::open((width, height), Some(options), None);
+        window.loaded();
+        window
+    }
+
+    /// A window that keeps its files in a folder, before anything is loaded.
+    pub fn open(size: (f32, f32), mock: Option<taut_mock::Options>, data: Option<PathBuf>) -> Self {
+        let app = crate::app(Launch {
+            mock,
+            data,
             ..Launch::default()
-        };
-        let app = crate::app(launch);
-        let mut window = Self {
-            rt: app.headless_runtime((1280.0, 800.0), Env::default()),
-        };
-        window.until("the workspace loads", |s| {
+        });
+        Self {
+            rt: app.headless_runtime(size, Env::default()),
+        }
+    }
+
+    pub fn loaded(&mut self) {
+        self.until("the workspace loads", |s| {
             s.store().booted && s.page != crate::state::Page::Empty
         });
-        window
     }
 
     pub fn frame(&mut self) {

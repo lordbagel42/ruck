@@ -253,11 +253,6 @@ pub fn menu_item(key: impl IntoMemoKey, icon: Option<Icon>, label: &str) -> El {
         )
 }
 
-/// The shortcut at the end of a menu item.
-pub fn menu_keys(keys: &str) -> El {
-    text(keys).font(theme::LABEL).color(theme::muted())
-}
-
 /// A shortcut in a frame.
 pub fn keycap(keys: &str) -> El {
     text(keys)
@@ -815,7 +810,7 @@ pub fn count(count: usize, noun: &str) -> String {
     let digits = count.to_string();
     let mut out = String::new();
     for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at) % 3 == 0 {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);

@@ -1,0 +1,224 @@
+//! Ways through the app that people use all day, with the keyboard and the mouse.
+
+use rune::{Key, Mods};
+use taut_mock::{ME, Mock, Options};
+
+use crate::composer;
+use crate::composer::Spot;
+use crate::state::{Page, State};
+use crate::testing::Window;
+
+const CTRL: Mods = Mods {
+    cmd: true,
+    ctrl: true,
+    ..Mods::NONE
+};
+
+fn key(letter: char) -> Key {
+    Key::Command(letter)
+}
+
+/// The name of the open conversation.
+fn here(s: &State) -> String {
+    match &s.page {
+        Page::Channel(id) => s.channel_name(id).to_string(),
+        page => format!("{page:?}"),
+    }
+}
+
+fn texts(window: &Window) -> Vec<String> {
+    let elements = window.rt.elements().into_iter();
+    elements.filter_map(|it| it.text).collect()
+}
+
+#[test]
+fn the_switcher_jumps_and_comes_back() {
+    let mut window = Window::new();
+    let start = here(&window.rt.state);
+    window.press_with(key('k'), CTRL);
+    window.write("gamd");
+    window.press(Key::Enter);
+    assert_eq!(here(&window.rt.state), "gamedev");
+    // An empty switcher leads to the conversation before this one.
+    window.press_with(key('k'), CTRL);
+    window.press(Key::Enter);
+    assert_eq!(here(&window.rt.state), start);
+    window.press_with(key('['), CTRL);
+    assert_eq!(here(&window.rt.state), "gamedev");
+    window.press_with(key(']'), CTRL);
+    assert_eq!(here(&window.rt.state), start);
+}
+
+#[test]
+fn a_new_message_goes_to_the_people_in_the_line() {
+    let mut window = Window::new();
+    window.press_with(key('n'), CTRL);
+    assert_eq!(window.rt.state.page, Page::Compose);
+    for name in ["mina", "kavya"] {
+        window.write(name);
+        window.until("Slack finds the person", |s| {
+            let store = s.store();
+            store.users().any(|user| user.name() == name)
+        });
+        window.press(Key::Enter);
+    }
+    window.until("the conversation opens", |s| {
+        s.store().channels().any(|channel| {
+            let has = |name: &str| {
+                let store = s.store();
+                let mut people = channel.people.iter();
+                people.any(|id| store.user(id).is_some_and(|user| user.name() == name))
+            };
+            channel.people.len() == 3 && has("mina") && has("kavya")
+        })
+    });
+    // Backspace in an empty line takes the last person out.
+    window.press(Key::Backspace);
+    assert_eq!(window.rt.state.compose.to.people().len(), 1);
+    window.until("the message box", |s| s.compose.is_ready());
+    window.frame();
+    let channel = window.rt.state.direct_with(&["UMINA".into()]).unwrap();
+    let field = composer::key(&Spot::new(&channel, None));
+    window.run(|_, tx| tx.focus(field, false));
+    window.write("Is the zine ready?");
+    window.press(Key::Enter);
+    // The page ends where the message went.
+    window.until("the conversation", |s| {
+        s.page == Page::Channel(channel.clone())
+    });
+}
+
+#[test]
+fn a_channel_begins_and_ends() {
+    let mut window = Window::new();
+    window.run(crate::create::open);
+    window.write("Plan B");
+    window.press(Key::Enter);
+    window.until("the channel", |s| here(s) == "plan-b");
+    let Page::Channel(id) = window.rt.state.page.clone() else {
+        unreachable!()
+    };
+    window.run(|s, tx| crate::details::open(s, &id, crate::details::Tab::Settings, tx));
+    window.click("archive");
+    window.click("confirm-ok");
+    window.until("the archive", |s| {
+        s.store()
+            .channel(&id)
+            .is_some_and(|channel| channel.is_archived)
+    });
+    window.frame();
+    assert!(!crate::sidebar::order(&window.rt.state).contains(&id));
+}
+
+#[test]
+fn a_search_narrows_down_and_opens_a_message() {
+    let mut window = Window::new();
+    window.press_with(key('g'), CTRL);
+    window.write("shader");
+    window.press(Key::Enter);
+    assert_eq!(window.rt.state.page, Page::Search);
+    let shown = |window: &Window, text: &str| texts(window).iter().any(|it| it.contains(text));
+    window.until("results", |s| s.search.found() > Some(0));
+    window.click("filter-from");
+    window.press(Key::Down);
+    window.press(Key::Down);
+    window.press(Key::Enter);
+    assert_eq!(window.rt.state.search.query(), "shader from:me");
+    window.until("the answer", |s| s.search.found().is_some());
+    window.click("filter-from");
+    window.press(Key::Down);
+    window.press(Key::Enter);
+    window.until("results", |s| s.search.found() > Some(0));
+    window.frame();
+    assert!(shown(&window, "rosa"));
+}
+
+#[test]
+fn a_channel_is_joined_and_left_from_the_directory() {
+    let mut window = Window::new();
+    window.press_with(
+        key('l'),
+        Mods {
+            shift: true,
+            ..CTRL
+        },
+    );
+    assert_eq!(window.rt.state.page, Page::Browse);
+    let member = |s: &State| {
+        let store = s.store();
+        let mut channels = store.channels();
+        let books = channels.find(|channel| channel.name == "books");
+        books.map(|channel| channel.is_member)
+    };
+    window.until("every channel", |s| member(s) == Some(false));
+    window.write("books");
+    window.click("act");
+    window.until("joined", |s| member(s) == Some(true));
+    window.click("act");
+    window.until("left", |s| member(s) == Some(false));
+}
+
+#[test]
+fn a_narrow_window_shows_a_tabs_list_over_the_page() {
+    let mut window = Window::sized(700.0, 800.0);
+    assert!(!texts(&window).iter().any(|text| text == "Channels"));
+    window.click("show-sidebar");
+    assert!(texts(&window).iter().any(|text| text == "Channels"));
+    window.press(Key::Escape);
+    window.click("tab-later");
+    assert!(
+        texts(&window)
+            .iter()
+            .any(|text| text.starts_with("In progress"))
+    );
+}
+
+/// What the next start finds: the session, the settings, and the workspace before Slack answers.
+#[test]
+fn the_app_comes_back_as_it_was() {
+    let data = std::env::temp_dir().join(format!("taut-comes-back-{}", std::process::id()));
+    std::fs::remove_dir_all(&data).ok();
+    let quiet = Options {
+        chatter: false,
+        ..Options::default()
+    };
+    let mock = Mock::start(&quiet).unwrap();
+    let size = (1280.0, 800.0);
+    let mut window = Window::open(size, None, Some(data.clone()));
+    window.frame();
+    let fields = [("address", mock.url()), ("cookie", Mock::cookie(ME))];
+    for (field, value) in fields {
+        window.click(field);
+        // A secret field takes no input method, only plain keys.
+        for letter in value.chars() {
+            window.press(Key::Text(letter.into()));
+        }
+    }
+    window.press(Key::Enter);
+    window.loaded();
+    window.press_with(key('k'), CTRL);
+    window.write("rust");
+    window.press(Key::Enter);
+    window.run(|s, _| s.prefs.sidebar_width = 333.0);
+    window.until("the messages", |s| {
+        let store = s.store();
+        let Page::Channel(open) = &s.page else {
+            return false;
+        };
+        store
+            .timeline(open)
+            .is_some_and(|timeline| !timeline.messages.is_empty())
+    });
+    window.run(|s, _| s.quit());
+    drop(window);
+    // Slack cannot be reached now.
+    drop(mock);
+
+    let mut window = Window::open(size, None, Some(data.clone()));
+    window.until("the copy", |s| here(s) == "rust");
+    assert!(!window.rt.state.store().booted);
+    assert_eq!(window.rt.state.prefs.sidebar_width, 333.0);
+    assert!(texts(&window).iter().any(|text| text == "gamedev"));
+    drop(window);
+    std::fs::remove_dir_all(&data).ok();
+}

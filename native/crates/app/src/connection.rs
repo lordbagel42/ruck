@@ -132,9 +132,16 @@ impl State {
         self.overlay = None;
         self.recent.clear();
         self.trail = Default::default();
-        self.search = Default::default();
+        self.activity = Default::default();
+        self.compose = Default::default();
         self.directory = Default::default();
         self.dms = Default::default();
+        self.drafts = Default::default();
+        self.files_page = Default::default();
+        self.later = Default::default();
+        self.search = Default::default();
+        self.tabs = Default::default();
+        self.unreads = Default::default();
         self.tab = Tab::Home;
         self.switcher = Default::default();
         self.moved();
@@ -266,6 +273,7 @@ impl State {
             self.link.offline = true;
             changed = true;
         }
+        crate::activity::tick(self, now);
         self.save(now, tx);
         self.watch_presence();
         let version = (self.store().sidebar_version, self.look(), self.page.clone());

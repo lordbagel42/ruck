@@ -71,6 +71,11 @@ impl Ui {
     pub fn query(&self) -> &str {
         &self.query
     }
+
+    /// How many messages match, once Slack answered.
+    pub fn found(&self) -> Option<usize> {
+        (self.load == Load::Ready).then_some(self.total as usize)
+    }
 }
 
 /// How a search names a conversation: `#general` or `@handle`.
@@ -364,7 +369,6 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         ui::page_tab(key, &label, icon, ui.tab == tab)
             .on_press(move |s: &mut State| s.search.tab = tab)
     };
-    let total = (ui.load == Load::Ready).then_some(ui.total as usize);
     let tabs = row()
         .role("tablist")
         .w_full()
@@ -374,7 +378,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         .child(tab(
             "search-messages",
             "Messages",
-            total,
+            ui.found(),
             Icon::BubbleFilled,
             Tab::Messages,
         ))
@@ -572,6 +576,8 @@ pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
                 drop(store);
                 format!("# {}", s.channel_name(&channel))
             }
+            // Slack names a direct message by the ID of the person.
+            None if name.is_empty() || store.user(name).is_some() => "Direct message".to_owned(),
             None => format!("# {name}"),
         }
     };

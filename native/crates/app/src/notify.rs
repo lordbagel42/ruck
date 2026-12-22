@@ -66,7 +66,7 @@ fn keep(s: &mut State, info: &serde_json::Value) {
     }
     let hours = info["next_dnd_start_ts"].as_i64();
     if let Some(hours) = hours.zip(info["next_dnd_end_ts"].as_i64()) {
-        s.notifier.quiet = Some(hours).filter(|_| info["dnd_enabled"] == true);
+        s.notifier.quiet = (info["dnd_enabled"] == true).then_some(hours);
     }
 }
 

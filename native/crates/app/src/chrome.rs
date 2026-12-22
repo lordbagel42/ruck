@@ -561,7 +561,7 @@ pub fn open_account_menu(s: &mut State, tx: &mut Tx) {
     };
     rows.push(Item::plain(presence, move |s, _| s.send(Cmd::SetAway(active))).into());
     let paused = notify::paused_until(s);
-    let pause = Item::more("Pause notifications", |s| notify::pause_rows(s));
+    let pause = Item::more("Pause notifications", notify::pause_rows);
     rows.push(
         match paused {
             Some(until) => pause.detail(format!("Paused until {until}")),
@@ -672,22 +672,14 @@ pub fn open_more_menu(s: &mut State, tx: &mut Tx) {
         ),
     ];
     // The tabs that the user took off the rail.
-    let hidden: [(_, Icon, _, _, fn(&mut State, &mut Tx)); 2] = [
-        ("dms", Icon::Dms, "DMs", "Your direct messages", |s, tx| {
-            s.open_tab(Tab::Dms, tx);
-        }),
-        (
-            "unified-files",
-            Icon::Files,
-            "Files",
-            "Canvases, documents and pictures",
-            |s, tx| s.open_tab(Tab::Files, tx),
-        ),
-    ];
-    for (name, icon, label, note, run) in hidden {
-        if !settings::shows_tab(s, name) {
-            rows.push(Item::new(label, icon, run).detail(note).plate().into());
-        }
+    if !settings::shows_tab(s, "dms") {
+        let open = |s: &mut State, tx: &mut Tx| s.open_tab(Tab::Dms, tx);
+        rows.push(big(Icon::Dms, "DMs", "Your direct messages", open));
+    }
+    if !settings::shows_tab(s, "unified-files") {
+        let open = |s: &mut State, tx: &mut Tx| s.open_tab(Tab::Files, tx);
+        let detail = "Canvases, documents and pictures";
+        rows.push(big(Icon::Files, "Files", detail, open));
     }
     menus::show(s, rows, [0.0; 2], tx);
     menus::beside(s, "tab-more", Side::Right, Align::Center);

@@ -403,6 +403,7 @@ fn idle(s: &State, rows: &mut Vec<Row>) {
         Page::Channel(channel) => Some(channel),
         _ => None,
     };
+    let jump = s.switcher.mode == Mode::Jump;
     let mut waiting: Vec<Row> = {
         let store = s.store();
         let mut found: Vec<_> = store
@@ -418,21 +419,24 @@ fn idle(s: &State, rows: &mut Vec<Row>) {
         waiting.extend(store.threads_unread.then_some(Row::Threads));
         waiting
     };
-    if !waiting.is_empty() {
-        waiting.insert(0, Row::Head("Unreads & drafts"));
-    }
     let mut recent: Vec<Row> = s
         .recent
         .iter()
         .filter(|id| Some(*id) != here)
         .map(|id| Row::Go(Target::Channel(id.clone())))
-        .filter(|row| !waiting.contains(row))
+        .filter(|row| jump || !waiting.contains(row))
         .take(8)
         .collect();
+    if jump {
+        waiting.retain(|row| !recent.contains(row));
+    }
+    if !waiting.is_empty() {
+        waiting.insert(0, Row::Head("Unreads & drafts"));
+    }
     if !recent.is_empty() {
         recent.insert(0, Row::Head("Recent"));
     }
-    if s.switcher.mode == Mode::Jump {
+    if jump {
         // One press of the return key goes back to the conversation before this one.
         rows.append(&mut recent);
         rows.append(&mut waiting);

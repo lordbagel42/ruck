@@ -73,7 +73,7 @@ pub fn open_settings(s: &mut State, tx: &mut Tx) {
 pub fn open_add(s: &mut State, tx: &mut Tx) {
     let rows = vec![
         Item::plain("Create a channel", create::open).into(),
-        Item::plain("Browse channels", |s, tx| directory::open(s, tx)).into(),
+        Item::plain("Browse channels", directory::open).into(),
     ];
     menus::show(s, rows, [0.0, 0.0], tx);
     menus::beside(s, "section-add", Side::Bottom, Align::Start);

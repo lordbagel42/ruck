@@ -123,9 +123,9 @@ fn effects(s: &State) -> El {
 
 /// Shows an effect to everyone.
 pub fn show(s: &mut State, emoji: &str, tx: &mut Tx) {
-    let me = s.store().me.clone();
     let now = tx.clock();
     if let Some(live) = &mut s.huddle.live {
+        let me = live.me.clone();
         let peer = Peer::react(&live.attendee, emoji, ReactionKind::Effect);
         live.tell(huddles::MOMENTS, &peer);
         play(live, emoji, now);

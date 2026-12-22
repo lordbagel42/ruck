@@ -23,7 +23,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rune::{KeyEvent, SharedWindowSpec, TextEdit, Tx, WindowHandle};
+use rune::{El, KeyEvent, SharedWindowSpec, TextEdit, Tx, WindowHandle};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::json;
 use taut_huddle::{Call, Command, Credentials, Device, Devices, End, Fake, Voice};
@@ -78,7 +78,7 @@ pub struct Ui {
     /// What the user writes as the huddle's topic.
     topic: TextEdit,
     /// Whether the direct message that opens next starts a huddle.
-    waits_for_dm: bool,
+    pub waits_for_dm: bool,
     checkup: health::Checkup,
     themes: themes::Themes,
     /// The part of the picker behind the smiley that was open last.
@@ -113,6 +113,10 @@ pub enum Link {
 /// The huddle that the user is in.
 pub struct Live {
     team: Id,
+    /// The user in that workspace.
+    me: Id,
+    /// Whether another workspace is open.
+    away: bool,
     pub channel: Id,
     /// The huddle's ID, once Slack gave the way in.
     pub room: String,
@@ -208,7 +212,27 @@ fn unix_ms() -> i64 {
 /// Whether the user is in the huddle of this conversation, or on the way there.
 pub fn is_in(s: &State, channel: &str) -> bool {
     let live = s.huddle.live.as_ref();
-    live.is_some_and(|live| *live.channel == *channel)
+    live.is_some_and(|live| *live.channel == *channel && live.team == s.store().team.id)
+}
+
+/// Runs something in the workspace of the huddle, which goes on while another one is open.
+/// Returns nothing if there is no huddle or its workspace is gone.
+fn at_home<R>(s: &mut State, run: impl FnOnce(&mut State) -> R) -> Option<R> {
+    let team = s.huddle.live.as_ref()?.team.clone();
+    s.at(&team, run)
+}
+
+fn draw_at_home(s: &State, draw: impl FnOnce(&State) -> El) -> El {
+    let live = s.huddle.live.as_ref();
+    let el = live.and_then(|live| s.draw_at(&live.team, draw));
+    el.unwrap_or_else(rune::el)
+}
+
+/// Opens the workspace of the huddle.
+fn go_home(s: &mut State, tx: &mut Tx) {
+    if let Some(team) = s.huddle.live.as_ref().map(|live| live.team.clone()) {
+        s.open_workspace(&team, tx);
+    }
 }
 
 /// Whether the view draws the huddle's own window.
@@ -284,6 +308,8 @@ fn go_in(s: &mut State, channel: &Id, tx: &mut Tx) {
     let team = s.store().team.id.clone();
     s.huddle.live = Some(Live {
         team,
+        me: me.clone(),
+        away: false,
         channel: channel.clone(),
         room: String::new(),
         attendee: String::new(),
@@ -457,7 +483,8 @@ pub fn leave(s: &mut State, tx: &mut Tx) {
     if !live.room.is_empty() {
         s.plugins.emit_huddle(&json!({"type": "exit"}));
     }
-    if !live.room.is_empty() && live.team == s.store().team.id {
+    if !live.room.is_empty() {
+        let team = live.team.clone();
         let params = vec![
             ("channel_id", live.channel.to_string()),
             ("call_id", live.room.clone()),
@@ -465,8 +492,10 @@ pub fn leave(s: &mut State, tx: &mut Tx) {
             ("reason", "user_left".to_owned()),
         ];
         // The media server tells Slack too, so a failure changes nothing.
-        s.ask("rooms.leave", params, |_, _, _| {});
-        clear_status(s, &live);
+        s.at(&team, |s| {
+            s.ask("rooms.leave", params, |_, _, _| {});
+            clear_status(s, &live);
+        });
     }
     if let Some(window) = s.huddle.window.take() {
         window.close();
@@ -602,14 +631,28 @@ fn load_thread(s: &mut State) -> bool {
 
 /// Takes what the call says, and does what is due. Returns whether anything changed.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let open = s.store().team.id.clone();
+    let Some(live) = &mut s.huddle.live else {
+        return false;
+    };
+    let away = live.team != open;
+    let moved = std::mem::replace(&mut live.away, away) != away;
+    let changed = at_home(s, |s| tick_at_home(s, now, tx));
+    changed.map_or_else(
+        || {
+            // Slack ended the session, or the user removed the workspace.
+            leave(s, tx);
+            true
+        },
+        |changed| changed | moved,
+    )
+}
+
+fn tick_at_home(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let Some(live) = &s.huddle.live else {
         return false;
     };
-    // The huddle belongs to the workspace in which it started.
-    if live.team != s.store().team.id {
-        leave(s, tx);
-        return true;
-    }
+    let away = live.away;
     let events: Vec<_> = live
         .events
         .iter()
@@ -619,7 +662,8 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     for event in events {
         changed |= heard(s, event, now, tx);
     }
-    changed |= load_thread(s);
+    // A workspace that is not open keeps no threads.
+    changed |= !away && load_thread(s);
     changed |= video::tick(s, now, tx);
     health::tick(s, now, tx);
     let me = s.store().me.clone();
@@ -866,8 +910,8 @@ fn react_from(live: &mut Live, user: &Id, emoji: &str, now: f64) {
 // ---- what the user does ----
 
 pub fn set_muted(s: &mut State, muted: bool) {
-    let me = s.store().me.clone();
     if let Some(live) = &mut s.huddle.live {
+        let me = live.me.clone();
         live.muted = muted;
         live.send(Command::Mute(muted));
         for person in live.people.iter_mut().filter(|person| person.user == me) {
@@ -888,9 +932,9 @@ pub fn toggle_mute(s: &mut State) {
 
 /// Puts a sticker on the user's own tile. The same one again takes it off.
 pub fn set_sticker(s: &mut State, emoji: &str, tx: &Tx) {
-    let me = s.store().me.clone();
     let now = tx.clock();
     if let Some(live) = &mut s.huddle.live {
+        let me = live.me.clone();
         live.sticker = (live.sticker.as_deref() != Some(emoji)).then(|| emoji.to_owned());
         match &live.sticker {
             Some(emoji) => live.stickers.insert(me.clone(), (emoji.clone(), now)),
@@ -903,9 +947,9 @@ pub fn set_sticker(s: &mut State, emoji: &str, tx: &Tx) {
 }
 
 pub fn react(s: &mut State, emoji: &str, tx: &mut Tx) {
-    let me = s.store().me.clone();
     let now = tx.clock();
     if let Some(live) = &mut s.huddle.live {
+        let me = live.me.clone();
         let peer = Peer::react(&live.attendee, emoji, ReactionKind::Standard);
         live.tell(huddles::MOMENTS, &peer);
         react_from(live, &me, emoji, now);
@@ -929,7 +973,7 @@ fn ask_to_mute(s: &State, user: &Id) {
         };
         live.tell(huddles::MOMENTS, &peer);
     }
-    tell_mute(s, &s.store().me, user);
+    tell_mute(s, &live.me, user);
 }
 
 fn use_device(s: &mut State, input: bool, id: Option<String>) {
@@ -952,15 +996,17 @@ pub fn invite(s: &mut State, user: &Id) {
         ("room_id", live.room.clone()),
         ("user_id", user.to_string()),
     ];
-    let name = s.user_name(user);
-    s.ask("rooms.notifyMember", params, move |s, result, tx| {
-        s.toast(
-            match result {
-                Ok(_) => format!("{name} was asked to join"),
-                Err(error) => format!("Could not ask {name} to join. {error}"),
-            },
-            tx,
-        );
+    at_home(s, |s| {
+        let name = s.user_name(user);
+        s.ask("rooms.notifyMember", params, move |s, result, tx| {
+            s.toast(
+                match result {
+                    Ok(_) => format!("{name} was asked to join"),
+                    Err(error) => format!("Could not ask {name} to join. {error}"),
+                },
+                tx,
+            );
+        });
     });
 }
 
@@ -1044,7 +1090,8 @@ pub fn show_window(s: &mut State, tx: &mut Tx) {
     {
         return tx.focus_window(WINDOW);
     }
-    let title = format!("Huddle in {}", s.channel_name(&live.channel));
+    let name = s.draw_at(&live.team, |s| s.channel_name(&live.channel));
+    let title = format!("Huddle in {}", name.unwrap_or_default());
     let spec = SharedWindowSpec::new(WINDOW, title, SMALL, crate::view::view)
         .min_size((420.0, 300.0))
         .on_key_capture(on_key)

@@ -81,6 +81,22 @@ fn film(s: &mut State, videos: &[(&str, bool)]) {
     }
 }
 
+fn go_away(s: &mut State, tx: &mut Tx) {
+    if let Some(place) = s.places().into_iter().find(|place| !place.open) {
+        s.open_workspace(&place.id, tx);
+    }
+}
+
+/// The huddle goes on while another workspace is open.
+pub fn away(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, go_away);
+}
+
+/// The same in the main window.
+pub fn away_bar(s: &mut State, tx: &mut Tx) {
+    then(s, tx, go_away);
+}
+
 /// The user and Ada have their cameras on.
 pub fn cameras(s: &mut State, tx: &mut Tx) {
     pose(s, tx, |s, tx| {

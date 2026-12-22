@@ -223,7 +223,10 @@ fn a_workspace_that_is_not_open_stays_connected() {
 
     window.press_with(key('2'), CTRL);
     window.until("the other one", |s| here(s) == "garden");
-    let side = |s: &State| s.sides[0].store.connected && s.sides[0].store.booted;
+    let side = |s: &State| {
+        let store = s.sides[0].store.borrow();
+        store.connected && store.booted
+    };
     assert!(side(&window.rt.state));
     let before = marks(&window.rt.state, 0).mentions;
     let mock = window.rt.state.sides[0].mock.as_ref().unwrap();

@@ -27,6 +27,10 @@ const SMALL_TILE: f32 = 150.0;
 const LEAST_TILE: f32 = 106.0;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    super::draw_at_home(s, |s| window(s, cx))
+}
+
+fn window(s: &State, cx: &mut Cx<State>) -> El {
     crate::view::set_mode(s, cx);
     let size = cx.window_size();
     let scale = cx.env().scale;
@@ -555,16 +559,21 @@ fn person(
 
 /// What the user can do with a person in the huddle.
 fn tile_rows(s: &State, user: &Id) -> Vec<Row> {
-    let me = *user == s.store().me;
-    let (muted, hidden) = s.huddle.live.as_ref().map_or((false, false), |live| {
-        let person = live.people.iter().find(|person| person.user == *user);
-        (person.is_some_and(|person| person.muted), live.hides_self)
-    });
+    let (me, muted, hidden) = s
+        .huddle
+        .live
+        .as_ref()
+        .map_or((false, false, false), |live| {
+            let person = live.people.iter().find(|person| person.user == *user);
+            let muted = person.is_some_and(|person| person.muted);
+            (*user == live.me, muted, live.hides_self)
+        });
     let to = user.clone();
     let mut rows = vec![
         Item::plain("View profile", move |s, tx| {
             overlay::moved(s, false);
             tx.focus_window("main");
+            super::go_home(s, tx);
             s.open_profile(&to, tx);
         })
         .into(),
@@ -585,6 +594,7 @@ fn tile_rows(s: &State, user: &Id) -> Vec<Row> {
         Item::plain("Send a message", move |s, tx| {
             overlay::moved(s, false);
             tx.focus_window("main");
+            super::go_home(s, tx);
             s.message_people(std::slice::from_ref(&to), tx);
         })
         .into(),
@@ -594,7 +604,7 @@ fn tile_rows(s: &State, user: &Id) -> Vec<Row> {
         rows.push(
             Item::plain("Ask to mute", move |s, tx| {
                 super::ask_to_mute(s, &to);
-                let name = s.user_name(&to);
+                let name = super::at_home(s, |s| s.user_name(&to)).unwrap_or_default();
                 s.toast(format!("{name} was asked to mute"), tx);
             })
             .into(),
@@ -706,6 +716,9 @@ fn thread(s: &State, live: &Live, cx: &mut Cx<State>) -> El {
                 .children(s.plugins.huddle_tab::<State>(plugin)),
         );
     }
+    if live.away {
+        return pane.child(elsewhere(s));
+    }
     let Some(root) = live.thread else {
         return pane.child(about(s, live));
     };
@@ -731,6 +744,28 @@ fn thread(s: &State, live: &Live, cx: &mut Cx<State>) -> El {
         )
     };
     pane.child(composer::view(s, &live.channel, Some(root), cx))
+}
+
+/// In place of the thread while another workspace is open, because messages go to that one.
+fn elsewhere(s: &State) -> El {
+    let team = s.store().team.name.clone();
+    col()
+        .w_full()
+        .px(16.0)
+        .pt(18.0)
+        .gap(12.0)
+        .items_start()
+        .child(
+            text(format!("The thread of this huddle is in {team}."))
+                .font(theme::BODY)
+                .color(theme::muted())
+                .w_full()
+                .wrap(),
+        )
+        .child(
+            ui::small_button("huddle-home", &format!("Open {team}"), ui::Look::Plain)
+                .on_press(super::go_home),
+        )
 }
 
 fn about(s: &State, live: &Live) -> El {

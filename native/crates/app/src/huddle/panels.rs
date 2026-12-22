@@ -206,6 +206,8 @@ fn people(s: &State) -> El {
 }
 
 fn open_invite(s: &mut State, tx: &mut Tx) {
+    // The window looks for people in the open workspace.
+    super::go_home(s, tx);
     let Some(live) = &s.huddle.live else { return };
     let channel = live.channel.clone();
     if matches!(s.overlay, Some(Overlay::Huddle(_))) {
@@ -426,8 +428,13 @@ pub fn toggle_self(s: &mut State) {
 pub fn open_more(s: &mut State, tx: &mut Tx) {
     let Some(live) = &s.huddle.live else { return };
     let (channel, to, hidden) = (live.channel.clone(), live.channel.clone(), live.hides_self);
-    let place = ui::place_name(s, &channel);
-    let topic = s.store().huddle(&channel).map(|huddle| huddle.name.clone());
+    let facts = super::at_home(s, |s| {
+        let topic = s.store().huddle(&channel).map(|huddle| huddle.name.clone());
+        (ui::place_name(s, &channel), super::link(s, &channel), topic)
+    });
+    let Some((place, link, topic)) = facts else {
+        return;
+    };
     let topic = if topic.is_some_and(|topic| !topic.is_empty()) {
         "Edit topic"
     } else {
@@ -437,13 +444,13 @@ pub fn open_more(s: &mut State, tx: &mut Tx) {
     let rows = vec![
         Item::plain("Invite people", open_invite).into(),
         Item::plain("Copy huddle link", move |s, tx| {
-            let link = super::link(s, &channel);
-            menus::copy(s, link, "the link", tx);
+            menus::copy(s, link.clone(), "the link", tx);
         })
         .into(),
         Item::plain(format!("Go to {place}"), move |s, tx| {
             overlay::moved(s, false);
             tx.focus_window("main");
+            super::go_home(s, tx);
             s.open_channel(&to, tx);
         })
         .into(),
@@ -476,11 +483,13 @@ pub fn open_more(s: &mut State, tx: &mut Tx) {
 
 fn open_topic(s: &mut State, tx: &mut Tx) {
     let Some(live) = &s.huddle.live else { return };
-    let topic = s
-        .store()
-        .huddle(&live.channel)
-        .map(|huddle| huddle.name.clone());
-    s.huddle.topic = TextEdit::new(topic.unwrap_or_default());
+    let topic = s.draw_at(&live.team, |s| {
+        let store = s.store();
+        store
+            .huddle(&live.channel)
+            .map(|huddle| huddle.name.clone())
+    });
+    s.huddle.topic = TextEdit::new(topic.flatten().unwrap_or_default());
     overlay::push(s, Overlay::Huddle(Panel::Topic));
     tx.focus_when_shown("huddle-topic", true);
 }
@@ -492,10 +501,12 @@ fn save_topic(s: &mut State, tx: &mut Tx) {
         ("room_name", s.huddle.topic.text.trim().to_owned()),
     ];
     overlay::close(s, tx);
-    s.ask("screenhero.rooms.rename", params, |s, result, tx| {
-        if let Err(error) = result {
-            s.toast(format!("Could not change the topic. {error}"), tx);
-        }
+    super::at_home(s, |s| {
+        s.ask("screenhero.rooms.rename", params, |s, result, tx| {
+            if let Err(error) = result {
+                s.toast(format!("Could not change the topic. {error}"), tx);
+            }
+        });
     });
 }
 

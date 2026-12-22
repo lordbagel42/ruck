@@ -2,6 +2,7 @@
 //! unread marks and notifications are right and a switch shows it at once. It gives up what only
 //! an open workspace needs: old messages, presence and views.
 
+use std::cell::RefCell;
 use std::time::Instant;
 
 use rune::Tx;
@@ -17,7 +18,7 @@ use crate::{activity, canvas, composer, huddle, lists, messages, notify, setting
 #[derive(Default)]
 pub struct Side {
     pub engine: Option<Engine>,
-    pub store: Store,
+    pub store: RefCell<Store>,
     pub link: Link,
     pub mock: Option<taut_mock::Mock>,
     pub origin: String,
@@ -29,7 +30,7 @@ pub struct Side {
     lists: lists::Ui,
     activity: activity::Ui,
     asks: Asks,
-    names: Names,
+    names: RefCell<Names>,
     marks: Marks,
 }
 
@@ -54,14 +55,15 @@ pub struct Place {
 }
 
 impl Side {
-    fn id(&self) -> &Id {
-        &self.store.team.id
+    fn id(&self) -> Id {
+        self.store.borrow().team.id.clone()
     }
 
     fn count(&mut self) -> bool {
+        let store = self.store.get_mut();
         let marks = Marks {
-            mentions: self.store.total_mentions(),
-            unread: self.store.any_unread(),
+            mentions: store.total_mentions(),
+            unread: store.any_unread(),
         };
         std::mem::replace(&mut self.marks, marks) != marks
     }
@@ -72,7 +74,7 @@ impl State {
     fn swap(&mut self, side: &mut Side) {
         use std::mem::swap;
         swap(&mut self.engine, &mut side.engine);
-        swap(&mut *self.store_mut(), &mut side.store);
+        self.shared.store.swap(&side.store);
         swap(&mut self.link, &mut side.link);
         swap(&mut self.mock, &mut side.mock);
         swap(&mut *self.shared.test_origin.borrow_mut(), &mut side.origin);
@@ -84,29 +86,66 @@ impl State {
         swap(&mut self.lists, &mut side.lists);
         swap(&mut self.activity, &mut side.activity);
         swap(&mut self.asks, &mut side.asks);
-        swap(self.names.get_mut(), &mut side.names);
+        self.names.swap(&side.names);
+    }
+
+    /// Runs something in a connected workspace, as if it were the open one. Returns nothing if
+    /// the workspace is gone.
+    pub fn at<R>(&mut self, team: &Id, run: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        if self.store().team.id == *team {
+            return self.engine.is_some().then(|| run(self));
+        }
+        let known = |side: &Side| side.engine.is_some() && side.id() == *team;
+        let at = self.sides.iter().position(known)?;
+        let mut side = self.sides.remove(at);
+        self.swap(&mut side);
+        let out = run(self);
+        let wanted = self.store_mut().take_wanted();
+        self.send(wanted);
+        self.swap(&mut side);
+        self.sides.insert(at, side);
+        Some(out)
+    }
+
+    /// Draws something of a workspace, as if it were the open one.
+    pub fn draw_at<R>(&self, team: &Id, draw: impl FnOnce(&Self) -> R) -> Option<R> {
+        if self.store().team.id == *team {
+            return Some(draw(self));
+        }
+        let side = self.sides.iter().find(|side| side.id() == *team)?;
+        let turn = || {
+            self.shared.store.swap(&side.store);
+            self.names.swap(&side.names);
+        };
+        turn();
+        let out = draw(self);
+        turn();
+        Some(out)
     }
 
     /// Every workspace, in the order of the shortcuts.
     pub fn places(&self) -> Vec<Place> {
         let store = self.store();
         let saved = self.workspaces.list.iter();
-        let mut ids: Vec<&Id> = saved.map(|saved| &saved.id).collect();
-        let mut tests: Vec<&Id> = self.sides.iter().map(Side::id).collect();
-        tests.push(&store.team.id);
+        let mut ids: Vec<Id> = saved.map(|saved| saved.id.clone()).collect();
+        let mut tests: Vec<Id> = self.sides.iter().map(Side::id).collect();
+        tests.push(store.team.id.clone());
         tests.retain(|id| !id.is_empty() && !ids.contains(id));
         tests.sort_unstable();
         ids.extend(tests);
         let places = ids.into_iter().filter_map(|id| {
-            let open = *id == store.team.id;
+            let open = id == store.team.id;
             let side = self.sides.iter().find(|side| side.id() == id);
+            let aside = side.map(|side| side.store.borrow());
             let team = if open {
                 Some(&store.team)
             } else {
-                side.map(|side| &side.store.team)
+                aside
+                    .as_ref()
+                    .map(|store| &store.team)
                     .filter(|team| !team.name.is_empty())
             };
-            let saved = self.workspaces.get(id);
+            let saved = self.workspaces.get(&id);
             let address = match (team, saved) {
                 (Some(team), _) if !team.domain.is_empty() => {
                     format!("{}.slack.com", team.domain)
@@ -118,12 +157,15 @@ impl State {
                 _ => String::new(),
             };
             Some(Place {
-                id: id.clone(),
                 name: team
                     .map(|team| &team.name)
                     .or(saved.map(|s| &s.name))?
                     .clone(),
-                icon: team.map_or(saved.and_then(|s| s.icon.clone()), |team| team.icon.clone()),
+                icon: team.map_or_else(
+                    || saved.and_then(|s| s.icon.clone()),
+                    |team| team.icon.clone(),
+                ),
+                id,
                 address,
                 open,
                 signed_out: side.is_some_and(|side| side.engine.is_none()),
@@ -147,7 +189,7 @@ impl State {
     pub fn start_sides(&mut self) {
         let open = self.store().team.id.clone();
         for workspace in self.workspaces.list.clone() {
-            let known = self.sides.iter().any(|side| *side.id() == workspace.id);
+            let known = self.sides.iter().any(|side| side.id() == workspace.id);
             if workspace.id != open && !known {
                 self.start_side(workspace);
             }
@@ -156,10 +198,11 @@ impl State {
 
     fn start_side(&mut self, workspace: Workspace) {
         let mut side = Side::default();
-        side.store.reset();
-        side.store.team.id = workspace.id.clone();
-        side.store.team.name = workspace.name;
-        side.store.team.icon = workspace.icon;
+        let store = side.store.get_mut();
+        store.reset();
+        store.team.id = workspace.id.clone();
+        store.team.name = workspace.name;
+        store.team.icon = workspace.icon;
         side.link = Link::aside(workspace.session.clone(), true);
         side.link.copy = self.files.load_copy(&workspace.id, self.waker.clone());
         side.engine = self.start_engine(workspace.session).ok();
@@ -173,7 +216,7 @@ impl State {
         };
         let session = crate::connection::test_session(&mock);
         let mut side = Side::default();
-        side.store.reset();
+        side.store.get_mut().reset();
         side.origin = mock.url();
         side.link = Link::aside(session.clone(), false);
         side.engine = self.start_engine(session).ok();
@@ -186,7 +229,8 @@ impl State {
         if self.engine.is_none() || self.store().team.id.is_empty() {
             return self.leave_workspace();
         }
-        huddle::leave(self, tx);
+        // A huddle goes on, but not the way to one.
+        self.huddle.waits_for_dm = false;
         messages::leaving(self, tx);
         composer::sync::flush(self, tx);
         canvas::tick(self, f64::INFINITY, tx);
@@ -202,7 +246,7 @@ impl State {
         let open = self.last_channel();
         self.store_mut().rest(open.as_ref(), thread);
         let mut side = Side::default();
-        side.store.reset();
+        side.store.get_mut().reset();
         self.swap(&mut side);
         side.count();
         self.sides.push(side);
@@ -260,7 +304,7 @@ impl State {
             return;
         }
         tx.instant();
-        let known = self.sides.iter().position(|side| side.id() == id);
+        let known = self.sides.iter().position(|side| side.id() == *id);
         let side = known.map(|at| self.sides.remove(at));
         let side = side.filter(|side| side.engine.is_some());
         if side.is_none() && self.workspaces.get(id).is_none() {
@@ -279,7 +323,7 @@ impl State {
 
     /// Forgets a workspace that is not open.
     pub fn drop_side(&mut self, id: &Id) {
-        self.sides.retain(|side| side.id() != id);
+        self.sides.retain(|side| side.id() != *id);
     }
 
     /// Handles what arrived for the workspaces that are not open. Returns whether the window must
@@ -290,9 +334,10 @@ impl State {
         for side in &mut sides {
             if let Some(copy) = side.link.take_copy() {
                 let open = copy.open;
-                if !side.store.booted {
-                    side.store.restore(copy.store);
-                    side.store.rest(open.as_ref(), None);
+                let store = side.store.get_mut();
+                if !store.booted {
+                    store.restore(copy.store);
+                    store.rest(open.as_ref(), None);
                 }
                 if side.recent.is_empty() {
                     side.recent = copy.recent;
@@ -350,7 +395,10 @@ impl State {
             }
             Event::Canvas(_) | Event::CanvasFailed { .. } => canvas::landed(self, &notice, tx),
             Event::Message { channel, .. } => self.store_mut().limit(channel),
-            Event::HuddleInvite { .. } | Event::HuddleInviteGone(_) => {
+            Event::HuddleEntry { .. }
+            | Event::Huddle { .. }
+            | Event::HuddleInvite { .. }
+            | Event::HuddleInviteGone(_) => {
                 huddle::landed(self, &notice, tx);
             }
             _ => {}
@@ -365,7 +413,7 @@ impl State {
         let waits = |s: &Self| {
             s.sides
                 .iter()
-                .any(|s| s.engine.is_some() && !s.store.booted)
+                .any(|s| s.engine.is_some() && !s.store.borrow().booted)
         };
         while waits(self) && Instant::now() < limit {
             std::thread::sleep(std::time::Duration::from_millis(5));

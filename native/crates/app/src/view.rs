@@ -305,6 +305,10 @@ pub const SCENES: &[Scene] = &[
     ("huddle-sharing", |s| {
         s.scene = Some(huddle::scenes::sharing);
     }),
+    ("huddle-away", |s| s.scene = Some(huddle::scenes::away)),
+    ("huddle-away-bar", |s| {
+        s.scene = Some(huddle::scenes::away_bar);
+    }),
     ("huddle-invite", |s| s.scene = Some(huddle::scenes::invite)),
     ("thread", |s| s.scene = Some(messages::scenes::thread)),
     ("threads", |s| {

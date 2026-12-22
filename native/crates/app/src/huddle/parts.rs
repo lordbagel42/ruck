@@ -15,15 +15,24 @@ use crate::{chrome, menus, theme, ui};
 pub fn bar(s: &State) -> Option<El> {
     let live = s.huddle.live.as_ref()?;
     let look = s.prefs.chrome();
-    let place = ui::place_name(s, &live.channel);
-    let direct = s
-        .store()
-        .channel(&live.channel)
-        .is_some_and(|known| known.is_dm());
+    let facts = s.draw_at(&live.team, |s| {
+        let store = s.store();
+        let direct = store
+            .channel(&live.channel)
+            .is_some_and(|known| known.is_dm());
+        let team = store.team.name.clone();
+        (ui::place_name(s, &live.channel), direct, team)
+    });
+    let (place, direct, team) = facts?;
     let title = match (live.link, direct) {
         (super::Link::Connecting, _) => format!("Joining the huddle in {place}…"),
         (_, true) => format!("Huddle with {place}"),
         _ => format!("Huddle in {place}"),
+    };
+    let title = if live.away {
+        format!("{title} · {team}")
+    } else {
+        title
     };
     Some(
         row()

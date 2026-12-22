@@ -57,15 +57,17 @@ pub fn load(s: &mut State) {
         return;
     }
     s.huddle.themes.list = Some(Vec::new());
-    s.ask("huddles.listBackgrounds", Vec::new(), |s, result, _| {
-        let Ok(answer) = result else {
-            s.huddle.themes.list = None;
-            return;
-        };
-        let list = answer["backgrounds"].as_array().into_iter().flatten();
-        let mut list: Vec<Theme> = list.filter_map(Theme::read).collect();
-        list.sort_by_key(|theme| theme.order);
-        s.huddle.themes.list = Some(list);
+    super::at_home(s, |s| {
+        s.ask("huddles.listBackgrounds", Vec::new(), |s, result, _| {
+            let Ok(answer) = result else {
+                s.huddle.themes.list = None;
+                return;
+            };
+            let list = answer["backgrounds"].as_array().into_iter().flatten();
+            let mut list: Vec<Theme> = list.filter_map(Theme::read).collect();
+            list.sort_by_key(|theme| theme.order);
+            s.huddle.themes.list = Some(list);
+        });
     });
 }
 
@@ -96,7 +98,8 @@ pub fn backdrop(s: &State, live: &Live) -> Option<El> {
 
 pub fn open(s: &mut State, tx: &mut Tx) {
     let Some(live) = &s.huddle.live else { return };
-    s.huddle.themes.chosen = current(s, live);
+    let chosen = s.draw_at(&live.team, |s| current(s, live));
+    s.huddle.themes.chosen = chosen.unwrap_or_default();
     load(s);
     tx.instant();
     overlay::push(s, Overlay::Huddle(Panel::Themes));
@@ -109,10 +112,12 @@ fn save(s: &mut State, tx: &mut Tx) {
         ("huddle_id", live.room.clone()),
         ("background_id", s.huddle.themes.chosen.clone()),
     ];
-    s.ask("huddles.update", params, |s, result, tx| {
-        if let Err(error) = result {
-            s.toast(format!("Could not change the theme. {error}"), tx);
-        }
+    super::at_home(s, |s| {
+        s.ask("huddles.update", params, |s, result, tx| {
+            if let Err(error) = result {
+                s.toast(format!("Could not change the theme. {error}"), tx);
+            }
+        });
     });
 }
 

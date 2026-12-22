@@ -28,7 +28,10 @@ fn count(s: &State) -> usize {
 
 /// The user in the huddle of #general.
 fn inside() -> Window {
-    let mut window = Window::new();
+    inside_of(Window::new())
+}
+
+fn inside_of(mut window: Window) -> Window {
     let channel = general(&window);
     window.run(|s, tx| s.open_channel(&channel, tx));
     window.click("huddle");
@@ -404,4 +407,79 @@ fn an_effect_flies_and_a_theme_changes_for_everyone() {
         let huddle = store.huddle(&channel);
         huddle.is_some_and(|huddle| huddle.theme == "RED_DESERT")
     });
+}
+
+/// The mock of the workspace in which the huddle runs, while the other one is open.
+fn home(s: &State) -> &taut_mock::Mock {
+    s.sides[0].mock.as_ref().unwrap()
+}
+
+#[test]
+fn a_huddle_goes_on_in_a_workspace_that_is_not_open() {
+    let mut window = inside_of(Window::pair());
+    let channel = general(&window);
+    let me = window.rt.state.store().me.clone();
+    let other = window.rt.state.places()[1].id.clone();
+    window.run(|s, tx| s.open_workspace(&other, tx));
+    window.until("the other workspace", |s| {
+        s.store().booted && s.store().me != me && !s.sides.is_empty()
+    });
+    assert!(window.rt.state.huddle.live.is_some());
+    home(&window.rt.state).come("UADA", &channel, Voice::Tone(300.0), false);
+    window.until("ada comes and speaks", |s| {
+        count(s) == 2 && s.huddle.live.as_ref().unwrap().is_speaking("UADA")
+    });
+
+    // The window knows the people of its own workspace.
+    turn(&mut window);
+    let labels = |window: &Window| -> Vec<String> {
+        let all = window.rt.elements().into_iter();
+        all.filter_map(|one| one.label).collect()
+    };
+    let ada = labels(&window);
+    assert!(ada.iter().any(|label| label.starts_with("Ada")), "{ada:?}");
+    window.click("huddle-mic");
+    let live = window.rt.state.huddle.live.as_ref().unwrap();
+    assert!(live.muted && live.people[0].muted && live.people[0].user == me);
+    window.run(super::themes::open);
+    window.until("the themes", |s| !s.huddle.themes.is_empty());
+    window.click("huddle-theme-RED_DESERT");
+    window.click("huddle-theme-save");
+    let home_store = |s: &State, look: &dyn Fn(&taut_slack::Store) -> bool| {
+        s.sides
+            .first()
+            .is_some_and(|side| look(&side.store.borrow()))
+    };
+    window.until("slack tells about the theme", |s| {
+        home_store(s, &|store| {
+            let huddle = store.huddle(&channel);
+            huddle.is_some_and(|huddle| huddle.theme == "RED_DESERT")
+        })
+    });
+
+    window.click("huddle-leave");
+    assert!(window.rt.state.huddle.live.is_none());
+    window.until("the user is out", |s| {
+        home_store(s, &|store| {
+            let huddle = store.huddle(&channel);
+            huddle.is_none_or(|huddle| !huddle.people.contains(&me))
+        })
+    });
+    assert_eq!(
+        window.rt.state.store().team.id,
+        other,
+        "the other one is still open"
+    );
+}
+
+#[test]
+fn a_huddle_ends_with_its_workspace() {
+    let mut window = inside_of(Window::pair());
+    let places = window.rt.state.places();
+    let (home, other) = (places[0].id.clone(), places[1].id.clone());
+    window.run(|s, tx| s.open_workspace(&other, tx));
+    window.frame();
+    assert!(window.rt.state.huddle.live.is_some());
+    window.run(|s, tx| s.forget_workspace(&home, tx));
+    window.until("the huddle ends", |s| s.huddle.live.is_none());
 }

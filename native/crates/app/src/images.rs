@@ -490,7 +490,8 @@ fn haze(rgba: &mut [u8], width: usize, height: usize) {
             std::mem::swap(&mut now, &mut next);
         }
     }
-    for (pixel, blurred) in rgba.chunks_exact_mut(4).zip(now.chunks_exact(4)) {
+    let (pixels, _) = rgba.as_chunks_mut::<4>();
+    for (pixel, blurred) in pixels.iter_mut().zip(now.as_chunks::<4>().0) {
         for (value, blurred) in pixel[..3].iter_mut().zip(blurred) {
             *value = (blurred * HAZE_LIGHT).round() as u8;
         }

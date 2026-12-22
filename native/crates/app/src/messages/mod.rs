@@ -57,12 +57,15 @@ const SHOWN: usize = 8;
 /// is not at its end, where it would follow what comes.
 const BELOW: usize = 50;
 
+/// The key of the message at the top of a list, and where it is. None is the end.
+type Place = Option<(String, f32)>;
+
 #[derive(Default)]
 pub struct Ui {
     /// The lists that are open: of the page, of the side pane and of the split card.
     open: Vec<Reading>,
-    /// The reader's place in each conversation and thread they left. None is the end.
-    places: FxHashMap<(Id, Option<Ts>), Option<(String, f32)>>,
+    /// The reader's place in each conversation and thread they left.
+    places: FxHashMap<(Id, Option<Ts>), Place>,
     hovered: Option<(Spot, Ts)>,
     /// When an arrow key last went to a message. Then `hovered` is not where the pointer is.
     stepped: Option<f64>,

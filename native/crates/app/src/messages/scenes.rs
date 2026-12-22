@@ -26,6 +26,20 @@ pub fn thread(s: &mut State, tx: &mut Tx) {
     }
 }
 
+/// The newest thread of a private channel, beside the message that began it.
+pub fn private_thread(s: &mut State, tx: &mut Tx) {
+    let id = {
+        let store = s.store();
+        let found = store.channels().find(|channel| channel.name == "team-1");
+        found.map(|channel| channel.id.clone())
+    };
+    if let Some(id) = id {
+        s.open_channel(&id, tx);
+        s.settle(tx);
+        thread(s, tx);
+    }
+}
+
 /// The menu of a moderator.
 pub fn moderation(s: &mut State, tx: &mut Tx) {
     s.store_mut().moderates = Some(taut_slack::store::Moderates {

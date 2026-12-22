@@ -527,6 +527,9 @@ pub const SCENES: &[Scene] = &[
         s.scene = Some(messages::scenes::thread_find);
     }),
     ("thread", |s| s.scene = Some(messages::scenes::thread)),
+    ("thread-private", |s| {
+        s.scene = Some(messages::scenes::private_thread);
+    }),
     ("thread-moderation", |s| {
         s.scene = Some(messages::scenes::moderation);
     }),
@@ -755,10 +758,16 @@ fn draw(s: &State, cx: &mut Cx<State>) -> El {
     let room = cx.window_width() - chrome::RAIL - 4.0;
     // The split card takes its room from the page and the side pane.
     let room = split.map_or(room, |split| room - split - GAP - sidebar::docked_width(s));
-    let pane_width = pane_width(s, cx.window_width() - chrome::RAIL - 4.0, room);
+    let window = cx.window_width() - chrome::RAIL - 4.0;
+    let page_width = room.min(window - sidebar::docked_width(s));
+    // The first width is Slack's: under a channel's header a part of the page, else of the window.
+    let first = match s.page {
+        Page::Channel(_) => page_width * 0.4,
+        _ => window * 0.3,
+    };
+    let pane_width = pane_width(s, first, room);
     let pane_alone = s.pane.is_some() && room - pane_width < MIN_PAGE;
     let split_alone = split.is_some() && room < MIN_CARD;
-    let page_width = room.min(cx.window_width() - chrome::RAIL - 4.0 - sidebar::docked_width(s));
     let beside = if s.pane.is_some() && !pane_alone {
         pane_width
     } else {
@@ -942,9 +951,9 @@ fn side(s: &State, width: f32, alone: bool, cx: &mut Cx<State>) -> Option<El> {
     Some(place)
 }
 
-/// The width of the side pane in this room. As in Slack, it takes 30 % of the window at first.
-pub fn pane_width(s: &State, window: f32, room: f32) -> f32 {
-    let width = s.prefs.pane_width.unwrap_or((window * 0.3).round());
+/// The width of the side pane in this room, or its first width when the user never changed it.
+pub fn pane_width(s: &State, first: f32, room: f32) -> f32 {
+    let width = s.prefs.pane_width.unwrap_or(first.round());
     width.clamp(300.0, (room * 0.6).max(300.0))
 }
 

@@ -46,6 +46,12 @@ impl Spot {
         }
     }
 
+    /// Whether the thread of this message is open beside its channel.
+    fn shows_thread(&self, s: &State, ts: Ts) -> bool {
+        let open = |pane: Option<&Pane>| matches!(pane, Some(Pane::Thread { channel, root }) if *root == ts && *channel == self.channel);
+        self.thread.is_none() && !self.split && (open(s.pane.as_ref()) || open(s.split.last()))
+    }
+
     /// Whether the cards of links have no room for their words. The limit is Slack's.
     pub fn is_narrow(&self, s: &State) -> bool {
         let side = !self.split
@@ -119,6 +125,7 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
     let hovered = ui.is_hovered(spot, message.ts);
     (hovered, hovered && s.overlay.is_some()).hash(&mut hash);
     ui.is_marked(spot, message.ts).hash(&mut hash);
+    spot.shows_thread(s, message.ts).hash(&mut hash);
     ui.folds().hash(&mut hash);
     ui.media.version(spot, message.ts).hash(&mut hash);
     s.pictures.changes().hash(&mut hash);
@@ -627,6 +634,10 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         out = out.fill(theme::edit_wash());
     } else if s.messages.is_marked(spot, message.ts) {
         out = out.fill(theme::mention_wash());
+    } else if spot.shows_thread(s, message.ts) {
+        out = out
+            .fill(theme::yellow_wash())
+            .hover_fill(theme::yellow_wash());
     } else if let Some(tint) = tint {
         out = out.fill(tint);
     } else if hovered && s.overlay.is_some() {

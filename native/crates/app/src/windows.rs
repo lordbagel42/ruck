@@ -502,7 +502,7 @@ pub fn draw(s: &State, cx: &mut Cx<State>) -> El {
     let root = el().key("root").w_full().h_full();
     let width = cx.window_width() - 8.0;
     let one = cx.window_width() <= ONE_COLUMN;
-    let pane_width = view::pane_width(s, width, width);
+    let pane_width = view::pane_width(s, width * 0.3, width);
     let alone = s.pane.is_some() && one;
     let beside = if s.pane.is_some() && !alone {
         pane_width

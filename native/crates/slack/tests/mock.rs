@@ -591,6 +591,51 @@ fn the_last_choice_wins_where_an_earlier_one_is_slow() {
     there.until("the vote comes back", voted);
 }
 
+/// A load of Activity shows the changes that the user made before it, also slow ones.
+#[test]
+fn activity_loads_after_its_changes() {
+    let mock = mock();
+    let app = App::new(&mock, ME);
+    let send = |id, method: &str, params: &[(&str, &str)]| {
+        let params = params.iter();
+        app.engine.send(Cmd::Call {
+            id,
+            plugin: false,
+            method: method.into(),
+            params: params.map(|(a, b)| ((*a).into(), (*b).into())).collect(),
+        });
+    };
+    let feed = |id| {
+        send(id, "activity.feed", &[("limit", "5")]);
+        let end = Instant::now() + LIMIT;
+        loop {
+            assert!(Instant::now() < end, "no answer to {id}");
+            if let Some(Event::Called { id: of, result }) =
+                app.engine.wait(Duration::from_millis(50))
+                && of == id
+            {
+                let items = result.unwrap()["items"].as_array().unwrap().clone();
+                return items
+                    .iter()
+                    .map(|item| item["key"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>();
+            }
+        }
+    };
+    let before = feed(1);
+    let one = [("type", "at_user"), ("key", &*before[0])];
+    send(2, "activity.archive", &one);
+    assert!(!feed(3).contains(&before[0]));
+    control(
+        &app,
+        &mock,
+        "fail",
+        serde_json::json!({"method": "activity.unarchive", "retry_after": 1}),
+    );
+    send(4, "activity.unarchive", &one);
+    assert_eq!(feed(5), before);
+}
+
 /// The mock refuses a file until the socket says that it exists.
 #[test]
 fn new_files_are_shared_once_slack_has_made_them() {

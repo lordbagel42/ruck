@@ -771,17 +771,32 @@ async fn run(client: Client, mut cmds: UnboundedReceiver<(Cmd, Span)>, out: Out)
                 socket_tx.send(Signal::Reconnect).ok();
             }
             other => {
-                let target = other.target();
+                let (target, reads) = (other.target(), other.reads());
                 let work = execute(client.clone(), other, out.clone());
                 let work = otel::within(span.context(), async move {
                     work.await;
                     drop(span);
                 });
+                running.retain(|_, task| !task.is_finished());
                 let Some(target) = target else {
-                    otel::spawn(work);
+                    let Some((target, before)) = reads.and_then(|it| running.remove_entry(it))
+                    else {
+                        otel::spawn(work);
+                        continue;
+                    };
+                    // It waits for the changes only, and not for others that read.
+                    let (ready, changed) = tokio::sync::oneshot::channel();
+                    let task = otel::spawn(async move {
+                        before.await.ok();
+                        ready.send(()).ok();
+                    });
+                    running.insert(target, task);
+                    otel::spawn(async move {
+                        changed.await.ok();
+                        work.await;
+                    });
                     continue;
                 };
-                running.retain(|_, task| !task.is_finished());
                 let before = running.remove(&target);
                 let task = otel::spawn(async move {
                     if let Some(before) = before {
@@ -848,6 +863,12 @@ impl Cmd {
             {
                 "file sections".to_owned()
             }
+            Self::Call { method, .. }
+                if method.starts_with("activity.")
+                    && !["activity.feed", "activity.views"].contains(&&**method) =>
+            {
+                ACTIVITY.to_owned()
+            }
             Self::SaveDraft(draft) | Self::DropDraft(draft) => match draft.thread {
                 Some(root) => format!("drafts {} {root}", draft.channel),
                 None => format!("drafts {}", draft.channel),
@@ -855,7 +876,14 @@ impl Cmd {
             _ => return None,
         })
     }
+
+    /// The target whose changes this must see. Slack would answer with the state before them.
+    fn reads(&self) -> Option<&'static str> {
+        matches!(self, Self::Call { method, .. } if method == "activity.feed").then_some(ACTIVITY)
+    }
 }
+
+const ACTIVITY: &str = "activity";
 
 // ---- startup ----
 

@@ -1867,7 +1867,11 @@ impl Store {
         for user in boot.users {
             self.put_user(user);
         }
+        // The socket can open before the list is here. It asked for counts of its own, which are
+        // still on their way.
+        let uncounted = self.uncounted.clone();
         self.count(boot.counts);
+        self.uncounted = uncounted;
         self.names_version += 1;
         self.order_version += 1;
     }

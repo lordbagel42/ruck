@@ -265,6 +265,18 @@ fn counts_that_are_late_keep_newer_mentions() {
     assert_eq!(mentions(&store), 6);
     live(&mut store, &message("8.0", "U2", "<@UME> look"));
     assert_eq!(mentions(&store), 7);
+    // The list of channels can come between the socket and its counts.
+    store.apply(Event::Connected { first: true }, Instant::now());
+    let general = json!({"id": "C1", "name": "general", "is_member": true});
+    let boot = Boot {
+        me: "UME".into(),
+        channels: vec![Channel::from_json(&general).unwrap()],
+        ..Boot::default()
+    };
+    store.apply(Event::Boot(Box::new(boot)), Instant::now());
+    live(&mut store, &message("9.0", "U2", "<@UME> look"));
+    store.apply(count("8.0", 7), Instant::now());
+    assert_eq!(mentions(&store), 8);
     // Without a message since the socket opened, Slack is right.
     store.apply(Event::Connected { first: false }, Instant::now());
     store.apply(count("3.0", 0), Instant::now());

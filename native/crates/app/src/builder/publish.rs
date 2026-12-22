@@ -554,9 +554,9 @@ fn name_fields(s: &State) -> El {
     let ui = &s.builder.finish;
     let wrong = name_wrong(ui).filter(|_| ui.tried);
     let name = question::counted(
+        s,
         "workflow-name".into(),
-        "Name",
-        "",
+        ("Name", ""),
         &ui.name,
         LONGEST,
         wrong.is_some(),
@@ -769,6 +769,7 @@ pub fn finish_view(s: &State) -> El {
             about: Some(
                 "Make sure the workflow details and permission are correct before publishing",
             ),
+            top: None,
             back: None,
             inner: false,
             body,
@@ -785,6 +786,7 @@ pub fn details_view(s: &State) -> El {
         Frame {
             title: "Workflow Details",
             about: None,
+            top: None,
             back: None,
             inner: false,
             body: vec![name_fields(s), preview(s)],
@@ -797,9 +799,9 @@ pub fn copy_view(s: &State) -> El {
     let ui = &s.builder.finish;
     let wrong = name_wrong(ui).filter(|_| ui.tried);
     let name = question::counted(
+        s,
         "workflow-name".into(),
-        "Workflow title",
-        "",
+        ("Workflow title", ""),
         &ui.name,
         LONGEST,
         wrong.is_some(),
@@ -810,6 +812,7 @@ pub fn copy_view(s: &State) -> El {
         Frame {
             title: "Make a copy",
             about: None,
+            top: None,
             back: None,
             inner: false,
             body: vec![titled("Workflow title", false, wrong, name)],
@@ -826,6 +829,7 @@ pub fn permissions_view(s: &State) -> El {
         Frame {
             title: "Permissions",
             about: None,
+            top: None,
             back: None,
             inner: false,
             body: vec![managers_field(s), access_field(s), copy_field(s)],
@@ -908,6 +912,7 @@ pub fn done_view(s: &State) -> El {
         Frame {
             title: &title,
             about: None,
+            top: None,
             back: None,
             inner: false,
             body,

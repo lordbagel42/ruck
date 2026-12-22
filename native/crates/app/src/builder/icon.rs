@@ -325,6 +325,7 @@ pub fn view(s: &State) -> El {
             Frame {
                 title,
                 about: None,
+                top: None,
                 back: Some(Rc::new(go_back)),
                 inner: true,
                 body: vec![content],

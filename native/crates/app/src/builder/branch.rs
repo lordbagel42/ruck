@@ -560,6 +560,7 @@ pub fn view(s: &State) -> El {
         Frame {
             title: if known { "Edit branch" } else { "Add a branch" },
             about: None,
+            top: None,
             back: None,
             inner: false,
             body: vec![note(about), rule(s, shown), name_field(s), color_field(s)],

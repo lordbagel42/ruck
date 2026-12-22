@@ -121,7 +121,7 @@ fn take(s: &mut State, sources: Vec<(String, Source)>, tx: &mut Tx) {
     s.blocks.version += 1;
 }
 
-fn take_paths<P: AsRef<Path>>(s: &mut State, paths: &[P], tx: &mut Tx) {
+pub fn take_paths<P: AsRef<Path>>(s: &mut State, paths: &[P], tx: &mut Tx) {
     let sources = paths.iter().map(|path| upload::of_path(path.as_ref()));
     take(s, sources.collect(), tx);
 }

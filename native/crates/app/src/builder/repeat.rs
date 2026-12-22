@@ -156,6 +156,7 @@ fn window(s: &State, body: Vec<El>, ready: bool) -> El {
         Frame {
             title: &ui.step.function.title,
             about: None,
+            top: None,
             back: ui.back.clone(),
             inner: false,
             body,

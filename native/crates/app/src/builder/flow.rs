@@ -206,6 +206,8 @@ pub struct Step {
     pub over: String,
     pub item: String,
     pub steps: Vec<Step>,
+    /// What runs after a form with its answers, where the form asks for the settings of a step.
+    pub wraps: Option<Rc<Function>>,
 }
 
 impl Step {
@@ -240,6 +242,7 @@ impl Step {
                 .to_owned(),
             item: word(&value["loop_config"], "item_type"),
             steps: list(&value["steps"]).filter_map(Self::read).collect(),
+            wraps: Function::read(&value["wrapped_function"]).map(Rc::new),
         })
     }
 
@@ -674,7 +677,8 @@ fn step_vars(step: &Step) -> Vec<Var> {
             }
         })
         .collect();
-    out.extend(step.function.outputs.iter().map(|one| {
+    let after = step.wraps.iter().flat_map(|function| &function.outputs);
+    out.extend(step.function.outputs.iter().chain(after).map(|one| {
         // The step that makes a collection says itself what is in it.
         let item = match step.input("slack_type").as_str() {
             Some(item) if step.function.name == GATHER => item,

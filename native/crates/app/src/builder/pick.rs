@@ -7,7 +7,7 @@ use rune::{Align, Cursor, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, row, t
 use taut_slack::Id;
 use taut_slack::engine::Cmd;
 
-use super::flow::{Var, is_token};
+use super::flow::{Function, Var, is_token};
 use super::{Window, clear, label, load_files};
 use crate::icons::Icon;
 use crate::overlay::{self, Overlay};
@@ -32,7 +32,7 @@ pub struct Pick {
     chosen: Vec<String>,
     /// Whether the list stays open for more.
     many: bool,
-    query: TextEdit,
+    pub query: TextEdit,
     at: usize,
     then: Then,
 }
@@ -52,7 +52,7 @@ pub fn open(s: &mut State, anchor: impl Into<String>, want: Want, then: Then, tx
     match &*want.kind {
         "list_id" => load_files(s, "lists"),
         "canvas_id" => load_files(s, "canvases"),
-        "usergroup_id" | "collection" | "member" => find(s, &want.kind, ""),
+        "usergroup_id" | "collection" | "member" | WORKFLOW => find(s, &want.kind, ""),
         _ => {}
     }
     s.builder.pick = Some(Pick {
@@ -72,9 +72,15 @@ pub fn open(s: &mut State, anchor: impl Into<String>, want: Want, then: Then, tx
     tx.focus_when_shown("builder-pick", false);
 }
 
+/// The kind of a field for a workflow. Its values are links.
+pub const WORKFLOW: &str = "workflow";
+
 /// Asks the network for people and groups that this app did not read yet.
-fn find(s: &State, kind: &str, query: &str) {
+fn find(s: &mut State, kind: &str, query: &str) {
     let query = query.trim().to_owned();
+    if kind == WORKFLOW {
+        return super::button::find(s, query);
+    }
     if matches!(kind, "usergroup_id" | "collection" | "member") {
         s.send(Cmd::FindGroups {
             query: query.clone(),
@@ -118,13 +124,22 @@ pub fn words(s: &State, kind: &str, value: &str) -> String {
                 "collection" => group.name.clone(),
                 _ => format!("@{}", group.handle),
             };
-            group.map_or_else(|| value.to_owned(), |group| name(group))
+            group.map_or_else(|| value.to_owned(), name)
         }
         "list_id" | "canvas_id" => {
             let known = s.builder.names.get(value);
             let name = known.map(|(_, name)| name.clone());
             name.or_else(|| s.lists.title(value).map(str::to_owned))
                 .unwrap_or_else(|| "Untitled".to_owned())
+        }
+        "step" => {
+            let mut known = s.builder.functions.iter();
+            let found = known.find(|one| one.id == *value);
+            found.map_or_else(String::new, |one| one.title.clone())
+        }
+        WORKFLOW => {
+            let found = s.builder.workflows.iter().find(|one| one.url == value);
+            found.map_or_else(String::new, |one| one.name.clone())
         }
         "reaction" => format!(":{value}:"),
         _ => value.to_owned(),
@@ -142,6 +157,16 @@ pub fn mark(s: &State, kind: &str, value: &str, color: rune::Color) -> El {
         "usergroup_id" => Icon::People.el(16.0, color),
         "list_id" => Icon::CheckList.el(16.0, color),
         "canvas_id" => Icon::Canvas.el(16.0, color),
+        WORKFLOW => {
+            let found = s.builder.workflows.iter().find(|one| one.url == value);
+            let icon = found.and_then(|one| one.icon.as_ref());
+            icon.map_or_else(el, |icon| crate::ui::picture(&s.pictures, icon, 20.0))
+        }
+        "step" => {
+            let mut known = s.builder.functions.iter();
+            let found = known.find(|one| one.id == *value);
+            found.map_or_else(el, |one| super::page::sign(s, one, 16.0, color))
+        }
         _ => el(),
     }
 }
@@ -196,6 +221,24 @@ fn lines(s: &State, pick: &Pick) -> Vec<Line> {
             name: var.title.clone(),
             detail: String::new(),
         });
+    }
+    if pick.kind == "step" {
+        // The steps that a form can ask for, under their apps.
+        let fits = |one: &&Rc<Function>| {
+            let words = format!("{} {}", one.title, one.category).to_lowercase();
+            one.asks && words.contains(&query)
+        };
+        let mut found: Vec<_> = s.builder.functions.iter().filter(fits).collect();
+        found.sort_by(|a, b| (&a.category, &a.title).cmp(&(&b.category, &b.title)));
+        for (at, one) in found.iter().enumerate() {
+            out.push(Line {
+                heading: (at == 0 || found[at - 1].category != one.category)
+                    .then(|| one.category.clone()),
+                id: one.id.clone(),
+                name: one.title.clone(),
+                detail: String::new(),
+            });
+        }
     }
     let targets = |found: Vec<Target>| {
         let lines = found.into_iter().take(SHOWN).map(|target| {
@@ -264,6 +307,18 @@ fn lines(s: &State, pick: &Pick) -> Vec<Line> {
             ("People and channels", targets(found))
         }
         "usergroup_id" | "collection" => ("User groups", groups()),
+        WORKFLOW => {
+            // Slack already chose them by the query.
+            let found = s.builder.workflows.iter();
+            let found = found.map(|one| {
+                let about = match one.about.is_empty() {
+                    true => String::new(),
+                    false => format!("· {}", one.about),
+                };
+                (one.url.clone(), one.name.clone(), about)
+            });
+            ("", found.collect())
+        }
         "list_id" => ("Lists", files("lists")),
         "canvas_id" => ("Canvases", files("canvases")),
         _ => ("", Vec::new()),
@@ -344,7 +399,9 @@ pub fn view(s: &State) -> El {
     let found = lines(s, pick);
     let at = pick.at.min(found.len().saturating_sub(1));
     let nothing = found.is_empty().then(|| {
-        let words = if !pick.query.text.is_empty() {
+        let words = if pick.kind == "step" {
+            "No results found. Search for another step, or build your own form."
+        } else if !pick.query.text.is_empty() {
             "No matches"
         } else if pick.kind.is_empty() || pick.kind == "message_context" {
             "The steps before this one give nothing that fits here."
@@ -394,7 +451,14 @@ pub fn view(s: &State) -> El {
                     .center()
                     .child(mark(s, &pick.kind, &line.id, ink)),
             )
-            .child(workflows::words(&line.name, theme::BODY_BOLD, ink))
+            .child(
+                // The words after the name give way first.
+                text(line.name.clone())
+                    .font(theme::BODY_BOLD)
+                    .color(ink)
+                    .max_w(300.0)
+                    .truncate(),
+            )
             .child(workflows::words(
                 &line.detail,
                 theme::BODY,

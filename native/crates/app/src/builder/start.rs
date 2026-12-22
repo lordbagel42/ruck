@@ -1370,6 +1370,7 @@ pub fn view(s: &State) -> El {
         Frame {
             title: ui.kind["label"].as_str().unwrap_or("Start the workflow"),
             about: None,
+            top: None,
             back: (!fixed).then_some(back),
             inner: false,
             body,

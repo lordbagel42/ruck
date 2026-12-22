@@ -6,9 +6,12 @@ use rune::{Align, El, Side, TextEdit, Tx, col, el, row, spacer, text, text_input
 use serde_json::{Value, json};
 use taut_slack::model::View;
 
-use super::flow::short;
+use super::flow::{Param, TYPES, is_token, read_words, short, write_words};
 use super::form::{items, set_items};
-use super::{Frame, REQUIRED, Window, check, frame, fresh_id, quiet, show, spacer_line, titled};
+use super::{
+    Frame, REQUIRED, Window, check, fetch, frame, fresh_id, quiet, show, spacer_line, titled,
+};
+use crate::composer::draft;
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::state::State;
@@ -133,6 +136,11 @@ pub struct Ui {
     pictures: bool,
     tried: bool,
     pub first: Value,
+    /// The setting of another step that the question fills, and what it holds at first: an ID, a
+    /// choice, a reference or text.
+    pub setting: Option<Param>,
+    pub default: String,
+    pub default_words: TextEdit,
 }
 
 /// Which kind a question is.
@@ -244,6 +252,74 @@ fn write(
     out
 }
 
+/// Which kind of question fills a setting. A form cannot ask for the other ones.
+pub fn asks(param: &Param) -> Option<usize> {
+    Some(match (&*param.kind, &*param.item) {
+        ("array", "user_id") => 8,
+        ("array", "channel_id") => 10,
+        ("array", _) if !param.choices.is_empty() => 4,
+        ("string", _) if !param.choices.is_empty() => 3,
+        ("string", _) => 0,
+        ("rich_text" | "expanded_rich_text", _) => 2,
+        ("user_id", _) => 7,
+        ("channel_id", _) => 9,
+        ("date", _) => 11,
+        ("timestamp", _) => 12,
+        ("number" | "integer", _) => 13,
+        _ => return None,
+    })
+}
+
+/// A question that fills a setting of another step.
+pub fn of_setting(
+    param: &Param,
+    (title, hint): (&str, &str),
+    required: bool,
+    default: &Value,
+) -> Value {
+    let full = |kind: &str| match kind {
+        "" | "string" | "number" | "integer" | "array" => kind.to_owned(),
+        other => format!("{TYPES}{other}"),
+    };
+    let mut out = json!({"name": param.name, "title": title, "description": hint, "is_required": required, "type": full(&param.kind)});
+    let values: Vec<&str> = param.choices.iter().map(|(value, _)| &**value).collect();
+    let choices = param.choices.iter();
+    let choices: Vec<Value> = choices
+        .map(|(value, title)| json!({"value": value, "title": title, "description": title}))
+        .collect();
+    if param.kind == "array" {
+        let item = if param.item.is_empty() {
+            "string"
+        } else {
+            &param.item
+        };
+        out["items"] = json!({"type": full(item)});
+        if !values.is_empty() {
+            out["items"]["enum"] = values.into();
+            out["choices"] = choices.into();
+        }
+    } else if !values.is_empty() {
+        out["enum"] = values.into();
+        out["choices"] = choices.into();
+    }
+    if !default.is_null() {
+        out["default"] = default.clone();
+    }
+    out
+}
+
+/// The question fills another setting now.
+pub fn set_setting(s: &mut State, param: &Param) {
+    let ui = &mut s.builder.question;
+    ui.kind = asks(param).unwrap_or(0);
+    ui.name.clone_from(&param.name);
+    ui.title = TextEdit::new(&param.title);
+    ui.required = param.required;
+    ui.default.clear();
+    ui.default_words = TextEdit::default();
+    ui.setting = Some(param.clone());
+}
+
 /// The words of the choices, with their IDs.
 fn read_choices(question: &Value) -> Vec<(String, String)> {
     let known = question["choices"]
@@ -289,6 +365,28 @@ pub fn open(s: &mut State, at: Option<usize>, tx: &mut Tx) {
             .collect(),
         ..Ui::default()
     };
+    if s.builder.fetch.pane.is_some() {
+        let name = known.and_then(|known| known["name"].as_str());
+        match name {
+            Some(name) => {
+                let default = known.and_then(|known| known["default"].as_str());
+                let default = default.unwrap_or_default().to_owned();
+                let setting = fetch::field(s, name);
+                if setting.as_ref().and_then(asks) == Some(0) && !is_token(&default) {
+                    let words = draft::paragraph(s, &read_words(&default));
+                    s.builder.question.default_words = words;
+                } else {
+                    s.builder.question.default = default;
+                }
+                s.builder.question.setting = setting;
+            }
+            None => {
+                if let Some(param) = fetch::free(s, "").first() {
+                    set_setting(s, param);
+                }
+            }
+        }
+    }
     show(s, Window::Question, tx);
     s.builder.question.first = now(s);
     tx.focus_when_shown("question-title", false);
@@ -301,6 +399,20 @@ pub fn now(s: &State) -> Value {
     let choices = choices.map(|(id, edit)| (id.clone(), edit.text.trim().to_owned()));
     let choices: Vec<_> = choices.filter(|(_, words)| !words.is_empty()).collect();
     let words = (&*ui.name, ui.title.text.trim(), ui.hint.text.trim());
+    if let Some(param) = &ui.setting {
+        let edit = &ui.default_words;
+        let written = write_words(&draft::inlines(edit, 0..edit.text.len()));
+        let default = if ui.default.is_empty() {
+            &written
+        } else {
+            &ui.default
+        };
+        let default = match default.is_empty() {
+            true => Value::Null,
+            false => default.as_str().into(),
+        };
+        return of_setting(param, (words.1, words.2), ui.required, &default);
+    }
     write(
         ui.kind,
         words,
@@ -319,7 +431,7 @@ fn title_wrong(ui: &Ui) -> Option<String> {
 }
 
 fn choices_wrong(ui: &Ui) -> Option<String> {
-    if KINDS[ui.kind].choices.is_empty() {
+    if KINDS[ui.kind].choices.is_empty() || ui.setting.is_some() {
         return None;
     }
     let words = ui.choices.iter().map(|(_, edit)| edit.text.trim());
@@ -402,9 +514,9 @@ fn add_choice(s: &mut State, tx: &mut Tx) {
 
 /// A line of text with the count of characters that are left while the user writes in it.
 pub fn counted(
+    s: &State,
     key: String,
-    label: &str,
-    hint: &str,
+    (label, hint): (&str, &str),
     edit: &TextEdit,
     longest: usize,
     wrong: bool,
@@ -416,6 +528,7 @@ pub fn counted(
     } else {
         theme::muted()
     };
+    let (own, shown) = (key.clone(), key.clone());
     row()
         .w_full()
         .h(36.0)
@@ -444,20 +557,32 @@ pub fn counted(
                 .h(34.0)
                 .px(12.0)
                 .align_y(Align::Center)
-                .on_edit_opt(of),
+                .on_edit_opt(of)
+                .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| {
+                    if on {
+                        s.builder.counted = Some(own.clone());
+                    } else if s.builder.counted.as_ref() == Some(&own) {
+                        s.builder.counted = None;
+                    }
+                }),
         )
-        .child(text(left.to_string()).font(theme::LABEL).color(color))
+        .children(
+            (left < 0 || s.builder.counted.as_ref() == Some(&shown))
+                .then(|| text(left.to_string()).font(theme::LABEL).color(color)),
+        )
 }
 
-fn choice(ui: &Ui, at: usize) -> El {
+fn choice(s: &State, at: usize) -> El {
+    let ui = &s.builder.question;
     let (id, edit) = &ui.choices[at];
     let (last, id) = (at + 1 == ui.choices.len(), id.clone());
     let key = format!("choice-more-{id}");
     let anchor = key.clone();
+    let name = format!("List item {}", at + 1);
     let field = counted(
+        s,
         format!("choice-{id}"),
-        &format!("List item {}", at + 1),
-        &format!("List item {}", at + 1),
+        (&name, &name),
         edit,
         LONGEST_CHOICE,
         false,
@@ -520,9 +645,9 @@ pub fn view(s: &State) -> El {
     let kind = &KINDS[ui.kind];
     let (title_wrong, choices_wrong) = (title_wrong(ui), choices_wrong(ui));
     let title = counted(
+        s,
         "question-title".into(),
-        "Your question",
-        "",
+        ("Your question", ""),
         &ui.title,
         LONGEST,
         title_wrong.is_some(),
@@ -557,9 +682,16 @@ pub fn view(s: &State) -> El {
             },
         ),
     ];
-    if !kind.choices.is_empty() {
+    if let Some(param) = &ui.setting {
+        body.insert(0, fetch::field_view(s));
+        body.insert(2, fetch::default_view(s, param));
+        let kind = ui::picker("question-kind", kind.icon, kind.name);
+        let kind = kind.disabled(true).opacity(0.6);
+        body[3] = titled("Question type", false, None, kind).child(fetch::kind_hint());
+    }
+    if !kind.choices.is_empty() && ui.setting.is_none() {
         body.push(spacer_line());
-        let rows = (0..ui.choices.len()).map(|at| choice(ui, at));
+        let rows = (0..ui.choices.len()).map(|at| choice(s, at));
         let add = ui::small_button("add-choice", "", Look::Plain)
             .label("Add Option")
             .radius(8.0)
@@ -613,7 +745,9 @@ pub fn view(s: &State) -> El {
         ));
     }
     let ready = title_wrong.is_none() && choices_wrong.is_none();
-    let empty = ui.title.text.trim().is_empty();
+    let own = ui.setting.as_ref().map(|param| &*param.name);
+    let last = own.is_some_and(|own| fetch::free(s, own).len() < 2);
+    let empty = last || ui.title.text.trim().is_empty();
     let more = ui::button("another-question", "Add Another Question", Look::Plain);
     let ok = ui::button("builder-ok", "Done", Look::Primary);
     let foot = vec![
@@ -635,6 +769,7 @@ pub fn view(s: &State) -> El {
         Frame {
             title: &name,
             about: None,
+            top: None,
             back: Some(Rc::new(|s: &mut State, tx: &mut Tx| {
                 show(s, Window::Step, tx)
             })),
@@ -713,6 +848,7 @@ pub fn preview(s: &State) -> El {
         Frame {
             title: if title.is_empty() { "Form" } else { &title },
             about: None,
+            top: None,
             back: Some(Rc::new(back)),
             inner: true,
             body: fields.collect(),

@@ -23,7 +23,7 @@ use crate::switcher::{self, Target};
 use crate::ui::{self, Look};
 use crate::{settings, theme, times, workflows};
 
-mod files;
+pub mod files;
 
 pub use files::view as files_view;
 
@@ -535,15 +535,24 @@ fn close(s: &mut State, tx: &mut Tx) {
     }
 }
 
-/// The key of the first control that the user fills in, in the window on top.
+/// The keys of the controls that the user fills in, in the window on top.
 #[cfg(test)]
-pub fn first_control(s: &State) -> Option<String> {
-    let view = s.blocks.known.get(s.blocks.open.last()?)?;
+pub fn control_keys(s: &State) -> Vec<String> {
+    let top = s.blocks.open.last();
+    let Some(view) = top.and_then(|id| s.blocks.known.get(id)) else {
+        return Vec::new();
+    };
     let owner = Owner::new(Host::View(view));
-    view.body.iter().find_map(|block| match block {
+    let keys = view.body.iter().filter_map(|block| match block {
         Block::Input { control, .. } => Some(owner.key(control)),
         _ => None,
-    })
+    });
+    keys.collect()
+}
+
+#[cfg(test)]
+pub fn first_control(s: &State) -> Option<String> {
+    control_keys(s).into_iter().next()
 }
 
 fn submit(s: &mut State, tx: &mut Tx) {

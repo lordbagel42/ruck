@@ -507,6 +507,15 @@ pub fn labeled_field(
 
 /// A field that opens a menu of choices.
 pub fn select(key: &str, value: &str) -> El {
+    select_in(key, value, theme::text())
+}
+
+/// A [`select`] without a value yet, with words that say so.
+pub fn select_empty(key: &str, hint: &str) -> El {
+    select_in(key, hint, theme::faint())
+}
+
+fn select_in(key: &str, value: &str, color: Color) -> El {
     row()
         .key(key)
         .role("combobox")
@@ -525,7 +534,7 @@ pub fn select(key: &str, value: &str) -> El {
         .child(
             text(value)
                 .font(theme::BODY)
-                .color(theme::text())
+                .color(color)
                 .grow(1.0)
                 .shrink()
                 .truncate(),

@@ -167,6 +167,7 @@ pub fn channels_view(s: &State) -> El {
         Frame {
             title: "Select where your workflow starts",
             about: None,
+            top: None,
             back: None,
             inner: false,
             body: vec![
@@ -201,6 +202,7 @@ pub fn done_view(s: &State) -> El {
         Frame {
             title: "You’ve imported a workflow",
             about: None,
+            top: None,
             back: None,
             inner: false,
             body: vec![words(

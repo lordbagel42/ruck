@@ -114,7 +114,9 @@ fn question(one: &Value) -> Value {
             let label = choice["title"]
                 .as_str()
                 .map_or_else(|| words(choice), str::to_owned);
-            json!({"text": plain(&label), "value": label})
+            // A question for another step has the words of its app for each choice.
+            let value = choice["value"].as_str().unwrap_or(&label);
+            json!({"text": plain(&label), "value": value})
         })
         .collect();
     let kind = one["type"].as_str().unwrap_or_default();
@@ -147,6 +149,23 @@ fn question(one: &Value) -> Value {
         _ => json!({"type": "plain_text_input", "multiline": one["long"] == true}),
     };
     element["action_id"] = json!("value");
+    let first = &one["default"];
+    if first.is_string() {
+        let key = match element["type"].as_str().unwrap_or_default() {
+            "users_select" => "initial_user",
+            "channels_select" => "initial_channel",
+            "datepicker" => "initial_date",
+            "static_select" => "initial_option",
+            _ => "initial_value",
+        };
+        element[key] = if key == "initial_option" {
+            let options = element["options"].as_array().into_iter().flatten();
+            let mut options = options.filter(|one| one["value"] == *first);
+            options.next().cloned().unwrap_or_default()
+        } else {
+            first.clone()
+        };
+    }
     let mut block = json!({"type": "input", "block_id": one["name"], "optional": one["is_required"] != true,
         "label": plain(one["title"].as_str().unwrap_or_default()), "element": element});
     if let Some(hint) = one["description"].as_str().filter(|hint| !hint.is_empty()) {
@@ -158,10 +177,10 @@ fn question(one: &Value) -> Value {
 /// The answer that a control holds, as words or IDs.
 fn given(value: &Value) -> Value {
     if let Some(one) = value["selected_option"].as_object() {
-        return one["text"]["text"].clone();
+        return one["value"].clone();
     }
     if let Some(all) = value["selected_options"].as_array() {
-        return all.iter().map(|one| one["text"]["text"].clone()).collect();
+        return all.iter().map(|one| one["value"].clone()).collect();
     }
     if value["rich_text_value"].is_object() {
         return value["rich_text_value"].clone();
@@ -479,7 +498,15 @@ impl World {
             }
             FORM => {
                 let fields = step["inputs"]["fields"]["value"]["elements"].as_array();
-                let blocks: Vec<Value> = fields.into_iter().flatten().map(question).collect();
+                let blocks: Vec<Value> = fields
+                    .into_iter()
+                    .flatten()
+                    .map(|one| {
+                        let mut one = one.clone();
+                        one["default"] = run.value(&one["default"]);
+                        question(&one)
+                    })
+                    .collect();
                 let plain = |words: &str| json!({"type": "plain_text", "text": words});
                 let form = json!({"type": "modal", "app_id": "AWORKFLOW", "bot_id": "BWORKFLOW", "callback_id": run.key,
                     "title": plain(step["inputs"]["title"]["value"].as_str().unwrap_or("Form")), "submit": plain("Submit"), "close": plain("Cancel"),
@@ -770,6 +797,37 @@ impl World {
             let id = format!("Sx{:07}{:03}", run.log, events.len());
             events.push(json!({"step_execution_id": id, "function_id": function, "step_status": status, "last_updated": now() / 1_000, "outcome_message": outcome}));
         }
+    }
+
+    /// Whether this button of a waiting run leads to its next step. A link and another workflow
+    /// open by themselves. Some buttons are only for some people, or only for some time.
+    pub fn leads_on(&self, me: &str, key: &str, action: &str) -> Result<bool, &'static str> {
+        let Some(run) = self.workflows.builder.runs.waiting.get(key) else {
+            return Ok(false);
+        };
+        let inputs = &run.at["inputs"];
+        let buttons = inputs["interactive_blocks"]["value"][0]["elements"].as_array();
+        let mut buttons = buttons.into_iter().flatten();
+        let button = buttons.find(|one| one["action_id"] == action);
+        if button.is_none_or(|one| one["type"] != "button" || !one["url"].is_null()) {
+            return Ok(false);
+        }
+        let limits = &inputs["interactivity_configuration"]["value"]["actions"][action];
+        let people = run.value(&limits["allowed_entities"]["member_ids"]);
+        if people
+            .as_array()
+            .is_some_and(|all| !all.contains(&json!(me)))
+        {
+            return Err("restricted_action");
+        }
+        let time = |value: &Value| words(value).parse::<u64>().unwrap_or(u64::MAX);
+        let expiry = &limits["expiry"];
+        let days = expiry["after_days"].as_u64().unwrap_or(0);
+        let until = time(&run.value(&expiry["timestamp"])).saturating_add(days * 86_400);
+        if expiry.is_object() && until < now() / 1_000_000 {
+            return Err("button_expired");
+        }
+        Ok(true)
     }
 
     /// The user sent the form of a run, or pressed a button that it waits for.

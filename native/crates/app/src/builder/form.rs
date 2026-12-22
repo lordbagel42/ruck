@@ -9,8 +9,8 @@ use taut_slack::body::{self, Body, Inline};
 
 use super::flow::{self, FORM, Function, GATHER, Param, Step, Var, read_words, write_words};
 use super::{
-    Frame, REQUIRED, Window, button, cancel, check, close, frame, fresh_id, heading, main_button,
-    missing, pick, question, quiet, repeat, save_step, show, titled, vars,
+    Frame, REQUIRED, Window, button, cancel, check, close, fetch, frame, fresh_id, heading,
+    main_button, missing, note, pick, question, quiet, repeat, save_step, show, titled, vars,
 };
 use crate::cards::Load;
 use crate::composer::{self, draft};
@@ -22,6 +22,8 @@ use crate::ui::{self, Look};
 use crate::{emoji_picker, messages, theme, times};
 
 const CHOOSE: &str = "Choose an option…";
+/// The longest title of a form.
+pub const TITLE: usize = 24;
 const DELAY: &str = "minutes_to_delay";
 /// The units of a delay, with their minutes.
 const UNITS: [(&str, i64); 3] = [("Minutes", 1), ("Hours", 60), ("Days", 1440)];
@@ -31,19 +33,29 @@ const NO_FORM: &str = "To use this step, you’ll need to add a message step wit
 pub struct Ui {
     pub step: Step,
     /// The step that the new one comes after. `None` changes a step that is there.
-    after: Option<String>,
+    pub after: Option<String>,
     back: Option<Run>,
     /// The fields that hold text, by the path of their setting.
-    edits: FxHashMap<String, TextEdit>,
+    pub edits: FxHashMap<String, TextEdit>,
     /// The setting that the message box holds.
     note: Option<String>,
     /// The settings that depend on another one, such as the fields of a list.
-    fields: Vec<Param>,
-    asked: Option<String>,
-    load: Load,
+    pub fields: Vec<Param>,
+    pub asked: Option<String>,
+    pub load: Load,
     unit: usize,
     /// The user tried to save, so the window marks what is missing.
-    tried: bool,
+    pub tried: bool,
+}
+
+impl Ui {
+    pub fn of(step: Step, after: Option<String>) -> Self {
+        Self {
+            step,
+            after,
+            ..Self::default()
+        }
+    }
 }
 
 /// A plain value as text.
@@ -103,14 +115,14 @@ fn is_text(param: &Param) -> bool {
 }
 
 /// The value at a path such as `topic` or `columns.Col1`.
-fn at<'a>(inputs: &'a Value, path: &str) -> &'a Value {
+pub fn at<'a>(inputs: &'a Value, path: &str) -> &'a Value {
     match path.split_once('.') {
         Some((name, field)) => &inputs[name]["value"][field],
         None => &inputs[path]["value"],
     }
 }
 
-fn put(inputs: &mut Value, path: &str, value: Value) {
+pub fn put(inputs: &mut Value, path: &str, value: Value) {
     if !inputs.is_object() {
         *inputs = json!({});
     }
@@ -141,7 +153,7 @@ fn put(inputs: &mut Value, path: &str, value: Value) {
 }
 
 /// The settings of the step, with the ones that depend on others.
-fn params(ui: &Ui) -> Vec<(String, Param)> {
+pub fn params(ui: &Ui) -> Vec<(String, Param)> {
     let mut out = Vec::new();
     for param in &ui.step.function.inputs {
         if ui.step.function.name == FORM && !["title", "fields"].contains(&&*param.name) {
@@ -189,11 +201,11 @@ pub fn edit(s: &mut State, step: &Step, tx: &mut Tx) {
 }
 
 fn enter(s: &mut State, step: Step, after: Option<String>, back: Option<Run>, tx: &mut Tx) {
+    let known = step.clone();
+    s.builder.fetch = fetch::Ui::default();
     s.builder.step = Ui {
-        step,
-        after,
         back,
-        ..Ui::default()
+        ..Ui::of(step, after)
     };
     let message = params(&s.builder.step)
         .into_iter()
@@ -203,13 +215,19 @@ fn enter(s: &mut State, step: Step, after: Option<String>, back: Option<Run>, tx
         composer::start_words(s, "Ex: Hello!", &words);
         s.builder.step.note = Some(path);
     }
-    write_edits(s);
-    ask_fields(s);
+    prepare(s);
+    fetch::edit(s, &known);
     show(s, Window::Step, tx);
     if let Some((path, _)) = params(&s.builder.step).first() {
         tx.focus_when_shown(field_key(path), false);
     }
-    s.builder.first = now(s);
+    s.builder.first = fetch::now(s);
+}
+
+/// Makes what the open step needs to show its settings.
+pub fn prepare(s: &mut State) {
+    write_edits(s);
+    ask_fields(s);
 }
 
 /// Makes the text fields for settings that have none yet.
@@ -272,25 +290,31 @@ fn ask_fields(s: &mut State) {
     ui.load = Load::Now;
     let method = "functions.workflows.steps.inputs.dynamicOptions.get";
     s.ask(method, params, move |s, result, _| {
-        if s.builder.step.asked.as_ref() != Some(&inputs) {
+        let was = fetch::now(s) == s.builder.first;
+        // The form can be open by now, and then the step waits behind it.
+        let ui = &mut s.builder;
+        let ui = if ui.step.asked.as_ref() == Some(&inputs) {
+            &mut ui.step
+        } else if ui.fetch.other.asked.as_ref() == Some(&inputs) {
+            &mut ui.fetch.other
+        } else {
             return;
-        }
+        };
         let found = match result {
             Ok(found) => found,
             Err(error) => {
-                s.builder.step.load = Load::Failed(error);
+                ui.load = Load::Failed(error);
                 return;
             }
         };
         let list = [&found["options"], &found["dynamic_options"]];
         let list = list.into_iter().find_map(Value::as_array);
         let list = list.into_iter().flatten().filter_map(Param::read);
-        let was = now(s) == s.builder.first;
-        s.builder.step.fields = list.collect();
-        s.builder.step.load = Load::Done;
+        ui.fields = list.collect();
+        ui.load = Load::Done;
         write_edits(s);
         if was {
-            s.builder.first = now(s);
+            s.builder.first = fetch::now(s);
         }
     });
 }
@@ -299,7 +323,11 @@ fn ask_fields(s: &mut State) {
 
 /// The settings as the window shows them.
 pub fn now(s: &State) -> Value {
-    let ui = &s.builder.step;
+    of(s, &s.builder.step)
+}
+
+/// The settings of this step with what the user wrote in its fields.
+pub fn of(s: &State, ui: &Ui) -> Value {
     let mut inputs = ui.step.inputs.clone();
     for (path, param) in params(ui) {
         let Some(edit) = ui.edits.get(&path) else {
@@ -342,7 +370,7 @@ fn has_tokens(content: &Body) -> bool {
 }
 
 /// What is wrong with the settings, by path.
-fn wrongs(ui: &Ui, inputs: &Value) -> Vec<(String, &'static str)> {
+pub fn wrongs(ui: &Ui, inputs: &Value) -> Vec<(String, &'static str)> {
     let mut out = Vec::new();
     for (path, param) in params(ui) {
         let value = at(inputs, &path);
@@ -357,6 +385,8 @@ fn wrongs(ui: &Ui, inputs: &Value) -> Vec<(String, &'static str)> {
             out.push((path, REQUIRED));
         } else if param.kind == "form_input_object" && is_empty(&value["elements"]) {
             out.push((path, "Add at least one question."));
+        } else if ui.step.function.name == FORM && path == "title" && !fits(value) {
+            out.push((path, "This title is too long."));
         } else if matches!(&*param.kind, "number" | "integer")
             && value.as_str().is_some_and(|words| !words.contains("{{"))
         {
@@ -364,6 +394,10 @@ fn wrongs(ui: &Ui, inputs: &Value) -> Vec<(String, &'static str)> {
         }
     }
     out
+}
+
+fn fits(title: &Value) -> bool {
+    as_words(title).chars().count() <= TITLE
 }
 
 /// Whether a step of the workflow still needs settings.
@@ -381,7 +415,7 @@ pub fn set(s: &mut State, path: &str, value: Value) {
 }
 
 /// What the step can use: everything before it.
-fn known(s: &State) -> Vec<Var> {
+pub fn known(s: &State) -> Vec<Var> {
     match &s.builder.step.after {
         Some(after) => vars(s, after, true),
         None => vars(s, &s.builder.step.step.id, false),
@@ -397,9 +431,7 @@ fn interactivity(s: &State) -> Option<String> {
         Some(after) => flow.before(after, true),
         None => flow.before(&ui.step.id, false),
     };
-    let presses = |step: &&&Step| {
-        step.function.name == FORM || step.buttons().any(|button| button["url"].is_null())
-    };
+    let presses = |step: &&&Step| step.function.name == FORM || step.buttons().any(button::goes_on);
     if let Some(step) = before.iter().rev().find(presses) {
         return Some(format!("{{{{steps.{}.interactivity}}}}", step.id));
     }
@@ -410,9 +442,20 @@ fn interactivity(s: &State) -> Option<String> {
 
 fn save(s: &mut State, _: &mut Tx) {
     s.builder.step.tried = true;
-    let mut inputs = now(s);
+    let inputs = now(s);
     if !wrongs(&s.builder.step, &inputs).is_empty() {
         return;
+    }
+    let title = s.builder.step.step.function.title.clone();
+    keep(s, inputs, title);
+}
+
+/// Sends the step that is open, or the form that belongs to it, with these settings.
+pub fn keep(s: &mut State, mut inputs: Value, title: String) {
+    let ui = &mut s.builder;
+    if ui.fetch.pane.is_some() && ui.step.step.function.name != FORM {
+        std::mem::swap(&mut ui.step, &mut ui.fetch.other);
+        ui.fetch.pane = Some(fetch::Pane::Form);
     }
     if s.builder.step.step.function.name == FORM {
         let Some(press) = interactivity(s) else {
@@ -424,7 +467,6 @@ fn save(s: &mut State, _: &mut Tx) {
     let mut step = s.builder.step.step.clone();
     step.inputs = inputs;
     let after = s.builder.step.after.clone();
-    let title = step.function.title.clone();
     let new = after.is_some();
     save_step(s, &step, after.as_deref(), move |s, tx| {
         close(s, tx);
@@ -533,12 +575,14 @@ fn text_field(s: &State, path: &str, param: &Param, hint: &str, wrong: bool) -> 
         return el();
     };
     let (key, of) = (field_key(path), path.to_owned());
+    if ui.step.function.name == FORM {
+        return question::counted(s, key, (&param.title, hint), edit, TITLE, wrong, move |s| {
+            s.builder.step.edits.get_mut(&of)
+        });
+    }
     let field = line(s, &key, &param.title, hint, edit, wrong, move |s| {
         s.builder.step.edits.get_mut(&of)
     });
-    if ui.step.function.name == FORM {
-        return field;
-    }
     let (own, kind) = (path.to_owned(), param.kind.clone());
     row()
         .w_full()
@@ -579,9 +623,12 @@ pub fn choices_or(
     set: impl Fn(&mut State, String, &mut Tx) + Clone + 'static,
 ) -> El {
     let label = list.iter().find(|(value, _)| value == now);
-    let label = label.map_or(hint, |(_, label)| label).to_owned();
+
     let (anchor, now) = (key.clone(), now.to_owned());
-    let field = ui::select(&key, &label);
+    let field = match label {
+        Some((_, label)) => ui::select(&key, label),
+        None => ui::select_empty(&key, hint),
+    };
     let field = if wrong {
         field.border(1.0, theme::danger())
     } else {
@@ -729,11 +776,7 @@ fn button_rows(s: &State) -> El {
     let count = step.buttons().count();
     let rows = step.buttons().enumerate().map(|(at, one)| {
         let label = one["text"]["text"].as_str().unwrap_or_default();
-        let detail = if one["url"].is_string() {
-            "Open link"
-        } else {
-            "Continue or branch workflow"
-        };
+        let detail = button::about(one);
         row()
             .key(format!("button-row-{at}"))
             .role("button")
@@ -775,7 +818,13 @@ fn button_rows(s: &State) -> El {
         .child(
             col()
                 .w_full()
-                .child(row().gap(6.0).center_y().child(heading("Interactive buttons", false)))
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(heading("Interactive buttons", false))
+                        .child(fetch::new_mark()),
+                )
                 .child(
                     text("Create dynamic workflows. Buttons let users continue the flow, branch to specific steps, or open links.")
                         .font(theme::BODY)
@@ -859,55 +908,134 @@ fn list_menu(s: &mut State, name: &'static str, at: usize, anchor: String, tx: &
     menus::width(s, 200.0);
 }
 
+/// A question that the user drags to another place, by its number.
+#[derive(Clone)]
+struct Moved(usize);
+
+/// What the user can do with a question, over its row while the pointer is on it.
+fn question_tools(at: usize) -> El {
+    let anchor = format!("question-more-{at}");
+    let more = anchor.clone();
+    ui::surface(row())
+        .key(format!("question-tools-{at}"))
+        .pin(None, Some(-18.0), Some(2.0), None)
+        .padding(3.0)
+        .gap(2.0)
+        .radius(10.0)
+        .group_opacity(0.0, 1.0)
+        .child(
+            ui::icon_button(format!("question-edit-{at}"), "Edit", Icon::Edit)
+                .on_press(move |s: &mut State, tx: &mut Tx| question::open(s, Some(at), tx)),
+        )
+        .child(
+            ui::icon_button(format!("question-drop-{at}"), "Delete", Icon::Trash).on_press(
+                move |s: &mut State| {
+                    let mut list = items(&mut s.builder.step.step, "fields");
+                    list.remove(at);
+                    set_items(s, "fields", list);
+                },
+            ),
+        )
+        .child(ui::icon_button(more, "More actions", Icon::Dots).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                list_menu(s, "fields", at, anchor.clone(), tx);
+            },
+        ))
+}
+
 fn question_rows(s: &State) -> El {
-    let rows = s
-        .builder
-        .step
-        .step
-        .questions()
-        .enumerate()
-        .map(|(at, one)| {
-            let title = one["title"].as_str().unwrap_or_default();
-            row()
-                .key(format!("question-row-{at}"))
-                .role("button")
-                .label(format!("Edit {title}"))
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .w_full()
-                .min_h(48.0)
-                .px(4.0)
-                .gap(8.0)
-                .center_y()
-                .radius(8.0)
-                .hover_fill(theme::hover())
-                .on_press(move |s: &mut State, tx: &mut Tx| question::open(s, Some(at), tx))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .child(crate::workflows::words(title, theme::BODY, theme::body()))
-                        .child(
-                            row()
-                                .gap(4.0)
-                                .center_y()
-                                .child(question::icon(one).el(13.0, theme::muted()))
-                                .child(crate::workflows::words(
-                                    question::kind_name(one),
-                                    theme::LABEL,
-                                    theme::muted(),
-                                )),
-                        ),
-                )
-                .child(
-                    ui::icon_button(format!("question-more-{at}"), "More actions", Icon::Dots)
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            list_menu(s, "fields", at, format!("question-more-{at}"), tx);
-                        }),
-                )
-        });
-    col().w_full().items_start().gap(8.0).children(rows).child(
+    let fetches = s.builder.fetch.pane.is_some();
+    let more = !fetches || !fetch::free(s, "").is_empty();
+    let rows =
+        s.builder
+            .step
+            .step
+            .questions()
+            .enumerate()
+            .map(|(at, one)| {
+                let title = one["title"].as_str().unwrap_or_default();
+                // A question for another step says which of its settings it fills.
+                let name = one["name"].as_str().unwrap_or_default();
+                let (sign, kind) = match fetches.then(|| fetch::field(s, name)).flatten() {
+                    Some(param) => (fetch::sign(s, 13.0), param.title),
+                    None => (
+                        question::icon(one).el(13.0, theme::muted()),
+                        question::kind_name(one).to_owned(),
+                    ),
+                };
+                row()
+                    .key(format!("question-row-{at}"))
+                    .role("button")
+                    .label(format!("Edit {title}"))
+                    .focusable(true)
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .w_full()
+                    .min_h(48.0)
+                    .px(4.0)
+                    .gap(8.0)
+                    .center_y()
+                    .radius(8.0)
+                    .hover_group()
+                    .hover_fill(theme::hover())
+                    .on_press(move |s: &mut State, tx: &mut Tx| question::open(s, Some(at), tx))
+                    .accepts_payload(|_: &State, payload| payload.downcast_ref::<Moved>().is_some())
+                    .on_payload_hover(move |s: &mut State, hover, _: &mut Tx| {
+                        let moved = hover.downcast_ref::<Moved>().filter(|_| hover.over());
+                        let moved = moved.filter(|moved| moved.0 != at);
+                        s.builder.drop = moved.map(|_| format!("question-{at}"));
+                    })
+                    .on_payload_drop_as(move |s: &mut State, moved: &Moved, _, _: &mut Tx| {
+                        s.builder.drop = None;
+                        let mut list = items(&mut s.builder.step.step, "fields");
+                        let one = list.remove(moved.0);
+                        list.insert(at, one);
+                        set_items(s, "fields", list);
+                    })
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .shrink()
+                            .child(
+                                row()
+                                    .gap(4.0)
+                                    .child(crate::workflows::words(
+                                        title,
+                                        theme::BODY,
+                                        theme::body(),
+                                    ))
+                                    .children((one["is_required"] != true).then(|| {
+                                        text("(optional)").font(theme::BODY).color(theme::faint())
+                                    })),
+                            )
+                            .child(row().gap(4.0).center_y().child(sign).child(
+                                crate::workflows::words(&kind, theme::LABEL, theme::muted()),
+                            )),
+                    )
+                    .child(question_tools(at))
+                    .child(
+                        el().key(format!("question-grip-{at}"))
+                            .pin(Some(-20.0), Some(14.0), None, None)
+                            .size(20.0, 20.0)
+                            .center()
+                            .label("Move the question")
+                            .cursor(Cursor::Grab)
+                            .drag_payload(Moved(at))
+                            .drag_preview_label(title.to_owned())
+                            .on_payload_drag_end(|s: &mut State, _, _: &mut Tx| {
+                                s.builder.drop = None
+                            })
+                            .group_opacity(0.0, 1.0)
+                            .child(Icon::Grip.el(16.0, theme::muted())),
+                    )
+                    .children((s.builder.drop == Some(format!("question-{at}"))).then(|| {
+                        el().w_full()
+                            .h(2.0)
+                            .pin(Some(0.0), Some(-5.0), Some(0.0), None)
+                            .fill(theme::link())
+                    }))
+            });
+    let add = more.then(|| {
         ui::small_button("add-question", "", Look::Plain)
             .label("Add Question")
             .radius(4.0)
@@ -918,8 +1046,14 @@ fn question_rows(s: &State) -> El {
                     .font(theme::LABEL_BOLD)
                     .color(theme::text()),
             )
-            .on_press(|s: &mut State, tx: &mut Tx| question::open(s, None, tx)),
-    )
+            .on_press(|s: &mut State, tx: &mut Tx| question::open(s, None, tx))
+    });
+    col()
+        .w_full()
+        .items_start()
+        .gap(8.0)
+        .children(rows)
+        .children(add)
 }
 
 /// The field for a day or a time, as its value and its type say.
@@ -963,7 +1097,7 @@ pub fn day_field(
         .child(insert_button(key, insert))
 }
 
-fn control(s: &State, path: &str, param: &Param, inputs: &Value, wrong: Option<&str>) -> El {
+pub fn control(s: &State, path: &str, param: &Param, inputs: &Value, wrong: Option<&str>) -> El {
     let value = at(inputs, path);
     let bad = wrong.is_some();
     let title = &param.title;
@@ -1049,8 +1183,55 @@ fn control(s: &State, path: &str, param: &Param, inputs: &Value, wrong: Option<&
     titled(title, optional, wrong, field)
 }
 
+fn advice_box(words: &str) -> El {
+    note(
+        text(words.to_owned())
+            .font(theme::BODY)
+            .color(theme::body())
+            .wrap(),
+    )
+}
+
+/// What to know before the user makes a step of this kind.
+fn advice(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "remove_reaction" => "You can remove reactions only added by this workflow.",
+        "add_user_to_usergroup" => {
+            "To add people to this user group, the person who publishes the workflow needs permission to edit user groups."
+        }
+        "remove_user_from_usergroup" => {
+            "To remove people from this user group, the person who publishes the workflow needs permission to edit user groups."
+        }
+        "add_pin" => {
+            "Choose a message from this workflow’s trigger, or from an earlier step that sends a message."
+        }
+        "update_message" => "This step can only update messages sent by this workflow.",
+        _ => return None,
+    })
+}
+
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
+    if let Some(pane) = s.builder.fetch.pane {
+        return fetch::view(s, pane);
+    }
     let ui = &s.builder.step;
+    let is_form = ui.step.function.name == FORM;
+    let top = (is_form && ui.after.is_some()).then(|| fetch::tabs(s));
+    if s.builder.fetch.tab {
+        let (body, foot) = fetch::choose_view(s);
+        return frame(
+            s,
+            Frame {
+                title: &ui.step.function.title,
+                about: None,
+                top,
+                back: ui.back.clone(),
+                inner: false,
+                body,
+                foot,
+            },
+        );
+    }
     let inputs = now(s);
     let wrongs = if ui.tried {
         wrongs(ui, &inputs)
@@ -1072,7 +1253,9 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         };
         body.push(quiet(&words, theme::muted()));
     }
-    let is_form = ui.step.function.name == FORM;
+    if let Some(words) = advice(&ui.step.function.name) {
+        body.insert(0, advice_box(words));
+    }
     let mut foot = Vec::new();
     if is_form {
         let some = ui.step.questions().next().is_some();
@@ -1091,6 +1274,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         Frame {
             title: &ui.step.function.title,
             about: None,
+            top,
             back: ui.back.clone(),
             inner: false,
             body,

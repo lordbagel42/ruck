@@ -428,6 +428,9 @@ impl World {
         }
         let run = action["block_id"].as_str().unwrap_or_default();
         if run.starts_with("run:") {
+            if !self.leads_on(me, run, &name)? {
+                return Ok(json!({}));
+            }
             // A button of a workflow works once.
             let label = action["text"]["text"].as_str().unwrap_or_default();
             let line = format!("<@{me}> chose *{label}*");

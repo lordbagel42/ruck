@@ -4,6 +4,7 @@
 
 mod branch;
 mod button;
+mod fetch;
 mod flow;
 mod form;
 mod icon;
@@ -89,10 +90,15 @@ pub struct Ui {
     starts: Vec<Value>,
     /// The lists and canvases of the workspace by ID: which of the two it is, and its title.
     names: FxHashMap<String, (&'static str, String)>,
+    /// The workflows that Slack found for the list of a button.
+    workflows: Vec<button::Workflow>,
     library: library::Ui,
     step: form::Ui,
     question: question::Ui,
     button: button::Ui,
+    fetch: fetch::Ui,
+    /// The field with a limit that the user writes in. Only this one says how much is left.
+    counted: Option<String>,
     branch: branch::Ui,
     repeat: repeat::Ui,
     start: start::Ui,
@@ -502,7 +508,7 @@ fn close(s: &mut State, tx: &mut Tx) {
 /// Goes away from the open window, after a question where the user would lose changes.
 fn leave(s: &mut State, then: Run, tx: &mut Tx) {
     let changed = match s.overlay {
-        Some(Overlay::Builder(Window::Step)) => form::now(s) != s.builder.first,
+        Some(Overlay::Builder(Window::Step)) => fetch::now(s) != s.builder.first,
         Some(Overlay::Builder(Window::Question)) => question::now(s) != s.builder.question.first,
         Some(Overlay::Builder(Window::Button)) => button::now(s) != s.builder.button.first,
         Some(Overlay::Builder(Window::Branch)) => branch::now(s) != s.builder.first,
@@ -554,6 +560,8 @@ struct Frame<'a> {
     title: &'a str,
     /// Small words under the title.
     about: Option<&'a str>,
+    /// A part under the title that is as wide as the window and does not scroll.
+    top: Option<El>,
     /// What the arrow before the title does.
     back: Option<Run>,
     /// Whether it is a part of the window before it, so that it only goes back.
@@ -609,6 +617,7 @@ fn frame(s: &State, frame: Frame) -> El {
         .as_deref()
         .map(|error| ui::alert(error).mt(4.0));
     let leaving = s.builder.leaving.is_some();
+    let gap = if frame.top.is_some() { 20.0 } else { 3.0 };
     let body = col()
         .key("builder-body")
         .w_full()
@@ -621,7 +630,7 @@ fn frame(s: &State, frame: Frame) -> El {
             col()
                 .w_full()
                 .px(28.0)
-                .pt(3.0)
+                .pt(gap)
                 .pb(24.0)
                 .gap(20.0)
                 .children(frame.body)
@@ -655,6 +664,13 @@ fn frame(s: &State, frame: Frame) -> El {
         } else {
             head
         })
+        .children(frame.top.map(|top| {
+            if leaving {
+                top.opacity(0.4).inert()
+            } else {
+                top
+            }
+        }))
         .child(if leaving {
             body.opacity(0.4).inert()
         } else {

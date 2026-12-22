@@ -391,3 +391,176 @@ fn a_loop_runs_its_steps_for_each_item() {
     start(&mut window);
     window.until("it goes over all items", |s| newest(s) == "Buy Nuts");
 }
+
+#[test]
+fn a_form_gives_its_answers_to_the_step_that_it_asks_for() {
+    let mut window = window();
+    window.write("collect info");
+    window.press(Key::Enter);
+    settle(&mut window);
+    window.click("form-fetch");
+    window.click("fetch-step");
+    settle(&mut window);
+    window.write("deployment");
+    window.press(Key::Enter);
+    settle(&mut window);
+    window.click("builder-ok");
+    settle(&mut window);
+    // The form asks for two settings, and the third one stays out of it.
+    window.run(|s, _| {
+        let mut list = super::form::items(&mut s.builder.step.step, "fields");
+        list.retain(|one| one["name"] != "user_id");
+        super::form::set_items(s, "fields", list);
+    });
+    window.click("builder-ok");
+    settle(&mut window);
+    window.click("builder-ok");
+    window.until("the form is saved", |s| {
+        steps(s) == 1 && s.overlay.is_none()
+    });
+    let step = window.rt.state.builder.flow.as_ref().unwrap().steps[0].clone();
+    let next = step.input("on_submit_function_config");
+    let given = |name: &str| next["inputs"][name].clone();
+    assert_eq!(next["function_id"], "Fn0DEPLOY1");
+    assert_eq!(given("service")["value"], "{{$this.form.fields.service}}");
+    assert_eq!(given("environment")["label"]["staging"], "Staging");
+    assert!(given("user_id").is_null());
+    // What the step gives can go into the steps after the form.
+    let vars = window.rt.state.builder.flow.as_ref().unwrap();
+    let vars = vars.vars(None, &step.id, true);
+    assert!(vars.iter().any(|var| var.title == "Link to the deployment"));
+    publish(&mut window, "Deploy");
+    start(&mut window);
+    window.until("the form is open", |s| {
+        crate::blocks::first_control(s).is_some()
+    });
+    settle(&mut window);
+    window.click(&crate::blocks::first_control(&window.rt.state).unwrap());
+    window.write("api");
+    let choice = crate::blocks::control_keys(&window.rt.state)[1].clone();
+    window.click(&choice);
+    settle(&mut window);
+    window.write("prod");
+    window.press(Key::Enter);
+    settle(&mut window);
+    window.click("app-submit");
+    window.until("the step ran with the answers", |s| {
+        newest(s).contains("deploys api to production")
+    });
+}
+
+#[test]
+fn a_button_can_have_limits_or_run_another_workflow() {
+    let mut window = window();
+    window.write("to a channel");
+    window.press(Key::Enter);
+    settle(&mut window);
+    window.click("add-button");
+    settle(&mut window);
+    window.click("button-advanced");
+    window.click("button-people");
+    window.click("button-expires");
+    settle(&mut window);
+    window.click("button-users");
+    settle(&mut window);
+    window.write("grace");
+    settle(&mut window);
+    window.press(Key::Enter);
+    window.press(Key::Escape);
+    settle(&mut window);
+    window.click("another-button");
+    settle(&mut window);
+    window.click("button-does");
+    window.click("menu-0-1");
+    settle(&mut window);
+    window.click("button-workflow");
+    window.until("the workflows are here", |s| {
+        !s.builder.workflows.is_empty()
+    });
+    settle(&mut window);
+    window.press(Key::Enter);
+    settle(&mut window);
+    window.click("builder-ok");
+    let step = &window.rt.state.builder.step.step;
+    let buttons: Vec<_> = step.buttons().cloned().collect();
+    assert_eq!(buttons.len(), 2);
+    assert_eq!(buttons[0]["text"]["text"], "Continue");
+    let settings = &step.input("interactivity_configuration")["actions"];
+    let limits = &settings[buttons[0]["action_id"].as_str().unwrap()];
+    assert_eq!(
+        limits["allowed_entities"]["member_ids"],
+        serde_json::json!(["UGRACE"])
+    );
+    assert_eq!(limits["expiry"]["type"], "RELATIVE");
+    assert_eq!(limits["expiry"]["after_days"], 30);
+    let from = limits["expiry"]["timestamp"].as_str().unwrap();
+    assert!(from.starts_with("{{inputs."), "{from}");
+    // It has the name of the workflow and no settings, because it does not lead on.
+    assert_eq!(buttons[1]["type"], "workflow_button");
+    assert_eq!(buttons[1]["text"]["text"], "Report a bug");
+    let url = buttons[1]["workflow"]["trigger"]["url"].as_str().unwrap();
+    assert!(url.contains("Ft0BUGREPORT"), "{url}");
+    assert!(settings[buttons[1]["action_id"].as_str().unwrap()].is_null());
+}
+
+#[test]
+fn a_file_of_a_form_goes_to_the_next_step() {
+    let mut window = window();
+    window.click("library-2");
+    settle(&mut window);
+    window.write("Bug");
+    window.click("add-question");
+    settle(&mut window);
+    window.write("Photo");
+    window.click("question-kind");
+    window.click("menu-0-9");
+    settle(&mut window);
+    window.click("builder-ok");
+    window.click("builder-ok");
+    window.until("the form is saved", |s| {
+        steps(s) == 1 && s.overlay.is_none()
+    });
+    let form = window.rt.state.builder.flow.as_ref().unwrap().steps[0].clone();
+    window.click(&format!("add-step-{}", form.id));
+    settle(&mut window);
+    window.write("to a channel");
+    window.press(Key::Enter);
+    settle(&mut window);
+    window.click("step-channel_id");
+    settle(&mut window);
+    window.press(Key::Enter);
+    window.run(|s, tx| crate::composer::focus_note(s, tx));
+    window.write("See ");
+    window.click("insert-variable");
+    settle(&mut window);
+    window.write("photo");
+    window.press(Key::Enter);
+    window.click("builder-ok");
+    window.until("the message is saved", |s| {
+        steps(s) == 2 && s.overlay.is_none()
+    });
+    publish(&mut window, "Bugs");
+    start(&mut window);
+    window.until("the form is open", |s| {
+        crate::blocks::first_control(s).is_some()
+    });
+    settle(&mut window);
+    window.click(&crate::blocks::first_control(&window.rt.state).unwrap());
+    let path = std::env::temp_dir().join("taut-form.txt");
+    std::fs::write(&path, "wet").unwrap();
+    window.run(|s, tx| crate::blocks::files::take_paths(s, &[&path], tx));
+    let view = |s: &State| {
+        let key = crate::blocks::first_control(s).unwrap_or_default();
+        key.split('/').nth(1).unwrap_or_default().to_owned()
+    };
+    window.until("the file is in Slack", |s| {
+        !crate::blocks::files::is_busy(s, &view(s))
+    });
+    settle(&mut window);
+    window.click("app-submit");
+    window.until("the message has the link", |s| {
+        let words = newest(s);
+        words.starts_with("See http") && words.contains("/files/")
+    });
+    std::fs::remove_file(path).unwrap();
+}

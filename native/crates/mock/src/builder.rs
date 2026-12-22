@@ -151,8 +151,9 @@ fn variables(steps: &[Value], out: &mut Map<String, Value>) {
             let item = json!({"name": "item", "title": "Current item", "type": step["loop_config"]["item_type"], "source": "steps", "source_id": id});
             out.insert(format!("{{{{steps.{id}.item}}}}"), item);
         }
-        let outputs = step["function"]["output_parameters"].as_array();
-        for one in outputs.into_iter().flatten() {
+        let both = [&step["function"], &step["wrapped_function"]];
+        let outputs = both.map(|one| one["output_parameters"].as_array());
+        for one in outputs.into_iter().flatten().flatten() {
             let name = one["name"].as_str().unwrap_or_default();
             if name == "fields" {
                 continue;
@@ -241,6 +242,11 @@ impl World {
         let kind = sent["type"].as_str().unwrap_or("function");
         let mut step = sent.clone();
         step["function"] = function(id)?;
+        // A form can ask for the settings of another step, which then runs with the answers.
+        let next = &sent["inputs"]["on_submit_function_config"]["value"]["function_id"];
+        if let Some(next) = next.as_str() {
+            step["wrapped_function"] = function(next)?;
+        }
         step["type"] = json!(kind);
         step["step_type"] = json!(kind);
         if step["id"].is_null() {

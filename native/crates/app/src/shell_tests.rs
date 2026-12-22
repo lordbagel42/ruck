@@ -53,6 +53,28 @@ fn the_switcher_jumps_and_comes_back() {
 }
 
 #[test]
+fn the_switcher_opens_a_channel_in_home() {
+    let mut window = Window::new();
+    use crate::state::Tab;
+    for tab in [Tab::Dms, Tab::Activity] {
+        window.run(move |s, tx| s.open_tab(tab, tx));
+        window.press_with(key('k'), CTRL);
+        window.write("gamd");
+        window.press(Key::Enter);
+        assert_eq!(here(&window.rt.state), "gamedev");
+        assert_eq!(window.rt.state.tab, Tab::Home, "from {tab:?}");
+    }
+}
+
+#[test]
+fn the_picker_starts_with_the_emoji_of_all_clients() {
+    let mut window = Window::new();
+    let first = |s: &State| crate::emoji_picker::frequent(&s.store(), 5);
+    let known = ["+1", "tada", "eyes", "heart", "blob-yay"];
+    window.until("Slack's counts are here", |s| first(s) == known);
+}
+
+#[test]
 fn a_new_message_goes_to_the_people_in_the_line() {
     let mut window = Window::new();
     window.press_with(key('n'), CTRL);

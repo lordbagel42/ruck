@@ -7,6 +7,7 @@
 
 pub mod audio;
 mod call;
+pub mod check;
 pub mod clip;
 mod codec;
 #[cfg(not(target_os = "linux"))]
@@ -131,6 +132,8 @@ pub struct Health {
     pub lost: f32,
     /// The time from the arrival of a sound until the speaker plays it.
     pub delay: Duration,
+    /// Whether our own video reaches the server.
+    pub seen: bool,
 }
 
 /// Why a call ended.

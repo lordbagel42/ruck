@@ -500,6 +500,9 @@ pub const SCENES: &[Scene] = &[
     ("preferences-audio", |s| {
         s.scene = Some(|s, _| settings::open(s, "Audio & video"));
     }),
+    ("preferences-audio-test", |s| {
+        s.scene = Some(settings::test_devices);
+    }),
     ("preferences-connected", |s| {
         s.scene = Some(|s, _| settings::open(s, "Connected accounts"));
     }),

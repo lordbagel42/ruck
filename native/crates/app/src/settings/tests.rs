@@ -160,3 +160,39 @@ fn pages_draw_fast() {
         assert!(each < Duration::from_millis(500));
     }
 }
+
+#[test]
+fn the_audio_page_tries_the_devices() {
+    let mut window = Window::new();
+    window.run(|s, _| open(s, "Audio & video"));
+    window.until("the camera shows", |s| s.huddle.looks_at().is_some());
+    window.click("agc");
+    assert!(window.rt.state.prefs.keeps_gain);
+    window.run(|_, tx| tx.scroll_into_view("video_background_filter"));
+    window.click("video_background_filter");
+    assert!(crate::huddle::scenery::is_blur(&window.rt.state));
+    assert!(!texts(&mut window).contains("Animations are turned off"));
+    window.run(|s, _| set(s, "a11y_animations", "false"));
+    assert!(texts(&mut window).contains("Animations are turned off"));
+
+    window.run(|_, tx| tx.scroll_into_view("prefs-run-test"));
+    window.click("prefs-run-test");
+    window.until("the user must listen", |s| s.settings.waits_for_ears());
+    window.frame();
+    assert!(window.rt.state.huddle.looks_at().is_none());
+    window.run(|_, tx| tx.scroll_into_view("prefs-hear-not"));
+    window.click("prefs-hear-not");
+    window.until("the test ends", |s| s.settings.ended_test());
+    let shown = texts(&mut window);
+    assert_eq!(shown.matches("Pass\n").count(), 8, "{shown}");
+    assert_eq!(shown.matches("Fail\n").count(), 1, "{shown}");
+    window.run(|_, tx| tx.scroll_into_view("prefs-copy-test"));
+    window.click("prefs-copy-test");
+    let copied = devices::copied(&window.rt.state);
+    assert!(copied.contains("audio-output=Failed,\n") && copied.contains("network-tcp=Succeeded,"));
+
+    // The camera and the microphone stop when nobody looks at the page.
+    window.run(|s, _| s.overlay = None);
+    window.frame();
+    assert!(window.rt.state.huddle.looks_at().is_none());
+}

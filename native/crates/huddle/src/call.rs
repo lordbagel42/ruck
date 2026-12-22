@@ -337,6 +337,8 @@ struct Link<'a> {
     /// The part of the sound that got lost on its way here and there. The numbers for the whole
     /// connection also count the padding of a video, which nobody reports as received.
     lost: [f32; 2],
+    /// The server told that packets of our video arrived.
+    seen: bool,
     ticks: u32,
 }
 
@@ -393,6 +395,7 @@ impl<'a> Link<'a> {
             heard: now,
             jitter: Duration::ZERO,
             lost: [0.0; 2],
+            seen: false,
             ticks: 0,
         })
     }
@@ -986,6 +989,11 @@ impl<'a> Link<'a> {
                 Output::Event(str0m::Event::MediaEgressStats(stats)) if stats.mid == self.audio => {
                     self.lost[1] = stats.loss.unwrap_or(0.0);
                 }
+                Output::Event(str0m::Event::MediaEgressStats(stats))
+                    if Some(stats.mid) == self.camera =>
+                {
+                    self.seen = stats.packets > 0 && stats.remote.is_some();
+                }
                 Output::Event(str0m::Event::PeerStats(stats)) if self.connected => {
                     let pair = stats.selected_candidate_pair;
                     (self.shared.event)(Event::Health(Health {
@@ -995,6 +1003,7 @@ impl<'a> Link<'a> {
                         jitter: self.jitter,
                         lost: self.lost[0].max(self.lost[1]),
                         delay: self.shared.audio.delay(),
+                        seen: self.seen && self.shared.film.is_some(),
                     }));
                 }
                 Output::Event(_) => {}

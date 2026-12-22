@@ -19,6 +19,7 @@ use super::{Panel, scenery, stage};
 use crate::icons::Icon;
 use crate::menus::{self, Item};
 use crate::overlay::{self, Overlay};
+use crate::settings;
 use crate::state::State;
 use crate::theme;
 
@@ -547,21 +548,59 @@ pub fn filmed(s: &mut State, news: Filming, tx: &mut Tx) {
     }
 }
 
+/// Follows the camera that only the user sees, until nothing shows it.
+pub fn tick_preview(s: &mut State) -> bool {
+    let Some(preview) = &mut s.huddle.preview else {
+        return false;
+    };
+    let why = preview.news.try_recv();
+    let changed = why.is_ok() | preview.place.is_reshaped();
+    preview.problem = why.ok().or(preview.problem.take());
+    let shows =
+        |overlay: &Overlay| matches!(overlay, Overlay::Huddle(Panel::Camera | Panel::Scenery));
+    if !overlay::is_open(s, shows) && !settings::shows_devices(s) {
+        s.huddle.preview = None;
+    }
+    changed
+}
+
+impl super::Ui {
+    /// The camera that the user looks at. There is none when no camera runs for the user alone.
+    pub fn looks_at(&self) -> Option<Option<&String>> {
+        Some(self.preview.as_ref()?.camera.as_ref())
+    }
+
+    pub fn look_away(&mut self) {
+        self.preview = None;
+    }
+
+    /// The user's own camera, or why it does not show.
+    pub fn own_view(
+        &self,
+        width: f32,
+        height: f32,
+        scale: f32,
+        fit: SurfaceFit,
+    ) -> Result<El, &str> {
+        match &self.preview {
+            Some(preview) => match &preview.problem {
+                Some(why) => Err(why),
+                None => Ok(preview.place.el(width, height, scale, fit)),
+            },
+            None => Err(""),
+        }
+    }
+}
+
+/// The camera and the screen for the test of the devices.
+pub fn test_films(s: &State) -> (Input, Input) {
+    let camera = camera_film(s, s.prefs.camera.clone(), None).input;
+    (camera, share(None, None).input)
+}
+
 /// Does what is due. Returns whether anything changed.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = share_events(s, tx);
-    if let Some(preview) = &mut s.huddle.preview {
-        if let Ok(why) = preview.news.try_recv() {
-            preview.problem = Some(why);
-            changed = true;
-        }
-        changed |= preview.place.is_reshaped();
-        let shows =
-            |overlay: &Overlay| matches!(overlay, Overlay::Huddle(Panel::Camera | Panel::Scenery));
-        if !overlay::is_open(s, shows) {
-            s.huddle.preview = None;
-        }
-    }
     let poses = s.huddle.poses || cfg!(test);
     let window = s.huddle.window.clone();
     let me = s.store().me.clone();

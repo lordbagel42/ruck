@@ -11,6 +11,8 @@ use crate::world::{Audience, World, micros, now, ts};
 pub struct Huddles {
     /// Rooms by ID, the newest last.
     pub rooms: BTreeMap<String, Room>,
+    /// The meetings of the call test: their IDs, with the token and the user of their only guest.
+    trials: HashMap<String, (String, String)>,
     next: u32,
 }
 
@@ -22,6 +24,25 @@ pub struct Room {
     pub info: Value,
     /// Join tokens, with the attendee and the user that each belongs to.
     pub tokens: HashMap<String, (String, String)>,
+}
+
+/// What the media server needs to know about one attendee, in Amazon's words.
+fn media(id: &str, attendee: &str, token: &str, name: &str, base: &str) -> Value {
+    let host = base.trim_start_matches("http://");
+    json!({
+        "attendee": {
+            "AttendeeId": attendee, "ExternalUserId": name, "JoinToken": token,
+            "Capabilities": {"Audio": "SendReceive", "Content": "SendReceive", "Video": "SendReceive"},
+        },
+        "meeting": {
+            "MeetingId": id, "ExternalMeetingId": id, "MediaRegion": "us-east-1", "is_prewarmed": false,
+            "MediaPlacement": {
+                "SignalingUrl": format!("ws://{host}/chime/{id}"), "AudioHostUrl": host,
+                "AudioFallbackUrl": "", "TurnControlUrl": "", "EventIngestionUrl": "",
+                "ScreenDataUrl": "", "ScreenSharingUrl": "", "ScreenViewingUrl": "",
+            },
+        },
+    })
 }
 
 fn list(info: &mut Value, key: &str) -> Vec<Value> {
@@ -265,25 +286,21 @@ impl World {
         );
         room.tokens
             .insert(token.clone(), (attendee.clone(), me.into()));
-        let host = base.trim_start_matches("http://");
         Ok(json!({
-            "call": {"call_id": id, "survey_percent": 0, "free_willy": {
-                "attendee": {
-                    "AttendeeId": attendee, "ExternalUserId": format!("{team}-{id}-{me}"), "JoinToken": token,
-                    "Capabilities": {"Audio": "SendReceive", "Content": "SendReceive", "Video": "SendReceive"},
-                },
-                "meeting": {
-                    "MeetingId": id, "ExternalMeetingId": id, "MediaRegion": "us-east-1", "is_prewarmed": false,
-                    "MediaPlacement": {
-                        "SignalingUrl": format!("ws://{host}/chime/{id}"), "AudioHostUrl": host,
-                        "AudioFallbackUrl": "", "TurnControlUrl": "", "EventIngestionUrl": "",
-                        "ScreenDataUrl": "", "ScreenSharingUrl": "", "ScreenViewingUrl": "",
-                    },
-                },
-            }},
+            "call": {"call_id": id, "survey_percent": 0,
+                "free_willy": media(&id, &attendee, &token, &format!("{team}-{id}-{me}"), base)},
             "huddle": room.info,
             "canvas": {"canvas_file_id": "", "root_thread_ts": room.info["thread_root_ts"], "thread_channel_id": room.channel},
         }))
+    }
+
+    /// The attendee and the user that a token of a meeting belongs to.
+    pub fn holder(&self, meeting: &str, token: &str) -> Option<(String, String)> {
+        if let Some((known, user)) = self.huddles.trials.get(meeting) {
+            return (known == token).then(|| (format!("{meeting}-1"), user.clone()));
+        }
+        let room = self.huddles.rooms.get(meeting).filter(|room| room.open())?;
+        room.tokens.get(token).cloned()
     }
 
     /// The media of a user connected.
@@ -389,6 +406,21 @@ impl World {
                 .ok_or("room_not_found")
         };
         match method {
+            // The meeting of the call test, which nobody else hears about.
+            "huddles.readiness" => {
+                self.huddles.next += 1;
+                let id = format!("RTEST{:05}", self.huddles.next);
+                let token = format!("mock-token-{id}");
+                let media = media(
+                    &id,
+                    &format!("{id}-1"),
+                    &token,
+                    &format!("test-{id}-{me}"),
+                    base,
+                );
+                self.huddles.trials.insert(id.clone(), (token, me.into()));
+                return Ok(json!({"call_id": id, "free_willy": media}));
+            }
             "rooms.join" => {
                 let thread = params.get("thread_ts").map(String::as_str);
                 let thread = thread.filter(|root| micros(root).is_some_and(|root| root > 0));

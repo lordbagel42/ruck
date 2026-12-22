@@ -322,6 +322,10 @@ pub enum Cmd {
         /// The thread that a new huddle belongs to.
         thread: Option<Ts>,
     },
+    /// Asks for a meeting of the user alone, for the call test. `Event::Called` has the answer.
+    TryHuddles {
+        id: u64,
+    },
     Reconnect,
 }
 
@@ -1865,6 +1869,15 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 entry.map(Box::new)
             });
             out.send(Event::HuddleEntry { channel, entry });
+        }
+        Cmd::TryHuddles { id } => {
+            let region = nearest_region(&client).await;
+            let params = [
+                ("reason", "create-readiness-session"),
+                ("regions", region.as_str()),
+            ];
+            let result = client.call("huddles.readiness", &params).await;
+            out.send(Event::Called { id, result });
         }
         // `run` handles these before it calls this function.
         Cmd::Send(_)

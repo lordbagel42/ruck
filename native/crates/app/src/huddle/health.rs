@@ -675,8 +675,9 @@ fn microphone(s: &State, live: &Live) -> El {
         .gap(4.0)
         .children(bubbles);
     let name = panels::device_name(s, true);
-    let select = choice("huddle-check-microphone", &name)
-        .on_press(|s: &mut State, tx: &mut Tx| panels::choose_device(s, true, tx));
+    let select = choice("huddle-check-microphone", &name).on_press(|s: &mut State, tx: &mut Tx| {
+        panels::choose_device(s, true, "huddle-check-microphone", tx);
+    });
     device("Microphone", Some(level), select)
 }
 
@@ -686,7 +687,8 @@ fn camera(s: &State) -> El {
     let used = all.find(|camera| Some(&camera.id) == s.prefs.camera.as_ref());
     let used = used.or(known.cameras.first());
     let name = used.map_or("No cameras found", |camera| camera.name.as_str());
-    let select = choice("huddle-check-camera", name).on_press(panels::choose_default_camera);
+    let select = choice("huddle-check-camera", name)
+        .on_press(|s: &mut State, tx: &mut Tx| panels::choose_camera(s, "huddle-check-camera", tx));
     device("Camera", None, select)
 }
 
@@ -698,8 +700,9 @@ fn speaker(s: &State) -> El {
             }
         });
     let name = panels::device_name(s, false);
-    let select = choice("huddle-check-speaker", &name)
-        .on_press(|s: &mut State, tx: &mut Tx| panels::choose_device(s, false, tx));
+    let select = choice("huddle-check-speaker", &name).on_press(|s: &mut State, tx: &mut Tx| {
+        panels::choose_device(s, false, "huddle-check-speaker", tx);
+    });
     device("Speakers", Some(test), select)
 }
 

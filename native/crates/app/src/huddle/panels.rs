@@ -327,7 +327,7 @@ fn camera(s: &State, scale: f32) -> El {
             .font(theme::BODY_BOLD)
             .color(theme::text()),
     )
-    .child(ui::select("huddle-camera-source", name).on_press(choose_camera))
+    .child(ui::select("huddle-camera-source", name).on_press(choose_previewed))
     .child(
         row().child(ui::link("huddle-camera-scenery", "Video background").on_press(scenery::open)),
     )
@@ -372,19 +372,15 @@ pub fn device_name(s: &State, input: bool) -> String {
         .to_owned()
 }
 
-pub fn choose_device(s: &mut State, input: bool, tx: &mut Tx) {
+/// Opens the list of microphones or speakers under the button with this key.
+pub fn choose_device(s: &mut State, input: bool, anchor: &'static str, tx: &mut Tx) {
     let rows = device_rows(s, input);
     menus::show(s, rows, [0.0; 2], tx);
-    let anchor = if input {
-        "huddle-check-microphone"
-    } else {
-        "huddle-check-speaker"
-    };
     menus::beside(s, anchor, Side::Bottom, Align::Start);
 }
 
 /// Chooses the camera for the next video, or switches the running one.
-pub fn choose_default_camera(s: &mut State, tx: &mut Tx) {
+pub fn choose_camera(s: &mut State, anchor: &'static str, tx: &mut Tx) {
     let used = s.prefs.camera.clone();
     let rows = camera_rows(s, used.as_ref(), |s, id, tx| {
         let live = s.huddle.live.as_ref();
@@ -398,7 +394,7 @@ pub fn choose_default_camera(s: &mut State, tx: &mut Tx) {
         return;
     }
     menus::show(s, rows, [0.0; 2], tx);
-    menus::beside(s, "huddle-check-camera", Side::Bottom, Align::Start);
+    menus::beside(s, anchor, Side::Bottom, Align::Start);
 }
 
 fn camera_rows(s: &State, used: Option<&String>, run: fn(&mut State, String, &mut Tx)) -> Vec<Row> {
@@ -413,7 +409,7 @@ fn camera_rows(s: &State, used: Option<&String>, run: fn(&mut State, String, &mu
     rows.collect()
 }
 
-fn choose_camera(s: &mut State, tx: &mut Tx) {
+fn choose_previewed(s: &mut State, tx: &mut Tx) {
     let used = s
         .huddle
         .preview

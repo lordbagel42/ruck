@@ -350,21 +350,19 @@ pub async fn socket(
     let token = protocols.next().unwrap_or_default();
     let attendee = {
         let world = state.lock();
-        let room = world.huddles.rooms.get(&meeting).filter(|room| room.open());
         // A screen share is an attendee of its own, with a mark on the token of its owner.
         let (own, mark) = match token.strip_suffix(signal::CONTENT) {
             Some(own) => (own, signal::CONTENT),
             None => (token, ""),
         };
-        room.and_then(|room| room.tokens.get(own))
-            .map(|(attendee, user)| {
-                let team = world.team["id"].as_str().unwrap_or_default();
-                (
-                    format!("{attendee}{mark}"),
-                    user.clone(),
-                    format!("{team}-{meeting}-{user}"),
-                )
-            })
+        world.holder(&meeting, own).map(|(attendee, user)| {
+            let team = world.team["id"].as_str().unwrap_or_default();
+            (
+                format!("{attendee}{mark}"),
+                user.clone(),
+                format!("{team}-{meeting}-{user}"),
+            )
+        })
     };
     let Some((attendee, user, external)) = attendee.filter(|_| known) else {
         return StatusCode::FORBIDDEN.into_response();

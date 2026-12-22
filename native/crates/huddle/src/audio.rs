@@ -45,6 +45,25 @@ pub struct Devices {
     pub silent: bool,
     /// Uses the microphone alone, for a voice message.
     pub only_records: bool,
+    /// Leaves the microphone as loud or as quiet as it is.
+    pub keeps_gain: bool,
+    /// Leaves the noise of the room in the sound.
+    pub keeps_noise: bool,
+}
+
+impl Devices {
+    /// What happens to the sound of the microphone.
+    fn cleaning(&self) -> Config {
+        Config {
+            echo_canceller: Some(EchoCanceller::default()),
+            noise_suppression: (!self.keeps_noise).then(NoiseSuppression::default),
+            gain_controller2: (!self.keeps_gain).then(|| GainController2 {
+                adaptive_digital: Some(Default::default()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
 }
 
 /// A microphone that hears a tone, and a speaker that writes down what it plays.
@@ -171,15 +190,7 @@ impl Audio {
         encoder.set_packet_loss_perc(10)?;
         let format = StreamConfig::new(RATE, 1);
         let cleaner = AudioProcessing::builder()
-            .config(Config {
-                echo_canceller: Some(EchoCanceller::default()),
-                noise_suppression: Some(NoiseSuppression::default()),
-                gain_controller2: Some(GainController2 {
-                    adaptive_digital: Some(Default::default()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            })
+            .config(devices.cleaning())
             .capture_config(format)
             .render_config(format)
             .build();
@@ -216,6 +227,11 @@ impl Audio {
         if devices.output != self.devices.output {
             self.speaker = None;
         }
+        if (devices.keeps_gain, devices.keeps_noise)
+            != (self.devices.keeps_gain, self.devices.keeps_noise)
+        {
+            self.cleaner.apply_config(devices.cleaning());
+        }
         self.devices = devices;
         self.open(Instant::now());
     }
@@ -223,6 +239,15 @@ impl Audio {
     /// Plays a short sound to the user.
     pub fn test_speaker(&mut self) {
         self.test = Some(0);
+    }
+
+    /// Whether the test sound still plays.
+    pub fn tests_speaker(&self) -> bool {
+        self.test.is_some()
+    }
+
+    pub fn has_speaker(&self) -> bool {
+        self.devices.fake.is_some() || self.speaker.is_some()
     }
 
     /// The time from the arrival of a sound until it plays.

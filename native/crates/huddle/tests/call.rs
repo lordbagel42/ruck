@@ -11,6 +11,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use taut_huddle::check::{self, Kit, News, Outcome, Part};
 use taut_huddle::{
     Call, Command, Credentials, Devices, End, Event, Fake, Film, Filming, Input, Person, Picture,
     Scene, Show, Video, Voice, Watch, audio::ms,
@@ -479,4 +480,53 @@ fn a_wrong_token_ends_at_once() {
     });
     let end = events.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(matches!(end, Event::Ended(End::Failed(_))), "{end:?}");
+}
+
+#[test]
+fn a_test_tries_every_part_and_waits_for_the_answer_of_the_user() {
+    let office = Office::new();
+    let answer = post(
+        format!("{}/api/huddles.readiness", office.mock.url()),
+        &[("token", &Mock::token("UADA"))],
+        Mock::cookie("UADA"),
+    );
+    let willy = &answer["free_willy"];
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let place = &willy["meeting"]["MediaPlacement"];
+    let fake = Fake::default();
+    let kit = Kit {
+        devices: Devices {
+            fake: Some(fake.clone()),
+            ..Devices::default()
+        },
+        camera: Input::Fake(Scene::Person([90, 90, 90])),
+        screen: Input::Fake(Scene::Screen),
+        credentials: Credentials {
+            attendee: text(&willy["attendee"]["AttendeeId"]),
+            token: text(&willy["attendee"]["JoinToken"]),
+            signaling_url: text(&place["SignalingUrl"]),
+            audio_host: text(&place["AudioHostUrl"]),
+        },
+    };
+    let (sender, news) = mpsc::channel();
+    let check = check::run(kit, move |event| sender.send(event).unwrap_or(())).unwrap();
+    let mut next = || news.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(next(), News::Began(Part::Microphone));
+    assert_eq!(next(), News::Ended(Part::Microphone, Outcome::Good));
+    assert_eq!(next(), News::Began(Part::Speaker));
+    assert!(news.recv_timeout(Duration::from_millis(500)).is_err());
+    let loud = fake.heard.lock().unwrap().iter().any(|s| s.abs() > 0.05);
+    assert!(loud, "the user must hear something");
+    check.hears(false);
+    let mut outcomes = Vec::new();
+    while let Ok(event) = news.recv_timeout(Duration::from_secs(20)) {
+        if let News::Ended(part, outcome) = event {
+            outcomes.push((part, outcome));
+        }
+    }
+    let wanted = Part::ALL.into_iter().skip(1).map(|part| {
+        let good = part != Part::Speaker;
+        (part, if good { Outcome::Good } else { Outcome::Failed })
+    });
+    assert_eq!(outcomes, wanted.collect::<Vec<_>>());
 }

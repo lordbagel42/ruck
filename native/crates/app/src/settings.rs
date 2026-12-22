@@ -5,6 +5,7 @@
 
 mod appearance;
 mod custom_theme;
+mod devices;
 mod effects;
 mod email;
 mod pages;
@@ -28,6 +29,7 @@ use crate::{profile, theme, ui};
 
 pub use appearance::backdrop;
 pub use custom_theme::{import_view, pick_view as color_view};
+pub use devices::{follow as use_devices, scene as test_devices, shows as shows_devices, tick};
 pub use effects::sync;
 pub use pages::{DAYS, set_zone, shows_tab, zone_select};
 pub use plugins::open as open_plugin;
@@ -45,6 +47,7 @@ pub struct Ui {
     fields: FxHashMap<String, TextEdit>,
     plugins: plugins::Ui,
     custom: custom_theme::Ui,
+    devices: devices::Ui,
     /// Where emails for the user can go.
     addresses: Vec<email::Address>,
     /// The font that the window has now, as in `Prefs::font`.

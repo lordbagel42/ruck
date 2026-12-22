@@ -133,6 +133,11 @@ impl fmt::Debug for Entry {
 }
 
 impl Entry {
+    /// Reads the answer of `huddles.readiness`, whose meeting has no room.
+    pub fn for_test(value: &Value) -> Option<Self> {
+        Self::from_json(&Id::default(), &serde_json::json!({"call": value}))
+    }
+
     /// Reads the answer of `rooms.join`.
     pub fn from_json(channel: &Id, value: &Value) -> Option<Self> {
         let media = &value["call"]["free_willy"];

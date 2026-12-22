@@ -55,6 +55,9 @@ pub struct Prefs {
     pub microphone: Option<String>,
     pub camera: Option<String>,
     pub speaker: Option<String>,
+    /// The sound of the microphone stays as loud, or as noisy, as it is.
+    pub keeps_gain: bool,
+    pub keeps_noise: bool,
     /// What shows behind the user in their video: nothing, or a key of `huddle::scenery`.
     pub scenery: String,
     /// The user's own picture for that.
@@ -82,6 +85,8 @@ impl Default for Prefs {
             microphone: None,
             camera: None,
             speaker: None,
+            keeps_gain: false,
+            keeps_noise: false,
             scenery: String::new(),
             scenery_file: None,
         }

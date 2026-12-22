@@ -3,8 +3,8 @@
 use rune::{Cx, El, Tx, col, el, row, text};
 
 use super::{
-    Check, Choice, Part, Setting, appearance, check, explained, field, holds, inverse, option,
-    parts, plugins, select, set, small, words,
+    Check, Choice, Part, Setting, appearance, check, devices, explained, field, holds, inverse,
+    option, parts, plugins, select, set, small, words,
 };
 use crate::icons::Icon;
 use crate::messages::when;
@@ -1365,6 +1365,18 @@ const MARK_AS_READ: &[Part] = &[
 // ---- Audio & video ----
 
 const AUDIO: &[Part] = &[
+    Part::Head("Camera"),
+    Part::Gap(6.0),
+    Part::Own(devices::camera),
+    Part::Line,
+    Part::Head("Microphone"),
+    Part::Gap(6.0),
+    Part::Own(devices::microphone),
+    Part::Gap(16.0),
+    Part::Head("Speaker"),
+    Part::Gap(6.0),
+    Part::Own(devices::speaker),
+    Part::Line,
     Part::Head("When joining a huddle…"),
     Part::Gap(6.0),
     explained(
@@ -1384,18 +1396,19 @@ const AUDIO: &[Part] = &[
         false,
         "Send a warning if you’re starting a huddle in a channel with more than 150 members",
     ),
+    Part::Own(devices::blur),
     Part::Gap(16.0),
     Part::Head("Huddle motion"),
     Part::Gap(6.0),
-    check(
-        "huddles_reaction_explosions",
-        true,
-        "Allow for reactions & effects",
-    ),
+    Part::Own(devices::motion),
     Part::Gap(16.0),
     Part::Head("When alone in a huddle…"),
     Part::Gap(6.0),
     check("huddles_play_music_when_last", false, "Play music"),
+    Part::Line,
+    Part::Head("Troubleshooting"),
+    Part::Gap(4.0),
+    Part::Own(devices::troubleshooting),
 ];
 
 // ---- Connected accounts ----

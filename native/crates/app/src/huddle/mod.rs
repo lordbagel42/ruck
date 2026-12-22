@@ -8,7 +8,7 @@
 mod drawing;
 mod health;
 pub mod moods;
-mod panels;
+pub mod panels;
 mod parts;
 pub mod scenery;
 pub mod scenes;
@@ -16,7 +16,7 @@ mod stage;
 #[cfg(test)]
 mod tests;
 mod themes;
-mod video;
+pub mod video;
 mod window;
 
 pub use video::{Place, known_screens, own_camera, own_film, own_screen};
@@ -503,6 +503,8 @@ pub fn devices(s: &State) -> Devices {
     Devices {
         input: s.prefs.microphone.clone(),
         output: s.prefs.speaker.clone(),
+        keeps_gain: s.prefs.keeps_gain,
+        keeps_noise: s.prefs.keeps_noise,
         ..Devices::default()
     }
 }
@@ -729,8 +731,9 @@ fn clock(s: &State) -> f64 {
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.huddle.ticked = Some((now, Instant::now()));
     let open = s.store().team.id.clone();
+    let looked = video::tick_preview(s);
     let Some(live) = &mut s.huddle.live else {
-        return false;
+        return looked;
     };
     let away = live.team != open;
     let moved = std::mem::replace(&mut live.away, away) != away;
@@ -741,7 +744,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             leave(s, tx);
             true
         },
-        |changed| changed | moved,
+        |changed| changed | moved | looked,
     )
 }
 
@@ -1117,7 +1120,13 @@ fn use_device(s: &mut State, input: bool, id: Option<String>) {
     } else {
         s.prefs.speaker = id;
     }
+    use_devices(s);
+}
+
+/// Uses the devices of the preferences from now on.
+pub fn use_devices(s: &State) {
     let devices = devices(s);
+    settings::use_devices(s, &devices);
     if let Some(live) = &s.huddle.live {
         live.send(Command::Devices(devices));
     }

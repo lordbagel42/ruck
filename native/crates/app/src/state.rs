@@ -380,6 +380,17 @@ impl State {
         self.send(Cmd::CallAccount { id, method, params });
     }
 
+    /// Asks for a meeting of the user alone, which tests the way to Slack's media servers.
+    pub fn ask_for_trial(
+        &mut self,
+        then: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Tx) + 'static,
+    ) {
+        self.asks.last += 1;
+        let id = FIRST_ASK + self.asks.last;
+        self.asks.then.insert(id, Box::new(then));
+        self.send(Cmd::TryHuddles { id });
+    }
+
     /// The same with a file: the name of its field, its own name, and its bytes.
     pub fn ask_with_file(
         &mut self,
@@ -446,6 +457,7 @@ impl State {
         changed |= composer::tick(self, now, tx);
         changed |= canvas::tick(self, now, tx);
         changed |= lists::tick(self);
+        changed |= settings::tick(self);
         changed |= huddle::tick(self, now, tx);
         gifs::tick(self, now);
         let expiry = {

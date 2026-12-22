@@ -181,6 +181,8 @@ palette! {
     edited: hex(0x81_83_85), hex(0x86_86_86);
     /// Behind a mention of the user, whose text is `orange`.
     mention_wash: alpha(hex(0xa0_73_00), 0.18), alpha(hex(0xf2_c7_44), 0.2);
+    /// `plt-grass-0`: a callout.
+    callout: hex(0x15_22_03), hex(0xf4_ff_db);
     /// The same over `bg`, for cells that others move under.
     changed: hex(0x32_2d_1b), hex(0xfc_f4_da);
     /// Behind a mention of somebody else, whose text is `link`.

@@ -18,6 +18,8 @@ struct Part {
     id: String,
     kind: Kind,
     html: String,
+    /// The number of the box around it, and its column in a layout.
+    frame: Option<(u64, Option<usize>)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +61,7 @@ impl Canvas {
             id: self.fresh(),
             kind,
             html,
+            frame: None,
         }
     }
 
@@ -98,6 +101,17 @@ impl Canvas {
             .map(|id| self.parts.iter().position(|part| part.id == id))
             .map(|at| at.ok_or("canvas_editing_failed"));
         let new = content.map(|markdown| self.read(markdown));
+        // What goes beside a part in a box is in the box too.
+        let frame = match &at {
+            Some(Ok(at)) => self.parts[*at].frame,
+            _ => None,
+        };
+        let new = new.map(|mut new| {
+            for part in &mut new {
+                part.frame = part.frame.or(frame);
+            }
+            new
+        });
         match (operation, at, new) {
             ("insert_at_start", _, Some(new)) => drop(self.parts.splice(1..1, new)),
             ("insert_at_end", _, Some(new)) => self.parts.extend(new),
@@ -162,7 +176,46 @@ impl Canvas {
         Ok(())
     }
 
+    /// Reads Markdown with its boxes: `::: {.callout}` or `::: {.layout}` with `::: {.column}`s.
     fn read(&mut self, markdown: &str) -> Vec<Part> {
+        let mut out: Vec<Part> = Vec::new();
+        let mut boxes: Vec<&str> = Vec::new();
+        let mut frame = None;
+        let mut text = String::new();
+        for line in markdown.lines().chain([":::"]) {
+            let Some(name) = line.trim().strip_prefix(":::") else {
+                text.push_str(line);
+                text.push('\n');
+                continue;
+            };
+            for mut part in self.read_text(&std::mem::take(&mut text)) {
+                part.frame = frame;
+                out.push(part);
+            }
+            match name.trim() {
+                "" => {
+                    if boxes.pop() != Some("column") {
+                        frame = None;
+                    }
+                }
+                name => {
+                    let name = name.trim_matches(['{', '}', '.']);
+                    boxes.push(name);
+                    self.next += 1;
+                    frame = match (name, frame) {
+                        ("callout", _) => Some((self.next, None)),
+                        ("column", Some((number, column))) => {
+                            Some((number, Some(column.map_or(0, |column: usize| column + 1))))
+                        }
+                        _ => Some((self.next, None)),
+                    };
+                }
+            }
+        }
+        out
+    }
+
+    fn read_text(&mut self, markdown: &str) -> Vec<Part> {
         let mut out: Vec<Part> = Vec::new();
         let mut html = String::new();
         // For each open list: its kind and depth, and where the item's own part is.
@@ -303,18 +356,23 @@ impl Canvas {
         let mut out = String::from("<div class=\"quip-canvas-content\">");
         // The style and depth of the list that is open.
         let mut list: Option<(u8, usize)> = None;
+        let mut frame = None;
         for part in &self.parts {
-            let Part { id, kind, html } = part;
+            let Part { id, kind, html, .. } = part;
             let item = match kind {
                 Kind::Item(style, depth, _) => Some((*style, *depth)),
                 _ => None,
             };
             if let Some((style, depth)) = list
-                && item.is_none_or(|(new, _)| new != style)
+                && (part.frame != frame || item.is_none_or(|(new, _)| new != style))
             {
                 out.push_str(&"</ul>".repeat(depth + 1));
                 out.push_str("</div>");
                 list = None;
+            }
+            if part.frame != frame {
+                out.push_str(&between(frame, part.frame));
+                frame = part.frame;
             }
             if let Some((style, depth)) = item {
                 let open = match list {
@@ -362,8 +420,25 @@ impl Canvas {
             out.push_str(&"</ul>".repeat(depth + 1));
             out.push_str("</div>");
         }
-        out + "</div>"
+        out + &between(frame, None) + "</div>"
     }
+}
+
+/// Closes one box and opens the next. The names are the ones of Slack's editor.
+fn between(from: Option<(u64, Option<usize>)>, to: Option<(u64, Option<usize>)>) -> String {
+    let column = "<div class=\"flexbox-layout-column\">";
+    if from.map(|(number, _)| number) == to.map(|(number, _)| number) {
+        return format!("</div>{column}");
+    }
+    let close = if from.is_some() { "</div></div>" } else { "" };
+    let open = match to {
+        None => String::new(),
+        Some((_, None)) => {
+            "<div class=\"callout-layout-container\"><div class=\"callout-layout-column\">".into()
+        }
+        Some((_, Some(_))) => format!("<div class=\"flexbox-layout-container\">{column}"),
+    };
+    format!("{close}{open}")
 }
 
 /// The file behind a link to it, or its bare ID.

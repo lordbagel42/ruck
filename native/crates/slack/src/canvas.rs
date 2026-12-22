@@ -26,6 +26,24 @@ pub struct Block {
     pub id: String,
     pub kind: Kind,
     pub text: Vec<Inline>,
+    /// The box around it.
+    #[serde(default)]
+    pub frame: Option<Frame>,
+}
+
+/// A box that holds blocks. The blocks of one box follow each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Frame {
+    /// Tells the boxes of a canvas apart.
+    pub number: u32,
+    pub side: Side,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Side {
+    Callout,
+    /// A column of a layout, from 0.
+    Column(u8),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,6 +286,10 @@ struct Reader {
     link: Option<String>,
     table: Option<Vec<Vec<Block>>>,
     table_id: String,
+    /// For each open `div`, the frame outside it.
+    divs: Vec<Option<Frame>>,
+    frame: Option<Frame>,
+    frames: u32,
     /// Inside a mention, emoji or date.
     control: bool,
     hidden: bool,
@@ -283,8 +305,56 @@ impl Reader {
         self.block = Some(Block {
             id: id.unwrap_or_default(),
             kind,
-            text: Vec::new(),
+            frame: self.frame,
+            ..Block::default()
         });
+    }
+
+    /// A `div` can be a callout, a layout or one of its columns.
+    fn enter(&mut self, tag: &Tag) {
+        self.divs.push(self.frame);
+        let is = |names: [&str; 2]| names.iter().any(|name| tag.has_class(name));
+        let new = |this: &mut Self, side| {
+            this.flush();
+            this.frames += 1;
+            this.frame = Some(Frame {
+                number: this.frames,
+                side,
+            });
+        };
+        if is(["callout-layout-container", "callout"]) {
+            new(self, Side::Callout);
+        } else if is(["flexbox-layout-container", "layout"]) {
+            new(self, Side::Column(u8::MAX));
+        } else if is(["flexbox-layout-column", "column"])
+            && let Some(Some(Frame {
+                side: Side::Column(_),
+                ..
+            })) = self.divs.last()
+        {
+            // The frame of the layout counts its columns.
+            self.flush();
+            let mut outer = self.divs.pop().flatten();
+            if let Some(Frame {
+                side: Side::Column(last),
+                ..
+            }) = &mut outer
+            {
+                *last = last.wrapping_add(1);
+            }
+            self.divs.push(outer);
+            self.frame = outer;
+        }
+    }
+
+    fn leave(&mut self) {
+        let Some(outer) = self.divs.pop() else {
+            return;
+        };
+        if outer != self.frame {
+            self.flush();
+        }
+        self.frame = outer;
     }
 
     fn open(&mut self, tag: &Tag) {
@@ -320,6 +390,7 @@ impl Reader {
                 }
             }
             "div" => {
+                self.enter(tag);
                 if let Some(style) = tag.attr("data-section-style") {
                     self.list_style = style.parse().unwrap_or(BULLETS);
                 }
@@ -373,8 +444,7 @@ impl Reader {
             "td" | "th" => {
                 self.block = Some(Block {
                     id: id.unwrap_or_default(),
-                    kind: Kind::Text,
-                    text: Vec::new(),
+                    ..Block::default()
                 });
             }
             "br" => self.text("\n"),
@@ -408,6 +478,7 @@ impl Reader {
                 self.hidden = false;
             }
             "a" | "lnk" => self.link = None,
+            "div" => self.leave(),
             "ul" | "ol" => {
                 self.flush();
                 self.lists.pop();
@@ -429,7 +500,8 @@ impl Reader {
                     self.out.push(Block {
                         id: std::mem::take(&mut self.table_id),
                         kind: Kind::Table(rows),
-                        text: Vec::new(),
+                        frame: self.frame,
+                        ..Block::default()
                     });
                 }
             }
@@ -613,8 +685,26 @@ impl Block {
     }
 }
 
-/// Several new blocks as one piece of Markdown.
+/// Several new blocks as one piece of Markdown, with the boxes around them.
 pub fn join(blocks: &[Block]) -> String {
+    let number = |block: &Block| block.frame.map(|frame| frame.number);
+    let parts = blocks.chunk_by(|a, b| number(a) == number(b));
+    let parts = parts.map(|blocks| match blocks[0].frame.map(|frame| frame.side) {
+        None => run(blocks),
+        Some(Side::Callout) => format!("::: {{.callout}}\n{}\n:::", run(blocks)),
+        Some(Side::Column(_)) => {
+            let columns = blocks.chunk_by(|a, b| a.frame == b.frame);
+            let columns: Vec<String> = columns
+                .map(|blocks| format!("::: {{.column}}\n{}\n:::", run(blocks)))
+                .collect();
+            format!("::: {{.layout}}\n{}\n:::", columns.join("\n"))
+        }
+    });
+    parts.collect::<Vec<_>>().join("\n\n")
+}
+
+/// Blocks that are in the same box.
+fn run(blocks: &[Block]) -> String {
     let mut out = String::new();
     let mut before: Option<&Kind> = None;
     for block in blocks {
@@ -624,7 +714,12 @@ pub fn join(blocks: &[Block]) -> String {
             out.push_str(if tight { "\n" } else { "\n\n" });
         }
         let indent = "    ".repeat(usize::from(depth.unwrap_or(0)));
-        for (at, line) in block.markdown().split('\n').enumerate() {
+        let mut markdown = block.markdown();
+        if markdown.is_empty() {
+            // Markdown has no empty paragraph.
+            markdown.push('\u{200b}');
+        }
+        for (at, line) in markdown.split('\n').enumerate() {
             if at > 0 {
                 out.push('\n');
             }
@@ -911,9 +1006,9 @@ pub fn lines(text: &str) -> Vec<Block> {
         };
         let text = (!text.is_empty()).then(|| Inline::Text(text.to_owned(), Style::default()));
         out.push(Block {
-            id: String::new(),
             kind,
             text: text.into_iter().collect(),
+            ..Block::default()
         });
     }
     out
@@ -974,6 +1069,42 @@ mod tests {
             panic!("not a table");
         };
         assert_eq!(rows[1][1].id, "temp:C:4");
+    }
+
+    #[test]
+    fn callouts_and_columns() {
+        let html = r#"<p id="a">Before</p>
+<div class="callout-layout-container"><div class="callout-layout-column"><p id="b">Mind the <b>gap</b></p>
+<div data-section-style='5'><ul><li id="c">One<br/></li></ul></div></div></div>
+<div class="flexbox-layout-container"><div class="flexbox-layout-column"><p id="d">Left</p><p id="e">More</p></div>
+<div class="flexbox-layout-column"><p id="f">\u{200b}</p></div></div><p id="g">After</p>"#;
+        let blocks = parse(&html.replace("\\u{200b}", "\u{200b}"));
+        let frames: Vec<_> = blocks
+            .iter()
+            .map(|block| {
+                (
+                    block.id.as_str(),
+                    block.frame.map(|one| (one.number, one.side)),
+                )
+            })
+            .collect();
+        assert_eq!(
+            frames,
+            [
+                ("a", None),
+                ("b", Some((1, Side::Callout))),
+                ("c", Some((1, Side::Callout))),
+                ("d", Some((2, Side::Column(0)))),
+                ("e", Some((2, Side::Column(0)))),
+                ("f", Some((2, Side::Column(1)))),
+                ("g", None),
+            ]
+        );
+        assert_eq!(
+            join(&blocks),
+            "Before\n\n::: {.callout}\nMind the **gap**\n\n- One\n:::\n\n::: {.layout}\n\
+             ::: {.column}\nLeft\n\nMore\n:::\n::: {.column}\n\u{200b}\n:::\n:::\n\nAfter"
+        );
     }
 
     #[test]

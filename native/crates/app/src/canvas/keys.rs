@@ -41,11 +41,15 @@ pub fn write_at_end(s: &mut State, id: &Id, tx: &mut Tx) {
     let Some(doc) = s.canvas.docs.get(id).filter(|doc| doc.editable) else {
         return;
     };
-    let last = doc.parts.last().filter(|part| part.is_blank());
+    let last = doc.parts.last();
+    let last = last.filter(|part| part.is_blank() && part.frame.is_none());
     let key = match last {
         Some(part) => Some(part.key),
         None => with(s, id, |s, doc| {
-            doc.insert(s, doc.parts.len(), Kind::Text, Vec::new())
+            let at = doc.parts.len();
+            let key = doc.insert(s, at, Kind::Text, Vec::new());
+            doc.parts[at].frame = None;
+            key
         }),
     };
     if let Some(key) = key {
@@ -362,6 +366,10 @@ pub(super) fn split(s: &mut State, spot: &Spot, tx: &mut Tx) {
             part.kind = Kind::Text;
             return None;
         }
+        if part.edit.text.is_empty() && doc.leave_frame(at, false) {
+            return Some(spot.part);
+        }
+        let part = &mut doc.parts[at];
         let (from, to) = part.edit.range();
         let length = part.edit.text.len();
         let rest = draft::inlines(&part.edit, to..length);
@@ -429,7 +437,17 @@ fn merge_up(s: &mut State, spot: &Spot, tx: &mut Tx) -> bool {
             return To::Nothing;
         };
         doc.remember();
+        if doc.leave_frame(at, true) {
+            return To::Text(spot.part, 0);
+        }
+        if doc.starts_frame(at) {
+            // What is in a box stays there.
+            return To::Block;
+        }
         let above = &doc.parts[at - 1];
+        if doc.parts[at].frame != above.frame && !doc.parts[at].is_blank() {
+            return To::Block;
+        }
         if !above.has_text() {
             // A divider goes at once. A table or file stays, and an empty line below it goes.
             if above.kind == Kind::Divider {
@@ -507,6 +525,22 @@ pub fn pick(s: &mut State, id: &Id, item: Item, tx: &mut Tx) {
     let next = with(s, id, |s, doc| {
         doc.remember();
         let at = doc.at(spot.part)?;
+        let columns = match item {
+            Item::Callout => Some(None),
+            Item::TwoColumns => Some(Some(2)),
+            Item::ThreeColumns => Some(Some(3)),
+            _ => None,
+        };
+        if let Some(columns) = columns {
+            let mut at = at;
+            if doc.parts[at].is_title || !doc.parts[at].has_text() {
+                at += 1;
+                doc.insert(s, at, Kind::Text, Vec::new());
+                doc.parts[at].frame = None;
+            }
+            doc.enclose(s, at, columns);
+            return Some(doc.parts[at].key);
+        }
         let part = &mut doc.parts[at];
         if alone || !part.has_text() || part.is_title {
             let blank = part.is_blank();

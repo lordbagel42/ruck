@@ -295,6 +295,7 @@ pub const SCENES: &[Scene] = &[
         s.scene = Some(canvas::scenes::threads);
     }),
     ("canvas-thread", |s| s.scene = Some(canvas::scenes::thread)),
+    ("canvas-boxes", |s| s.scene = Some(canvas::scenes::boxes)),
     ("canvas-versions", |s| {
         s.scene = Some(canvas::scenes::versions);
     }),

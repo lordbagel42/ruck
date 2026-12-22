@@ -644,7 +644,10 @@ fn canvases(world: &mut World, now: u64) {
         world.keep_version(&id, user, now - days * 24 * 60 * MINUTE);
     }
     templates(world);
-    let plan = "Doors open at 19:00. Bring something that moves.\n\n## Talks\n\n- Ada: a compiler in a weekend\n- Leo: sorting, but wrong\n\n## To do\n\n- [ ] Order pizza\n- [ ] Test the projector\n";
+    let plan = "Doors open at 19:00. Bring something that moves.\n\n\
+        ::: {.callout}\n:bulb: The projector takes **HDMI only**, so bring an adapter.\n\n- Ask Quinn for the spare one\n:::\n\n\
+        ::: {.layout}\n::: {.column}\n## Talks\n\n- Ada: a compiler in a weekend\n- Leo: sorting, but wrong\n:::\n\
+        ::: {.column}\n## Games\n\n- Wren: a maze in 1 KB\n- Sam: chess for 3 people\n:::\n:::\n\n## To do\n\n- [ ] Order pizza\n- [ ] Test the projector\n";
     let id = world.add_canvas("UMINA", None, Canvas::new("Demo night", plan));
     let file = world.file_info[&id].clone();
     let message = json!({"type": "message", "user": "UMINA", "text": "The plan for demo night, please add your talk:", "files": [file], "ts": ts(now - 4 * 60 * MINUTE)});

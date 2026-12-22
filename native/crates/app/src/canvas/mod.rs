@@ -21,7 +21,7 @@ use rune::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use taut_slack::Id;
 use taut_slack::body::Inline;
-use taut_slack::canvas::Kind;
+use taut_slack::canvas::{self, Frame, Kind};
 use taut_slack::engine::{Cmd, Event};
 
 use crate::composer::{self, complete, rules};
@@ -329,6 +329,9 @@ const ITEMS: &[(Item, &str, Icon)] = &[
     (Item::Divider, "Divider", Icon::Minus),
     (Item::Table, "Table", Icon::Table),
     (Item::File, "Image or file", Icon::Files),
+    (Item::Callout, "Callout", Icon::Callout),
+    (Item::TwoColumns, "2 columns", Icon::Columns2),
+    (Item::ThreeColumns, "3 columns", Icon::Columns3),
 ];
 
 /// The items that fit what the user typed after a slash.
@@ -342,7 +345,7 @@ fn found(s: &mut State, spot: &Spot) -> Vec<Item> {
     if part.kind != Kind::Text {
         return Vec::new();
     }
-    fitting(&query.to_lowercase())
+    fitting(&query.to_lowercase(), part.frame)
 }
 
 // ---- view ----
@@ -528,7 +531,8 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
     };
     let place_key = format!("canvas-{id}-scroll");
     let width = cx.layout_size(&place_key).map_or(WIDTH, |[width, _]| width);
-    let side = if width < 560.0 { 24.0 } else { 48.0 };
+    let narrow = width < 560.0;
+    let side = if narrow { 24.0 } else { 48.0 };
     let mut page = col()
         .w_full()
         .max_w(WIDTH + side + 48.0)
@@ -538,11 +542,26 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
         .pt(32.0)
         .pb(16.0);
     let edits = doc.editable && !documents::templates::shows(s, id);
-    let mut before: Option<&Part> = None;
-    for (at, part) in doc.parts.iter().enumerate() {
+    let line = |at: usize, before: Option<&Part>| {
         let block = part_view(s, id, doc, at, before, edits);
-        page = page.child(blocks::view(s, id, doc, at, block, edits).mt(space(before, part)));
-        before = Some(part);
+        blocks::view(s, id, doc, at, block, edits).mt(space(before, &doc.parts[at]))
+    };
+    let mut before: Option<&Part> = None;
+    let mut at = 0;
+    while at < doc.parts.len() {
+        let end = match doc.parts[at].frame {
+            Some(frame) => at + doc.length(at, |part| part.number == frame.number),
+            None => at + 1,
+        };
+        page = page.child(match doc.parts[at].frame {
+            Some(frame) => {
+                let below = before.is_some_and(|before| before.is_title);
+                boxed(doc, frame, at..end, narrow, &line).mt(if below { 20.0 } else { 12.0 })
+            }
+            None => line(at, before),
+        });
+        before = doc.parts.get(end - 1);
+        at = end;
     }
     // The rest of the canvas is the title and one line.
     let is_new = edits && doc.parts.len() <= 2 && doc.parts.iter().skip(1).all(Part::is_blank);
@@ -584,6 +603,55 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
         )
         .children(edits.then(|| buttons(s, id, width < 560.0)))
         .children(menu(s, id, cx))
+}
+
+/// A callout, or a layout with its columns next to each other.
+fn boxed(
+    doc: &Doc,
+    frame: Frame,
+    parts: std::ops::Range<usize>,
+    narrow: bool,
+    line: &dyn Fn(usize, Option<&Part>) -> El,
+) -> El {
+    let lines = |parts: std::ops::Range<usize>| {
+        let first = parts.start;
+        parts.map(move |at| line(at, (at > first).then(|| &doc.parts[at - 1])))
+    };
+    let key = format!("canvas-box-{}", doc.parts[parts.start].key);
+    if frame.side == canvas::Side::Callout {
+        return col()
+            .key(key)
+            .role("note")
+            .label("Callout")
+            .w_full()
+            .padding(12.0)
+            .radius(12.0)
+            .border(1.0, theme::edge())
+            .fill(theme::callout())
+            .children(lines(parts));
+    }
+    let mut columns = Vec::new();
+    let mut at = parts.start;
+    while at < parts.end {
+        let here = doc.parts[at].frame;
+        let end = at + doc.length(at, |frame| Some(frame) == here);
+        columns.push(
+            col()
+                .key(format!("{key}-{}", columns.len()))
+                .role("group")
+                .label("Column")
+                .grow(1.0)
+                .flex_basis(0.0)
+                .shrink()
+                .children(lines(at..end)),
+        );
+        at = end;
+    }
+    let place = if narrow { col() } else { row().items_start() };
+    let place = place.key(key).role("group").label("Columns").w_full();
+    place
+        .gap(if narrow { 12.0 } else { 24.0 })
+        .children(columns)
 }
 
 /// The room above a part. Slack uses the larger of the two margins that meet.
@@ -976,6 +1044,9 @@ fn buttons(s: &State, id: &Id, narrow: bool) -> El {
             .child(item(Item::Divider, "Divider", Icon::Minus))
             .child(item(Item::Table, "Table", Icon::Table))
             .child(item(Item::File, "Image or file", Icon::Files))
+            .child(line())
+            .child(item(Item::Callout, "Callout", Icon::Callout))
+            .child(item(Item::TwoColumns, "2 columns", Icon::Columns2))
     };
     row()
         .pin(Some(0.0), None, Some(0.0), Some(16.0))
@@ -1001,7 +1072,12 @@ fn menu(s: &State, id: &Id, cx: &Cx<State>) -> Option<El> {
             let doc = s.canvas.docs.get(id)?;
             let part = doc.parts.get(doc.at(spot.part)?)?;
             let query = part.edit.text.strip_prefix('/')?.to_lowercase();
-            (spot.key(), Side::Bottom, fitting(&query), Some(active))
+            (
+                spot.key(),
+                Side::Bottom,
+                fitting(&query, part.frame),
+                Some(active),
+            )
         }
     };
     let rows = items.iter().enumerate().map(|(at, item)| {
@@ -1036,12 +1112,20 @@ fn menu(s: &State, id: &Id, cx: &Cx<State>) -> Option<El> {
     })
 }
 
+/// Whether an item can go into this box. A box holds no other box, and no table.
+fn goes_in(item: Item, frame: Option<Frame>) -> bool {
+    let boxes = [Item::Callout, Item::TwoColumns, Item::ThreeColumns];
+    frame.is_none() || !(boxes.contains(&item) || item == Item::Table)
+}
+
 /// The items that fit a part of a name.
-fn fitting(query: &str) -> Vec<Item> {
+fn fitting(query: &str, frame: Option<Frame>) -> Vec<Item> {
     let fits = |name: &str| {
         let name = name.to_lowercase();
         name.starts_with(query) || name.split(' ').any(|word| word.starts_with(query))
     };
-    let items = ITEMS.iter().filter(|(_, name, _)| fits(name));
+    let items = ITEMS
+        .iter()
+        .filter(|(item, name, _)| fits(name) && goes_in(*item, frame));
     items.map(|(item, ..)| *item).collect()
 }

@@ -4,6 +4,7 @@
 use rune::{Align, Cursor, El, Side, Tx, col, el, row, spacer, text};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
+use taut_slack::canvas;
 use taut_slack::model::Message;
 use taut_slack::{Id, Ts, body};
 
@@ -196,13 +197,18 @@ pub fn mark(s: &State, spot: &Spot, doc: &Doc, at: usize) -> Option<El> {
     // A table has the bar that adds a column at its right.
     let room = if doc.parts[at].has_text() { 0.0 } else { 14.0 };
     let width = if talk.is_some() { 44.0 } else { 30.0 };
+    let right = match doc.parts[at].frame {
+        Some(frame) if frame.side == canvas::Side::Callout => -width - 14.0,
+        Some(frame) if doc.goes_on_right(frame) => 0.0,
+        _ => -width - room,
+    };
     let ink = if shown(s) {
         theme::on_color()
     } else {
         theme::link()
     };
     let button = ui::plain_button(format!("{}-comment", spot.key()), &label)
-        .pin(None, Some(0.0), Some(-width - room), None)
+        .pin(None, Some(0.0), Some(right), None)
         .h(24.0)
         .px(4.0)
         .gap(3.0)

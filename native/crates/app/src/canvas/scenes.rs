@@ -57,3 +57,15 @@ pub fn selection(s: &mut State, tx: &mut Tx) {
         range::between(s, id, (from, 4), (to, 5), tx);
     });
 }
+
+/// A canvas with a callout and two columns.
+pub fn boxes(s: &mut State, _: &mut Tx) {
+    s.ask("files.list", Vec::new(), |s, found, tx| {
+        let found = found.unwrap_or_default();
+        let mut files = found["files"].as_array().into_iter().flatten();
+        let file = files.find(|file| file["title"] == "Demo night");
+        if let Some(id) = file.and_then(|file| file["id"].as_str()) {
+            open_page(s, &Id::new(id), tx);
+        }
+    });
+}

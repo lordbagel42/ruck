@@ -7,7 +7,7 @@ use rune::TextEdit;
 use rustc_hash::FxHashMap;
 use taut_slack::Id;
 use taut_slack::body::{Inline, Style};
-use taut_slack::canvas::{self, Block, Canvas, Change, Kind};
+use taut_slack::canvas::{self, Block, Canvas, Change, Frame, Kind, Side};
 use taut_slack::model::File;
 
 use crate::composer::draft;
@@ -71,7 +71,12 @@ pub struct Part {
     pub cells: Vec<Vec<Cell>>,
     /// The name of the file that is on its way to this place.
     pub uploads: Option<String>,
+    /// The box around it.
+    pub frame: Option<Frame>,
 }
+
+/// The boxes that Slack does not have yet count from here.
+const NEW_FRAMES: u32 = 1 << 30;
 
 #[derive(Clone)]
 pub struct Cell {
@@ -145,6 +150,7 @@ impl Part {
             kind,
             cells,
             uploads: None,
+            frame: block.frame,
         }
     }
 
@@ -185,8 +191,8 @@ impl Part {
         if let Kind::Table(rows) = &mut kind {
             let cell = |cell: &Cell| Block {
                 id: cell.id.clone(),
-                kind: Kind::Text,
                 text: read(&cell.edit),
+                ..Block::default()
             };
             *rows = self
                 .cells
@@ -198,6 +204,7 @@ impl Part {
             id: self.id.clone(),
             kind,
             text,
+            frame: self.frame,
         }
     }
 
@@ -256,13 +263,18 @@ impl Doc {
         self.parts.iter_mut().find(|part| part.key == key)
     }
 
-    /// Puts a new part at a place and returns its key.
+    /// Puts a new part at a place and returns its key. It goes into the box of the part above it.
     pub fn insert(&mut self, s: &State, at: usize, kind: Kind, text: Vec<Inline>) -> u64 {
         let key = self.key();
+        let above = at.checked_sub(1).and_then(|at| self.parts.get(at));
         let block = Block {
-            id: String::new(),
+            // Slack puts no table into a box.
+            frame: above
+                .and_then(|part| part.frame)
+                .filter(|_| !matches!(kind, Kind::Table(_))),
             kind,
             text,
+            ..Block::default()
         };
         self.parts.insert(at, Part::new(s, key, &block));
         key
@@ -316,9 +328,122 @@ impl Doc {
         key
     }
 
-    /// Moves parts to stand before the part `to`. Slack gets them as new ones.
-    pub fn shift(&mut self, from: std::ops::Range<usize>, to: usize) {
-        if from.contains(&to) || to == from.end {
+    // ---- boxes ----
+
+    /// How many parts from here on are in a box that fits.
+    pub fn length(&self, at: usize, fits: impl Fn(Frame) -> bool) -> usize {
+        let parts = self.parts[at..].iter();
+        parts
+            .take_while(|part| part.frame.is_some_and(&fits))
+            .count()
+    }
+
+    /// Whether the layout has another column at the right of this one.
+    pub fn goes_on_right(&self, frame: Frame) -> bool {
+        let Side::Column(here) = frame.side else {
+            return false;
+        };
+        let mut frames = self.parts.iter().filter_map(|part| part.frame);
+        frames.any(|other| {
+            other.number == frame.number
+                && matches!(other.side, Side::Column(there) if there > here)
+        })
+    }
+
+    /// Whether the part starts its callout or column.
+    pub fn starts_frame(&self, at: usize) -> bool {
+        let frame = self.parts[at].frame;
+        frame.is_some()
+            && at
+                .checked_sub(1)
+                .is_none_or(|at| self.parts[at].frame != frame)
+    }
+
+    /// Whether the part ends its callout or column.
+    fn ends_frame(&self, at: usize) -> bool {
+        let frame = self.parts[at].frame;
+        frame.is_some()
+            && self
+                .parts
+                .get(at + 1)
+                .is_none_or(|part| part.frame != frame)
+    }
+
+    /// Puts a part into a new callout, or into the first of some columns.
+    pub fn enclose(&mut self, s: &State, at: usize, columns: Option<u8>) {
+        if self.parts[at].frame.is_some() || self.parts[at].is_title {
+            return;
+        }
+        let number = NEW_FRAMES + self.key() as u32;
+        let side = columns.map_or(Side::Callout, |_| Side::Column(0));
+        self.put_in(at, Some(Frame { number, side }));
+        for column in 1..columns.unwrap_or(1) {
+            let at = at + usize::from(column);
+            self.insert(s, at, Kind::Text, Vec::new());
+            let side = Side::Column(column);
+            self.parts[at].frame = Some(Frame { number, side });
+        }
+    }
+
+    /// Gives a part another box. Slack cannot move it, so it goes out as a new one.
+    fn put_in(&mut self, at: usize, frame: Option<Frame>) {
+        if self.parts[at].frame == frame {
+            return;
+        }
+        let old = self.parts[at].clone();
+        self.forget(&old);
+        renew(&mut self.parts[at]);
+        self.parts[at].frame = frame;
+    }
+
+    /// Return on the empty last line of a box, or Backspace in an empty box: the line goes on
+    /// below it, or takes its place. Returns whether there was a box to leave.
+    pub fn leave_frame(&mut self, at: usize, back: bool) -> bool {
+        let Some(frame) = self.parts[at].frame else {
+            return false;
+        };
+        if !self.parts[at].is_blank() {
+            return false;
+        }
+        let here = |part: &Part| part.frame.is_some_and(|one| one.number == frame.number);
+        if back {
+            // The columns go together, once nothing is in them.
+            let all: Vec<usize> = (0..self.parts.len())
+                .filter(|at| here(&self.parts[*at]))
+                .collect();
+            if all.iter().any(|at| !self.parts[*at].is_blank()) {
+                return false;
+            }
+            self.put_in(at, None);
+            for other in all.into_iter().rev().filter(|other| *other != at) {
+                self.remove(other);
+            }
+            return true;
+        }
+        if self.starts_frame(at) || !self.ends_frame(at) {
+            return false;
+        }
+        let end = self.parts.iter().rposition(here).unwrap_or(at);
+        self.put_in(at, None);
+        let part = self.parts.remove(at);
+        self.parts.insert(end, part);
+        true
+    }
+
+    /// Whether Slack has the box, so that a part can go in beside one that is there.
+    fn is_known(&self, frame: Frame) -> bool {
+        let mut parts = self.parts.iter().filter(|part| part.frame == Some(frame));
+        parts.any(|part| part.base.is_some())
+    }
+
+    /// Moves parts to stand before the part `to`, in a box or outside. Slack gets them as new ones.
+    pub fn shift(&mut self, from: std::ops::Range<usize>, to: usize, frame: Option<Frame>) {
+        let parts = &self.parts[from.clone()];
+        let is_edge = to == from.start || to == from.end;
+        let stays = is_edge && parts.iter().all(|part| part.frame == frame);
+        // Slack puts no table into a box.
+        let is_barred = frame.is_some() && parts.iter().any(Part::is_table);
+        if (from.contains(&to) && !is_edge) || stays || is_barred {
             return;
         }
         let count = from.len();
@@ -327,8 +452,9 @@ impl Doc {
             let old = part.clone();
             self.forget(&old);
             renew(part);
+            part.frame = frame;
         }
-        let to = if to > from.end { to - count } else { to };
+        let to = if to >= from.end { to - count } else { to };
         self.parts.splice(to..to, moved);
     }
 
@@ -482,6 +608,9 @@ impl Doc {
 
     /// The changes that bring Slack up to date. From here on they count as made.
     pub fn changes(&mut self) -> Vec<Change> {
+        while let Some(at) = self.stuck() {
+            self.loosen(at);
+        }
         let mut out = Vec::new();
         let mut at = 0;
         while at < self.parts.len() {
@@ -498,16 +627,60 @@ impl Doc {
         out
     }
 
-    /// Adds the new parts from here to the next part that Slack has.
+    /// A new part can only go beside one with an ID that is outside of all boxes too. Returns the
+    /// place of the box or table above new parts that have no such neighbour.
+    fn stuck(&self) -> Option<usize> {
+        let is_new = |part: &Part| {
+            part.base.is_none() && part.frame.is_none_or(|frame| !self.is_known(frame))
+        };
+        let holds = |part: Option<&Part>| {
+            part.is_some_and(|part| part.frame.is_none() && !part.id.is_empty())
+        };
+        let mut from = 0;
+        while from < self.parts.len() {
+            let count = self.parts[from..].iter().take_while(|part| is_new(part));
+            let end = from + count.count();
+            let goes_out = self.parts[from..end].iter().any(|part| !part.waits());
+            if goes_out && end < self.parts.len() && !holds(self.parts.get(end)) {
+                let above = from.checked_sub(1);
+                let above = above.filter(|above| !holds(self.parts.get(*above)));
+                let is_whole = |part: &Part| part.is_table() || part.frame.is_some();
+                if let Some(above) = above.filter(|above| is_whole(&self.parts[*above])) {
+                    return Some(above);
+                }
+            }
+            from = end + 1;
+        }
+        None
+    }
+
+    /// Lets a box or table go out again as a new one, together with what is new below it.
+    fn loosen(&mut self, at: usize) {
+        let number = |part: &Part| part.frame.map(|frame| frame.number);
+        let here = number(&self.parts[at]);
+        let is_in = |part: &&Part| here.is_some() && number(part) == here;
+        let count = self.parts[..at].iter().rev().take_while(is_in).count();
+        for at in at - count..=at {
+            let old = self.parts[at].clone();
+            self.forget(&old);
+            renew(&mut self.parts[at]);
+        }
+    }
+
+    /// Adds the new parts from here to the next part that Slack has, or to the edge of a box that
+    /// it has.
     fn add(&mut self, from: usize, out: &mut Vec<Change>) -> usize {
+        let known = |part: &Part| part.frame.filter(|frame| self.is_known(*frame));
+        let frame = known(&self.parts[from]);
         let next = self.parts[from..]
             .iter()
-            .position(|part| part.base.is_some())
+            .position(|part| part.base.is_some() || known(part) != frame)
             .map_or(self.parts.len(), |length| from + length);
+        let is_new = |part: &Part| frame.is_none() && part.frame.is_some();
         let new: Vec<Block> = self.parts[from..next]
             .iter_mut()
             // Markdown has no empty paragraph, so one waits until it holds text.
-            .filter(|part| !part.waits())
+            .filter(|part| !part.waits() || is_new(part) && part.is_blank())
             .map(|part| {
                 part.base = Some(part.content());
                 for cell in part.cells.iter_mut().flatten() {
@@ -529,10 +702,15 @@ impl Doc {
                 block.kind = Kind::Card(file.permalink.clone());
             }
         }
+        if frame.is_some() {
+            // They go beside a part that is in the box already.
+            new.iter_mut().for_each(|block| block.frame = None);
+        }
         let markdown = canvas::join(&new);
         let id = |at: Option<usize>| {
             let part = self.parts.get(at?)?;
-            (!part.id.is_empty()).then(|| part.id.clone())
+            let is_here = part.frame == frame && !part.id.is_empty();
+            is_here.then(|| part.id.clone())
         };
         out.push(if let Some(section) = id(from.checked_sub(1)) {
             Change::InsertAfter { section, markdown }
@@ -587,16 +765,24 @@ impl Doc {
     /// Moves a list item in or out. Slack keeps the depth of an item that it replaces, so the item
     /// goes in again together with the one that it belongs to.
     fn nest(&mut self, at: usize, out: &mut Vec<Change>) {
-        let depth = self.parts[at].kind.depth();
+        let (depth, frame) = (self.parts[at].kind.depth(), self.parts[at].frame);
         let parent = self.parts[..at]
             .iter()
-            .rposition(|part| part.kind.depth() < depth || part.id.is_empty())
-            .filter(|parent| self.parts[*parent].kind.depth().is_some());
+            .rposition(|part| {
+                part.kind.depth() < depth || part.id.is_empty() || part.frame != frame
+            })
+            .filter(|parent| self.parts[*parent].kind.depth().is_some())
+            .filter(|parent| self.parts[*parent].frame == frame);
         let from = parent.unwrap_or(at);
-        let blocks: Vec<Block> = self.parts[from..=at].iter().map(Part::block).collect();
+        let inside = |part: &Part| Block {
+            frame: None,
+            ..part.block()
+        };
+        let blocks: Vec<Block> = self.parts[from..=at].iter().map(inside).collect();
         let markdown = canvas::join(&blocks);
-        let before = from.checked_sub(1).map(|at| self.parts[at].id.clone());
-        let before = before.filter(|id| !id.is_empty());
+        let before = from.checked_sub(1).map(|at| &self.parts[at]);
+        let before = before.filter(|part| part.frame == frame && !part.id.is_empty());
+        let before = before.map(|part| part.id.clone());
         match (parent, before) {
             // At the top level there is no depth to keep, so a new item takes its place.
             (None, Some(section)) => out.push(Change::InsertAfter { section, markdown }),
@@ -652,6 +838,13 @@ impl Doc {
         }
         self.parts.extend(waiting.remove(&None).unwrap_or_default());
         for (at, (block, part)) in canvas.blocks.iter().zip(kept).enumerate() {
+            // Boxes have other numbers now. A new part stays in the box of the part above it.
+            let old_frame = part.as_ref().and_then(|part| part.frame);
+            for part in waiting.get_mut(&Some(at)).into_iter().flatten() {
+                if part.frame == old_frame {
+                    part.frame = block.frame;
+                }
+            }
             let key = part.as_ref().map(|part| part.key);
             let fresh = Part::known(s, key.unwrap_or_else(|| self.key()), block);
             let was_removed = part.is_none().then(|| {
@@ -700,9 +893,9 @@ fn bare(block: &Block) -> Block {
             .collect();
     }
     Block {
-        id: String::new(),
         kind,
         text: block.text.clone(),
+        ..Block::default()
     }
 }
 
@@ -754,6 +947,7 @@ fn join(mut mine: Part, slacks: Part) -> Part {
         if !same {
             return slacks;
         }
+        mine.frame = slacks.frame;
         let cells = mine.cells.iter_mut().flatten();
         for (cell, slacks) in cells.zip(slacks.cells.into_iter().flatten()) {
             cell.id = slacks.id;
@@ -765,6 +959,7 @@ fn join(mut mine: Part, slacks: Part) -> Part {
         }
         return mine;
     }
+    mine.frame = slacks.frame;
     let now = mine.content();
     let clean = mine.base.as_ref() == Some(&now);
     mine.id = slacks.id;
@@ -794,12 +989,15 @@ pub enum Item {
     Table,
     /// Opens the system's window for files.
     File,
+    Callout,
+    TwoColumns,
+    ThreeColumns,
 }
 
 impl Item {
     pub fn kind(self, depth: u8) -> Kind {
         match self {
-            Self::Text => Kind::Text,
+            Self::Text | Self::Callout | Self::TwoColumns | Self::ThreeColumns => Kind::Text,
             Self::Big => Kind::Heading(1),
             Self::Medium => Kind::Heading(2),
             Self::Small => Kind::Heading(3),
@@ -820,6 +1018,7 @@ impl Item {
     pub fn is(self, kind: &Kind) -> bool {
         match (self, kind) {
             (Self::Checks, Kind::Check { .. }) => true,
+            (Self::Callout | Self::TwoColumns | Self::ThreeColumns, _) => false,
             _ => self.kind(kind.depth().unwrap_or(0)) == *kind,
         }
     }

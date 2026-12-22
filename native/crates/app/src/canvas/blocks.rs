@@ -4,6 +4,7 @@
 use rune::{Align, Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, Side, Tx, el, row};
 use taut_slack::Id;
 use taut_slack::body::Inline;
+use taut_slack::canvas::{self, Frame};
 
 use super::doc::Item as Style;
 use super::doc::{Cell, Doc};
@@ -21,6 +22,8 @@ pub struct Carry {
     part: u64,
     /// They go before the part with this number.
     to: Option<usize>,
+    /// The box of the part under the pointer, which takes them.
+    frame: Option<Frame>,
 }
 
 /// One block with all that stands beside it.
@@ -60,7 +63,7 @@ pub fn view(s: &State, id: &Id, doc: &Doc, at: usize, content: El, edits: bool) 
         })
         .child(content.opacity(if is_carried { 0.5 } else { 1.0 }))
         .children(tint)
-        .children(shows_handle.then(|| handle(s, &spot)))
+        .children(shows_handle.then(|| handle(s, &spot, part.frame)))
         .children(comments::mark(s, &spot, doc, at))
         .children((to == Some(at)).then(|| line(true)))
         .children((is_last && to == Some(at + 1)).then(|| line(false)))
@@ -75,6 +78,7 @@ fn moved(s: &mut State, spot: &Spot, event: &PointerEvent, tx: &mut Tx) {
     };
     let at = doc.at(spot.part);
     if let (Some(at), Some(carry)) = (at, &mut s.canvas.carry) {
+        carry.frame = doc.parts[at].frame;
         // The title stays first.
         let to = at + usize::from(event.y > event.h / 2.0);
         let to = to.max(usize::from(doc.parts[0].is_title));
@@ -85,7 +89,10 @@ fn moved(s: &mut State, spot: &Spot, event: &PointerEvent, tx: &mut Tx) {
     }
 }
 
-fn handle(s: &State, spot: &Spot) -> El {
+fn handle(s: &State, spot: &Spot, frame: Option<Frame>) -> El {
+    // It stands beside the box of a callout, not on its edge.
+    let in_callout = frame.is_some_and(|frame| frame.side == canvas::Side::Callout);
+    let left = if in_callout { -38.0 } else { -24.0 };
     let key = format!("{}-handle", spot.key());
     let open = menus::is_open(s, &key);
     let (dragged, pressed) = (spot.clone(), spot.clone());
@@ -94,7 +101,7 @@ fn handle(s: &State, spot: &Spot) -> El {
         .role("button")
         .label("Drag to move, or press for more")
         .focusable(true)
-        .pin(Some(-24.0), Some(0.0), None, None)
+        .pin(Some(left), Some(0.0), None, None)
         .size(20.0, 24.0)
         .center()
         .radius(4.0)
@@ -128,6 +135,7 @@ fn dragging(s: &mut State, spot: &Spot, drag: &Drag, tx: &mut Tx) {
                     canvas: spot.canvas.clone(),
                     part: spot.part,
                     to: None,
+                    frame: None,
                 });
             }
         }
@@ -154,11 +162,8 @@ fn drop_at(s: &mut State, carry: &Carry, tx: &mut Tx) {
         }
         _ => at..at + 1,
     };
-    if from.contains(&to) || to == from.end {
-        return;
-    }
     doc.remember();
-    doc.shift(from, to);
+    doc.shift(from, to, carry.frame);
     touched(s, id, tx);
 }
 
@@ -169,12 +174,22 @@ pub fn step(s: &mut State, spot: &Spot, up: bool, tx: &mut Tx) {
     };
     let Some(at) = doc.at(spot.part) else { return };
     let first = usize::from(doc.parts[0].is_title);
-    let to = if up { at.checked_sub(1) } else { Some(at + 2) };
-    let Some(to) = to.filter(|to| at >= first && *to >= first && *to <= doc.parts.len()) else {
+    if at < first {
         return;
+    }
+    let passed = if up { at.checked_sub(1) } else { Some(at + 1) };
+    let frame = passed.and_then(|at| doc.parts.get(at)?.frame);
+    // At the edge of a box it goes in or out, before it passes another part.
+    let to = if frame != doc.parts[at].frame {
+        Some(if up { at } else { at + 1 })
+    } else if up {
+        passed.filter(|to| *to >= first)
+    } else {
+        Some(at + 2).filter(|to| *to <= doc.parts.len())
     };
+    let Some(to) = to else { return };
     doc.remember();
-    doc.shift(at..at + 1, to);
+    doc.shift(at..at + 1, to, frame);
     touched(s, &spot.canvas, tx);
     tx.focus_when_shown(spot.key(), false);
     tx.scroll_into_view(format!("canvas-block-{}-{}", spot.canvas, spot.part));
@@ -257,6 +272,7 @@ fn menu(s: &mut State, spot: &Spot, tx: &mut Tx) {
 fn styles(s: &State, spot: &Spot) -> Vec<Row> {
     let doc = s.canvas.docs.get(&spot.canvas);
     let kind = doc.and_then(|doc| Some(doc.parts[doc.at(spot.part)?].kind.clone()));
+    let frame = doc.and_then(|doc| doc.parts[doc.at(spot.part)?].frame);
     let row = |(style, name, icon): &(Style, &str, Icon)| {
         let (style, spot) = (*style, spot.clone());
         let here = kind.as_ref().is_some_and(|kind| style.is(kind));
@@ -272,7 +288,9 @@ fn styles(s: &State, spot: &Spot) -> Vec<Row> {
         .into()
     };
     let alone = |style: Style| matches!(style, Style::Divider | Style::Table);
-    let items = ITEMS.iter().filter(|(style, ..)| !alone(*style));
+    let items = ITEMS
+        .iter()
+        .filter(|(style, ..)| !alone(*style) && super::goes_in(*style, frame));
     items.map(row).collect()
 }
 

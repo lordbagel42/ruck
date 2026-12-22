@@ -379,3 +379,94 @@ fn comments_versions_and_templates() {
         *new != id && s.canvas.title(new) == Some("Release checklist")
     });
 }
+
+#[test]
+fn callouts_and_columns_hold_what_the_user_writes() {
+    let mut page = Page::new();
+    page.window.run(super::scenes::boxes);
+    page.window.until("the canvas opens", |s| {
+        s.canvas.docs.values().any(|doc| doc.title == "Demo night")
+    });
+    let docs = &page.window.rt.state.canvas.docs;
+    let found = docs.iter().find(|(_, doc)| doc.title == "Demo night");
+    page.id = found.unwrap().0.clone();
+
+    // A block goes into the box below it, and out again.
+    let doors = "Doors open at 19:00. Bring something that moves.";
+    for (up, there) in [
+        (
+            false,
+            format!("# Demo night\n\n::: {{.callout}}\n{doors}\n"),
+        ),
+        (
+            true,
+            format!("# Demo night\n\n{doors}\n\n::: {{.callout}}\n:bulb:"),
+        ),
+    ] {
+        let doc = &page.window.rt.state.canvas.docs[&page.id];
+        let part = doc.parts.iter().find(|part| part.edit.text == doors);
+        let spot = Spot::new(&page.id, part.unwrap().key);
+        page.window
+            .run(move |s, tx| super::blocks::step(s, &spot, up, tx));
+        let saved = page.saved();
+        assert!(saved.starts_with(&there), "{saved}");
+    }
+
+    // Return starts another line in the box, and one more leaves it.
+    page.at("Ask Quinn for the spare one");
+    page.window.press(Key::Enter);
+    page.window.write("Or Leo");
+    page.window.press(Key::Enter);
+    page.window.press(Key::Enter);
+    page.window.write("Inside");
+    page.window.press(Key::Enter);
+    page.window.press(Key::Enter);
+    page.window.write("Outside");
+    let saved = page.saved();
+    assert!(
+        saved.contains("spare one\n- Or Leo\n\nInside\n:::\n\nOutside\n\n::: {.layout}"),
+        "{saved}"
+    );
+
+    // The first column grows, and the second one stays as it is.
+    page.at("Leo: sorting, but wrong");
+    page.window.press(Key::Enter);
+    page.window.write("Mina: knitting");
+    let saved = page.saved();
+    assert!(
+        saved.contains("but wrong\n- Mina: knitting\n:::\n::: {.column}\n## Games"),
+        "{saved}"
+    );
+
+    // Two new columns come from the menu.
+    page.at("Order pizza");
+    page.window.press(Key::Enter);
+    page.window.press(Key::Enter);
+    page.window.write("/2 col");
+    page.window.press(Key::Enter);
+    page.window.write("One");
+    page.window.press(Key::Down);
+    page.window.write("Two");
+    let saved = page.saved();
+    assert!(
+        saved.contains("::: {.layout}\n::: {.column}\nOne\n:::\n::: {.column}\nTwo\n:::\n:::"),
+        "{saved}"
+    );
+
+    // Backspace in empty columns takes them away.
+    page.at("One");
+    for _ in 0..3 {
+        page.window.press(Key::Backspace);
+    }
+    page.at("Two");
+    for _ in 0..3 {
+        page.window.press(Key::Backspace);
+    }
+    page.window.press(Key::Backspace);
+    page.window.write("Plain");
+    let saved = page.saved();
+    assert!(
+        saved.contains("Order pizza\n\nPlain\n\n- [ ] Test"),
+        "{saved}"
+    );
+}

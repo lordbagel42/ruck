@@ -282,6 +282,7 @@ pub fn value(s: &State, spot: &Spot<'_>, cell: Option<&Cell>) -> El {
                 color: theme::body(),
                 edited: false,
                 jumbo: false,
+                found: false,
             };
             let bold = Paint {
                 style: theme::BODY_BOLD,

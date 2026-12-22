@@ -1,5 +1,7 @@
 //! The page with search results.
 
+use std::ops::Range;
+
 use rune::{Align, Cx, El, Side, Tx, col, el, row, text};
 use taut_slack::Id;
 use taut_slack::engine::{Cmd, Event};
@@ -8,7 +10,7 @@ use taut_slack::store::Load;
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
-use crate::messages::body;
+use crate::messages::body::{self, Paint};
 use crate::state::{Page, State};
 use crate::switcher::{self, Target};
 use crate::{details, directory, files, theme, times, ui};
@@ -214,6 +216,28 @@ fn is_part(word: &str, names: &[&str]) -> bool {
 fn words(query: &str) -> String {
     let words = query.split_whitespace().filter(|word| !is_part(word, &ALL));
     words.collect::<Vec<_>>().join(" ")
+}
+
+/// The words in a text that begin with a word of the search.
+pub fn matches(query: &str, text: &str) -> Vec<Range<usize>> {
+    let words = words(query).to_lowercase();
+    let wanted: Vec<&str> = words
+        .split_whitespace()
+        .filter(|word| !word.starts_with('-'))
+        .flat_map(|word| word.split(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    for piece in text.split_inclusive(|c: char| !c.is_alphanumeric()) {
+        let word = piece.trim_end_matches(|c: char| !c.is_alphanumeric());
+        let lower = word.to_lowercase();
+        if wanted.iter().any(|wanted| lower.starts_with(wanted)) {
+            found.push(at..at + word.len());
+        }
+        at += piece.len();
+    }
+    found
 }
 
 /// The filter of a kind that the search has now.
@@ -641,7 +665,14 @@ pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
                         .grow(1.0)
                         .shrink()
                         .child(text(author).font(theme::NAME).color(theme::text()))
-                        .children(body::view(s, &message.body))
+                        .children(body::draw(
+                            s,
+                            &message.body,
+                            Paint {
+                                found: s.page == Page::Search,
+                                ..Paint::default()
+                            },
+                        ))
                         .children(message.files.iter().map(|file| {
                             text(file.label().to_owned())
                                 .font(theme::LABEL)
@@ -654,7 +685,7 @@ pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{DATES, part, with, words};
+    use super::{DATES, matches, part, with, words};
 
     #[test]
     fn a_filter_takes_the_place_of_the_one_before() {
@@ -664,5 +695,17 @@ mod tests {
         let query = with(query, &DATES, "on:2026-03-04");
         assert_eq!(query, "sky from:@rosa shader on:2026-03-04");
         assert_eq!(with(&query, &["from:"], ""), "sky shader on:2026-03-04");
+    }
+
+    #[test]
+    fn found_words_begin_with_a_searched_word() {
+        let marked = |query, text: &'static str| -> Vec<&str> {
+            let found = matches(query, text).into_iter();
+            found.map(|range| &text[range]).collect()
+        };
+        let text = "Größe: Shaders, not a reshade (İ shade)";
+        assert_eq!(marked("shade in:#code", text), ["Shaders", "shade"]);
+        assert_eq!(marked("\"größe not\" -shade", text), ["Größe", "not"]);
+        assert!(marked("from:@rosa", text).is_empty());
     }
 }

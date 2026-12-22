@@ -14,7 +14,7 @@ use taut_slack::{Id, Ts, emoji};
 use super::{apps, files, look, when};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{menus, profile, theme, ui};
+use crate::{menus, profile, search, theme, ui};
 
 /// More emoji than this in a message keep their usual size.
 const MAX_JUMBO: usize = 23;
@@ -32,6 +32,8 @@ pub struct Paint {
     pub edited: bool,
     /// Emoji that stand alone are large.
     pub jumbo: bool,
+    /// Marks the words that the user searched for.
+    pub found: bool,
 }
 
 impl Default for Paint {
@@ -41,12 +43,9 @@ impl Default for Paint {
             color: theme::body(),
             edited: false,
             jumbo: true,
+            found: false,
         }
     }
-}
-
-pub fn view(s: &State, content: &Body) -> Vec<El> {
-    draw(s, content, Paint::default())
 }
 
 /// The content as text, with mentions as names, for previews, copying and notifications.
@@ -211,6 +210,7 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                     color: theme::time(),
                     edited: false,
                     jumbo: false,
+                    found: paint.found,
                 };
                 let mut line = row().w_full().gap(4.0).items_center().mt(8.0).mb(2.0);
                 for icon in icons {
@@ -707,6 +707,12 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
     };
     for item in items {
         run.item(item);
+    }
+    if paint.found {
+        let marks = search::matches(s.search.query(), &run.text);
+        let mark = SpanBox::new().bg(theme::mention_wash()).radius(2.0);
+        run.boxes
+            .extend(marks.into_iter().map(|range| (range, mark.clone())));
     }
     let mut uncopied = None;
     if paint.edited {

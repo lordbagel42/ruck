@@ -22,7 +22,35 @@ macro_rules! bundled {
 }
 
 /// `(plugin ID, source)` of every plugin in `native/plugins`.
-pub const BUNDLED: &[(&str, &str)] = bundled![];
+pub const BUNDLED: &[(&str, &str)] = bundled![
+    "AdminBackend"
+    "AnonymizeFilenames"
+    "BetterTypingIndicator"
+    "BringBackSlackbot"
+    "Censorship"
+    "ClearURLs"
+    "ClickToLoad"
+    "CopyReacted"
+    "HaikuWarning"
+    "HumanCount"
+    "IdvStatus"
+    "InvisibleForward"
+    "LastSeen"
+    "Nicknames"
+    "Oneko"
+    "QuickJoin"
+    "RealMarkdown"
+    "RestrictedChannelWarning"
+    "ShowRealUser"
+    "ShowSendingBot"
+    "ShutUpSlackbot"
+    "SilentTyping"
+    "SlimMessageBox"
+    "StreamerMode"
+    "ThreadJump"
+    "UserPronouns"
+    "WhoReacted"
+];
 
 /// The inputs in plugin interfaces that someone edited. [`Shared`] has a copy of each, because
 /// a node is built without the app's state.
@@ -131,8 +159,8 @@ fn color(args: &NodeArgs, name: &str) -> Color {
 }
 
 fn build_input(args: &mut NodeArgs, owner: &Owner, shared: &Rc<Shared>) -> Result<El, String> {
-    let key = args.string("key").ok_or("needs a key")?;
-    let key = field_key(&owner.id, key);
+    let name = args.string("key").ok_or("needs a key")?.to_owned();
+    let key = field_key(&owner.id, &name);
     let edit = shared.field(&key, args.string("value").unwrap_or_default());
     let label = args
         .string("label")
@@ -140,6 +168,7 @@ fn build_input(args: &mut NodeArgs, owner: &Owner, shared: &Rc<Shared>) -> Resul
         .unwrap_or_default();
     let lines = number(args, "lines", 1.0);
     let mut input = text_input(&edit, theme::BODY)
+        .key(name)
         .label(label)
         .color(theme::text())
         .w_full()
@@ -325,3 +354,7 @@ fn build_emoji(name: &str, size: f32, shared: &Shared, pictures: &Pictures) -> E
         .font(theme::LABEL)
         .color(theme::muted())
 }
+
+#[cfg(test)]
+#[path = "plugin_tests.rs"]
+mod tests;

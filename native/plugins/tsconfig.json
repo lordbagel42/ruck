@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "es2023",
+    "lib": ["es2023"],
+    "module": "preserve",
+    "jsx": "preserve",
+    "strict": true,
+    "noEmit": true,
+    "types": [],
+    "skipLibCheck": false,
+    "noUncheckedIndexedAccess": true
+  },
+  "include": ["."]
+}

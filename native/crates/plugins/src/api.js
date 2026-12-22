@@ -6,6 +6,15 @@ return {
       if (typeof fn !== 'function') throw new TypeError(`${name} needs a function`)
       native.hook(name, fn)
     }
+    // Rune gives a function that draws its own `view` first.
+    const draw = (name) => (fn) => {
+      if (typeof fn !== 'function') throw new TypeError(`${name} needs a function`)
+      native.hook(name, (_, ...args) => {
+        const drawn = fn(...args)
+        if (typeof drawn === 'string' && drawn) return ui.text({}, drawn)
+        return drawn || null
+      })
+    }
     const item = (place) => (spec) => {
       if (typeof spec?.run !== 'function') throw new TypeError(`${place} needs run()`)
       native.item(place, spec)
@@ -94,7 +103,7 @@ return {
         missing: hook('channel.missing'),
         blur: hook('channel.blur'),
         badge: hook('channel.badge'),
-        header: hook('channel.header'),
+        header: draw('channel.header'),
         count: hook('channel.count'),
         find: hook('channel.find'),
         menu: item('channel.menu'),
@@ -103,38 +112,38 @@ return {
         name: hook('member.name'),
         badge: hook('member.badge'),
         menu: item('member.menu'),
-        profile: hook('member.profile'),
+        profile: draw('member.profile'),
       },
       messages: {
         get: (channel, ts) => native.get('message', channel, ts),
         decorate: hook('message.decorate'),
-        footer: hook('message.footer'),
+        footer: draw('message.footer'),
         text: hook('message.text'),
         replace: (rules) => native.set('text.rules', rules),
         action: item('message.action'),
-        reactions: hook('reaction.extra'),
+        reactions: draw('reaction.extra'),
       },
       composer: {
         button: item('composer.button'),
-        banner: hook('composer.banner'),
-        replace: hook('composer.replace'),
+        banner: draw('composer.banner'),
+        replace: draw('composer.replace'),
         onSend: hook('composer.send'),
         onTyping: hook('composer.typing'),
         onUpload: hook('composer.upload'),
         insert: act('insert'),
       },
-      threads: { header: hook('thread.header') },
-      typing: { text: hook('typing.text'), view: hook('typing.view') },
+      threads: { header: draw('thread.header') },
+      typing: { text: hook('typing.text'), view: draw('typing.view') },
       notifications: { allow: hook('notify') },
       links: { clean: (rules) => native.set('link.rules', rules) },
       window: {
-        overlay: hook('window.overlay'),
+        overlay: draw('window.overlay'),
         button: item('window.button'),
         shortcut: (keys, run) => native.shortcut(keys, run),
         pointer: () => native.get('pointer'),
         size: () => native.get('window'),
       },
-      settings: { panel: hook('settings.panel') },
+      settings: { panel: draw('settings.panel') },
       on: (event, fn) => hook(`on.${event}`)(fn),
 
       toast: act('toast'),

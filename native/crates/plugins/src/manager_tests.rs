@@ -218,7 +218,7 @@ fn plugins_draw_ui() {
         r"
 import { definePlugin, ui } from 'taut'
 export default definePlugin({ name: 'D', enabledByDefault: true, start(taut) {
-  taut.messages.footer((view, message) => message.text ? <row gap={4}><text>{message.text}</text></row> : null)
+  taut.messages.footer((message) => message.text && <row gap={4}><text>{message.text}</text></row>)
 } })",
     )]);
     assert!(plugins.draws(Hook::MessageFooter));

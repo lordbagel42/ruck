@@ -2,7 +2,13 @@
   "$schema": "https://biomejs.dev/schemas/2.6.3/schema.json",
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
   "files": {
-    "includes": ["**", "!!**/dist", "!!**/.claude/worktrees", "!**/*.icon", "!native/crates"]
+    "includes": [
+      "**",
+      "!!**/dist",
+      "!!**/.claude/worktrees",
+      "!**/*.icon",
+      "!native/crates"
+    ]
   },
   "formatter": {
     "enabled": true,
@@ -25,6 +31,20 @@
       "complexity": { "noVoid": "error" }
     }
   },
+  "overrides": [
+    {
+      "includes": ["native/plugins/**"],
+      "linter": {
+        "domains": { "react": "none" },
+        "rules": {
+          "a11y": { "preset": "none" },
+          "complexity": { "noBannedTypes": "off" },
+          "correctness": { "noVoidElementsWithChildren": "off" },
+          "suspicious": { "noConfusingVoidType": "off" }
+        }
+      }
+    }
+  ],
   "javascript": {
     "formatter": {
       "jsxQuoteStyle": "double",

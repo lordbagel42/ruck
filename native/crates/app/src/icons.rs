@@ -55,6 +55,8 @@ pub enum Icon {
     Sort,
     ArrowLeft,
     ArrowRight,
+    Eye,
+    EyeOff,
     CaretDown,
     CaretRight,
     Bold,
@@ -164,6 +166,12 @@ impl Icon {
             Self::CaretRight => "M8.500 6l4.200 4-4.200 4z",
             Self::ArrowLeft => "M16.500 10h-13M8.500 5l-5 5 5 5",
             Self::ArrowRight => "M3.500 10h13M11.500 5l5 5-5 5",
+            Self::Eye => {
+                "M2.500 10C4 6.800 6.700 5 10 5s6 1.800 7.500 5c-1.500 3.200-4.200 5-7.500 5s-6-1.800-7.500-5zM10 12.300a2.300 2.300 0 1 0 0-4.600 2.300 2.300 0 0 0 0 4.600z"
+            }
+            Self::EyeOff => {
+                "M3 3l14 14M7.500 5.500A8 8 0 0 1 10 5c3.300 0 6 1.800 7.500 5a9.500 9.500 0 0 1-2 2.900M12.700 14.500A8 8 0 0 1 10 15c-3.300 0-6-1.800-7.500-5a9.500 9.500 0 0 1 2.700-3.500M8.300 8.300a2.300 2.300 0 0 0 3.300 3.300"
+            }
             Self::Sort => "M6 4v12M3 13l3 3 3-3M14 16V4M11 7l3-3 3 3",
             Self::Offline => {
                 "M3 3l14 14M5 10.500a7 7 0 0 1 3-1.800M10 15.500v.01M2.5 7.500a11 11 0 0 1 4-2.300M13 9.200a7 7 0 0 1 2 1.300M10 4.500c2.8 0 5.5 1 7.5 3M7.5 13a3.5 3.5 0 0 1 5 0"
@@ -272,7 +280,7 @@ impl Icon {
             "send" => Self::Send,
             "thread" => Self::Thread,
             "smile" => Self::Smile,
-            "more" => Self::More,
+            "more" => Self::Dots,
             "down" => Self::Down,
             "right" => Self::Right,
             "left" => Self::Left,
@@ -286,24 +294,30 @@ impl Icon {
             "list" => Self::List,
             "check" => Self::Check,
             "info" => Self::Info,
-            "settings" => Self::Sliders,
-            "at" => Self::Mention,
             "bold" => Self::Bold,
+            "bolt" => Self::Bolt,
             "clock" => Self::Clock,
             "code" => Self::Code,
             "copy" => Self::Copy,
             "external" => Self::External,
+            "eye" => Self::Eye,
+            "eye-off" => Self::EyeOff,
             "file" => Self::File,
+            "filter" => Self::Filter,
+            "help" => Self::Help,
             "italic" => Self::Italic,
             "link" => Self::Link,
+            "mention" => Self::Mention,
             "mute" => Self::Mute,
             "paperclip" => Self::Paperclip,
             "person" => Self::Person,
+            "pin" => Self::Pin,
             "quote" => Self::Quote,
             "retry" => Self::Retry,
+            "settings" => Self::Gear,
             "text" => Self::Text,
             "trash" => Self::Trash,
-            "bolt" => Self::Bolt,
+            "up-down" => Self::Sort,
             _ => return None,
         })
     }

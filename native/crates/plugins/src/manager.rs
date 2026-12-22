@@ -96,6 +96,7 @@ pub struct Plugin {
     script: Option<Script>,
     registry: Rc<RefCell<Registry>>,
     error: RefCell<Option<String>>,
+    trouble: RefCell<Option<String>>,
     strikes: Cell<u32>,
 }
 
@@ -111,6 +112,11 @@ impl Plugin {
     /// Why the plugin does not run.
     pub fn error(&self) -> Option<String> {
         self.error.borrow().clone()
+    }
+
+    /// The last call that failed, also where the plugin still runs.
+    pub fn trouble(&self) -> Option<String> {
+        self.trouble.borrow().clone()
     }
 
     pub fn is_running(&self) -> bool {
@@ -137,9 +143,11 @@ impl Plugin {
                     1
                 };
                 self.strikes.set(self.strikes.get() + weight);
+                eprintln!("[{}] {}", self.id, error.message);
                 if self.strikes.get() >= MAX_STRIKES {
-                    *self.error.borrow_mut() = Some(error.message);
+                    *self.error.borrow_mut() = Some(error.message.clone());
                 }
+                *self.trouble.borrow_mut() = Some(error.message);
                 None
             }
         }
@@ -388,6 +396,7 @@ impl Plugins {
             script: None,
             registry: Rc::default(),
             error: RefCell::default(),
+            trouble: RefCell::default(),
             strikes: Cell::new(0),
         };
         let bundled = plugin.origin == Origin::Bundled;
@@ -433,6 +442,7 @@ impl Plugins {
         plugin.script = None;
         plugin.registry = Rc::default();
         *plugin.error.borrow_mut() = None;
+        *plugin.trouble.borrow_mut() = None;
         plugin.strikes.set(0);
         plugin.read = true;
         let hack_club = self.hack_club;

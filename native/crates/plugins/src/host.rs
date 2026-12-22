@@ -809,6 +809,9 @@ pub fn message_val_as(
         if let Some(thread) = message.thread_ts {
             out.str("thread", &thread.to_string());
         }
+        if let Some(last) = message.latest_reply {
+            out.str("lastReply", &last.to_string());
+        }
         if let Some(metadata) = &message.metadata
             && let Ok(metadata) = serde_json::from_str(metadata)
         {

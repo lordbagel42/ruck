@@ -242,6 +242,9 @@ const NOTIFICATIONS: &[Part] = &[
         false,
         "Mute all huddle sounds from Slack",
     ),
+    Part::Gap(8.0),
+    Part::Text("Notification sound (huddles)"),
+    Part::Own(|s, _| sound_select(s, sounds::CALL, false)),
 ];
 
 /// Plays each sound that the user picks.
@@ -257,7 +260,8 @@ fn sound_select(s: &State, setting: &'static str, off: bool) -> El {
     };
     let mut items = vec![("None".to_owned(), now.is_none(), pick(""))];
     // The last one is only for huddles.
-    items.extend(sounds::SOUNDS.iter().take(13).map(|sound| {
+    let count = if setting == sounds::CALL { 14 } else { 13 };
+    items.extend(sounds::SOUNDS.iter().take(count).map(|sound| {
         let on = now.is_some_and(|now| now.value == sound.value);
         (sound.name.to_owned(), on, pick(sound.value))
     }));

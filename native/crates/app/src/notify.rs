@@ -25,6 +25,8 @@ pub struct Notifier {
     shown: FxHashSet<Id>,
     /// When each conversation or thread last made a sound.
     pub heard: FxHashMap<(Id, Option<Ts>), Instant>,
+    /// When each sound of a huddle was last heard.
+    pub cues: FxHashMap<sounds::Cue, Instant>,
 }
 
 /// When the pause ends, in words.
@@ -353,9 +355,7 @@ pub fn huddle(s: &mut State, channel: &Id, from: &Id) {
         .sound(false)
         .info("channel", channel.as_str());
     s.notifier.shown.insert(channel.clone());
-    if let Some(sound) = sounds::chosen(s, "desktop_sound").filter(|_| !sounds::mutes(s)) {
-        sound.play();
-    }
+    sounds::call(s);
     if !rune::is_headless() {
         std::thread::spawn(move || rune_notify::post(&notification));
     }

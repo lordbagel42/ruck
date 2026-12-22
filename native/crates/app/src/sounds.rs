@@ -142,7 +142,7 @@ pub const SOUNDS: [Sound; 14] = {
         ),
         sound("boop.mp3", "Boop", &[note(0.0, 0.2, 440.0, 415.0, Voice)]),
         sound(
-            "boop_plus.mp3",
+            "boop_remix.mp3",
             "Boop Plus",
             &[
                 note(0.0, 0.16, 440.0, 415.0, Voice),
@@ -154,6 +154,59 @@ pub const SOUNDS: [Sound; 14] = {
 
 /// What Slack plays until the user picks another sound.
 const USUAL: &str = "knock_brush.mp3";
+const USUAL_CALL: &str = "boop_remix.mp3";
+
+/// What happens in the huddle that the user is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Cue {
+    Join,
+    Leave,
+    Mute,
+    Unmute,
+    Reaction,
+}
+
+impl Cue {
+    fn sound(self) -> &'static Sound {
+        use Tone::{Bell, Voice, Wood};
+        const JOIN: Sound = sound(
+            "",
+            "",
+            &[
+                note(0.0, 0.14, 392.0, 392.0, Voice),
+                note(0.12, 0.4, 587.3, 587.3, Bell),
+            ],
+        );
+        const LEAVE: Sound = sound(
+            "",
+            "",
+            &[
+                note(0.0, 0.14, 587.3, 587.3, Voice),
+                note(0.12, 0.4, 392.0, 392.0, Bell),
+            ],
+        );
+        const MUTE: Sound = sound("", "", &[note(0.0, 0.12, 330.0, 262.0, Wood)]);
+        const UNMUTE: Sound = sound("", "", &[note(0.0, 0.12, 392.0, 494.0, Wood)]);
+        const REACTION: Sound = sound("", "", &[note(0.0, 0.16, 880.0, 1175.0, Bell)]);
+        match self {
+            Self::Join => &JOIN,
+            Self::Leave => &LEAVE,
+            Self::Mute => &MUTE,
+            Self::Unmute => &UNMUTE,
+            Self::Reaction => &REACTION,
+        }
+    }
+
+    /// For how long the same sound is not heard again, in seconds, so that a crowd that arrives
+    /// makes one sound.
+    fn rests(self) -> u64 {
+        match self {
+            Self::Join | Self::Leave => 7,
+            Self::Mute | Self::Unmute => 0,
+            Self::Reaction => 5,
+        }
+    }
+}
 
 impl Sound {
     pub fn find(value: &str) -> Option<&'static Self> {
@@ -203,11 +256,17 @@ impl Sound {
 
     /// Plays on a thread of its own, because a sound card can be slow to open.
     pub fn play(&'static self) {
+        self.play_at(1.0);
+    }
+
+    /// Plays at a part of the usual loudness.
+    fn play_at(&'static self, loudness: f32) {
         if rune::is_headless() {
             return;
         }
         std::thread::spawn(move || {
-            let samples = self.samples();
+            let mut samples = self.samples();
+            samples.iter_mut().for_each(|sample| *sample *= loudness);
             let lasts = Duration::from_secs_f32(samples.len() as f32 / RATE as f32);
             let spec = AudioOutputSpec::new(SampleFormat::F32, RATE, 1)
                 .app_name("Taut")
@@ -229,10 +288,45 @@ impl Sound {
 pub fn chosen(s: &State, setting: &str) -> Option<&'static Sound> {
     let store = s.store();
     let value = match store.pref_text(setting) {
-        "" if setting == "desktop_sound" && store.pref(setting).is_null() => USUAL,
+        "" if store.pref(setting).is_null() => match setting {
+            "desktop_sound" => USUAL,
+            CALL => USUAL_CALL,
+            _ => "",
+        },
         value => value,
     };
     Sound::find(value)
+}
+
+/// The setting for the sound of an invitation to a huddle.
+pub const CALL: &str = "huddle_invite_sound_v2";
+
+fn mutes_huddles(s: &State) -> bool {
+    s.store().pref_on("mute_huddle_sounds", false)
+}
+
+/// The sound of an invitation to a huddle.
+pub fn call(s: &State) {
+    if let Some(sound) = chosen(s, CALL).filter(|_| !mutes_huddles(s)) {
+        sound.play();
+    }
+}
+
+/// The sound of something that happens in the user's huddle.
+pub fn huddle(s: &mut State, cue: Cue) {
+    let quiet = cue == Cue::Reaction && !s.store().pref_on("huddles_reactions_play_sound", false);
+    if quiet || mutes_huddles(s) {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let last = s.notifier.cues.get(&cue);
+    if last.is_some_and(|last| now - *last < Duration::from_secs(cue.rests())) {
+        return;
+    }
+    s.notifier.cues.insert(cue, now);
+    // Slack plays reactions softly, because people talk.
+    cue.sound()
+        .play_at(if cue == Cue::Reaction { 0.25 } else { 1.0 });
 }
 
 pub fn mutes(s: &State) -> bool {

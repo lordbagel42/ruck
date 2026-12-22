@@ -736,3 +736,24 @@ fn the_host_removes_an_outsider_and_ends_the_huddle_for_everyone() {
         s.huddle.live.is_none() && s.store().huddle(&place).is_none()
     });
 }
+
+#[test]
+fn a_huddle_sounds_until_the_user_mutes_it() {
+    use crate::sounds::Cue;
+    let mut window = inside();
+    let heard = |window: &Window| -> Vec<Cue> {
+        let cues = &window.rt.state.notifier.cues;
+        [Cue::Join, Cue::Leave, Cue::Mute, Cue::Unmute]
+            .into_iter()
+            .filter(|cue| cues.contains_key(cue))
+            .collect()
+    };
+    assert_eq!(heard(&window), [Cue::Join]);
+    window.rt.state.notifier.cues.clear();
+    come(&window, "UADA", Voice::Silence, true);
+    window.until("ada is here", |s| count(s) == 2);
+    assert_eq!(heard(&window), [Cue::Join], "somebody else came");
+    window.run(|s, _| drop(s.store_mut().set_pref("mute_huddle_sounds", true)));
+    window.click("bar-leave");
+    assert_eq!(heard(&window), [Cue::Join], "all sounds are off");
+}

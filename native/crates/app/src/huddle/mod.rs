@@ -43,6 +43,7 @@ pub use window::view as window_view;
 
 use crate::menus::{self, Item, Row};
 use crate::overlay::{self, Confirm};
+use crate::sounds::{self, Cue};
 use crate::state::State;
 use crate::{icons::Icon, settings};
 
@@ -562,6 +563,7 @@ pub fn leave(s: &mut State, tx: &mut Tx) {
         // What still waits is about a huddle that is over.
         s.huddle.news.borrow_mut().clear();
         emit(s, json!({"type": "exit"}));
+        sounds::huddle(s, Cue::Leave);
     }
     if !live.room.is_empty() {
         let team = live.team.clone();
@@ -827,6 +829,7 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
             live.tell(huddles::STAYS, &Peer::ask(&live.room, &me));
             if first {
                 renew_status(s, now);
+                sounds::huddle(s, Cue::Join);
             }
         }
         Heard::Reconnecting => live.link = Link::Broken,
@@ -877,9 +880,22 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
             for person in &list {
                 s.shared.store.borrow().want(&person.user);
             }
-            live.people = list;
+            let before = std::mem::replace(&mut live.people, list);
             drawing::left(live);
             drawing::offer(live);
+            // Those who were here before the user make no sound, because the user's own just did.
+            let has_new = |old: &[Person], new: &[Person]| {
+                let is_new = |person: &Person| old.iter().all(|one| one.user != person.user);
+                new.iter().any(is_new)
+            };
+            let joined = has_new(&before, &live.people);
+            let left = has_new(&live.people, &before);
+            if joined {
+                sounds::huddle(s, Cue::Join);
+            }
+            if left {
+                sounds::huddle(s, Cue::Leave);
+            }
         }
         Heard::Levels(levels) => {
             let mut changed = false;
@@ -946,6 +962,7 @@ fn told(s: &mut State, from: &Id, attendee: &str, peer: &Peer, now: f64) -> bool
     {
         moods::play(live, &reaction.emoji, now);
         react_from(live, from, &reaction.emoji, now);
+        sounds::huddle(s, Cue::Reaction);
         return true;
     }
     if let Some(reaction) = &peer.reaction
@@ -963,6 +980,7 @@ fn told(s: &mut State, from: &Id, attendee: &str, peer: &Peer, now: f64) -> bool
             s,
             json!({"type": "reaction", "user": &**from, "emoji": emoji}),
         );
+        sounds::huddle(s, Cue::Reaction);
         return true;
     }
     if let Some(state) = &peer.state
@@ -1094,6 +1112,7 @@ pub fn react(s: &mut State, emoji: &str) {
         live.tell(huddles::MOMENTS, &peer);
         react_from(live, &me, emoji, now);
         emit(s, json!({"type": "reaction", "user": &*me, "emoji": emoji}));
+        sounds::huddle(s, Cue::Reaction);
     }
 }
 
@@ -1310,6 +1329,8 @@ pub fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if event.is_command(' ') && s.huddle.live.is_some() {
         toggle_mute(s);
+        let muted = s.huddle.live.as_ref().is_some_and(|live| live.muted);
+        sounds::huddle(s, if muted { Cue::Mute } else { Cue::Unmute });
         return true;
     }
     false

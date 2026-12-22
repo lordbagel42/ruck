@@ -300,6 +300,12 @@ pub const SCENES: &[Scene] = &[
         s.scene = Some(canvas::scenes::versions);
     }),
     ("canvas-share", |s| s.scene = Some(canvas::scenes::share)),
+    ("canvas-pick", |s| {
+        s.scene = Some(documents::existing::scene);
+    }),
+    ("canvas-pick-share", |s| {
+        s.scene = Some(documents::existing::share_scene);
+    }),
     ("canvas-templates", |s| {
         s.scene = Some(canvas::scenes::templates);
     }),

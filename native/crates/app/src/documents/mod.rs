@@ -1,6 +1,7 @@
 //! What canvases and lists have in common: who can open them, their old versions, copies and
 //! templates.
 
+pub mod existing;
 pub mod history;
 pub mod share;
 pub mod templates;
@@ -13,7 +14,7 @@ use taut_slack::{Id, Ts};
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::state::State;
-use crate::{canvas, lists, theme, ui};
+use crate::{canvas, file_sections, lists, theme, ui};
 
 #[derive(Default)]
 pub struct Ui {
@@ -21,6 +22,7 @@ pub struct Ui {
     share: share::Ui,
     history: history::Ui,
     templates: templates::Ui,
+    pub existing: existing::Ui,
 }
 
 /// What somebody can do with a canvas or list.
@@ -141,6 +143,12 @@ pub fn is_owner(s: &State, id: &Id) -> bool {
         .is_some_and(|about| about.mine == Some(Level::Owner) || about.owner == s.store().me)
 }
 
+/// The name that Slack's list of files has for it.
+pub fn title<'a>(s: &'a State, id: &Id) -> Option<&'a str> {
+    let title = about(s, id).map(|about| about.title.as_str());
+    title.filter(|title| !title.is_empty())
+}
+
 /// Who made it.
 pub fn owner(s: &State, id: &Id) -> Option<Id> {
     let owner = about(s, id)?.owner.clone();
@@ -227,6 +235,7 @@ pub fn rows(s: &State, id: &Id) -> Vec<Row> {
             share::open(s, &shared, tx);
         })
         .into(),
+        file_sections::move_item(id).icon(Icon::Folder).into(),
     ];
     if noun == "canvas" {
         rows.push(Row::Line);

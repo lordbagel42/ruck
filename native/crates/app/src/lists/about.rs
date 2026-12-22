@@ -14,11 +14,12 @@ use crate::menus::{self, Item, Row};
 use crate::messages::body;
 use crate::overlay::{self, Confirm, Overlay};
 use crate::state::{Page, Pane, State};
-use crate::{documents, theme, ui};
+use crate::{documents, file_sections, theme, ui};
 
 /// The menu at the top right of a list.
 pub fn menu(s: &mut State, id: &Id, tx: &mut Tx) {
     finish(s, tx);
+    file_sections::ready(s);
     let Some(open) = s.lists.lists.get(id) else {
         return;
     };
@@ -39,6 +40,9 @@ pub fn menu(s: &mut State, id: &Id, tx: &mut Tx) {
         })
         .into(),
     );
+    if s.page == Page::List(id.clone()) {
+        rows.push(file_sections::move_item(id).icon(Icon::Folder).into());
+    }
     rows.push(Row::Line);
     let list = here();
     rows.push(Item::plain("Details", move |s, tx| details(s, &list, tx)).into());

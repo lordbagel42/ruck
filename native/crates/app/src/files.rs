@@ -16,7 +16,7 @@ use crate::state::{Page, Pane, State};
 use crate::{canvas, documents, file_sections, lists, search, sidebar, theme, ui};
 
 /// How long the user must stop typing before Slack is asked.
-const PAUSE: f64 = 0.25;
+pub const PAUSE: f64 = 0.25;
 
 #[derive(Clone)]
 pub struct Entry {
@@ -38,6 +38,12 @@ impl Entry {
             viewed: time("last_read").unwrap_or(created),
             file: serde_json::from_value(value.clone()).ok()?,
         })
+    }
+
+    /// Whose it is, and when it changed.
+    pub fn updated(&self, s: &State) -> String {
+        let owner = s.user_name(&self.user);
+        format!("{owner} · Updated {}", when::near(self.updated))
     }
 }
 
@@ -207,14 +213,23 @@ impl List {
         self.load = Load::Done;
     }
 
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// What shows where there are no files.
+    pub fn notice(&self, title: &str, detail: &str) -> Option<El> {
+        let empty = self.entries.is_empty();
+        self.load.view(empty, Icon::Files, title, detail)
+    }
+
     /// How many there are, once they are loaded.
     pub fn count(&self) -> Option<usize> {
         (self.load == Load::Done).then_some(self.total)
     }
 
     pub fn view(&self, s: &State, title: &str, detail: &str) -> El {
-        let empty = self.entries.is_empty();
-        if let Some(notice) = self.load.view(empty, Icon::Files, title, detail) {
+        if let Some(notice) = self.notice(title, detail) {
             return notice;
         }
         col()
@@ -225,8 +240,7 @@ impl List {
 
     /// Each file on its own card, for the results of a search.
     pub fn cards(&self, s: &State, title: &str, detail: &str) -> El {
-        let empty = self.entries.is_empty();
-        if let Some(notice) = self.load.view(empty, Icon::Files, title, detail) {
+        if let Some(notice) = self.notice(title, detail) {
             return notice;
         }
         col()
@@ -640,7 +654,7 @@ fn framed(s: &State, entries: &[Entry], sort: Option<Sort>) -> El {
         let owner = s.user_name(&entry.user);
         let detail = match sort {
             Some(Sort::Viewed) => format!("{owner} · Last viewed {}", when::near(entry.viewed)),
-            Some(Sort::Updated) => format!("{owner} · Updated {}", when::near(entry.updated)),
+            Some(Sort::Updated) => entry.updated(s),
             None => format!("Shared by {owner} {}", when::near(entry.created)),
         };
         let line = if at == last { 0.0 } else { 1.0 };

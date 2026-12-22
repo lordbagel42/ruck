@@ -254,7 +254,7 @@ pub fn list(s: &State, channel: &Channel) -> Vec<El> {
                 .cursor(Cursor::Pointer)
                 .on_press(|s: &mut State| {
                     s.overlay = None;
-                    begin_canvas(s);
+                    begin_here(s);
                 }),
         );
     }
@@ -451,7 +451,7 @@ impl Entry {
             Self::Page(tab, label, icon) => page_tab(channel, tab, &label, icon, here),
             Self::NewCanvas => {
                 let add = ui::page_tab("add-canvas", "Add canvas", Icon::AddCanvas, false);
-                add.on_press(|s: &mut State| begin_canvas(s))
+                add.on_press(|s: &mut State| begin_here(s))
             }
             Self::Link(link) => link_tab(s, &link),
         }
@@ -465,7 +465,7 @@ impl Entry {
                 let open = tab == *here;
                 Item::new(label, icon, move |s, tx| show(s, tab.clone(), tx)).checked(open)
             }
-            Self::NewCanvas => Item::new(label, Icon::AddCanvas, |s, _| begin_canvas(s)),
+            Self::NewCanvas => Item::new(label, Icon::AddCanvas, |s, _| begin_here(s)),
             Self::Link(link) => {
                 let open = link.link.unwrap_or_default();
                 Item::new(label, Icon::Link, move |s, tx| s.open_url(&open, tx))
@@ -671,16 +671,94 @@ fn wants_canvas(s: &State, channel: &Channel) -> bool {
         && app(s, &channel.id).is_none()
 }
 
-fn begin_canvas(s: &mut State) {
-    s.send(Cmd::NewCanvas {
-        channel: Some(s.tabs().channel.clone()),
-        title: String::new(),
+fn begin_here(s: &mut State) {
+    let channel = s.tabs().channel.clone();
+    begin_canvas(s, &channel);
+}
+
+/// Starts the canvas of a conversation, or one more where it has its own.
+pub fn begin_canvas(s: &mut State, channel: &Id) {
+    let store = s.store();
+    let is_first = store
+        .channel(channel)
+        .is_none_or(|channel| wants_canvas(s, channel));
+    drop(store);
+    if is_first {
+        s.send(Cmd::NewCanvas {
+            channel: Some(channel.clone()),
+            title: String::new(),
+        });
+    } else {
+        let channel = channel.clone();
+        make_canvas(s, None, move |s, id, _| {
+            add_file(s, channel, Tab::Canvas(id), Some("write"));
+        });
+    }
+}
+
+/// Makes an empty canvas: the own one of a conversation, or one of the user.
+pub fn make_canvas(
+    s: &mut State,
+    of: Option<&Id>,
+    then: impl FnOnce(&mut State, Id, &mut Tx) + 'static,
+) {
+    let content = serde_json::json!({"type": "markdown", "markdown": ""}).to_string();
+    let mut params = vec![("document_content", content)];
+    let method = if let Some(channel) = of {
+        params.push(("channel_id", channel.to_string()));
+        "conversations.canvases.create"
+    } else {
+        "canvases.create"
+    };
+    s.ask(method, params, move |s, answer, tx| {
+        match answer.map(|answer| answer["canvas_id"].as_str().map(Id::new)) {
+            Ok(Some(id)) => then(s, id, tx),
+            Ok(None) => s.toast("Slack made no canvas".to_owned(), tx),
+            Err(error) => s.toast(format!("Could not make the canvas. {error}"), tx),
+        }
     });
+}
+
+/// Puts a canvas or a list on a conversation as a tab, and shows it. `access` is what the members
+/// can do with it, where Slack has to give it to them.
+pub fn add_file(s: &mut State, channel: Id, tab: Tab, access: Option<&'static str>) {
+    let (kind, id) = match &tab {
+        Tab::Canvas(id) => ("canvas", id),
+        Tab::List(id) => ("list", id),
+        _ => return,
+    };
+    let mut data = serde_json::json!({"file_id": id});
+    if let Some(access) = access {
+        data["access_level"] = access.into();
+    }
+    let params = vec![
+        ("channel_id", channel.to_string()),
+        ("type", kind.to_owned()),
+        ("data", data.to_string()),
+    ];
+    s.ask("conversations.addTab", params, move |s, result, tx| {
+        if let Err(error) = result {
+            s.toast(format!("Could not add the tab. {error}"), tx);
+            match tab {
+                Tab::Canvas(id) => canvas::open_page(s, &id, tx),
+                Tab::List(id) => lists::open_page(s, &id, tx),
+                _ => {}
+            }
+        } else if s.shows_channel(&channel) {
+            show(s, tab, tx);
+        }
+    });
+}
+
+pub fn add_existing(s: &mut State, tx: &mut Tx) {
+    let channel = s.tabs().channel.clone();
+    documents::existing::open(s, &channel, tx);
 }
 
 fn new_canvas() -> Vec<Row> {
     vec![
-        Item::new("New blank canvas", Icon::Canvas, |s, _| begin_canvas(s)).into(),
+        Item::new("New blank canvas", Icon::Plus, |s, _| begin_here(s)).into(),
+        Item::new("Add existing canvas", Icon::Canvas, add_existing).into(),
         Item::new("Start with a template", Icon::Group, |s, tx| {
             let to = documents::templates::To::Channel(s.tabs().channel.clone());
             documents::templates::open(s, to, tx);
@@ -697,16 +775,10 @@ pub fn shows(s: &State, canvas: &Id) -> bool {
 }
 
 pub fn add_menu(s: &mut State, tx: &mut Tx) {
-    let known = s.store().channel(&s.tabs().channel).cloned();
-    let known = known.and_then(|channel| channel.canvas);
     let rows = vec![
-        match known {
-            Some(canvas) => Item::new("Canvas", Icon::Canvas, move |s, tx| {
-                show(s, Tab::Canvas(canvas.clone()), tx);
-            }),
-            None => Item::more("Canvas", |_| new_canvas()).icon(Icon::Canvas),
-        }
-        .into(),
+        Item::more("Canvas", |_| new_canvas())
+            .icon(Icon::Canvas)
+            .into(),
         Item::new("List", Icon::CheckList, |s, tx| {
             lists::templates::open(s, Some(s.tabs().channel.clone()), tx);
         })

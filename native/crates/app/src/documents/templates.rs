@@ -110,24 +110,18 @@ fn make(s: &mut State, tx: &mut Tx) {
         To::Canvas(target) => return fill(s, &ui.chosen, target, false),
         To::Channel(channel) => channel,
     };
-    let known = s.store().channel(&channel).cloned();
-    if let Some(target) = known.and_then(|channel| channel.canvas) {
-        return fill(s, &ui.chosen, target, true);
-    }
-    let content = serde_json::json!({"type": "markdown", "markdown": ""}).to_string();
-    let params = vec![
-        ("channel_id", channel.to_string()),
-        ("document_content", content),
-    ];
-    s.ask(
-        "conversations.canvases.create",
-        params,
-        move |s, answer, tx| match answer.map(|answer| answer["canvas_id"].as_str().map(Id::new)) {
-            Ok(Some(target)) => fill(s, &ui.chosen, target, true),
-            Ok(None) => s.toast("Slack made no canvas".to_owned(), tx),
-            Err(error) => s.toast(format!("Could not make the canvas. {error}"), tx),
-        },
-    );
+    let store = s.store();
+    let has_one = store
+        .channel(&channel)
+        .is_some_and(|channel| channel.canvas.is_some());
+    drop(store);
+    let own = (!has_one).then(|| channel.clone());
+    channel_tabs::make_canvas(s, own.as_ref(), move |s, target, _| {
+        fill(s, &ui.chosen, target.clone(), !has_one);
+        if has_one {
+            channel_tabs::add_file(s, channel, Tab::Canvas(target), Some("write"));
+        }
+    });
 }
 
 /// Puts a template into a canvas that is there. `shows` opens it in its tab.

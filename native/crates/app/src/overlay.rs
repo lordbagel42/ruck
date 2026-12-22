@@ -102,6 +102,10 @@ pub enum Overlay {
     ListPick,
     /// Shares a canvas or list.
     Share,
+    /// Finds a canvas for a tab of a channel.
+    CanvasPick,
+    /// Asks before a channel gets a canvas as a tab.
+    CanvasShare,
     /// The canvases that a new one can start from.
     Templates,
     /// The views, filters and sorts of a list.
@@ -356,6 +360,8 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Dates(ts) => messages::dates::view(s, *ts),
         Overlay::ListPick => lists::pick_view(s, cx),
         Overlay::Share => documents::share::view(s),
+        Overlay::CanvasPick => documents::existing::view(s),
+        Overlay::CanvasShare => documents::existing::share_view(s),
         Overlay::Templates => documents::templates::view(s, cx),
         Overlay::ListMenu => lists::menu_view(s, cx),
         Overlay::ListField => lists::field_view(s, cx),

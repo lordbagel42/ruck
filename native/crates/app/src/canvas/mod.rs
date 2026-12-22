@@ -30,7 +30,7 @@ use crate::menus::{self, Row};
 use crate::messages::{self, body};
 use crate::overlay::{self, Confirm};
 use crate::state::{Page, Pane, State};
-use crate::{documents, theme, ui};
+use crate::{documents, file_sections, theme, ui};
 
 pub use comments::look_at;
 use doc::{Cell, Doc, Item, Part};
@@ -423,6 +423,7 @@ fn tools(s: &State, id: &Id, narrow: bool) -> Vec<El> {
 }
 
 fn more_menu(s: &mut State, id: &Id, tx: &mut Tx) {
+    file_sections::ready(s);
     let gone = id.clone();
     let mut rows = documents::rows(s, id);
     let owned = documents::is_owner(s, id);

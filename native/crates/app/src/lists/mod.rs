@@ -270,20 +270,8 @@ fn make(
             let Some(channel) = channel else {
                 return open_page(s, &id, tx);
             };
-            let params = vec![
-                ("channel_id", channel.to_string()),
-                ("type", "list".into()),
-                ("data", json!({"file_id": id}).to_string()),
-            ];
-            s.ask("conversations.addTab", params, move |s, result, tx| {
-                if let Err(error) = result {
-                    s.toast(format!("Could not add the tab. {error}"), tx);
-                    open_page(s, &id, tx);
-                } else if s.shows_channel(&channel) {
-                    let tab = crate::channel_tabs::Tab::List(id);
-                    crate::channel_tabs::show(s, tab, tx);
-                }
-            });
+            let tab = crate::channel_tabs::Tab::List(id);
+            crate::channel_tabs::add_file(s, channel, tab, None);
         }
         Err(error) => s.toast(format!("Could not make a list. {error}"), tx),
     };

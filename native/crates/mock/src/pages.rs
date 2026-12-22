@@ -103,6 +103,10 @@ impl World {
                 let data: Value = serde_json::from_str(text("data")).unwrap_or_default();
                 let file = data["file_id"].as_str().unwrap_or_default();
                 let channel = need("channel_id")?;
+                if let Some(level) = data["access_level"].as_str() {
+                    let place = HashMap::from([("channel_ids".to_owned(), channel.clone())]);
+                    self.set_access(file, &place, Some(level));
+                }
                 let tabs = self.add_tab(&channel, &need("type")?, file);
                 self.tabs_changed(&channel);
                 Ok(json!({"tabz": tabs.ok_or("channel_not_found")?}))

@@ -17,7 +17,7 @@ use crate::menus::{self, Item, Row};
 use crate::messages::{self, body};
 use crate::overlay;
 use crate::state::{Page, State, Tab};
-use crate::{canvas, lists, sections, sidebar, theme, ui};
+use crate::{canvas, documents, lists, sections, sidebar, theme, ui};
 
 #[derive(Clone)]
 struct Section {
@@ -109,6 +109,13 @@ impl Section {
 pub fn id(s: &State, name: &str) -> String {
     let section = ui(s).all.iter().find(|section| section.name == name);
     section.expect("a section").id.clone()
+}
+
+/// Loads the sections for the menu of a file, if they are not here yet.
+pub fn ready(s: &mut State) {
+    if matches!(ui(s).load, Load::Never | Load::Failed(_)) {
+        load(s);
+    }
 }
 
 /// Loads the sections, and what they hold.
@@ -245,8 +252,11 @@ fn move_to(s: &mut State, files: &[Id], to: &str, tx: &mut Tx) {
         format!("Moved {}.", ui::count(files.len(), "file"))
     } else {
         let name = section(s, to).map_or("", |section| &section.name);
-        let file = files.first().and_then(|file| ui(s).known.get(file));
-        let file = file.map_or("the file", |entry| entry.file.label());
+        let file = files.first().and_then(|file| {
+            let known = ui(s).known.get(file).map(|entry| entry.file.label());
+            known.or_else(|| documents::title(s, file))
+        });
+        let file = file.unwrap_or("the file");
         format!("Added {file} to {name}.")
     };
     let button: (_, overlay::Run) = if s.tab == Tab::Files {

@@ -470,3 +470,41 @@ fn callouts_and_columns_hold_what_the_user_writes() {
         "{saved}"
     );
 }
+
+#[test]
+fn an_existing_canvas_becomes_a_tab() {
+    use crate::channel_tabs;
+    use crate::overlay::Overlay;
+    let mut window = Window::new();
+    let channel = window.rt.state.here().unwrap();
+    window.run(channel_tabs::add_existing);
+    // Every canvas shows first, then the ones that Slack finds.
+    let shown = |s: &crate::state::State| s.documents.existing.shown();
+    window.until("the canvases load", |s| shown(s).len() > 3);
+    window.write("demo");
+    window.until("Slack answers the search", |s| shown(s).len() == 1);
+    let (id, name) = shown(&window.rt.state).remove(0);
+    assert_eq!(name, "Demo night");
+    window.click(&format!("canvas-pick-{id}"));
+    window.click("canvas-pick-insert");
+    let asks = |s: &crate::state::State| matches!(s.overlay, Some(Overlay::CanvasShare));
+    assert!(asks(&window.rt.state));
+    window.click("canvas-tab-level");
+    window.click("menu-0-2");
+    window.click("canvas-tab-ok");
+    window.until("the tab shows the canvas", |s| channel_tabs::shows(s, &id));
+    let store = window.rt.state.store();
+    let shared = store.channel(&channel).unwrap();
+    assert!(shared.tabs.iter().any(|tab| tab.file.as_ref() == Some(&id)));
+    drop(store);
+    // The channel can open it now, so a second try goes to the tab without a question.
+    window.run(|s, tx| {
+        let channel = s.here().unwrap();
+        s.tabs_mut().leave(&channel);
+        channel_tabs::add_existing(s, tx);
+    });
+    window.until("the canvases load again", |s| shown(s).len() > 3);
+    window.click(&format!("canvas-pick-{id}"));
+    window.click("canvas-pick-insert");
+    assert!(channel_tabs::shows(&window.rt.state, &id));
+}

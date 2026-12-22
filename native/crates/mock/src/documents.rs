@@ -128,7 +128,7 @@ impl World {
         });
     }
 
-    fn set_access(&mut self, id: &str, params: &HashMap<String, String>, level: Option<&str>) {
+    pub fn set_access(&mut self, id: &str, params: &HashMap<String, String>, level: Option<&str>) {
         let text = |key: &str| params.get(key).map_or("", String::as_str);
         let (users, channels) = (list(text("user_ids")), list(text("channel_ids")));
         let Some(info) = self.file_info.get_mut(id) else {

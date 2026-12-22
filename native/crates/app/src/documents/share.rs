@@ -74,7 +74,7 @@ fn close(s: &mut State, tx: &mut Tx) {
 }
 
 /// The most that the user can give.
-fn most(about: Option<&About>) -> Level {
+pub fn most(about: Option<&About>) -> Level {
     let mine = about.and_then(|about| about.mine);
     mine.unwrap_or(Level::Write).min(Level::Write)
 }
@@ -275,7 +275,13 @@ fn set(s: &mut State, id: &Id, who: &Who, level: Option<Level>) {
     });
 }
 
-fn levels(s: &mut State, anchor: String, most: Level, rows: impl Fn(Level) -> Row, tx: &mut Tx) {
+pub fn levels(
+    s: &mut State,
+    anchor: String,
+    most: Level,
+    rows: impl Fn(Level) -> Row,
+    tx: &mut Tx,
+) {
     let given = Level::GIVEN.iter().filter(|level| **level <= most);
     let rows = given.map(|level| rows(*level)).collect();
     menus::show(s, rows, [0.0, 0.0], tx);

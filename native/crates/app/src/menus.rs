@@ -50,6 +50,8 @@ pub struct Item {
     pub more: Option<More>,
     /// Shows the icon large on a plate, for a menu of a few big choices.
     pub plate: bool,
+    /// Makes the plate round, with this fill and icon colour.
+    pub tint: Option<[rune::Color; 2]>,
     pub run: Run,
 }
 
@@ -68,6 +70,7 @@ impl Item {
             keys: None,
             more: None,
             plate: false,
+            tint: None,
             run: Rc::new(run),
         }
     }
@@ -106,6 +109,11 @@ impl Item {
     pub fn keys(mut self, keys: impl Into<String>) -> Self {
         self.keys = Some(keys.into());
         self
+    }
+
+    pub fn tint(mut self, tint: [rune::Color; 2]) -> Self {
+        self.tint = Some(tint);
+        self.plate()
     }
 
     pub fn plate(mut self) -> Self {
@@ -486,14 +494,18 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool) -> El {
     line = line
         .children(item.icon.map(|icon| {
             if item.plate {
-                let plate = s.prefs.chrome();
-                el().size(36.0, 36.0)
-                    .my(7.0)
+                let chrome = s.prefs.chrome();
+                let (size, radius, [fill, ink]) = match item.tint {
+                    Some(tint) => (40.0, 20.0, tint),
+                    None => (36.0, 8.0, [chrome.window, chrome.on_window]),
+                };
+                el().size(size, size)
+                    .my(if item.tint.is_some() { 8.5 } else { 7.0 })
                     .mr(2.0)
-                    .radius(8.0)
+                    .radius(radius)
                     .center()
-                    .fill(plate.window)
-                    .child(icon.el(20.0, plate.on_window))
+                    .fill(fill)
+                    .child(icon.el(20.0, ink))
             } else {
                 icon.el(18.0, color)
             }
@@ -549,6 +561,7 @@ fn plugin_rows<T: Clone + 'static>(
             keys: None,
             more: None,
             plate: false,
+            tint: None,
             run: Rc::new(move |s, tx| {
                 s.plugins.run(&entry.plugin, &entry.item, target(&data), tx);
             }),

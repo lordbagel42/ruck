@@ -116,9 +116,8 @@ palette! {
     danger: hex(0xde_67_8a), hex(0xc0_13_43);
     /// `content-hgl-3`: mentions of the user.
     orange: hex(0xde_a7_00), hex(0x6b_50_00);
-    /// `base-hgl-1`, `base-hgl-2` and `base-hgl-3`: the backgrounds of coloured text.
+    /// `base-hgl-1` and `base-hgl-3`: the backgrounds of coloured text.
     blue_wash: hex(0x00_1a_2d), hex(0xe3_f8_ff);
-    green_wash: hex(0x05_24_1b), hex(0xe3_ff_f3);
     yellow_wash: hex(0x2f_1e_00), hex(0xff_fa_e0);
     /// `otl-ter`: dividers.
     border: alpha(hex(0x79_7c_81), 0.3), alpha(hex(0x5e_5d_60), 0.13);
@@ -228,6 +227,29 @@ pub struct Look {
     pub dark: Chrome,
 }
 
+/// Makes the fill and the icon colour of each round plate in the create menu.
+macro_rules! plates {
+    ($($name:ident: $fill:expr, $ink:expr, $light_fill:expr, $light_ink:expr;)*) => {
+        $(pub fn $name() -> [Color; 2] {
+            if is_light() {
+                [hex($light_fill), hex($light_ink)]
+            } else {
+                [hex($fill), hex($ink)]
+            }
+        })*
+    };
+}
+
+// `plt-*-20` and `plt-*-90` in dark mode, `plt-*-5` and `plt-*-80` in light mode.
+plates! {
+    aubergine_plate: 0x5f_25_65, 0xe3_ce_eb, 0xf6_e4_ff, 0x61_1f_69;
+    gray_plate: 0x32_35_38, 0xe0_e0_e0, 0xea_ea_ea, 0x33_31_33;
+    jade_plate: 0x00_55_3d, 0xb0_e4_ce, 0xc3_f6_e0, 0x0e_67_4d;
+    ocean_plate: 0x0b_43_79, 0xb0_d3_ed, 0xc2_e6_fd, 0x0b_4c_8c;
+    honeycomb_plate: 0x7c_4c_00, 0xed_d1_99, 0xfd_e3_aa, 0x8e_5b_00;
+    tomato_plate: 0x82_1d_0b, 0xef_c2_c0, 0xff_d6_d5, 0x92_22_0c;
+}
+
 /// Behind a picture that fills the window.
 pub const VIEWER: Color = alpha(hex(0x101214), 0.97);
 
@@ -245,8 +267,6 @@ pub const PREFS_TITLE: TextStyle = style(18.0, 700.0, 22.5);
 pub const PREFS: TextStyle = style(15.0, 400.0, 22.5);
 pub const PREFS_BOLD: TextStyle = style(15.0, 700.0, 22.5);
 pub const HEADING: TextStyle = style(22.0, 900.0, 28.0);
-/// The label under a tab of the rail.
-pub const TINY: TextStyle = style(11.0, 400.0, 16.0);
 pub const TINY_BOLD: TextStyle = style(11.0, 700.0, 12.0);
 pub const HEADER: TextStyle = style(18.0, 900.0, 22.0);
 pub const HEADER_MEDIUM: TextStyle = style(16.0, 900.0, 22.0);

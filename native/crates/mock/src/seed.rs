@@ -930,6 +930,7 @@ fn keep(world: &mut World, now: u64) {
     };
     let ship = named(world, "ship");
     let link = |id: &str, title: &str, link: &str, emoji: &str| json!({"id": id, "channel_id": ship, "title": title, "link": link, "emoji": emoji, "type": "link"});
+    let within = |id: &str, title: &str, link: &str| json!({"id": id, "channel_id": ship, "title": title, "link": link, "type": "link", "parent_id": "Bk00003"});
     let links = vec![
         link(
             "Bk00001",
@@ -938,6 +939,9 @@ fn keep(world: &mut World, now: u64) {
             ":world_map:",
         ),
         link("Bk00002", "Status page", "https://example.com/status", ""),
+        json!({"id": "Bk00003", "channel_id": ship, "title": "Press kit", "type": "local_folder"}),
+        within("Bk00004", "Logos", "https://example.com/logos"),
+        within("Bk00005", "Release text", "https://example.com/text"),
     ];
     world.pages.bookmarks.insert(ship.clone(), links);
     // One for each list of the Later page, and one that is due.

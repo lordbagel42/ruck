@@ -131,6 +131,7 @@ export default {
   activity: click('tab_rail_activity_button'),
   files: click('tab_rail_files_button'),
   more: click('tab_rail_browse_button'),
+  create: (page) => page.click('[aria-label="Create new"]'),
   compose: click('composer_button'),
   history: click('history_menu_button'),
   'huddle-menu': (page) =>

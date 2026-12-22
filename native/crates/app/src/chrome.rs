@@ -177,6 +177,7 @@ pub fn rail(s: &State) -> El {
         let store = s.store();
         (store.team.clone(), store.me.clone())
     };
+    let creates = menus::is_open(s, "create");
     let chrome = s.prefs.chrome();
     let counts = sidebar::waiting(s);
     let (compact, home_dot) = {
@@ -299,7 +300,7 @@ pub fn rail(s: &State) -> El {
                 .label("Create new")
                 .help("Create new")
                 .help_side(Side::Right)
-                .expanded(menus::is_open(s, "create"))
+                .expanded(creates)
                 .focusable(true)
                 .press_on_return()
                 .cursor(Cursor::Pointer)
@@ -307,10 +308,14 @@ pub fn rail(s: &State) -> El {
                 .center()
                 .radius(18.0)
                 .mb(16.0)
-                .fill(chrome.plate(0.25))
-                .hover_fill(chrome.plate(0.35))
+                .fill(chrome.plate(if creates { 0.85 } else { 0.25 }))
+                .hover_fill(chrome.plate(if creates { 0.85 } else { 0.35 }))
                 .on_press(open_create_menu)
-                .child(Icon::Plus.el(20.0, chrome.plate(0.8))),
+                .child(if creates {
+                    Icon::Close.el(18.0, chrome.window)
+                } else {
+                    Icon::Plus.el(20.0, chrome.plate(0.8))
+                }),
         )
         .child(
             el().key("me")
@@ -686,21 +691,55 @@ pub fn open_more_menu(s: &mut State, tx: &mut Tx) {
     menus::width(s, 360.0);
 }
 
+/// Opens Slack's page for workflows. They have no page here.
+pub fn open_workflows(s: &mut State, tx: &mut Tx) {
+    let team = s.store().team.id.clone();
+    s.open_url(
+        &format!("https://app.slack.com/workflow-builder/{team}"),
+        tx,
+    );
+}
+
 /// Opens what the user can make.
 pub fn open_create_menu(s: &mut State, tx: &mut Tx) {
-    let big = |icon, title: &str, detail: &str, run: fn(&mut State, &mut Tx)| {
-        Row::from(Item::new(title, icon, run).detail(detail).plate())
+    let big = |icon, tint, title: &str, detail: &str, run: fn(&mut State, &mut Tx)| {
+        Row::from(Item::new(title, icon, run).detail(detail).tint(tint))
     };
-    let rows = vec![
+    let mut rows = vec![
         Row::View(|_| menu_title("Create")),
         big(
             Icon::Compose,
+            theme::aubergine_plate(),
             "Message",
             "Start a conversation in a DM or channel",
             crate::compose::open,
         ),
         big(
+            Icon::Hash,
+            theme::gray_plate(),
+            "Channel",
+            "Start a group conversation by topic",
+            crate::create::open,
+        ),
+    ];
+    // A huddle needs a conversation, so it starts in the open one.
+    if matches!(s.page, Page::Channel(_)) {
+        rows.push(big(
+            Icon::Headphones,
+            theme::jade_plate(),
+            "Huddle",
+            "Start a video or audio chat",
+            |s, tx| {
+                if let Page::Channel(id) = s.page.clone() {
+                    crate::header::huddle_menu(s, &id, tx);
+                }
+            },
+        ));
+    }
+    rows.extend([
+        big(
             Icon::Canvas,
+            theme::ocean_plate(),
             "Canvas",
             "Create and share content",
             |s, _| {
@@ -712,23 +751,23 @@ pub fn open_create_menu(s: &mut State, tx: &mut Tx) {
         ),
         big(
             Icon::CheckList,
+            theme::honeycomb_plate(),
             "List",
             "Track and manage projects",
             |s, _| crate::lists::create(s, None),
         ),
         big(
-            Icon::Hash,
-            "Channel",
-            "Start a group conversation by topic",
-            crate::create::open,
+            Icon::Play,
+            theme::tomato_plate(),
+            "Workflow",
+            "Automate everyday tasks",
+            open_workflows,
         ),
-        big(
-            Icon::AddPerson,
-            "Invite people",
-            "Add someone to the workspace",
-            invite::open,
-        ),
-    ];
+        Row::Line,
+        Item::new("Invite people", Icon::AddPerson, invite::open)
+            .tint([rune::Color::TRANSPARENT, theme::muted()])
+            .into(),
+    ]);
     menus::show(s, rows, [0.0; 2], tx);
     menus::beside(s, "create", Side::Right, Align::End);
     menus::gap(s, 12.0);

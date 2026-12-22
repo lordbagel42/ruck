@@ -111,21 +111,25 @@ impl World {
                 Ok(json!({"invites": answers}))
             }
             "bookmarks.list" => {
-                let list = self.pages.bookmarks.get(&need("channel_id")?);
+                let list = self.pages.bookmarks.get(&need("channel")?);
                 Ok(json!({"bookmarks": list.cloned().unwrap_or_default()}))
             }
             "bookmarks.add" => {
-                let channel = need("channel_id")?;
+                let channel = need("channel")?;
+                let folder = text("type") == "local_folder";
+                if !folder {
+                    need("link")?;
+                }
                 let id = format!("Bk{:05}", self.number());
-                let bookmark = json!({"id": id, "channel_id": channel, "title": need("title")?, "link": need("link")?, "emoji": text("emoji"), "type": "link"});
+                let bookmark = json!({"id": id, "channel_id": channel, "title": need("title")?, "link": text("link"), "emoji": text("emoji"), "type": need("type")?, "parent_id": params.get("parent_id")});
                 let list = self.pages.bookmarks.entry(channel).or_default();
                 list.push(bookmark.clone());
                 Ok(json!({"bookmark": bookmark}))
             }
             "bookmarks.remove" => {
-                let id = need("bookmark_id")?;
-                let list = self.pages.bookmarks.entry(need("channel_id")?).or_default();
-                list.retain(|bookmark| bookmark["id"] != id);
+                let id = need("bookmark")?;
+                let list = self.pages.bookmarks.entry(need("channel")?).or_default();
+                list.retain(|bookmark| bookmark["id"] != id && bookmark["parent_id"] != id);
                 Ok(json!({}))
             }
             "conversations.create" => {

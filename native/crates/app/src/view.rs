@@ -14,8 +14,10 @@ use crate::{
     theme, ui, unreads,
 };
 
+type Scene = (&'static str, fn(&mut State));
+
 /// States for `--scene NAME --snap FILE`, reached from a loaded workspace. Use `--mock --quiet`.
-pub const SCENES: &[(&str, fn(&mut State))] = &[
+pub const SCENES: &[Scene] = &[
     ("main", |_| {}),
     ("design", |s| s.scene = Some(messages::scenes::design)),
     ("light", |s| s.prefs.mode = Mode::Light),
@@ -56,6 +58,20 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("dms", |s| {
         s.scene = Some(|s, tx| s.open_tab(Tab::Dms, tx));
     }),
+    ("add-tab", |s| s.scene = Some(channel_tabs::add_menu)),
+    ("folder", |s| {
+        s.scene = Some(|s, tx| {
+            let found = s
+                .store()
+                .channels()
+                .find(|c| c.name == "ship")
+                .map(|c| c.id.clone());
+            let Some(ship) = found else { return };
+            s.open_channel(&ship, tx);
+            channel_tabs::show(s, channel_tabs::Tab::Folder("Bk00003".into()), tx);
+        });
+    }),
+    ("add-folder", |s| s.scene = Some(channel_tabs::add_folder)),
     ("files", |s| {
         s.scene = Some(|s, tx| s.open_tab(Tab::Files, tx));
     }),

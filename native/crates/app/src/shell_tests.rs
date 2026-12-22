@@ -3,6 +3,7 @@
 use rune::{Key, Mods};
 use taut_mock::{ME, Mock, Options};
 
+use crate::channel_tabs::{self, Tab};
 use crate::composer;
 use crate::composer::Spot;
 use crate::state::{Page, State};
@@ -108,6 +109,41 @@ fn a_channel_begins_and_ends() {
     });
     window.frame();
     assert!(!crate::sidebar::order(&window.rt.state).contains(&id));
+}
+
+#[test]
+fn a_folder_keeps_links_out_of_the_tabs() {
+    let mut window = Window::new();
+    let Page::Channel(channel) = window.rt.state.page.clone() else {
+        panic!("no channel is open");
+    };
+    window.click("add-tab");
+    // Canvas, List, Link, Workflow, Folder.
+    for _ in 0..5 {
+        window.press(Key::Down);
+    }
+    window.press(Key::Enter);
+    window.write("Papers");
+    window.press(Key::Enter);
+    let in_folder = |s: &State| matches!(channel_tabs::here(s, &channel), Tab::Folder(_));
+    window.until("the folder", in_folder);
+    window.click("folder-add");
+    window.write("example.com/paper");
+    window.press(Key::Enter);
+    let shown = |window: &Window, text: &str| texts(window).iter().any(|it| it == text);
+    for _ in 0..200 {
+        window.rt.invalidate();
+        window.frame();
+        if shown(&window, "https://example.com/paper") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(shown(&window, "https://example.com/paper"));
+    // The link has no tab of its own.
+    window.click("channel-tab-messages");
+    assert!(shown(&window, "Papers"));
+    assert!(!shown(&window, "https://example.com/paper"));
 }
 
 #[test]

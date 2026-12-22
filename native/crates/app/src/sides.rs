@@ -10,7 +10,7 @@ use taut_slack::engine::{Cmd, Event};
 use taut_slack::{Engine, Id, Store};
 
 use crate::connection::Link;
-use crate::persist::Workspace;
+use crate::persist::{Workspace, team_of};
 use crate::state::{Asks, Names, Page, Pane, State, Tab, Trail};
 use crate::{activity, canvas, composer, huddle, lists, messages, notify, settings};
 
@@ -46,6 +46,9 @@ pub struct Marks {
 /// A row in the list of workspaces.
 pub struct Place {
     pub id: Id,
+    pub team: Id,
+    /// The user, where another place is in the same workspace.
+    pub person: Option<String>,
     pub name: String,
     pub icon: Option<String>,
     /// What the user can type in a browser.
@@ -58,7 +61,7 @@ pub struct Place {
 
 impl Side {
     pub fn id(&self) -> Id {
-        self.store.borrow().team.id.clone()
+        self.link.account.clone()
     }
 
     fn count(&mut self) -> bool {
@@ -96,7 +99,7 @@ impl State {
     /// Runs something in a connected workspace, as if it were the open one. Returns nothing if
     /// the workspace is gone.
     pub fn at<R>(&mut self, team: &Id, run: impl FnOnce(&mut Self) -> R) -> Option<R> {
-        if self.store().team.id == *team {
+        if self.link.account == *team {
             return self.engine.is_some().then(|| run(self));
         }
         let known = |side: &Side| side.engine.is_some() && side.id() == *team;
@@ -113,7 +116,7 @@ impl State {
 
     /// Draws something of a workspace, as if it were the open one.
     pub fn draw_at<R>(&self, team: &Id, draw: impl FnOnce(&Self) -> R) -> Option<R> {
-        if self.store().team.id == *team {
+        if self.link.account == *team {
             return Some(draw(self));
         }
         let side = self.sides.iter().find(|side| side.id() == *team)?;
@@ -133,23 +136,25 @@ impl State {
         let saved = self.workspaces.list.iter();
         let mut ids: Vec<Id> = saved.map(|saved| saved.id.clone()).collect();
         let mut tests: Vec<Id> = self.sides.iter().map(Side::id).collect();
-        tests.push(store.team.id.clone());
+        tests.push(self.link.account.clone());
         tests.retain(|id| !id.is_empty() && !ids.contains(id));
         tests.sort_unstable();
         ids.extend(tests);
-        let places = ids.into_iter().filter_map(|id| {
-            let open = id == store.team.id;
+        let places = ids.iter().cloned().filter_map(|id| {
+            let open = id == self.link.account;
             let side = self.sides.iter().find(|side| side.id() == id);
             let aside = side.map(|side| side.store.borrow());
-            let team = if open {
-                Some(&store.team)
-            } else {
-                aside
-                    .as_ref()
-                    .map(|store| &store.team)
-                    .filter(|team| !team.name.is_empty())
-            };
+            let known = if open { Some(&store) } else { aside.as_ref() };
+            let team = known.map(|store| &store.team);
+            let team = team.filter(|team| !team.name.is_empty());
             let saved = self.workspaces.get(&id);
+            let twin = ids
+                .iter()
+                .any(|it| *it != id && team_of(it) == team_of(&id));
+            let person = known.and_then(|store| {
+                let name = store.user(&store.me)?.name().to_owned();
+                twin.then_some(name)
+            });
             let address = match (team, saved) {
                 (Some(team), _) if !team.domain.is_empty() => {
                     format!("{}.slack.com", team.domain)
@@ -169,6 +174,8 @@ impl State {
                     || saved.and_then(|s| s.icon.clone()),
                     |team| team.icon.clone(),
                 ),
+                team: Id::from(team_of(&id)),
+                person,
                 id,
                 address,
                 open,
@@ -191,7 +198,7 @@ impl State {
 
     /// Connects the saved workspaces that are not open.
     pub fn start_sides(&mut self) {
-        let open = self.store().team.id.clone();
+        let open = self.link.account.clone();
         for workspace in self.workspaces.list.clone() {
             let known = self.sides.iter().any(|side| side.id() == workspace.id);
             if workspace.id != open && !known {
@@ -204,10 +211,10 @@ impl State {
         let mut side = Side::default();
         let store = side.store.get_mut();
         store.reset();
-        store.team.id = workspace.id.clone();
+        store.team.id = Id::from(team_of(&workspace.id));
         store.team.name = workspace.name;
         store.team.icon = workspace.icon;
-        side.link = Link::aside(workspace.session.clone(), true);
+        side.link = Link::aside(workspace.id.clone(), workspace.session.clone(), true);
         side.link.copy = self.files.load_copy(&workspace.id, self.waker.clone());
         side.engine = self.start_engine(workspace.session).ok();
         self.sides.push(side);
@@ -222,7 +229,7 @@ impl State {
         let mut side = Side::default();
         side.store.get_mut().reset();
         side.origin = mock.url();
-        side.link = Link::aside(session.clone(), false);
+        side.link = Link::aside(Id::default(), session.clone(), false);
         side.engine = self.start_engine(session).ok();
         side.mock = Some(mock);
         self.sides.push(side);
@@ -309,7 +316,7 @@ impl State {
 
     /// Opens a workspace. Without `restore`, no conversation opens, because opening one reads it.
     pub fn enter_workspace(&mut self, id: &Id, restore: bool, tx: &mut Tx) {
-        if self.engine.is_some() && self.store().team.id == *id {
+        if self.engine.is_some() && self.link.account == *id {
             return;
         }
         tx.instant();
@@ -399,6 +406,7 @@ impl State {
         self.tell_windows(&notice);
         match &notice {
             Event::Boot(_) => {
+                self.name_account();
                 self.remember();
                 notify::load(self);
                 self.restore_windows(tx);

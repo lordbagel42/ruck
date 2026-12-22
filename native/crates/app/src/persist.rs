@@ -219,10 +219,13 @@ pub struct Settings {
 /// A workspace the user signed in to.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
+    /// The workspace's ID. A second account in it has the user's ID behind that.
     pub id: Id,
     pub name: String,
     pub icon: Option<String>,
     pub session: Session,
+    #[serde(default)]
+    pub user: Option<Id>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -236,6 +239,20 @@ pub struct Workspaces {
 impl Workspaces {
     pub fn get(&self, id: &str) -> Option<&Workspace> {
         self.list.iter().find(|workspace| *workspace.id == *id)
+    }
+
+    /// Taut's ID for this user in this workspace.
+    pub fn id_for(&self, team: &Id, user: &str) -> Id {
+        let of_user = |known: Option<&str>| {
+            let same = |it: &&Workspace| *team_of(&it.id) == **team && it.user.as_deref() == known;
+            self.list.iter().find(same).map(|it| it.id.clone())
+        };
+        // Older versions of Taut did not save the user.
+        let known = of_user(Some(user)).or_else(|| of_user(None));
+        known.unwrap_or_else(|| match self.get(team) {
+            Some(_) => Id::from(format!("{team}-{user}")),
+            None => team.clone(),
+        })
     }
 
     /// The one that opens at the start.
@@ -271,6 +288,11 @@ impl Workspaces {
             }
         }
     }
+}
+
+/// The workspace of an account.
+pub fn team_of(account: &str) -> &str {
+    account.split('-').next().unwrap_or_default()
 }
 
 /// A workspace as the user left it.
@@ -355,14 +377,14 @@ impl Files {
         read_copy(move || Some(path), waker)
     }
 
-    pub fn save_copy(&self, store: &Store, open: Option<Id>, recent: Vec<Id>) {
+    pub fn save_copy(&self, account: &Id, store: &Store, open: Option<Id>, recent: Vec<Id>) {
         if self.writer.is_some() {
             let copy = Saved {
                 open,
                 recent,
                 store: store.snapshot(),
             };
-            self.write(&copy_name(&store.team.id), copy);
+            self.write(&copy_name(account), copy);
         }
     }
 

@@ -230,7 +230,7 @@ fn unix_ms() -> i64 {
 /// Whether the user is in the huddle of this conversation, or on the way there.
 pub fn is_in(s: &State, channel: &str) -> bool {
     let live = s.huddle.live.as_ref();
-    live.is_some_and(|live| *live.channel == *channel && live.team == s.store().team.id)
+    live.is_some_and(|live| *live.channel == *channel && live.team == s.link.account)
 }
 
 /// Runs something in the workspace of the huddle, which goes on while another one is open.
@@ -327,7 +327,7 @@ fn go_in(s: &mut State, channel: &Id, thread: Option<Ts>, tx: &mut Tx) {
     }
     let me = s.store().me.clone();
     let muted = s.store().pref_on("huddles_mute_by_default", false);
-    let team = s.store().team.id.clone();
+    let team = s.link.account.clone();
     s.huddle.live = Some(Live {
         team,
         me: me.clone(),
@@ -731,7 +731,7 @@ fn clock(s: &State) -> f64 {
 /// Takes what the call says, and does what is due. Returns whether anything changed.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.huddle.ticked = Some((now, Instant::now()));
-    let open = s.store().team.id.clone();
+    let open = s.link.account.clone();
     let looked = video::tick_preview(s);
     let Some(live) = &mut s.huddle.live else {
         return looked;

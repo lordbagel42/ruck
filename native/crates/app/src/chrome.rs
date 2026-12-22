@@ -9,6 +9,7 @@ use taut_slack::engine::Cmd;
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
 use crate::overlay::{self, Confirm, Overlay};
+use crate::persist::team_of;
 use crate::state::{Page, State, Tab};
 use crate::{
     builder, directory, invite, keys, menubar, notify, settings, sidebar, sign_in, switcher, theme,
@@ -538,6 +539,10 @@ pub fn switch_menu(s: &State) -> El {
         } else {
             place.address
         };
+        let detail = match place.person {
+            Some(person) => format!("{person} · {detail}"),
+            None => detail,
+        };
         let icon = el()
             .size(36.0, 36.0)
             .child(workspace_icon(s, &place.name, place.icon.as_deref(), 36.0))
@@ -644,8 +649,8 @@ pub fn open_workspace_menu(s: &mut State, tx: &mut Tx) {
         .into(),
     );
     rows.push(Row::Line);
-    if s.workspaces.get(&team.id).is_some() {
-        let id = team.id.clone();
+    if s.workspaces.get(&s.link.account).is_some() {
+        let id = s.link.account.clone();
         rows.push(
             Item::plain(format!("Remove {name} from Taut"), move |s, tx| {
                 s.forget_workspace(&id, tx)
@@ -676,7 +681,7 @@ fn workspace_head(s: &State) -> El {
 /// Ends the session, once the user is sure.
 fn sign_out(s: &mut State, _: &mut Tx) {
     let team = s.store().team.clone();
-    let id = team.id;
+    let id = s.link.account.clone();
     let run = move |s: &mut State, _: &mut Tx| {
         let id = id.clone();
         s.ask_account("auth.signout", Vec::new(), move |s, result, tx| {
@@ -749,6 +754,14 @@ pub fn open_account_menu(s: &mut State, tx: &mut Tx) {
         rows.push(account.outside().into());
     }
     rows.push(Row::Line);
+    // The user's other accounts in this workspace.
+    let mut others = s.places();
+    others.retain(|place| !place.open && *team_of(&s.link.account) == *place.team);
+    for place in others {
+        let name = place.person.unwrap_or_else(|| "your other account".into());
+        let switch = move |s: &mut State, tx: &mut Tx| s.open_workspace(&place.id, tx);
+        rows.push(Item::plain(format!("Switch to {name}"), switch).into());
+    }
     let team = s.store().team.name.clone();
     rows.push(Item::plain(format!("Sign out of {team}"), sign_out).into());
     menus::show(s, rows, [0.0; 2], tx);

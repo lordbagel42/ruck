@@ -560,8 +560,7 @@ fn a_huddle_goes_on_in_a_workspace_that_is_not_open() {
         })
     });
     assert_eq!(
-        window.rt.state.store().team.id,
-        other,
+        window.rt.state.link.account, other,
         "the other one is still open"
     );
 }

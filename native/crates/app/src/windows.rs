@@ -162,7 +162,7 @@ pub fn enter(s: &mut State, key: Option<&str>) {
         return;
     };
     let team = &s.windows.all[at].team;
-    if s.store().team.id != *team {
+    if s.link.account != *team {
         let there = s.sides.iter().position(|side| side.id() == *team);
         let Some(there) = there else {
             // The user left this workspace.
@@ -240,7 +240,7 @@ impl State {
     /// Tells the store which conversations the windows of its workspace show, so that it keeps
     /// their messages.
     fn hold(&mut self) {
-        let team = self.store().team.id.clone();
+        let team = self.link.account.clone();
         let windows = self.windows.all.iter().filter(|one| one.team == team);
         let held = windows
             .flat_map(|window| messages::shown(&window.views.page, window.views.pane.as_ref()))
@@ -264,7 +264,7 @@ impl State {
             split || page
         };
         let main = self.window_focused && !self.link.aside;
-        let team = self.store().team.id.clone();
+        let team = self.link.account.clone();
         main && shows(&self.page, [self.pane.as_ref(), self.split.last()])
             || self.windows.all.iter().any(|window| {
                 let views = &window.views;
@@ -281,7 +281,7 @@ impl State {
     }
 
     fn open_window_at(&mut self, pane: Pane, at: Option<Ts>, frame: Option<Frame>, tx: &mut Tx) {
-        let team = self.store().team.id.clone();
+        let team = self.link.account.clone();
         let page = match &pane {
             Pane::Channel(id) => Page::Channel(id.clone()),
             Pane::Thread { channel, root } => Page::Thread {
@@ -378,7 +378,7 @@ impl State {
         if self.windows.all.is_empty() {
             return;
         }
-        let team = self.store().team.id.clone();
+        let team = self.link.account.clone();
         for window in &mut self.windows.all {
             if window.team == team && messages::follows(event) {
                 window.events.push(event.clone());
@@ -388,7 +388,7 @@ impl State {
 
     /// Opens the windows of the last start that belong to this workspace.
     pub fn restore_windows(&mut self, tx: &mut Tx) {
-        let team = self.store().team.id.clone();
+        let team = self.link.account.clone();
         if self.windows.restored.contains(&team) {
             return;
         }

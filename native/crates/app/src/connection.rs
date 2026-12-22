@@ -31,6 +31,8 @@ const PRESENCE: usize = 300;
 #[derive(Default)]
 pub struct Link {
     pub session: Option<Session>,
+    /// The ID of the account in [`Workspaces`]. Empty until Slack said who a new one is.
+    pub account: Id,
     /// Keep the workspace for the next start. Test workspaces are not kept.
     keep: bool,
     /// Another workspace is open.
@@ -59,9 +61,10 @@ pub struct Link {
 
 impl Link {
     /// The link of a workspace that is not open.
-    pub fn aside(session: Session, keep: bool) -> Self {
+    pub fn aside(account: Id, session: Session, keep: bool) -> Self {
         Self {
             session: Some(session),
+            account,
             keep,
             aside: true,
             ..Self::default()
@@ -197,6 +200,7 @@ impl State {
     pub fn open_saved(&mut self, id: &Id) {
         if let Some(workspace) = self.workspaces.get(id).cloned() {
             self.connect(workspace.session, true);
+            self.link.account = workspace.id;
             self.link.copy = match self.kept.first_copy.take() {
                 Some(copy) => self.first_copy(id, &copy),
                 None => self.files.load_copy(id, self.waker.clone()),
@@ -258,7 +262,7 @@ impl State {
 
     /// Removes a workspace from Taut. The user stays signed in to Slack elsewhere.
     pub fn forget_workspace(&mut self, id: &Id, tx: &mut Tx) {
-        let open = self.store().team.id == *id;
+        let open = self.link.account == *id;
         if open {
             self.link.keep = false;
             self.leave_workspace();
@@ -286,13 +290,14 @@ impl State {
         self.link.follow(event, tx);
         match event {
             Event::Boot(_) => {
-                let team = self.store().team.id.clone();
-                self.drop_side(&team);
+                self.name_account();
+                let account = self.link.account.clone();
+                self.drop_side(&account);
                 self.remember();
                 if self.link.keep && !std::mem::replace(&mut self.link.asked_copy, true) {
-                    self.link.copy = self.files.load_copy(&team, self.waker.clone());
+                    self.link.copy = self.files.load_copy(&account, self.waker.clone());
                 }
-                self.keep_active(&team);
+                self.keep_active(&account);
                 self.first_page(tx);
                 crate::activity::open(self);
                 crate::notify::load(self);
@@ -339,6 +344,14 @@ impl State {
         }
     }
 
+    /// Gives a new account its ID, now that Slack said who it is.
+    pub fn name_account(&mut self) {
+        if self.link.account.is_empty() {
+            let store = self.shared.store.borrow();
+            self.link.account = self.workspaces.id_for(&store.team.id, &store.me);
+        }
+    }
+
     /// Saves the session, now that Slack said which workspace it is.
     pub fn remember(&mut self) {
         let Some(session) = self.link.session.clone().filter(|_| self.link.keep) else {
@@ -346,12 +359,13 @@ impl State {
         };
         let team = self.store().team.clone();
         let workspace = Workspace {
-            id: team.id.clone(),
+            id: self.link.account.clone(),
             name: team.name,
             icon: team.icon,
             session,
+            user: Some(self.store().me.clone()),
         };
-        if self.workspaces.get(&team.id) != Some(&workspace) {
+        if self.workspaces.get(&workspace.id) != Some(&workspace) {
             self.workspaces.put(workspace);
             self.files.save_workspaces(self.workspaces.clone());
         }
@@ -551,7 +565,8 @@ impl State {
             self.link.changed = false;
             let open = self.last_channel();
             let recent = self.recent.clone();
-            self.files.save_copy(&self.store(), open, recent);
+            self.files
+                .save_copy(&self.link.account, &self.store(), open, recent);
         }
     }
 

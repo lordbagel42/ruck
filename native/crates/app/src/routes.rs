@@ -149,10 +149,12 @@ fn at(channel: Id, ts: Option<Ts>, root: Option<Ts>) -> Goal {
 /// The workspace of a route, if the user is signed in to it.
 fn team(s: &State, team: &Team) -> Option<Id> {
     match team {
-        Team::Here => s.engine.is_some().then(|| s.store().team.id.clone()),
+        Team::Here => s.engine.is_some().then(|| s.link.account.clone()),
         Team::Id(id) => {
-            let found = s.places().into_iter().find(|place| place.id == *id);
-            found.map(|place| place.id)
+            let mut places = s.places();
+            places.retain(|place| place.team == *id);
+            let open = places.iter().position(|place| place.open);
+            (!places.is_empty()).then(|| places.swap_remove(open.unwrap_or(0)).id)
         }
         Team::Site(site) => {
             let base = s.engine.as_ref().and_then(|engine| {
@@ -160,7 +162,7 @@ fn team(s: &State, team: &Team) -> Option<Id> {
                 Some(base.split_once("://")?.1 == site)
             });
             if base == Some(true) {
-                return Some(s.store().team.id.clone());
+                return Some(s.link.account.clone());
             }
             let found = s.places().into_iter().find(|place| place.address == *site);
             found.map(|place| place.id)
@@ -176,7 +178,7 @@ pub fn open(s: &mut State, url: &str, tx: &mut Tx) -> bool {
     let Some(team) = team(s, &route.team) else {
         return false;
     };
-    let here = s.engine.is_some() && s.store().team.id == team;
+    let here = s.engine.is_some() && s.link.account == team;
     if !here || !go(s, &route.goal, url, tx) {
         s.routes.trip = Some(Trip {
             team,
@@ -214,7 +216,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let Some(mut trip) = s.routes.trip.take() else {
         return false;
     };
-    let here = s.engine.is_some() && s.store().team.id == trip.team;
+    let here = s.engine.is_some() && s.link.account == trip.team;
     if !here {
         if trip.entered {
             // The user went somewhere else in the meantime.

@@ -116,9 +116,13 @@ fn take(s: &mut State, got: SignedIn, tx: &mut Tx) {
         s.connect(first, true);
     }
     for session in sessions {
-        let Some(id) = session.team.as_deref().map(Id::new) else {
+        let Some(team) = session.team.as_deref().map(Id::new) else {
             continue;
         };
+        let user = session.user.clone().map(Id::from);
+        let id = s
+            .workspaces
+            .id_for(&team, user.as_deref().unwrap_or_default());
         if s.places().iter().any(|it| it.id == id && it.signed_out) {
             s.drop_side(&id);
         }
@@ -129,6 +133,7 @@ fn take(s: &mut State, got: SignedIn, tx: &mut Tx) {
             id,
             icon: None,
             session,
+            user,
         });
         s.files.save_workspaces(s.workspaces.clone());
     }

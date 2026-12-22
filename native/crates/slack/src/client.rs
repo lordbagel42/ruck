@@ -31,6 +31,9 @@ pub struct Session {
     /// The ID of what the token is for: a workspace, or an organization.
     #[serde(default)]
     pub team: Option<String>,
+    /// The ID of the user that it signs in.
+    #[serde(default)]
+    pub user: Option<String>,
     /// The token for one workspace of an organization, beside the token for all of it.
     #[serde(default)]
     pub workspace: Option<WorkspaceToken>,
@@ -1192,6 +1195,7 @@ pub async fn sign_in_with_token(
     let id = |key: &str| found[key].as_str().map(str::to_owned);
     session.enterprise = id("enterprise_id");
     session.team = id("team_id");
+    session.user = id("user_id");
     Ok(session)
 }
 
@@ -1298,6 +1302,7 @@ async fn read_page(client: &Client, path: &str) -> Result<Session, Error> {
     Ok(Session {
         base_url: home.ascii_serialization(),
         token,
+        user: value("user_id"),
         enterprise,
         team,
         workspace,

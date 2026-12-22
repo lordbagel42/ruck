@@ -57,7 +57,7 @@ pub fn are_on(s: &State) -> bool {
 
 /// Gets the list ready. `pick` hears what the user picks.
 pub fn open(s: &mut State, pick: Pick, tx: &mut Tx) {
-    let team = s.store().team.id.clone();
+    let team = s.link.account.clone();
     s.gifs = Ui {
         team,
         popular: s.gifs.popular.take(),

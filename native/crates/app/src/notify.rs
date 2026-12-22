@@ -428,7 +428,7 @@ fn compose(s: &State, channel: &Id, message: &Message) -> Option<Notification> {
         .group(channel.as_str())
         // Taut plays the sound that the user picked.
         .sound(false)
-        .info("team", team.id.as_str())
+        .info("team", s.link.account.as_str())
         .info("channel", channel.as_str())
         .info("ts", message.ts.to_string());
     if let Some(root) = message.thread_ts.filter(|_| message.is_reply()) {

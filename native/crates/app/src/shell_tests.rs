@@ -439,6 +439,82 @@ fn the_app_comes_back_as_it_was() {
     std::fs::remove_dir_all(&data).ok();
 }
 
+/// Hack Club lets people have more than one account in its workspace.
+#[test]
+fn two_accounts_of_one_workspace_stay_apart() {
+    let data = std::env::temp_dir().join(format!("taut-two-accounts-{}", std::process::id()));
+    std::fs::remove_dir_all(&data).ok();
+    std::fs::create_dir_all(&data).unwrap();
+    let mock = Mock::start(&Options {
+        chatter: false,
+        ..Options::default()
+    });
+    let mock = mock.unwrap();
+    let session = |user: &str| taut_slack::client::Session {
+        base_url: mock.url(),
+        token: Mock::token(user),
+        cookie: Mock::cookie(user),
+        ..Default::default()
+    };
+    // Taut did not save who the user is before it knew more than one.
+    let saved = serde_json::json!({"list": [
+        {"id": "T0MOCK0001", "name": "Test Workspace", "icon": null, "session": session(ME)},
+    ]});
+    std::fs::write(data.join("workspaces.json"), saved.to_string()).unwrap();
+    let size = (1280.0, 800.0);
+    let mut window = Window::open(size, None, Some(data.clone()));
+    window.loaded();
+    window.run(|s, tx| {
+        s.set_aside(tx);
+        s.connect(session("UADA"), true);
+    });
+    window.loaded();
+    let both = |s: &State| {
+        let known = s.places().into_iter().map(|place| {
+            let person = place.person.unwrap_or_default();
+            (place.id.to_string(), person, place.open)
+        });
+        known.collect::<Vec<_>>()
+    };
+    let place = |id: &str, person: &str, open| (id.to_owned(), person.to_owned(), open);
+    let me = window.rt.state.sides[0].store.borrow().me.to_string();
+    assert_eq!(me, ME);
+    let expected = |second: bool| {
+        [
+            place("T0MOCK0001", "you", !second),
+            place("T0MOCK0001-UADA", "ada", second),
+        ]
+    };
+    assert_eq!(both(&window.rt.state), expected(true));
+
+    window.click("me");
+    let mut elements = window.rt.elements().into_iter();
+    let item = elements.find(|it| it.label.as_deref() == Some("Switch to you"));
+    window.click(&item.unwrap().key.unwrap());
+    window.until("the first account", |s| *s.store().me == *ME);
+    // The other one says something, and only this one gets a notification count.
+    let message = serde_json::json!({"user": "UADA", "text": "are you there?"});
+    let direct = |s: &State| s.store().channel("D0001DIRECT").unwrap().mentions;
+    let before = direct(&window.rt.state);
+    mock.say("D0001DIRECT", message);
+    window.until("the mention", |s| direct(s) == before + 1);
+    window.run(|s, _| s.quit());
+    drop(window);
+
+    let mut window = Window::open(size, None, Some(data.clone()));
+    window.loaded();
+    window.until("the other account", |s| {
+        s.sides.len() == 1 && s.sides[0].store.borrow().booted
+    });
+    assert_eq!(both(&window.rt.state), expected(false));
+    // Without the first one, the second one stays.
+    window.run(|s, tx| s.forget_workspace(&"T0MOCK0001".into(), tx));
+    window.until("the second account", |s| *s.store().me == *"UADA");
+    assert_eq!(both(&window.rt.state), [place("T0MOCK0001-UADA", "", true)]);
+    drop(window);
+    std::fs::remove_dir_all(&data).ok();
+}
+
 /// The newest message of a conversation.
 fn newest(s: &State, channel: &str) -> String {
     let store = s.store();

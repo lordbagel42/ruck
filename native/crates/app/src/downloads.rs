@@ -337,7 +337,7 @@ fn new_item(s: &State, url: &str, name: &str) -> Item {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     Item {
         id,
-        team: s.store().team.id.clone(),
+        team: s.link.account.clone(),
         url: url.to_owned(),
         name: clean(name),
         path: None,

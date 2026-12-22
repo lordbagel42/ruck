@@ -856,10 +856,9 @@ const COUNT_PARAMS: [(&str, &str); 4] = [
 ];
 
 async fn load_boot(client: &Client) -> Result<Boot, Error> {
-    let channel_params = [("return_all_relevant_mpdms", "true")];
     let (boot, listed, counts) = tokio::join!(
         client.call("client.init", &[]),
-        client.call("client.channels", &channel_params),
+        client.call("client.channels", &CHANNEL_PARAMS),
         client.call("client.counts", &COUNT_PARAMS),
     );
     let (boot, listed) = (boot?, listed?);
@@ -1069,45 +1068,29 @@ fn counts(mut value: Value) -> Vec<Count> {
     out
 }
 
-/// `users.channelSections.list` sends sections as a linked list with pages of channels.
-/// `client.channels` sends them in order with their channels. This reads both.
+/// The sections of the sidebar in `client.channels`, in their order.
 fn sections(value: &Value) -> Option<Vec<Section>> {
-    let raw: Vec<&Value> = value["channel_sections"].as_array()?.iter().collect();
-    let id = |section: &Value| section["channel_section_id"].as_str().map(str::to_owned);
-    fn next(section: &Value) -> Option<&str> {
-        section["next_channel_section_id"].as_str()
-    }
-    let targets: FxHashSet<&str> = raw.iter().copied().filter_map(next).collect();
-    let mut order: Vec<&Value> = Vec::with_capacity(raw.len());
-    let mut current = raw
+    let mut sections: Vec<Section> = value["channel_sections"]
+        .as_array()?
         .iter()
-        .copied()
-        .find(|section| id(section).is_some_and(|id| !targets.contains(id.as_str())));
-    while let Some(section) = current
-        && order.len() < raw.len()
-    {
-        order.push(section);
-        current = next(section)
-            .and_then(|next| raw.iter().copied().find(|s| id(s).as_deref() == Some(next)));
-    }
-    for section in &raw {
-        if !order.iter().any(|known| id(known) == id(section)) {
-            order.push(section);
-        }
-    }
-    let sections = order
-        .into_iter()
-        .map(|section| Section {
-            id: id(section).unwrap_or_default(),
-            kind: section["type"].as_str().unwrap_or_default().to_owned(),
-            name: section["name"].as_str().unwrap_or_default().to_owned(),
-            emoji: section["emoji"].as_str().unwrap_or_default().to_owned(),
-            channels: decode_each(match &section["channel_ids"] {
-                Value::Null => section["channel_ids_page"]["channel_ids"].clone(),
-                ids => ids.clone(),
-            }),
+        .filter_map(|section| {
+            Some(Section {
+                id: section["channel_section_id"].as_str()?.to_owned(),
+                kind: section["type"].as_str().unwrap_or_default().to_owned(),
+                name: section["name"].as_str().unwrap_or_default().to_owned(),
+                emoji: section["emoji"].as_str().unwrap_or_default().to_owned(),
+                channels: decode_each(section["channel_ids"].clone()),
+            })
         })
         .collect();
+    // Slack can also name a starred channel in the section where it was before.
+    let stars = sections.iter().find(|section| section.kind == "stars");
+    let stars = stars
+        .map(|stars| stars.channels.clone())
+        .unwrap_or_default();
+    for section in sections.iter_mut().filter(|one| one.kind != "stars") {
+        section.channels.retain(|id| !stars.contains(id));
+    }
     Some(sections)
 }
 
@@ -2777,9 +2760,13 @@ async fn count_members(client: &Client, channel: Id, out: &Out) {
     }
 }
 
+/// For `client.channels`.
+const CHANNEL_PARAMS: [(&str, &str); 1] = [("return_all_relevant_mpdms", "true")];
+
 async fn refresh_sections(client: Client, out: Out) {
-    if let Ok(value) = client.call("users.channelSections.list", &[]).await
-        && let Some(sections) = sections(&value)
+    // `users.channelSections.list` always says that no channel has a star.
+    if let Ok(value) = client.call("client.channels", &CHANNEL_PARAMS).await
+        && let Some(sections) = sections(&value["sections"])
     {
         out.send(Event::Sections(sections));
     }
@@ -2994,27 +2981,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sections_follow_the_linked_list() {
+    fn a_starred_channel_is_in_one_section() {
         let value = json!({"channel_sections": [
-            {"channel_section_id": "B", "next_channel_section_id": "C", "name": "b", "type": "standard"},
-            {"channel_section_id": "C", "next_channel_section_id": null, "name": "c", "type": "standard"},
-            {"channel_section_id": "A", "next_channel_section_id": "B", "name": "a", "type": "standard",
-             "channel_ids_page": {"channel_ids": ["C1", "C2"]}},
+            {"channel_section_id": "A", "name": "a", "type": "standard", "channel_ids": ["C1", "C2"]},
+            {"channel_section_id": "B", "name": "", "type": "stars", "channel_ids": ["C2", "C3"]},
         ]});
-        let names: Vec<_> = sections(&value)
-            .unwrap()
-            .into_iter()
-            .map(|section| section.name)
-            .collect();
-        assert_eq!(names, ["a", "b", "c"]);
-    }
-
-    #[test]
-    fn a_section_loop_ends() {
-        let value = json!({"channel_sections": [
-            {"channel_section_id": "A", "next_channel_section_id": "B", "name": "a"},
-            {"channel_section_id": "B", "next_channel_section_id": "A", "name": "b"},
-        ]});
-        assert_eq!(sections(&value).unwrap().len(), 2);
+        let sections = sections(&value).unwrap();
+        let channels = sections.iter().map(|section| &*section.channels);
+        let ids = |ids: &[&str]| Vec::from_iter(ids.iter().copied().map(Id::new));
+        assert_eq!(Vec::from_iter(channels), [ids(&["C1"]), ids(&["C2", "C3"])]);
     }
 }

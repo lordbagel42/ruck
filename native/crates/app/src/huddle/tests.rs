@@ -104,6 +104,10 @@ fn news(s: &State) -> String {
 #[test]
 fn a_plugin_logs_what_happens() {
     let mut window = inside();
+    window.until("the plugin runs", |s| {
+        let plugin = s.plugins.get("HuddleActivity");
+        plugin.is_some_and(|plugin| plugin.is_running())
+    });
     let channel = general(&window);
     come(&window, "UADA", Voice::Silence, false);
     come(&window, "UWREN", Voice::Silence, false);

@@ -360,6 +360,35 @@ fn face(key: impl IntoMemoKey, label: &str, look: Look) -> El {
     }
 }
 
+/// A [`button`] with an icon before its label, which gives way where the place is tight.
+pub fn icon_text_button(key: impl IntoMemoKey, icon: Icon, label: &str) -> El {
+    face(key, label, Look::Plain)
+        .h(36.0)
+        .gap(4.0)
+        .shrink()
+        .child(icon.el(18.0, theme::text()))
+        .child(
+            text(label)
+                .font(theme::LABEL_BOLD)
+                .color(theme::text())
+                .shrink()
+                .truncate(),
+        )
+}
+
+/// Text that does something when the user presses it.
+pub fn link(key: impl IntoMemoKey, label: &str) -> El {
+    text(label)
+        .key(key)
+        .role("link")
+        .font(theme::BODY)
+        .color(theme::link())
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .press_on_return()
+        .truncate()
+}
+
 /// A [`button`] for tight places, such as the footer of the message box.
 pub fn small_button(key: impl IntoMemoKey, label: &str, look: Look) -> El {
     face(key, label, look)

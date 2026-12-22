@@ -232,7 +232,16 @@ pub fn world(options: &Options, base: &str) -> World {
         match *handle {
             "bram" => set_status(&mut info, ":pager:", "On call"),
             "quinn" => set_status(&mut info, ":palm_tree:", "Back on Monday"),
-            "rosa" => set_status(&mut info, ":headphones:", "Deep work until 15:00"),
+            "rosa" => {
+                set_status(&mut info, ":headphones:", "Deep work until 15:00");
+                info["profile"]["phone"] = json!("+351 21 555 0142");
+                info["profile"]["fields"] = json!({
+                    "Xf0MANAGER": {"value": "UESME", "alt": ""},
+                    "Xf0START": {"value": "2024-03-18", "alt": ""},
+                    "Xf0SITE": {"value": "https://example.com/rosa", "alt": "example.com/rosa"},
+                    "Xf0ABOUT": {"value": "Shaders, water and skies", "alt": ""},
+                });
+            }
             // Some people have no display name.
             "uma" | "viktor" => info["profile"]["display_name"] = json!(""),
             _ => {}

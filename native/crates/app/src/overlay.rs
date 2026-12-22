@@ -45,6 +45,8 @@ pub enum Overlay {
     Link,
     /// Sets the user's own status.
     Status,
+    /// Changes the user's own profile.
+    Profile,
     /// Changes the name of a file before it is sent.
     FileName,
     /// Sends a message on to another conversation.
@@ -107,18 +109,19 @@ pub fn toast(s: &mut State, text: String, tx: &mut Tx) {
     tx.wake_at(until);
 }
 
-/// Removes old toasts. Returns whether one went away.
+/// Removes old toasts, and opens the card over a name. Returns whether anything changed.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.overlay.is_none() {
         s.overlays.below.clear();
     }
+    let card = profile::tick(s, now);
     let toasts = &mut s.overlays.toasts;
     let before = toasts.len();
     toasts.retain(|toast| toast.until > now);
     if let Some(next) = toasts.iter().map(|toast| toast.until).reduce(f64::min) {
         tx.wake_at(next);
     }
-    toasts.len() != before
+    card || toasts.len() != before
 }
 
 pub fn confirm(s: &mut State, confirm: Confirm) {
@@ -145,6 +148,7 @@ pub const POPUPS: &str = "popups";
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
     let mut out: Vec<El> = composer::suggestions(s, cx).into_iter().collect();
+    out.extend(profile::card_view(s, cx));
     if let Some(top) = &s.overlay {
         let below = s.overlays.below.iter().chain([top]);
         out.extend(below.map(|overlay| window(s, overlay, cx)));
@@ -179,6 +183,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Confirm(confirm) => confirm_view(confirm),
         Overlay::Link => composer::link::view(s, cx),
         Overlay::Status => profile::status_view(s, cx),
+        Overlay::Profile => profile::edit_view(s, cx),
         Overlay::FileName => composer::rename_view(s),
         Overlay::Forward => composer::forward::view(s, cx),
         Overlay::Time => times::view(s, cx),

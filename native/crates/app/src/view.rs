@@ -144,6 +144,17 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("canvas-pane", |s| {
         s.scene = Some(|s, tx| canvas::open(s, &canvas::first(s), tx));
     }),
+    ("profile", |s| {
+        s.scene = Some(|s, tx| s.open_profile(&"UROSA".into(), tx));
+    }),
+    ("profile-own", |s| {
+        s.scene = Some(|s, tx| {
+            let me = s.store().me.clone();
+            s.open_profile(&me, tx);
+        });
+    }),
+    ("profile-edit", |s| s.scene = Some(profile::open_edit)),
+    ("status", |s| s.scene = Some(profile::open_status)),
     ("thread", |s| s.scene = Some(messages::scenes::thread)),
     ("threads", |s| {
         s.scene = Some(|s, tx| s.open_threads(tx));

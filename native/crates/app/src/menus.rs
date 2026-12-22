@@ -12,7 +12,8 @@ use crate::icons::Icon;
 use crate::overlay::{self, Confirm, Overlay, Run};
 use crate::state::State;
 use crate::{
-    composer, details, emoji_picker, header, messages, search, sections, switcher, theme, times, ui,
+    composer, details, emoji_picker, header, messages, profile, search, sections, switcher, theme,
+    times, ui,
 };
 
 /// What the open menu acts on.
@@ -793,38 +794,90 @@ fn person(s: &State, id: &Id) -> Vec<Row> {
     let Some(user) = s.store().user(id).cloned() else {
         return Vec::new();
     };
-    let (dm, profile, copied) = (id.clone(), id.clone(), id.clone());
-    let mut rows: Vec<Row> = vec![
-        Item::new("Message", Icon::Thread, move |s, _| {
-            s.send(Cmd::OpenDm(vec![dm.clone()]));
+    let me = *id == s.store().me;
+    let mut rows: Vec<Row> = Vec::new();
+    if me {
+        let active = s.store().is_active(id);
+        rows.extend([
+            Item::plain("Edit profile", profile::open_edit).into(),
+            Item::plain("Set a status", profile::open_status).into(),
+            Item::plain(
+                if active {
+                    "Set yourself as away"
+                } else {
+                    "Set yourself as active"
+                },
+                move |s, _| s.send(Cmd::SetAway(active)),
+            )
+            .into(),
+        ]);
+    } else if !user.deleted {
+        let dm = id.clone();
+        rows.push(
+            Item::plain("Message", move |s, _| {
+                s.send(Cmd::OpenDm(vec![dm.clone()]));
+            })
+            .into(),
+        );
+    }
+    let (opened, files) = (id.clone(), id.clone());
+    rows.push(
+        Item::plain("View full profile", move |s, tx| {
+            s.open_profile(&opened, tx)
         })
         .into(),
-        Item::new("View profile", Icon::Person, move |s, tx| {
-            s.open_profile(&profile, tx);
+    );
+    rows.push(
+        Item::plain("View files", move |s, tx| {
+            profile::open_files(s, &files, tx)
         })
         .into(),
-        Row::Line,
-        Item::new("Copy member ID", Icon::Copy, move |s, tx| {
+    );
+    if profile::can_be_vip(s, &user) {
+        let (on, vip) = (profile::is_vip(s, id), id.clone());
+        let label = if on { "Remove from VIP" } else { "Add to VIP" };
+        rows.push(Item::plain(label, move |s, tx| profile::set_vip(s, &vip, !on, tx)).into());
+    }
+    rows.push(Row::Line);
+    let name = user.name().to_owned();
+    rows.push(
+        Item::plain("Copy display name", move |s, tx| {
+            copy(s, format!("@{name}"), "the name", tx);
+        })
+        .into(),
+    );
+    let (copied, linked) = (id.clone(), id.clone());
+    rows.push(
+        Item::plain("Copy member ID", move |s, tx| {
             copy(s, copied.as_str(), "the member ID", tx);
         })
+        .detail(id.to_string())
         .into(),
-    ];
+    );
+    rows.push(
+        Item::plain("Copy link to profile", move |s, tx| {
+            copy(s, person_link(s, &linked), "the link", tx);
+        })
+        .into(),
+    );
     plugin_rows(s, &mut rows, Place::MemberMenu, &user, |user| {
         plugins::Target::User(user)
     });
     rows.push(Row::Line);
     let id = id.clone();
     rows.push(
-        Item::new("Open in Slack", Icon::External, move |s, tx| {
-            let base = s
-                .engine
-                .as_ref()
-                .map(|engine| engine.client().session().base_url.clone());
-            s.open_url(&format!("{}/team/{id}", base.unwrap_or_default()), tx);
+        Item::plain("Open in Slack", move |s, tx| {
+            s.open_url(&person_link(s, &id), tx);
         })
         .into(),
     );
     rows
+}
+
+fn person_link(s: &State, id: &Id) -> String {
+    let engine = s.engine.as_ref();
+    let base = engine.map(|engine| engine.client().session().base_url.clone());
+    format!("{}/team/{id}", base.unwrap_or_default())
 }
 
 fn conversation(s: &State, id: &Id) -> Vec<Row> {

@@ -124,6 +124,12 @@ pub fn open(s: &mut State, query: &str, tx: &mut Tx) {
     }
 }
 
+/// Searches files.
+pub fn open_files(s: &mut State, query: &str, tx: &mut Tx) {
+    open(s, query, tx);
+    s.search.tab = Tab::Files;
+}
+
 fn ask(s: &State, page: u32) {
     let (sort, direction) = s.search.sort.params();
     s.send(Cmd::Search {

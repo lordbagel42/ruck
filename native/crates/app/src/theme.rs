@@ -229,6 +229,8 @@ pub const BODY_BOLD: TextStyle = style(15.0, 700.0, 22.5);
 /// An author's name.
 pub const NAME: TextStyle = style(15.0, 900.0, 22.5);
 pub const TITLE: TextStyle = style(18.0, 900.0, 24.0);
+/// A person's title, and large fields.
+pub const SUBTITLE: TextStyle = style(18.0, 400.0, 27.0);
 pub const DISPLAY: TextStyle = style(32.0, 900.0, 40.0);
 /// The title of a group in the preferences.
 pub const PREFS_TITLE: TextStyle = style(18.0, 700.0, 22.5);

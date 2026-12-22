@@ -47,6 +47,15 @@ pub enum Source {
     Bytes(Arc<[u8]>),
 }
 
+impl Source {
+    async fn read(self) -> std::io::Result<Vec<u8>> {
+        match self {
+            Self::Bytes(bytes) => Ok(bytes.to_vec()),
+            Self::Path(path) => tokio::fs::read(path).await,
+        }
+    }
+}
+
 /// How far an upload got.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Progress {
@@ -237,6 +246,15 @@ pub enum Cmd {
         id: u64,
         method: String,
         params: Vec<(String, String)>,
+    },
+    /// The same with a file in the field with this name.
+    CallWithFile {
+        id: u64,
+        method: &'static str,
+        params: Vec<(String, String)>,
+        field: &'static str,
+        name: String,
+        file: Source,
     },
     Fetch {
         id: u64,
@@ -1518,18 +1536,13 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
         } => {
             let mut read = Vec::with_capacity(files.len());
             for (name, source) in files {
-                let bytes = match source {
-                    Source::Bytes(bytes) => bytes.to_vec(),
-                    Source::Path(path) => match tokio::fs::read(&path).await {
-                        Ok(bytes) => bytes,
-                        Err(error) => {
-                            let progress =
-                                Progress::Failed(Error::File(format!("{name}: {error}")));
-                            return out.send(Event::Upload { id, progress });
-                        }
-                    },
-                };
-                read.push((name, bytes));
+                match source.read().await {
+                    Ok(bytes) => read.push((name, bytes)),
+                    Err(error) => {
+                        let progress = Progress::Failed(Error::File(format!("{name}: {error}")));
+                        return out.send(Event::Upload { id, progress });
+                    }
+                }
             }
             let thread = thread.map(|ts| ts.to_string());
             let report = {
@@ -1573,6 +1586,24 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 .map(|(key, value)| (key.as_str(), value.as_str()))
                 .collect();
             let result = client.call_for_plugin(&method, &params).await;
+            out.send(Event::Called { id, result });
+        }
+        Cmd::CallWithFile {
+            id,
+            method,
+            params,
+            field,
+            name,
+            file,
+        } => {
+            let result = match file.read().await {
+                Ok(bytes) => {
+                    client
+                        .call_with_file(method, &params, field.to_owned(), name, bytes)
+                        .await
+                }
+                Err(error) => Err(Error::File(format!("{name}: {error}"))),
+            };
             out.send(Event::Called { id, result });
         }
         Cmd::Fetch { id, fetch } => {

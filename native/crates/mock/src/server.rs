@@ -125,7 +125,10 @@ async fn api(
     if latency > 0 {
         sleep(Duration::from_millis(latency)).await;
     }
-    params.extend(form(&body));
+    match boundary(&headers) {
+        Some(boundary) => params.extend(parts(&state, &body, boundary)),
+        None => params.extend(form(&body)),
+    }
     *state
         .calls
         .lock()
@@ -167,6 +170,53 @@ async fn api(
         Err(error) => json!({"ok": false, "error": error}),
     })
     .into_response()
+}
+
+/// What separates the parts of a form with files.
+fn boundary(headers: &HeaderMap) -> Option<&str> {
+    let kind = headers.get(header::CONTENT_TYPE)?.to_str().ok()?;
+    kind.strip_prefix("multipart/form-data")?
+        .split_once("boundary=")
+        .map(|(_, boundary)| boundary.trim_matches('"'))
+}
+
+/// Reads a form with files. It keeps a file, and gives its address as the value.
+fn parts(state: &State, body: &[u8], boundary: &str) -> Params {
+    let find = |body: &[u8], what: &[u8]| body.windows(what.len()).position(|part| part == what);
+    let (start, end) = (format!("--{boundary}\r\n"), format!("\r\n--{boundary}"));
+    let mut out = Params::new();
+    let mut rest = body;
+    while let Some(at) = find(rest, start.as_bytes()) {
+        rest = &rest[at + start.len()..];
+        let Some(blank) = find(rest, b"\r\n\r\n") else {
+            break;
+        };
+        let head = String::from_utf8_lossy(&rest[..blank]).into_owned();
+        rest = &rest[blank + 4..];
+        let Some(size) = find(rest, end.as_bytes()) else {
+            break;
+        };
+        let content = &rest[..size];
+        let named = |key: &str| {
+            let (_, name) = head.split_once(&format!("; {key}=\""))?;
+            Some(name.split_once('"')?.0.to_owned())
+        };
+        let Some(field) = named("name") else { continue };
+        let value = match named("filename") {
+            Some(name) => {
+                let mut world = state.lock();
+                let id = format!("FORM{}", world.files.len());
+                world
+                    .files
+                    .insert(id.clone(), Content::Bytes(content.to_vec()));
+                format!("{}/files/{id}/{name}", state.base)
+            }
+            None => String::from_utf8_lossy(content).into_owned(),
+        };
+        out.insert(field, value);
+        rest = &rest[size + 2..];
+    }
+    out
 }
 
 fn form(body: &[u8]) -> Params {
@@ -385,6 +435,47 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 .ok_or("user_not_found")?;
             Ok(json!({"profile": user["profile"]}))
         }
+        "team.profile.get" => Ok(json!({"profile": {"sections": [], "fields": [
+            {"id": "Xf0ABOUT", "ordering": 0, "label": "What I do", "hint": "Ask me about…", "type": "text", "possible_values": null, "is_hidden": false},
+            {"id": "Xf0TEAM", "ordering": 1, "label": "Shirt size", "hint": "", "type": "options_list", "possible_values": ["S", "M", "L", "XL"], "is_hidden": false},
+            {"id": "Xf0START", "ordering": 2, "label": "Start date", "hint": "", "type": "date", "possible_values": null, "is_hidden": false},
+            {"id": "Xf0SITE", "ordering": 3, "label": "Website", "hint": "", "type": "link", "possible_values": null, "is_hidden": false},
+            {"id": "Xf0MANAGER", "ordering": 4, "label": "Manager", "hint": "", "type": "user", "possible_values": null, "is_hidden": false},
+        ]}})),
+        "users.priority.add" | "users.priority.remove" => {
+            let user = need("user")?.to_owned();
+            if user == me {
+                return Err("no_self_vip");
+            }
+            state.change(|world| {
+                let known = world.prefs.get("vip_users").and_then(Value::as_str);
+                let known = known.unwrap_or_default().split(',');
+                let mut people: Vec<&str> = known
+                    .filter(|known| !known.is_empty() && *known != user)
+                    .collect();
+                if method == "users.priority.add" {
+                    people.push(&user);
+                }
+                let value = Value::from(people.join(","));
+                world.outbox.push(Broadcast {
+                    audience: Audience::User(me.into()),
+                    event: json!({"type": "pref_change", "name": "vip_users", "value": value}),
+                });
+                world.prefs.insert("vip_users".into(), value);
+            });
+            Ok(json!({}))
+        }
+        "users.setPhoto" => {
+            let photo = need("image")?;
+            state.change(|world| {
+                world.update_user(me, |user| {
+                    for size in ["48", "72", "192", "512"] {
+                        user["profile"][format!("image_{size}")] = photo.into();
+                    }
+                });
+            });
+            Ok(json!({}))
+        }
         "users.profile.set" => {
             let profile: Value =
                 serde_json::from_str(need("profile")?).map_err(|_| "invalid_profile")?;
@@ -392,8 +483,16 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             state.change(|world| {
                 world.update_user(me, |user| {
                     for (key, value) in fields {
-                        user["profile"][&key] = value;
+                        if key != "fields" {
+                            user["profile"][&key] = value;
+                            continue;
+                        }
+                        for (id, value) in value.as_object().cloned().unwrap_or_default() {
+                            user["profile"]["fields"][&id] = value;
+                        }
                     }
+                    let real = user["profile"]["real_name"].clone();
+                    user["real_name"] = real;
                 });
             });
             Ok(json!({}))

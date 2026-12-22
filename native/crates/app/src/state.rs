@@ -11,7 +11,7 @@ use rune::{KeyEvent, Tx, Waker};
 use rustc_hash::FxHashMap;
 use taut_mock::Mock;
 use taut_plugins::{Action, Open, Plugins, Shared};
-use taut_slack::engine::{Cmd, Event, Outgoing};
+use taut_slack::engine::{Cmd, Event, Outgoing, Source};
 use taut_slack::{Engine, Id, Store, Ts, store};
 
 use crate::connection::Link;
@@ -271,6 +271,30 @@ impl State {
                 .into_iter()
                 .map(|(key, value)| (key.to_owned(), value))
                 .collect(),
+        });
+    }
+
+    /// The same with a file: the name of its field, its own name, and its bytes.
+    pub fn ask_with_file(
+        &mut self,
+        method: &'static str,
+        params: Vec<(&str, String)>,
+        (field, name, file): (&'static str, String, Source),
+        then: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Tx) + 'static,
+    ) {
+        self.asks.last += 1;
+        let id = FIRST_ASK + self.asks.last;
+        self.asks.then.insert(id, Box::new(then));
+        self.send(Cmd::CallWithFile {
+            id,
+            method,
+            params: params
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+            field,
+            name,
+            file,
         });
     }
 
@@ -609,6 +633,7 @@ impl State {
     }
 
     pub fn open_profile(&mut self, user: &Id, tx: &mut Tx) {
+        profile::load(self, user);
         self.open_pane(Some(Pane::Profile(user.clone())), tx);
     }
 

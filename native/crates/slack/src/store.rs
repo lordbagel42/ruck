@@ -267,6 +267,14 @@ impl Store {
         }
     }
 
+    /// The direct conversation with one person.
+    pub fn dm_with(&self, user: &Id) -> Option<Id> {
+        let mut direct = self.channels.values();
+        direct
+            .find(|channel| channel.user.as_ref() == Some(user))
+            .map(|channel| channel.id.clone())
+    }
+
     pub fn channel(&self, id: &str) -> Option<&Channel> {
         self.channels.get(id)
     }

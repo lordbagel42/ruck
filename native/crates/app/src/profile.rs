@@ -1,26 +1,172 @@
-//! A person's profile in the side pane, and the window that sets the user's own status.
+//! A person's profile in the side pane, the card that opens over a name, and VIPs.
 
-use rune::{
-    Align, Cursor, Cx, El, LocalTime, ScrollSpec, Side, TextEdit, Tx, col, el, row, spacer, text,
-    text_input,
-};
+mod card;
+mod edit;
+mod status;
+
+use rune::{Align, Cx, El, LocalTime, ScrollSpec, Side, Tx, col, el, row, spacer, text};
+use rustc_hash::FxHashMap;
+use serde_json::Value;
 use taut_slack::Id;
 use taut_slack::engine::Cmd;
 use taut_slack::model::User;
 
+pub use card::{hover_avatar, hover_link, person, tick, view as card_view};
+pub use edit::{open as open_edit, view as edit_view};
+pub use status::{open_status, set_status_emoji, status_view};
+
 use crate::icons::Icon;
-use crate::menus::{self, Item};
+use crate::menus;
 use crate::messages::body;
-use crate::overlay::{self, Overlay};
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{emoji_picker, theme};
+use crate::{header, search, theme};
 
 #[derive(Default)]
 pub struct Ui {
-    emoji: String,
-    text: TextEdit,
-    lasts: Lasts,
+    card: Option<card::Card>,
+    edit: edit::Ui,
+    status: status::Ui,
+    /// The fields that the workspace added to profiles, in its order.
+    fields: Vec<Field>,
+    /// What each person wrote in them.
+    values: FxHashMap<Id, Value>,
+}
+
+/// A field that a workspace adds to every profile.
+#[derive(Clone, Debug)]
+struct Field {
+    id: String,
+    label: String,
+    hint: String,
+    /// `text`, `date`, `link`, `options_list` or `user`.
+    kind: String,
+    choices: Vec<String>,
+}
+
+impl Field {
+    fn from_json(value: &Value) -> Option<Self> {
+        let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
+        let choices = value["possible_values"].as_array();
+        Some(Self {
+            id: value["id"].as_str()?.to_owned(),
+            label: text("label"),
+            hint: text("hint"),
+            kind: text("type"),
+            choices: choices
+                .into_iter()
+                .flatten()
+                .filter_map(|choice| choice.as_str().map(str::to_owned))
+                .collect(),
+        })
+        .filter(|_| value["is_hidden"] != true)
+    }
+}
+
+/// Asks for what the list of people leaves out.
+pub fn load(s: &mut State, id: &Id) {
+    if s.profile.fields.is_empty() {
+        s.ask("team.profile.get", Vec::new(), |s, result, _| {
+            let Ok(answer) = result else { return };
+            let mut fields = answer["profile"]["fields"].as_array().cloned();
+            if let Some(fields) = &mut fields {
+                fields.sort_by_key(|field| field["ordering"].as_i64());
+            }
+            let fields = fields.iter().flatten().filter_map(Field::from_json);
+            s.profile.fields = fields.collect();
+        });
+    }
+    let user = id.clone();
+    let params = vec![("user", id.to_string())];
+    s.ask("users.profile.get", params, move |s, result, _| {
+        if let Ok(mut answer) = result {
+            let values = answer["profile"]["fields"].take();
+            s.profile.values.insert(user, values);
+        }
+    });
+}
+
+// ---- VIPs ----
+
+pub fn is_vip(s: &State, id: &Id) -> bool {
+    let store = s.store();
+    let mut people = store.pref_text("vip_users").split(',');
+    people.any(|known| known == id.as_str())
+}
+
+/// Shows the change at once. Slack keeps the list, and the mock and the real client send it back.
+pub fn set_vip(s: &mut State, id: &Id, on: bool, tx: &mut Tx) {
+    put_vip(s, id, on);
+    let method = if on {
+        "users.priority.add"
+    } else {
+        "users.priority.remove"
+    };
+    let (user, name) = (id.clone(), s.user_name(id));
+    s.ask(
+        method,
+        vec![("user", id.to_string())],
+        move |s, result, tx| {
+            let Err(error) = result else { return };
+            put_vip(s, &user, !on);
+            let words = match error.as_str() {
+                "too_many_vips" => format!("{name} could not be added. Your VIP list is full."),
+                "user_not_found" => format!("{name} cannot be a VIP"),
+                _ => format!("Could not change your VIPs: {error}"),
+            };
+            s.toast(words, tx);
+        },
+    );
+    let name = s.user_name(id);
+    s.toast(
+        if on {
+            format!("Added {name} to VIPs")
+        } else {
+            format!("Removed {name} from VIPs")
+        },
+        tx,
+    );
+}
+
+fn put_vip(s: &mut State, id: &Id, on: bool) {
+    let mut people: Vec<String> = {
+        let store = s.store();
+        let known = store.pref_text("vip_users").split(',');
+        known
+            .filter(|known| !known.is_empty() && *known != id.as_str())
+            .map(str::to_owned)
+            .collect()
+    };
+    if on {
+        people.push(id.to_string());
+    }
+    // `users.priority` sends the change, so the command to save the setting is not needed.
+    let _ = s.store_mut().set_pref("vip_users", people.join(","));
+}
+
+/// Whether a person can be a VIP.
+pub fn can_be_vip(s: &State, user: &User) -> bool {
+    user.id != s.store().me && !user.is_bot && !user.deleted
+}
+
+/// Shows the files that a person shared.
+pub fn open_files(s: &mut State, id: &Id, tx: &mut Tx) {
+    let handle = s.store().user(id).map(|user| user.handle.clone());
+    let query = format!("from:@{}", handle.unwrap_or_default());
+    search::open_files(s, &query, tx);
+}
+
+/// Offers a huddle with a person beside the button with this key.
+fn huddle(s: &mut State, user: &Id, button: &'static str, tx: &mut Tx) {
+    let dm = s.store().dm_with(user);
+    match dm {
+        Some(dm) => {
+            header::huddle_menu(s, &dm, tx);
+            menus::beside(s, button, Side::Bottom, Align::Start);
+        }
+        // The conversation has the button too.
+        None => s.send(Cmd::OpenDm(vec![user.clone()])),
+    }
 }
 
 // ---- pane ----
@@ -28,7 +174,7 @@ pub struct Ui {
 pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
     let header = row()
         .w_full()
-        .h(50.0)
+        .h(49.0)
         .pl(16.0)
         .pr(12.0)
         .center_y()
@@ -43,11 +189,9 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
         .key("profile")
         .role("complementary")
         .label("Profile")
-        .w(380.0)
+        .w_full()
         .h_full()
         .min_h(0.0)
-        .fill(theme::bg())
-        .border_sides([0.0, 0.0, 0.0, 1.0], theme::border())
         .child(header);
     let Some(user) = s.store().user(id).cloned() else {
         return pane.child(
@@ -60,8 +204,10 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
     };
     let sections = col()
         .w_full()
+        .pb(16.0)
         .child(top(s, &user, cx))
         .children(contact(&user))
+        .children(about(s, &user))
         .children(plugins(s, &user));
     pane.child(
         col()
@@ -90,97 +236,164 @@ fn clock(time: &LocalTime) -> String {
     format!("{hour}:{:02} {half}", time.minute)
 }
 
-fn top(s: &State, user: &User, cx: &mut Cx<State>) -> El {
-    let me = user.id == s.store().me;
-    let active = s.store().is_active(&user.id);
-    let line = |icon: El, line: String| {
-        row().w_full().gap(8.0).child(icon).child(
-            text(line)
+/// What a person is, where it is not a full member.
+fn kind(user: &User) -> Option<El> {
+    let kind = if user.deleted {
+        "Deactivated"
+    } else if user.is_bot {
+        "APP"
+    } else if user.is_guest {
+        "Guest"
+    } else {
+        return None;
+    };
+    Some(ui::label_tag(kind))
+}
+
+/// A line with an icon in front, in the pane and on the card.
+fn line(mark: El, words: &str) -> El {
+    row()
+        .w_full()
+        .gap(8.0)
+        .items_start()
+        .child(el().size(20.0, 22.5).center().child(mark))
+        .child(
+            text(words)
                 .font(theme::BODY)
-                .color(theme::text())
+                .color(theme::body())
                 .shrink()
                 .wrap(),
         )
+}
+
+fn status_line(s: &State, user: &User) -> Option<El> {
+    if user.status_emoji.is_empty() && user.status_text.is_empty() {
+        return None;
+    }
+    let emoji = match user.status_emoji.as_str() {
+        "" => "speech_balloon",
+        emoji => emoji,
     };
-    let icon = |icon: Icon| el().h(22.0).center().child(icon.el(17.0, theme::muted()));
-    let title = |line: &str, color| {
-        (!line.is_empty()).then(|| {
-            text(line.to_owned())
-                .font(theme::BODY)
-                .color(color)
-                .selectable(true)
-                .w_full()
-                .wrap()
-        })
-    };
-    let shown = s.user_name(&user.id).to_string();
-    let full = Some(user.real_name.as_str()).filter(|real| *real != shown);
-    let badge = if user.deleted {
-        Some("Deactivated")
-    } else if user.is_bot {
-        Some("App")
-    } else if user.is_guest {
-        Some("Guest")
-    } else {
-        None
-    };
+    Some(line(body::emoji(s, emoji, 20.0), &user.status_text))
+}
+
+/// Bots have no zone, and their local time says nothing.
+fn time_line(user: &User, cx: &mut Cx<State>) -> Option<El> {
+    if user.is_bot || user.tz_label.is_empty() {
+        return None;
+    }
+    cx.wake_at_unix((cx.unix_ms() / 60_000 + 1) * 60_000);
+    let time = local_time(user, cx.unix_ms());
+    let mark = Icon::Clock.el(20.0, theme::body());
+    Some(line(mark, &format!("{time} local time")).help(user.tz_label.clone()))
+}
+
+fn top(s: &State, user: &User, cx: &mut Cx<State>) -> El {
+    let me = user.id == s.store().me;
+    let active = s.store().is_active(&user.id);
     let name = row()
         .w_full()
         .gap(8.0)
         .center_y()
         .child(
-            text(shown)
+            text(user.full_name())
                 .role("heading")
                 .font(theme::HEADING)
-                .color(theme::text())
+                .color(theme::body())
                 .selectable(true)
                 .shrink()
-                .truncate(),
+                .wrap(),
         )
-        .child(ui::presence_dot(active, 10.0))
-        .children(badge.map(ui::label_tag))
+        .children(kind(user))
         .children(
             s.plugins
                 .member_tags(user)
                 .into_iter()
                 .map(|tag| ui::tag(&tag)),
-        );
-    let status = (!user.status_emoji.is_empty() || !user.status_text.is_empty()).then(|| {
-        let emoji = match user.status_emoji.as_str() {
-            "" => "speech_balloon",
-            emoji => emoji,
-        };
-        let picture = el().h(22.0).center().child(body::emoji(s, emoji, 18.0));
-        line(picture, user.status_text.clone())
-    });
-    // Bots have no zone, and their local time says nothing.
-    let time = (!user.is_bot && !user.tz_label.is_empty()).then(|| {
-        cx.wake_at_unix((cx.unix_ms() / 60_000 + 1) * 60_000);
-        let time = local_time(user, cx.unix_ms());
-        line(icon(Icon::Clock), format!("{time} local time")).help(user.tz_label.clone())
-    });
-    let state = line(
-        el().h(22.0)
-            .w(17.0)
-            .center()
-            .child(ui::presence_dot(active, 9.0)),
-        if active { "Active" } else { "Away" }.to_owned(),
+        )
+        .children(me.then(spacer))
+        .children(me.then(|| {
+            ui::link("profile-edit", "Edit").on_press(|s: &mut State, tx: &mut Tx| open_edit(s, tx))
+        }));
+    let quiet = |words: &str, font| {
+        (!words.is_empty()).then(|| {
+            text(words)
+                .font(font)
+                .color(theme::body())
+                .selectable(true)
+                .w_full()
+                .wrap()
+        })
+    };
+    let title = quiet(&user.title, theme::SUBTITLE);
+    let presence = line(
+        ui::presence_dot(active, 10.0),
+        if active { "Active" } else { "Away" },
     );
     let large = ui::avatar(&s.pictures, Some(user), 256.0).radius(8.0);
-    let dm = user.id.clone();
-    let mut buttons = row().w_full().gap(8.0);
-    if me {
-        buttons = buttons
-            .child(ui::button("profile-status", "Set a status", Look::Plain).on_press(open_status))
-            .child(presence_button(active));
+    col()
+        .w_full()
+        .padding(16.0)
+        .child(row().w_full().justify_center().child(large))
+        .child(
+            col()
+                .w_full()
+                .pt(12.0)
+                .child(name)
+                .children(title)
+                .children(quiet(&user.pronouns, theme::BODY)),
+        )
+        .child(
+            col()
+                .w_full()
+                .pt(12.0)
+                .gap(17.0)
+                .child(presence)
+                .children(status_line(s, user))
+                .children(time_line(user, cx)),
+        )
+        .child(buttons(s, user, active))
+}
+
+fn buttons(s: &State, user: &User, active: bool) -> El {
+    let mut out = row().w_full().px(2.0).pt(20.0).gap(8.0);
+    if user.id == s.store().me {
+        out = out
+            .child(
+                ui::button("profile-status", "Set a status", Look::Plain)
+                    .grow(1.0)
+                    .on_press(open_status),
+            )
+            .child(presence_button(active).grow(1.0));
     } else if !user.deleted {
-        buttons = buttons.child(
-            ui::button("profile-message", "Message", Look::Plain)
+        let (dm, id) = (user.id.clone(), user.id.clone());
+        out = out.child(
+            ui::icon_text_button("profile-message", Icon::Bubble, "Message")
+                .grow(1.0)
                 .on_press(move |s: &mut State, _: &mut Tx| s.send(Cmd::OpenDm(vec![dm.clone()]))),
         );
+        if active && !user.is_bot {
+            out = out.child(
+                ui::icon_text_button("profile-huddle", Icon::Headphones, "Huddle")
+                    .grow(1.0)
+                    .child(Icon::Down.el(14.0, theme::text()))
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        huddle(s, &id, "profile-huddle", tx);
+                    }),
+            );
+        } else if !user.is_bot {
+            out = out.child(
+                ui::button("profile-files", "View Files", Look::Plain)
+                    .grow(1.0)
+                    .on_press(move |s: &mut State, tx: &mut Tx| open_files(s, &id, tx)),
+            );
+        }
+        if can_be_vip(s, user) {
+            out = out.child(vip_button(s, &user.id, "profile-vip"));
+        }
     }
     let id = user.id.clone();
-    buttons = buttons.child(
+    out.child(
         ui::button("profile-more", "", Look::Plain)
             .label("More actions")
             .min_w(36.0)
@@ -189,39 +402,29 @@ fn top(s: &State, user: &User, cx: &mut Cx<State>) -> El {
             .child(Icon::More.el(18.0, theme::text()))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 menus::open(s, menus::Target::User(id.clone()), [0.0, 0.0], tx);
-                menus::beside(s, "profile-more", Side::Bottom, Align::Start);
+                menus::beside(s, "profile-more", Side::Bottom, Align::End);
             }),
-    );
-    col()
-        .w_full()
-        .padding(16.0)
-        .gap(16.0)
-        .child(row().w_full().justify_center().child(large))
-        .child(
-            col()
-                .w_full()
-                .gap(2.0)
-                .child(name)
-                .children(full.and_then(|full| title(full, theme::muted())))
-                .children(title(&user.pronouns, theme::muted()))
-                .children(title(&user.title, theme::text())),
-        )
-        .child(
-            col()
-                .w_full()
-                .gap(6.0)
-                .children(status)
-                .child(state)
-                .children(time),
-        )
-        .child(buttons)
+    )
+}
+
+fn vip_button(s: &State, id: &Id, key: &'static str) -> El {
+    let on = is_vip(s, id);
+    let (icon, help) = if on {
+        (Icon::Check, "Remove from VIP")
+    } else {
+        (Icon::AddPerson, "Add to VIP")
+    };
+    let id = id.clone();
+    ui::icon_text_button(key, icon, "VIP")
+        .help(help)
+        .on_press(move |s: &mut State, tx: &mut Tx| set_vip(s, &id, !on, tx))
 }
 
 fn presence_button(active: bool) -> El {
     let label = if active {
-        "Set yourself as away"
+        "Set as away"
     } else {
-        "Set yourself as active"
+        "Set as active"
     };
     ui::button("profile-away", label, Look::Plain)
         .on_press(move |s: &mut State, _: &mut Tx| s.send(Cmd::SetAway(active)))
@@ -237,7 +440,7 @@ fn section(title: &str) -> El {
             text(title)
                 .role("heading")
                 .font(theme::NAME)
-                .color(theme::text()),
+                .color(theme::body()),
         )
 }
 
@@ -257,17 +460,9 @@ fn contact(user: &User) -> Option<El> {
             .child(
                 col()
                     .shrink()
-                    .child(text(label).font(theme::LABEL_BOLD).color(theme::muted()))
+                    .child(text(label).font(theme::LABEL_BOLD).color(theme::body()))
                     .child(
-                        text(value)
-                            .key(format!("contact-{label}"))
-                            .role("link")
-                            .font(theme::BODY)
-                            .color(theme::link())
-                            .cursor(Cursor::Pointer)
-                            .focusable(true)
-                            .press_on_return()
-                            .truncate()
+                        ui::link(format!("contact-{label}"), value)
                             .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&link, tx)),
                     ),
             )
@@ -278,13 +473,72 @@ fn contact(user: &User) -> Option<El> {
     let mut out = section("Contact information");
     if !user.email.is_empty() {
         let link = format!("mailto:{}", user.email);
-        out = out.child(line(Icon::Mail, "Email address", &user.email, link));
+        out = out.child(line(Icon::Mail, "Email Address", &user.email, link));
     }
     if !user.phone.is_empty() {
         let link = format!("tel:{}", user.phone);
         out = out.child(line(Icon::Phone, "Phone", &user.phone, link));
     }
     Some(out)
+}
+
+/// The fields that the workspace added.
+fn about(s: &State, user: &User) -> Option<El> {
+    let values = s.profile.values.get(&user.id)?;
+    let mut lines = Vec::new();
+    for field in &s.profile.fields {
+        let value = values[&field.id]["value"].as_str().unwrap_or_default();
+        if value.is_empty() {
+            continue;
+        }
+        let key = format!("about-{}", field.id);
+        let words = |words: String| {
+            text(words)
+                .font(theme::BODY)
+                .color(theme::body())
+                .selectable(true)
+                .w_full()
+                .wrap()
+        };
+        let shown = match field.kind.as_str() {
+            "link" => {
+                let alt = values[&field.id]["alt"].as_str().unwrap_or_default();
+                let link = value.to_owned();
+                ui::link(key, if alt.is_empty() { value } else { alt })
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&link, tx))
+            }
+            "user" => col().children(value.split(',').map(|id| {
+                let id = Id::new(id);
+                ui::link(format!("{key}-{id}"), &s.user_name(&id))
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.open_profile(&id, tx))
+            })),
+            "date" => words(long_date(value).unwrap_or_else(|| value.to_owned())),
+            _ => words(value.to_owned()),
+        };
+        lines.push(
+            col()
+                .w_full()
+                .child(
+                    text(field.label.clone())
+                        .font(theme::LABEL_BOLD)
+                        .color(theme::muted()),
+                )
+                .child(shown),
+        );
+    }
+    (!lines.is_empty()).then(|| section("About me").children(lines))
+}
+
+/// `2024-03-18` as `March 18, 2024`.
+fn long_date(date: &str) -> Option<String> {
+    let mut parts = date.splitn(3, '-').map(str::parse::<usize>);
+    let (year, month, day) = (
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+    );
+    let month = crate::times::MONTHS.get(month.checked_sub(1)?)?;
+    Some(format!("{month} {day}, {year}"))
 }
 
 fn plugins(s: &State, user: &User) -> Option<El> {
@@ -299,298 +553,9 @@ fn plugins(s: &State, user: &User) -> Option<El> {
     })
 }
 
-// ---- status ----
-
-/// How long a status stays.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Lasts {
-    #[default]
-    Always,
-    Minutes(i64),
-    Today,
-    Week,
-    /// Keeps the end that it already has, in Unix seconds.
-    Until(i64),
-}
-
-const CHOICES: [Lasts; 6] = [
-    Lasts::Always,
-    Lasts::Minutes(30),
-    Lasts::Minutes(60),
-    Lasts::Minutes(240),
-    Lasts::Today,
-    Lasts::Week,
-];
-
-impl Lasts {
-    fn label(self) -> String {
-        match self {
-            Self::Always => "Don’t clear".into(),
-            Self::Minutes(60) => "1 hour".into(),
-            Self::Minutes(minutes) if minutes % 60 == 0 => format!("{} hours", minutes / 60),
-            Self::Minutes(minutes) => format!("{minutes} minutes"),
-            Self::Today => "Today".into(),
-            Self::Week => "This week".into(),
-            Self::Until(at) => {
-                let time = LocalTime::at(at * 1000);
-                let month = [
-                    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
-                    "Dec",
-                ][time.month as usize - 1];
-                format!("{month} {} at {}", time.day, clock(&time))
-            }
-        }
-    }
-
-    /// When it ends in Unix seconds, or 0. `offset` is how far the clock here is east of UTC.
-    fn end(self, now: i64, offset: i64) -> i64 {
-        const DAY: i64 = 86_400;
-        let here = now + offset;
-        let tonight = here - here.rem_euclid(DAY) + DAY - 1;
-        match self {
-            Self::Always => 0,
-            Self::Minutes(minutes) => now + minutes * 60,
-            Self::Today => tonight - offset,
-            Self::Week => {
-                // 1970-01-01 was a Thursday. A week ends on Sunday.
-                let weekday = (here.div_euclid(DAY) + 3).rem_euclid(7);
-                tonight + (6 - weekday) * DAY - offset
-            }
-            Self::Until(at) => at,
-        }
-    }
-}
-
-/// Slack's own suggestions.
-const PRESETS: [(&str, &str, Lasts); 5] = [
-    ("spiral_calendar_pad", "In a meeting", Lasts::Minutes(60)),
-    ("bus", "Commuting", Lasts::Minutes(30)),
-    ("face_with_thermometer", "Out sick", Lasts::Today),
-    ("palm_tree", "Vacationing", Lasts::Always),
-    ("house_with_garden", "Working remotely", Lasts::Today),
-];
-
-pub fn open_status(s: &mut State, tx: &mut Tx) {
-    let me = {
-        let store = s.store();
-        store.user(&store.me).cloned()
-    };
-    let me = me.unwrap_or_default();
-    let now = tx.unix_ms() / 1000;
-    let mut edit = TextEdit::new(me.status_text.clone());
-    edit.set_caret(edit.text.len());
-    s.profile = Ui {
-        emoji: me.status_emoji.clone(),
-        text: edit,
-        lasts: if me.status_until > now {
-            Lasts::Until(me.status_until)
-        } else {
-            Lasts::Always
-        },
-    };
-    tx.instant();
-    overlay::push(s, Overlay::Status);
-}
-
-pub fn set_status_emoji(s: &mut State, name: String) {
-    s.profile.emoji = name;
-}
-
-fn save(s: &mut State, tx: &mut Tx) {
-    let now = tx.unix_ms() / 1000;
-    let offset = LocalTime::at(now * 1000).offset;
-    let until = s.profile.lasts.end(now, offset.into());
-    let text = s.profile.text.text.trim().to_owned();
-    let mut emoji = s.profile.emoji.clone();
-    if emoji.is_empty() && !text.is_empty() {
-        "speech_balloon".clone_into(&mut emoji);
-    }
-    let until = if emoji.is_empty() { 0 } else { until };
-    overlay::close(s, tx);
-    s.send(Cmd::SetStatus { emoji, text, until });
-}
-
-pub fn clear_status(s: &mut State, _: &mut Tx) {
-    s.send(Cmd::SetStatus {
-        emoji: String::new(),
-        text: String::new(),
-        until: 0,
-    });
-}
-
-pub fn status_view(s: &State, _: &mut Cx<State>) -> El {
-    let ui = &s.profile;
-    let empty = ui.emoji.is_empty() && ui.text.text.trim().is_empty();
-    let face = if ui.emoji.is_empty() {
-        Icon::Smile.el(20.0, theme::muted())
-    } else {
-        body::emoji(s, &ui.emoji, 20.0)
-    };
-    let mut line = row()
-        .key("status-line")
-        .w_full()
-        .h(44.0)
-        .center_y()
-        .radius(8.0)
-        .border(1.0, theme::input_edge())
-        .focus_ring_for("status-text", 2.0, -1.0, theme::link())
-        .focus_ring_always()
-        .child(
-            el().key("status-emoji")
-                .role("button")
-                .label("Choose an emoji")
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .size(44.0, 44.0)
-                .center()
-                .radius(8.0)
-                .hover_fill(theme::hover())
-                .child(face)
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    emoji_picker::open(s, emoji_picker::Target::Status, "status-emoji", tx);
-                }),
-        )
-        .child(
-            text_input(&ui.text, theme::BODY)
-                .key("status-text")
-                .label("Status")
-                .autofocus()
-                .single_line()
-                .max_len(100)
-                .no_focus_ring()
-                .color(theme::text())
-                .placeholder("What’s your status?", theme::faint())
-                .grow(1.0)
-                .shrink()
-                .h(42.0)
-                .align_y(Align::Center)
-                .on_edit_opt(|s: &mut State| Some(&mut s.profile.text)),
-        );
-    if !empty {
-        line = line.child(
-            ui::icon_button("status-clear", "Clear status", Icon::Close)
-                .mx(8.0)
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    s.profile = Ui::default();
-                    tx.focus("status-text", false);
-                }),
-        );
-    }
-    let mut parts = vec![line];
-    if empty {
-        let team = s.store().team.name.clone();
-        parts.push(
-            text(format!("For {team}"))
-                .font(theme::LABEL)
-                .color(theme::faint())
-                .pt(10.0),
-        );
-        parts.push(col().w_full().children(PRESETS.map(preset(s))));
-    } else {
-        parts.push(
-            col()
-                .w_full()
-                .gap(8.0)
-                .pt(6.0)
-                .child(
-                    text("Remove status after…")
-                        .font(theme::BODY_BOLD)
-                        .color(theme::text()),
-                )
-                .child(ui::select("status-lasts", &ui.lasts.label()).on_press(choose_end)),
-        );
-    }
-    let had = {
-        let store = s.store();
-        let me = store.user(&store.me);
-        me.is_some_and(|me| !me.status_emoji.is_empty() || !me.status_text.is_empty())
-    };
-    let ready = !empty || had;
-    let mut done = ui::button("status-save", "Save", Look::Primary).default_button();
-    done = if ready {
-        done.on_press(save)
-    } else {
-        done.disabled(true).opacity(0.4)
-    };
-    ui::modal(
-        "status",
-        "Set a status",
-        520.0,
-        parts,
-        vec![
-            ui::button("status-cancel", "Cancel", Look::Plain).on_press(overlay::close),
-            done,
-        ],
-        overlay::close,
-    )
-}
-
-fn preset(s: &State) -> impl Fn((&'static str, &'static str, Lasts)) -> El + '_ {
-    |(emoji, label, lasts)| {
-        row()
-            .key(format!("preset-{emoji}"))
-            .role("button")
-            .label(label)
-            .focusable(true)
-            .press_on_return()
-            .cursor(Cursor::Pointer)
-            .w_full()
-            .h(30.0)
-            .px(12.0)
-            .gap(12.0)
-            .center_y()
-            .radius(6.0)
-            .hover_fill(theme::accent())
-            .child(body::emoji(s, emoji, 18.0))
-            .child(text(label).font(theme::BODY).color(theme::text()))
-            .child(
-                text(format!("— {}", lasts.label()))
-                    .font(theme::LABEL)
-                    .color(theme::muted()),
-            )
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                let mut edit = TextEdit::new(label);
-                edit.set_caret(label.len());
-                s.profile = Ui {
-                    emoji: emoji.to_owned(),
-                    text: edit,
-                    lasts,
-                };
-                tx.focus("status-text", false);
-            })
-    }
-}
-
-fn choose_end(s: &mut State, tx: &mut Tx) {
-    let now = s.profile.lasts;
-    let kept = matches!(now, Lasts::Until(_)).then_some(now);
-    let rows = kept.into_iter().chain(CHOICES).map(|lasts| {
-        let mut item = Item::plain(lasts.label(), move |s: &mut State, _: &mut Tx| {
-            s.profile.lasts = lasts;
-        });
-        item.active = lasts == now;
-        item.into()
-    });
-    menus::show(s, rows.collect(), [0.0, 0.0], tx);
-    menus::beside(s, "status-lasts", Side::Bottom, Align::Start);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_status_ends_on_the_users_clock() {
-        // Tuesday 2026-12-22 23:30 UTC is Wednesday 00:30 one hour to the east.
-        let now = 1_797_982_200;
-        assert_eq!(Lasts::Minutes(30).end(now, 0), now + 1800);
-        assert_eq!(Lasts::Today.end(now, 0), now + 1799);
-        assert_eq!(Lasts::Today.end(now, 3600), now + 84_599);
-        assert_eq!(Lasts::Week.end(now, 0), now + 1799 + 5 * 86_400);
-        assert_eq!(Lasts::Week.end(now, 3600), now + 84_599 + 4 * 86_400);
-        assert_eq!(Lasts::Always.end(now, 0), 0);
-    }
 
     #[test]
     fn clocks_have_two_halves() {
@@ -600,5 +565,13 @@ mod tests {
             [at(0, 5), at(12, 0), at(13, 9)],
             ["12:05 AM", "12:00 PM", "1:09 PM"]
         );
+    }
+
+    #[test]
+    fn dates_of_fields() {
+        assert_eq!(long_date("2024-03-18").as_deref(), Some("March 18, 2024"));
+        for odd in ["2024-13-01", "2024-00-01", "soon", "2024-03"] {
+            assert_eq!(long_date(odd), None, "{odd}");
+        }
     }
 }

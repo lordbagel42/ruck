@@ -4,6 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use reqwest::multipart::{Form, Part};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
@@ -142,16 +143,34 @@ impl Client {
                 tokio::time::sleep(Duration::from_secs(wait.clamp(1, 60))).await;
                 continue;
             }
-            let status = response.status();
-            let body = response.bytes().await?;
-            let value: Value = serde_json::from_slice(&body)
-                .map_err(|_| Error::Network(format!("{method} answered with HTTP {status}")))?;
-            if value["ok"] == true {
-                return Ok(value);
-            }
-            let code = value["error"].as_str().unwrap_or("unknown_error");
-            return Err(Error::Slack(code.to_owned()));
+            return answer(method, response).await;
         }
+    }
+
+    /// Calls a method that takes a file in its form, such as a profile photo.
+    pub async fn call_with_file(
+        &self,
+        method: &str,
+        params: &[(String, String)],
+        field: String,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<Value, Error> {
+        let mut form = Form::new()
+            .text("token", self.session.token.clone())
+            .part(field, Part::bytes(bytes).file_name(name));
+        for (key, value) in params {
+            form = form.text(key.clone(), value.clone());
+        }
+        let response = self
+            .http
+            .post(format!("{}/api/{method}", self.session.base_url))
+            .timeout(UPLOAD_LIMIT)
+            .header("Cookie", format!("d={}", self.session.cookie))
+            .multipart(form)
+            .send()
+            .await?;
+        answer(method, response).await
     }
 
     /// Searches the workspace's people or channels, as Slack's own client does. `what` is `users`
@@ -548,6 +567,19 @@ pub async fn sign_in(workspace: &str, cookie: &str) -> Result<Session, Error> {
         cookie,
         enterprise,
     })
+}
+
+/// Reads what a Web API method answered.
+async fn answer(method: &str, response: reqwest::Response) -> Result<Value, Error> {
+    let status = response.status();
+    let body = response.bytes().await?;
+    let value: Value = serde_json::from_slice(&body)
+        .map_err(|_| Error::Network(format!("{method} answered with HTTP {status}")))?;
+    if value["ok"] == true {
+        return Ok(value);
+    }
+    let code = value["error"].as_str().unwrap_or("unknown_error");
+    Err(Error::Slack(code.to_owned()))
 }
 
 #[cfg(test)]

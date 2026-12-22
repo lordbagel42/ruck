@@ -10,7 +10,7 @@ use taut_slack::{Engine, Id};
 
 use crate::persist::{Saved, Settings, Workspace};
 use crate::state::{Page, State, Tab};
-use crate::{notify, sign_in, switcher};
+use crate::{notify, profile, sign_in, switcher};
 
 /// How long a lost connection stays silent. Most come back sooner.
 const PATIENCE: f64 = 2.0;
@@ -363,6 +363,7 @@ impl State {
     /// Asks Slack for the presence of the people whose dot is on the screen.
     fn watch_presence(&mut self) {
         let profile = match &self.pane {
+            _ if profile::person(self).is_some() => profile::person(self).cloned(),
             Some(crate::state::Pane::Profile(user)) => Some(user.clone()),
             _ => None,
         };

@@ -14,7 +14,7 @@ use taut_slack::{Id, Ts, emoji};
 use super::{apps, files, look, when};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{menus, theme, ui};
+use crate::{menus, profile, theme, ui};
 
 /// More emoji than this in a message keep their usual size.
 const MAX_JUMBO: usize = 23;
@@ -731,7 +731,9 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
         out = out.uncopied(range);
     }
     if has_links {
-        out = out.on_link(|s: &mut State, id, tx| follow(s, id, tx));
+        out = out
+            .on_link(|s: &mut State, id, tx| follow(s, id, tx))
+            .on_link_hover(profile::hover_link);
         // Rune's own menu for addresses opens or copies them.
         if !has_url {
             out = out.on_link_secondary(|s: &mut State, id, at, tx| link_menu(s, id, at, tx));

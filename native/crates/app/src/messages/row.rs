@@ -16,7 +16,7 @@ use super::look::{self, Look};
 use super::{attachments, files, reactions, when};
 use crate::icons::Icon;
 use crate::state::State;
-use crate::{composer, emoji_picker, menus, theme, ui};
+use crate::{composer, emoji_picker, menus, profile, theme, ui};
 
 /// Messages by one author within this many seconds share their name and picture.
 const GROUP: i64 = 5 * 60;
@@ -298,12 +298,19 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
     } else if !joined && !compact {
         let avatar = look.avatar(s, GUTTER);
         gutter.child(match look.user.clone() {
-            Some(user) => avatar
-                .key("avatar")
-                .role("button")
-                .label(look.name.to_string())
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut State, tx: &mut Tx| s.open_profile(&user, tx)),
+            Some(user) => {
+                let key = format!("photo-{}", spot.key(message.ts));
+                let (person, photo) = (user.clone(), key.clone());
+                avatar
+                    .key(key)
+                    .role("button")
+                    .label(look.name.to_string())
+                    .cursor(Cursor::Pointer)
+                    .on_hover_change(move |s: &mut State, on, tx| {
+                        profile::hover_avatar(s, &person, &photo, on, tx);
+                    })
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.open_profile(&user, tx))
+            }
             None => avatar,
         })
     } else if hovered || compact {
@@ -472,6 +479,7 @@ fn head(s: &State, look: &Look) -> El {
         label = label
             .link(Link::new(0..end, format!("u:{user}")).hover(hover))
             .on_link(|s: &mut State, id, tx| body::follow(s, id, tx))
+            .on_link_hover(profile::hover_link)
             .on_link_secondary(|s: &mut State, id, at, tx| body::link_menu(s, id, at, tx));
     }
     let mut line = row().h(22.5).gap(4.0).items_center().child(label);

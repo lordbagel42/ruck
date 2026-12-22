@@ -930,6 +930,10 @@ const ZONES: &[(&str, &str)] = &[
 ];
 
 fn time_zone(s: &State, _: &mut Cx<State>) -> El {
+    zone_select(s, 523.0)
+}
+
+pub fn zone_select(s: &State, width: f32) -> El {
     let (now, own) = {
         let store = s.store();
         let own = store.user(&store.me).map(|me| me.tz_label.clone());
@@ -946,7 +950,7 @@ fn time_zone(s: &State, _: &mut Cx<State>) -> El {
         };
         ((*label).to_owned(), *zone == now, set)
     });
-    select("tz", 523.0, label, items.collect())
+    select("tz", width, label, items.collect())
 }
 
 // ---- Accessibility ----

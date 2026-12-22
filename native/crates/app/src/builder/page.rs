@@ -1,8 +1,9 @@
 //! The page of the builder: how the workflow starts, and its steps as cards.
 
+use std::rc::Rc;
+
 use rune::{
-    Align, Cx, El, LineCap, PayloadHoverPhase, PointerPress, Shape, Side, Tx, canvas, col, el, row,
-    spacer, text,
+    Align, Cx, El, LineCap, PointerPress, Shape, Side, Tx, canvas, col, el, row, spacer, text,
 };
 use serde_json::Value;
 use taut_slack::body;
@@ -342,25 +343,36 @@ fn start_card(s: &State, flow: &Flow) -> El {
 struct Moved(String);
 
 /// A place that takes a step that the user drags.
-fn drop_after(s: &State, place: El, after: &str) -> El {
-    let over = s.builder.drop.as_deref() == Some(after);
-    let (to, mark) = (after.to_owned(), after.to_owned());
-    let line = over.then(|| {
-        el().h(2.0)
-            .pin(Some(0.0), Some(GAP / 2.0), Some(0.0), None)
-            .fill(theme::link())
+fn takes_drops(place: El, after: impl Fn(&Flow, &str) -> Option<String> + 'static) -> El {
+    let after = Rc::new(move |s: &State, id: &str| {
+        let flow = s.builder.flow.as_ref()?;
+        after(flow, id).filter(|after| flow.moves(id, after))
     });
+    let mark = after.clone();
     place
-        .children(line)
         .accepts_payload(|_: &State, payload| payload.downcast_ref::<Moved>().is_some())
         .on_payload_hover(move |s: &mut State, hover, _: &mut Tx| {
-            let here = hover.phase() != PayloadHoverPhase::Leave;
-            s.builder.drop = here.then(|| mark.clone());
+            let moved = hover.downcast_ref::<Moved>().filter(|_| hover.over());
+            s.builder.drop = moved.and_then(|moved| mark(s, &moved.0));
         })
         .on_payload_drop_as(move |s: &mut State, moved: &Moved, _, _: &mut Tx| {
             s.builder.drop = None;
-            move_step(s, &moved.0, &to);
+            if let Some(after) = after(s, &moved.0) {
+                move_step(s, &moved.0, &after);
+            }
         })
+}
+
+/// A place between two cards, which shows a line where a step would go, this far from its end.
+fn drop_after(s: &State, place: El, after: &str, low: f32) -> El {
+    let over = s.builder.drop.as_deref() == Some(after);
+    let line = over.then(|| {
+        el().h(2.0)
+            .pin(Some(0.0), None, Some(0.0), Some(low))
+            .fill(theme::link())
+    });
+    let after = after.to_owned();
+    takes_drops(place.children(line), move |_, _| Some(after.clone()))
 }
 
 /// The space after a card, with the line that leads on. It offers a step under the pointer.
@@ -382,7 +394,7 @@ fn gap(s: &State, after: &str) -> El {
             .on_press(move |s: &mut State, tx: &mut Tx| library::steps(s, &to, tx))
             .child(Icon::Plus.el(14.0, theme::on_color()))
     });
-    drop_after(s, place.children(add), after)
+    drop_after(s, place.children(add), after, GAP / 2.0 - 1.0)
 }
 
 /// What a step does, in words.
@@ -618,7 +630,8 @@ fn step_card(s: &State, step: &Step, name: String, line: El, below: Option<El>) 
                 .child(below)
         }))
         .children(handle);
-    drop_after(s, card, &step.id)
+    let on = step.id.clone();
+    takes_drops(card, move |flow, id| flow.in_place_of(id, &on))
 }
 
 fn function_card(s: &State, flow: &Flow, step: &Step) -> El {
@@ -985,7 +998,12 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                     .pb(60.0)
                     .child(title("Start the workflow…"))
                     .child(start_card(s, flow))
-                    .child(title("Then, do these things").mt(24.0))
+                    .child(drop_after(
+                        s,
+                        el().w_full().child(title("Then, do these things").mt(24.0)),
+                        "",
+                        5.0,
+                    ))
                     .children(content),
             ),
         ),

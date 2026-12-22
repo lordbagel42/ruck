@@ -447,6 +447,30 @@ impl Flow {
         }
     }
 
+    /// The step or the branch that this one stands after. It is empty for the first one.
+    fn ahead(&self, id: &str) -> Option<String> {
+        let (steps, parent) = self.list_of(id)?;
+        let at = steps.iter().position(|step| step.id == id)?;
+        let ahead = at.checked_sub(1).map_or(parent, |at| &steps[at].id);
+        Some(ahead.to_owned())
+    }
+
+    /// What a step stands after when it takes the place of the step `on`, which moves out of its
+    /// way: up where the step comes from above, else down.
+    pub fn in_place_of(&self, id: &str, on: &str) -> Option<String> {
+        let (steps, _) = self.list_of(on)?;
+        let at = |id: &str| steps.iter().position(|step| step.id == id);
+        if steps[at(on)?].kind == Kind::Case || at(id).is_some_and(|from| Some(from) < at(on)) {
+            return Some(on.to_owned());
+        }
+        self.ahead(on)
+    }
+
+    /// Whether a step moves when it goes after this one.
+    pub fn moves(&self, id: &str, after: &str) -> bool {
+        id != after && self.ahead(id).is_some_and(|ahead| ahead != after)
+    }
+
     /// The steps that ran before this one, or before one that comes after it.
     pub fn before(&self, id: &str, itself: bool) -> Vec<&Step> {
         fn walk<'a>(steps: &'a [Step], id: &str, itself: bool, out: &mut Vec<&'a Step>) -> bool {
@@ -677,6 +701,22 @@ mod tests {
         let flow = self::flow();
         assert_eq!(flow.moved("no", true).unwrap(), ("yes".into(), "no".into()));
         assert_eq!(flow.moved("a", false), None);
+    }
+
+    #[test]
+    fn a_step_takes_the_place_of_the_one_under_the_pointer() {
+        let step = |id: &str| step(id, "function", &json!([]));
+        let flow = json!({"id": "Wf1", "steps": [step("a"), step("b"), step("c")]});
+        let flow = Flow::read(&flow).unwrap();
+        let goes = |id: &str, on: &str| flow.in_place_of(id, on).unwrap();
+        assert_eq!(goes("c", "a"), "");
+        assert_eq!(goes("c", "b"), "a");
+        assert_eq!(goes("a", "b"), "b");
+        assert_eq!(goes("a", "c"), "c");
+        assert!(flow.moves("c", "") && flow.moves("a", "b"));
+        assert!(!flow.moves("a", "") && !flow.moves("b", "a") && !flow.moves("b", "b"));
+        // On the card of a branch it becomes the first step of it.
+        assert_eq!(self::flow().in_place_of("a", "yes").unwrap(), "yes");
     }
 
     #[test]

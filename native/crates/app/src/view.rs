@@ -23,7 +23,10 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
         s.scene = Some(|s, tx| switcher::open_search(s, "deploy", tx));
     }),
     ("search", |s| {
-        s.scene = Some(|s, tx| search::open(s, "deploy", tx));
+        s.scene = Some(|s, tx| search::open(s, "the", tx));
+    }),
+    ("search-idle", |s| {
+        s.scene = Some(|s, tx| switcher::open_search(s, "", tx));
     }),
     ("search-empty", |s| {
         s.scene = Some(|s, tx| search::open(s, "zzzz", tx));

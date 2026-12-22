@@ -144,6 +144,11 @@ impl List {
             .collect();
     }
 
+    /// How many there are, once they are loaded.
+    pub fn count(&self) -> Option<usize> {
+        (self.load == Load::Done).then_some(self.entries.len())
+    }
+
     pub fn view(&self, s: &State, title: &str, detail: &str) -> El {
         let empty = self.entries.is_empty();
         if let Some(notice) = self.load.view(empty, Icon::Files, title, detail) {

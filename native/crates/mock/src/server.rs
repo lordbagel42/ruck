@@ -782,7 +782,13 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         }
         "search.messages" => {
             let page = text("page").parse().unwrap_or(1).max(1);
-            Ok(search(&state.lock(), me, need("query")?, page))
+            Ok(search(
+                &state.lock(),
+                me,
+                need("query")?,
+                page,
+                text("sort_dir") == "asc",
+            ))
         }
         "subscriptions.thread.getView" => {
             let world = state.lock();
@@ -823,6 +829,20 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             let world = state.lock();
             let info = world.file_info.get(need("file")?).ok_or("file_not_found")?;
             Ok(json!({"file": info, "comments": []}))
+        }
+        "search.files" => {
+            let query = need("query")?.to_lowercase();
+            let words: Vec<_> = query
+                .split_whitespace()
+                .filter(|word| !word.contains(':'))
+                .collect();
+            let world = state.lock();
+            let named = |file: &&Value| {
+                let title = file["title"].as_str().unwrap_or_default().to_lowercase();
+                words.iter().all(|word| title.contains(word))
+            };
+            let files: Vec<_> = world.file_info.values().filter(named).cloned().collect();
+            Ok(json!({"files": {"total": files.len(), "matches": files}}))
         }
         "files.list" => {
             let world = state.lock();
@@ -1081,9 +1101,43 @@ fn threads(world: &World, me: &str) -> Vec<Value> {
 }
 
 /// Finds messages that hold every word. Understands `from:@name`, `in:#name` and `in:@name`.
-fn search(world: &World, me: &str, query: &str, page: usize) -> Value {
+/// Whether a message passes a filter of a search, such as `has:link`.
+fn fits(message: &Value, at: u64, name: &str, value: &str) -> bool {
+    let some = |key: &str| message[key].as_array().is_some_and(|list| !list.is_empty());
+    let day = || {
+        let mut parts = value
+            .split('-')
+            .map(|part| part.parse::<i64>().unwrap_or(0));
+        let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
+        // Days since 1970, with March as the first month.
+        let (year, month) = if month > 2 {
+            (year, month - 3)
+        } else {
+            (year - 1, month + 9)
+        };
+        let days = year * 365 + year / 4 - year / 100 + year / 400;
+        Some(days + (month * 153 + 2) / 5 + day - 1 - 719_468)
+    };
+    let sent = (at / 86_400_000_000) as i64;
+    match (name, value) {
+        ("has", "link") => message["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("http")),
+        ("has", "file") => some("files"),
+        ("has", "reaction") => some("reactions"),
+        ("has", "pin") => some("pinned_to"),
+        ("is", "thread") => !message["thread_ts"].is_null(),
+        ("on", _) => day().is_some_and(|day| sent == day),
+        ("after", _) => day().is_some_and(|day| sent > day),
+        ("before", _) => day().is_some_and(|day| sent < day),
+        _ => false,
+    }
+}
+
+fn search(world: &World, me: &str, query: &str, page: usize, oldest: bool) -> Value {
     let query = query.to_lowercase();
     let mut words = Vec::new();
+    let mut filters = Vec::new();
     let (mut from, mut inside) = (None, None);
     for word in query.split_whitespace() {
         if let Some(name) = word.strip_prefix("from:") {
@@ -1102,6 +1156,11 @@ fn search(world: &World, me: &str, query: &str, page: usize) -> Value {
                 .or(Some(""));
         } else if let Some(name) = word.strip_prefix("in:") {
             inside = Some(name);
+        } else if let Some((name, value)) = word
+            .split_once(':')
+            .filter(|(name, _)| ["on", "after", "before", "has", "is"].contains(name))
+        {
+            filters.push((name, value));
         } else {
             words.push(word);
         }
@@ -1123,7 +1182,13 @@ fn search(world: &World, me: &str, query: &str, page: usize) -> Value {
         for (at, message) in &channel.messages {
             let text = message["text"].as_str().unwrap_or_default().to_lowercase();
             let known = from.is_none_or(|from| message["user"] == from);
-            if known && message["subtype"].is_null() && words.iter().all(|word| text.contains(word))
+            let fits = filters
+                .iter()
+                .all(|(name, value)| fits(message, *at, name, value));
+            if known
+                && fits
+                && message["subtype"].is_null()
+                && words.iter().all(|word| text.contains(word))
             {
                 let mut hit = message.clone();
                 hit["channel"] = json!({"id": id, "name": channel.info["name"]});
@@ -1132,6 +1197,9 @@ fn search(world: &World, me: &str, query: &str, page: usize) -> Value {
         }
     }
     hits.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    if oldest {
+        hits.reverse();
+    }
     let total = hits.len();
     let matches: Vec<_> = hits
         .into_iter()

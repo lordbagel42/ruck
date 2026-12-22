@@ -89,6 +89,10 @@ pub enum Cmd {
         query: String,
         /// Starts at 1.
         page: u32,
+        /// `score` or `timestamp`.
+        sort: &'static str,
+        /// `asc` or `desc`.
+        direction: &'static str,
     },
     /// Loads the people whose names match.
     FindUsers {
@@ -1136,13 +1140,19 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 refresh_sections(client, out).await;
             }
         }
-        Cmd::Search { query, page } => {
+        Cmd::Search {
+            query,
+            page,
+            sort,
+            direction,
+        } => {
             let number = page.to_string();
             let params = [
                 ("query", query.as_str()),
                 ("count", "40"),
                 ("page", number.as_str()),
-                ("sort", "timestamp"),
+                ("sort", sort),
+                ("sort_dir", direction),
             ];
             let result = client.call("search.messages", &params).await.map(|found| {
                 let total = found["messages"]["total"].as_u64().unwrap_or(0) as u32;

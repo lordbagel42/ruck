@@ -11,7 +11,7 @@ use taut_slack::model::{Channel, ChannelKind, User};
 use crate::icons::Icon;
 use crate::overlay::Overlay;
 use crate::state::{Page, State};
-use crate::{search, sidebar, theme, ui};
+use crate::{chrome, search, sidebar, theme, ui};
 
 const SHOWN: usize = 24;
 /// How long the user must stop typing before Slack is asked for more people and channels.
@@ -23,6 +23,8 @@ const ASK_FROM: usize = 2;
 pub struct Ui {
     edit: TextEdit,
     mode: Mode,
+    /// What an empty field offers in place of the usual list.
+    extra: Option<Extra>,
     /// The row under the keyboard, valid while the text is `at_for`.
     at: usize,
     at_for: String,
@@ -39,12 +41,18 @@ enum Mode {
     Search,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Extra {
+    Filters,
+    Searches,
+}
+
 /// Names in lower case. Folding thousands of names on every key would be slow.
 #[derive(Default)]
 struct Index {
     version: Option<(u64, u64)>,
     entries: Rc<[Entry]>,
-    found_for: Option<(String, Mode)>,
+    found_for: Option<(String, Mode, Option<Extra>)>,
     found: Rc<[Row]>,
 }
 
@@ -64,6 +72,9 @@ pub enum Target {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
+    /// Names what follows. The keys skip it.
+    Head(&'static str),
+    Threads,
     /// Search messages for the text.
     Query(String),
     Go(Target),
@@ -83,6 +94,7 @@ pub fn open_search(s: &mut State, query: &str, tx: &mut Tx) {
 
 fn show(s: &mut State, mode: Mode, query: &str, tx: &mut Tx) {
     s.switcher.mode = mode;
+    s.switcher.extra = None;
     s.switcher.edit = TextEdit::default();
     s.switcher.edit.insert(query);
     s.switcher.at = 0;
@@ -308,7 +320,7 @@ const FILTERS: [(&str, &str); 7] = [
 fn rows(s: &State) -> Rc<[Row]> {
     let text = s.switcher.edit.text.trim_start().to_owned();
     entries(s);
-    let key = Some((text.clone(), s.switcher.mode));
+    let key = Some((text.clone(), s.switcher.mode, s.switcher.extra));
     if s.switcher.index.borrow().found_for == key {
         return s.switcher.index.borrow().found.clone();
     }
@@ -345,26 +357,23 @@ fn rows(s: &State) -> Rc<[Row]> {
             let place = search::place(s, id);
             Some(Row::Complete(format!("in:{place} "), Some(target), ""))
         }));
+    } else if text.trim().is_empty() {
+        idle(s, &mut rows);
     } else {
-        let found = matching(s, &query, |_| true);
-        if s.switcher.mode == Mode::Search {
-            if text.trim().is_empty() {
-                rows.extend(s.prefs.searches.iter().take(5).cloned().map(Row::Query));
-                rows.extend(
-                    FILTERS
-                        .iter()
-                        .map(|(name, detail)| Row::Complete((*name).to_owned(), None, detail)),
-                );
-            } else {
-                rows.push(search);
-                rows.extend(found.into_iter().take(8).map(Row::Go));
-            }
-        } else {
-            let mut found = found.into_iter().map(Row::Go);
+        let mut found = matching(s, &query, |_| true).into_iter().map(Row::Go);
+        // The return key jumps in one mode and searches in the other.
+        if s.switcher.mode == Mode::Jump {
             rows.extend(found.next());
-            rows.extend((!text.trim().is_empty()).then_some(search));
-            rows.extend(found);
         }
+        rows.push(search);
+        if let Page::Channel(channel) = &s.page {
+            rows.push(Row::Query(format!(
+                "{}{}",
+                search::scope(s, channel),
+                text.trim()
+            )));
+        }
+        rows.extend(found);
     }
     let mut index = s.switcher.index.borrow_mut();
     index.found = rows.into();
@@ -372,21 +381,99 @@ fn rows(s: &State) -> Rc<[Row]> {
     index.found.clone()
 }
 
-fn at(s: &State, count: usize) -> usize {
-    if s.switcher.at_for == s.switcher.edit.text {
-        s.switcher.at.min(count.saturating_sub(1))
+/// What the window offers before the user types.
+fn idle(s: &State, rows: &mut Vec<Row>) {
+    if s.switcher.extra == Some(Extra::Filters) {
+        rows.push(Row::Head("Filters"));
+        rows.extend(FILTERS.map(|(name, detail)| Row::Complete(name.to_owned(), None, detail)));
+        return;
+    }
+    let searches = |rows: &mut Vec<Row>, count: usize| {
+        if !s.prefs.searches.is_empty() {
+            rows.push(Row::Head("Recent searches"));
+            rows.extend(s.prefs.searches.iter().take(count).cloned().map(Row::Query));
+        }
+    };
+    if s.switcher.extra == Some(Extra::Searches) {
+        searches(rows, 10);
+        return;
+    }
+    let here = match &s.page {
+        Page::Channel(channel) => Some(channel),
+        _ => None,
+    };
+    let mut waiting: Vec<Row> = {
+        let store = s.store();
+        let mut found: Vec<_> = store
+            .channels()
+            .filter(|channel| store.is_unread(channel) || s.composer.has_draft(&channel.id))
+            .map(|channel| (channel.mentions == 0, channel.latest, channel.id.clone()))
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+        let channels = found.into_iter().take(7);
+        let mut waiting: Vec<_> = channels
+            .map(|(_, _, id)| Row::Go(Target::Channel(id)))
+            .collect();
+        waiting.extend(store.threads_unread.then_some(Row::Threads));
+        waiting
+    };
+    if !waiting.is_empty() {
+        waiting.insert(0, Row::Head("Unreads & drafts"));
+    }
+    let mut recent: Vec<Row> = s
+        .recent
+        .iter()
+        .filter(|id| Some(*id) != here)
+        .map(|id| Row::Go(Target::Channel(id.clone())))
+        .filter(|row| !waiting.contains(row))
+        .take(8)
+        .collect();
+    if !recent.is_empty() {
+        recent.insert(0, Row::Head("Recent"));
+    }
+    if s.switcher.mode == Mode::Jump {
+        // One press of the return key goes back to the conversation before this one.
+        rows.append(&mut recent);
+        rows.append(&mut waiting);
+        if rows.is_empty() {
+            rows.push(Row::Head("Conversations"));
+            rows.extend(matching(s, "", |_| true).into_iter().take(8).map(Row::Go));
+        }
+    } else {
+        rows.append(&mut waiting);
+        searches(rows, 5);
+        rows.append(&mut recent);
+    }
+}
+
+fn at(s: &State, rows: &[Row]) -> usize {
+    let at = if s.switcher.at_for == s.switcher.edit.text {
+        s.switcher.at.min(rows.len().saturating_sub(1))
     } else {
         0
+    };
+    step(rows, at, 0)
+}
+
+/// Goes `by` rows on, past the heads and around the ends.
+fn step(rows: &[Row], from: usize, by: isize) -> usize {
+    let count = rows.len().max(1) as isize;
+    let mut at = (from as isize + by).rem_euclid(count);
+    for _ in 0..count {
+        if !matches!(rows.get(at as usize), Some(Row::Head(_))) {
+            break;
+        }
+        at = (at + if by < 0 { -1 } else { 1 }).rem_euclid(count);
     }
+    at as usize
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let rows = rows(s);
-    let count = rows.len();
-    let now = at(s, count);
+    let now = at(s, &rows);
     let next = match event.key {
-        Key::Down => (now + 1) % count.max(1),
-        Key::Up => (now + count.max(1) - 1) % count.max(1),
+        Key::Down => step(&rows, now, 1),
+        Key::Up => step(&rows, now, -1),
         Key::Tab => {
             // Tab fills in what the row says, so that the user can type on.
             if let Some(row @ Row::Complete(..)) = rows.get(now) {
@@ -414,6 +501,11 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn take(s: &mut State, row: &Row, tx: &mut Tx) {
     match row {
+        Row::Head(_) => {}
+        Row::Threads => {
+            s.overlay = None;
+            s.open_threads(tx);
+        }
         Row::Query(query) => {
             s.overlay = None;
             if !query.is_empty() {
@@ -478,23 +570,38 @@ fn full_name(user: &User) -> String {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let rows = rows(s);
-    let now = at(s, rows.len());
-    let width = (cx.window_width() * 0.5 + 60.0)
-        .clamp(420.0, 790.0)
-        .min(cx.window_width() - 16.0);
-    let team = s.store().team.name.clone();
+    let now = at(s, &rows);
+    let (left, wide) = chrome::search_place(s, cx);
+    let width = (wide + 50.0).max(480.0).min(cx.window_width() - 16.0);
+    let left = (left - 24.0).min(cx.window_width() - width - 8.0).max(8.0);
     let placeholder = match s.switcher.mode {
-        Mode::Jump => "Jump to a channel, person or message".to_owned(),
-        Mode::Search => format!("Search {team}"),
+        Mode::Jump => "Jump to a channel, person or message",
+        Mode::Search => "Search across people, channels, files and more",
+    };
+    let extra = |key: &'static str, label: &str, icon: Icon, extra: Extra| {
+        let on = s.switcher.extra == Some(extra);
+        let button =
+            ui::icon_button(key, label, icon).on_press(move |s: &mut State, tx: &mut Tx| {
+                s.switcher.extra = (!on).then_some(extra);
+                s.switcher.edit = TextEdit::default();
+                s.switcher.at = 0;
+                tx.focus("switcher-field", false);
+            });
+        if on {
+            button.fill(theme::hover())
+        } else {
+            button
+        }
     };
     let field = row()
         .w_full()
-        .h(44.0)
-        .px(16.0)
-        .gap(12.0)
+        .h(49.0)
+        .pl(20.0)
+        .pr(10.0)
+        .gap(4.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
-        .child(Icon::Search.el(18.0, theme::muted()))
+        .child(Icon::Search.el(20.0, theme::muted()).mr(12.0))
         .child(
             text_input(&s.switcher.edit, theme::BODY)
                 .key("switcher-field")
@@ -510,73 +617,89 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .shrink()
                 .h(24.0),
         )
-        .child(
-            ui::icon_button("close-switcher", "Close", Icon::Close)
-                .on_press(|s: &mut State| s.overlay = None),
-        );
-    let list = ui::scroller("switcher-list")
-        .role("listbox")
-        .pt(8.0)
-        .pb(8.0)
-        .children(
-            rows.iter()
-                .enumerate()
-                .map(|(at, row)| draw(s, row, at, at == now)),
-        );
+        .child(extra(
+            "search-filters",
+            "Filters",
+            Icon::Filter,
+            Extra::Filters,
+        ))
+        .child(extra(
+            "search-recent",
+            "Recent searches",
+            Icon::Clock,
+            Extra::Searches,
+        ));
     let empty = rows.is_empty().then(|| {
-        text("No matches")
+        text("Nothing here yet")
             .font(theme::BODY)
             .color(theme::muted())
             .px(16.0)
             .py(16.0)
     });
-    let hint = |keys: &str, label: &str| {
-        row()
-            .gap(6.0)
-            .center_y()
-            .child(ui::keycap(keys))
-            .child(text(label).font(theme::SMALL).color(theme::muted()))
+    let list = ui::scroller("switcher-list")
+        .role("listbox")
+        .shrink()
+        .pb(12.0)
+        .children(
+            rows.iter()
+                .enumerate()
+                .map(|(at, row)| draw(s, row, at, at == now)),
+        )
+        .children(empty);
+    let cap = |icon: Icon| {
+        el().size(20.0, 20.0)
+            .radius(4.0)
+            .center()
+            .border(1.0, theme::border())
+            .child(icon.el(12.0, theme::text()))
     };
-    el().key("switcher-scrim")
+    let hint = |label: &str| text(label).font(theme::LABEL).color(theme::muted());
+    let foot = row()
+        .w_full()
+        .h(44.0)
+        .px(16.0)
+        .gap(5.0)
+        .center_y()
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme::border())
+        .child(cap(Icon::CaretUp))
+        .child(cap(Icon::CaretDown))
+        .child(hint("Select").ml(4.0))
+        .child(rune::spacer())
+        .child(ui::keycap("Tab"))
+        .child(hint("Complete").ml(4.0));
+    el().key("switcher-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(theme::scrim())
         .child(
-            row().w_full().justify_center().pt(4.0).child(
-                col()
-                    .key("switcher")
-                    .role("dialog")
-                    .label("Search")
-                    .modal(true, |s: &mut State| s.overlay = None)
-                    .on_key_preview(on_key)
-                    .w(width)
-                    .max_h((cx.window_height() - 24.0).min(620.0))
-                    .min_h(0.0)
-                    .radius(8.0)
-                    .clip_rounded(8.0)
-                    .fill(theme::bg())
-                    .border(1.0, theme::border())
-                    .shadow(8.0, 40.0, theme::shadow())
-                    .child(field)
-                    .child(list)
-                    .children(empty)
-                    .child(
-                        row()
-                            .w_full()
-                            .h(36.0)
-                            .px(16.0)
-                            .gap(16.0)
-                            .center_y()
-                            .border_sides([1.0, 0.0, 0.0, 0.0], theme::border())
-                            .fill(theme::raised())
-                            .child(hint("↑ ↓", "Select"))
-                            .child(hint("↵", "Open"))
-                            .child(hint("Tab", "Complete")),
-                    ),
-            ),
+            col()
+                .key("switcher")
+                .role("dialog")
+                .label("Search")
+                .modal(true, |s: &mut State| s.overlay = None)
+                .on_key_preview(on_key)
+                .pin(Some(left), Some(4.0), None, None)
+                .w(width)
+                .max_h((cx.window_height() - 24.0).min(620.0))
+                .min_h(0.0)
+                .radius(8.0)
+                .clip_rounded(8.0)
+                .fill(theme::bg())
+                .border(1.0, theme::border())
+                .shadow(8.0, 40.0, theme::shadow())
+                .child(field)
+                .child(list)
+                .child(foot),
         )
 }
 
 fn draw(s: &State, item: &Row, at: usize, selected: bool) -> El {
+    if let Row::Head(label) = item {
+        return text(*label)
+            .font(theme::LABEL)
+            .color(theme::muted())
+            .px(16.0)
+            .pt(14.0)
+            .pb(9.0);
+    }
     let taken = item.clone();
     let line = row()
         .key(format!("switcher-{at}"))
@@ -586,19 +709,14 @@ fn draw(s: &State, item: &Row, at: usize, selected: bool) -> El {
         .w_full()
         .h(40.0)
         .px(16.0)
-        .gap(12.0)
+        .gap(11.0)
         .center_y()
         .hover_fill(theme::hover())
         .on_press(move |s: &mut State, tx: &mut Tx| take(s, &taken, tx));
     let line = if selected {
-        line.fill(theme::selected())
+        line.fill(theme::raised())
     } else {
         line
-    };
-    let quiet = if selected {
-        theme::text()
-    } else {
-        theme::muted()
     };
     let strong = |label: &str| {
         text(label)
@@ -610,22 +728,52 @@ fn draw(s: &State, item: &Row, at: usize, selected: bool) -> El {
     let soft = |label: &str| {
         text(label)
             .font(theme::LABEL)
-            .color(quiet)
+            .color(theme::muted())
             .shrink()
             .truncate()
     };
-    let icon = |icon: Icon| el().size(20.0, 20.0).center().child(icon.el(18.0, quiet));
-    match item {
+    let plate = |mark: El| {
+        el().size(24.0, 24.0)
+            .radius(4.0)
+            .center()
+            .fill(theme::hover())
+            .child(mark)
+    };
+    let icon = |icon: Icon| plate(icon.el(17.0, theme::text()));
+    let place = |target: &Target| match target {
+        Target::Channel(id) if s.composer.has_draft(id) => icon(Icon::Edit),
+        Target::Channel(id) => {
+            let store = s.store();
+            match store.channel(id).and_then(|channel| channel.user.clone()) {
+                Some(user) => {
+                    drop(store);
+                    ui::avatar_with_presence(s, &user, 24.0)
+                }
+                None => {
+                    drop(store);
+                    plate(mark(s, target, theme::text()))
+                }
+            }
+        }
+        Target::User(user) => ui::avatar_with_presence(s, user, 24.0),
+    };
+    let line = match item {
+        Row::Head(_) => line,
+        Row::Threads => line
+            .label("Threads")
+            .child(icon(Icon::Thread))
+            .child(strong("Threads"))
+            .child(rune::spacer()),
         Row::Query(query) => line
-            .label(format!("Search messages for {query}"))
+            .label(format!("Search for {query}"))
             .child(icon(Icon::Search))
             .child(strong(query))
-            .child(rune::spacer())
-            .child(soft("Search messages")),
+            .child(soft("Search messages and files"))
+            .child(rune::spacer()),
         Row::Go(target) => {
             let (name, detail) = label(s, target);
             line.label(name.clone())
-                .child(mark(s, target, quiet))
+                .child(place(target))
                 .child(strong(&name))
                 .children((!detail.is_empty()).then(|| soft(&detail)))
                 .children(status(s, target))
@@ -639,13 +787,21 @@ fn draw(s: &State, item: &Row, at: usize, selected: bool) -> El {
             };
             line.label(filled.trim().to_owned())
                 .child(match target {
-                    Some(target) => mark(s, target, quiet),
+                    Some(target) => place(target),
                     None => icon(Icon::Filter),
                 })
                 .child(strong(filled.trim()))
                 .child(soft(&detail))
+                .child(rune::spacer())
         }
-    }
+    };
+    line.children(selected.then(|| {
+        text("Enter")
+            .font(theme::LABEL)
+            .color(theme::text())
+            .px(6.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], theme::border())
+    }))
 }
 
 pub fn mark(s: &State, target: &Target, color: rune::Color) -> El {

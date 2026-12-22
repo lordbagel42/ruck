@@ -478,7 +478,8 @@ fn scroll(key: &'static str) -> El {
         })
 }
 
-fn channel(s: &State, id: &Id, first: bool) -> El {
+/// A line with a channel's name and facts. The first has no line over it.
+pub fn channel(s: &State, id: &Id, first: bool) -> El {
     let Some(channel) = s.store().channel(id).cloned() else {
         return el().h(ROW);
     };

@@ -253,6 +253,8 @@ fn threads_users_and_search() {
     app.engine.send(Cmd::Search {
         query: "sky shader from:@rosa".into(),
         page: 1,
+        sort: "timestamp",
+        direction: "desc",
     });
     let end = Instant::now() + LIMIT;
     loop {

@@ -74,13 +74,7 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
                 .size(20.0, 20.0)
                 .on_press(|s: &mut State, tx: &mut Tx| s.travel(false, tx))
         }));
-    // The field begins where the page does, as in Slack.
-    let left = if sidebar::is_docked(s) {
-        RAIL + sidebar::width(s) - 1.0
-    } else {
-        160.0
-    };
-    let room = cx.window_width() - left;
+    let (left, wide) = search_place(s, cx);
     row()
         .key("top-bar")
         .w_full()
@@ -109,7 +103,7 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
                         .on_press(|s: &mut State| s.overlay = Some(Overlay::History)),
                 ),
         )
-        .child(row().w((room * 0.642).min(732.0)).child(field))
+        .child(row().w(wide).child(field))
         .child(spacer())
         .child(
             small_button(s, "help", "Keyboard shortcuts", Icon::Help)
@@ -117,6 +111,16 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
                 .help_keys([keys::name("/")])
                 .on_press(|s: &mut State| s.overlay = Some(Overlay::Shortcuts)),
         )
+}
+
+/// Where the search field begins and how wide it is. It begins where the page does, as in Slack.
+pub fn search_place(s: &State, cx: &Cx<State>) -> (f32, f32) {
+    let left = if sidebar::is_docked(s) {
+        RAIL + sidebar::width(s) - 1.0
+    } else {
+        160.0
+    };
+    (left, ((cx.window_width() - left) * 0.642).min(732.0))
 }
 
 fn toggle_button(s: &State) -> Option<El> {

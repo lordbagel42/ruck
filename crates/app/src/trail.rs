@@ -4,6 +4,7 @@
 
 use rune::Tx;
 use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 use taut_slack::Id;
 use taut_slack::engine::Cmd;
 
@@ -17,17 +18,33 @@ use crate::{
 /// Slack keeps as many.
 const MOST: usize = 100;
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Trail {
     places: Vec<Place>,
     /// The place that shows now.
     at: usize,
     /// The workspace of that place still loads.
+    #[serde(skip)]
     waits: bool,
 }
 
+impl Trail {
+    /// Goes on with the steps of the last run, unless this one has some.
+    pub fn resume(&mut self, saved: Self) {
+        if self.places.is_empty() && saved.at < saved.places.len() {
+            *self = saved;
+        }
+    }
+
+    /// The pane that the last step showed on this page.
+    pub fn pane_beside(&self, page: &Page) -> Option<Pane> {
+        let place = self.places.get(self.at)?;
+        place.pane.clone().filter(|_| place.page == *page)
+    }
+}
+
 /// What the window showed at one step.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Place {
     account: Id,
     tab: Tab,
@@ -118,7 +135,7 @@ impl State {
         }
         if self.trail.waits && self.store().booted {
             self.trail.waits = false;
-            self.show_place(tx);
+            self.show_place(true, tx);
         }
         let trail = &self.trail;
         if trail.waits
@@ -137,6 +154,18 @@ impl State {
             trail.places.remove(0);
         }
         trail.at = trail.places.len() - 1;
+        self.link.changed = true;
+    }
+
+    /// Shows the place of the last run again. Returns false where it is gone.
+    pub fn resume_place(&mut self, tx: &mut Tx) -> bool {
+        let place = self.trail.places.get(self.trail.at);
+        let here =
+            place.is_some_and(|place| place.account == self.link.account && place.exists(self));
+        if here {
+            self.show_place(true, tx);
+        }
+        here
     }
 
     /// The nearest place that differs from what shows now.
@@ -166,7 +195,7 @@ impl State {
         self.note_place(tx);
         if let Some(at) = self.next_place(forward, |_| true) {
             self.trail.at = at;
-            self.show_place(tx);
+            self.show_place(false, tx);
         }
     }
 
@@ -177,7 +206,7 @@ impl State {
         match self.next_place(false, |page| *page != left) {
             Some(at) => {
                 self.trail.at = at;
-                self.show_place(tx);
+                self.show_place(false, tx);
             }
             None => self.open_threads(tx),
         }
@@ -190,7 +219,8 @@ impl State {
         (place.account == self.link.account).then(|| place.page.clone())
     }
 
-    fn show_place(&mut self, tx: &mut Tx) {
+    /// With `load`, the window has nothing yet of what it showed.
+    fn show_place(&mut self, load: bool, tx: &mut Tx) {
         let Some(place) = self.trail.places.get(self.trail.at).cloned() else {
             return;
         };
@@ -211,13 +241,14 @@ impl State {
         [self.activity.open, self.later.open] = place.rows;
         // The page stays in the tab that it was in.
         self.activity.opens = true;
-        self.show_page(place.page, place.under, &place.query, other, tx);
+        self.show_page(place.page, place.under, &place.query, load || other, tx);
         self.activity.opens = false;
         if let Some(pane) = place.pane {
             self.show_pane(pane, tx);
         }
         self.simple.go(place.level);
         self.moved();
+        self.link.changed = true;
     }
 
     /// With `load`, the page has nothing yet of what it showed.

@@ -483,6 +483,7 @@ impl State {
             Ok(copy) => {
                 let open = self.restore(copy)?;
                 self.page = Page::Channel(open.clone());
+                self.pane = self.trail.pane_beside(&self.page);
                 self.moved();
                 self.kept.first_open = Some(open);
                 None
@@ -495,7 +496,7 @@ impl State {
     /// Fills the window from the last run.
     fn take_copy(&mut self, tx: &mut Tx) -> bool {
         if let Some(open) = self.kept.first_open.take() {
-            self.open_channel(&open, tx);
+            self.open_first(&open, tx);
             return true;
         }
         let Some(copy) = self.link.take_copy() else {
@@ -503,9 +504,17 @@ impl State {
         };
         tx.instant();
         if let Some(open) = self.restore(copy) {
-            self.open_channel(&open, tx);
+            self.open_first(&open, tx);
         }
         true
+    }
+
+    /// Opens what the last run showed, or else its channel.
+    fn open_first(&mut self, open: &Id, tx: &mut Tx) {
+        if !self.resume_place(tx) {
+            self.pane = None;
+            self.open_channel(open, tx);
+        }
     }
 
     /// Puts the copy in the store, unless the network was faster.
@@ -519,6 +528,7 @@ impl State {
             return None;
         }
         self.store_mut().restore(copy.store);
+        self.trail.resume(copy.trail);
         let known = |open: &Id| self.store().channel(open).is_some();
         copy.open
             .filter(|open| self.page == Page::Empty && known(open))
@@ -564,10 +574,12 @@ impl State {
     pub fn save_copy(&mut self) {
         if self.link.keep && self.link.changed && self.store().booted {
             self.link.changed = false;
-            let open = self.last_channel();
-            let recent = self.recent.clone();
-            self.files
-                .save_copy(&self.link.account, &self.store(), open, recent);
+            self.files.save_copy(&self.link.account, || Saved {
+                open: self.last_channel(),
+                recent: self.recent.clone(),
+                trail: self.trail.clone(),
+                store: self.store().snapshot(),
+            });
         }
     }
 

@@ -2,7 +2,7 @@
 
 use rune::{Align, Cursor, Cx, El, Side, TextEdit, Tx, col, el, row, spacer, text};
 use rustc_hash::FxHashMap;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use taut_slack::Id;
 use taut_slack::engine::Cmd;
 use taut_slack::model::{Channel, ChannelTab, File};
@@ -40,7 +40,7 @@ pub struct Ui {
     folder: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tab {
     #[default]
     Messages,

@@ -9,7 +9,7 @@ use crate::channel_tabs::{self, Tab};
 use crate::composer;
 use crate::composer::Spot;
 use crate::overlay::Overlay;
-use crate::state::{Page, State};
+use crate::state::{Page, Pane, State};
 use crate::testing::Window;
 
 const CTRL: Mods = Mods {
@@ -536,6 +536,17 @@ fn the_app_comes_back_as_it_was() {
             .timeline(open)
             .is_some_and(|timeline| !timeline.messages.is_empty())
     });
+    window.run(|s, tx| s.open_profile(&Id::new("UADA"), tx));
+    let thread = {
+        let store = window.rt.state.store();
+        let Page::Channel(channel) = &window.rt.state.page else {
+            unreachable!()
+        };
+        let first = &store.timeline(channel).unwrap().messages[0];
+        (channel.clone(), first.ts)
+    };
+    let (channel, root) = thread.clone();
+    window.run(move |s, tx| s.open_thread(&channel, root, tx));
     window.run(|s, _| s.quit());
     drop(window);
     // Slack cannot be reached now.
@@ -546,6 +557,18 @@ fn the_app_comes_back_as_it_was() {
     assert!(!window.rt.state.store().booted);
     assert_eq!(window.rt.state.prefs.sidebar_width, 333.0);
     assert!(texts(&window).iter().any(|text| text == "gamedev"));
+    let (channel, root) = thread;
+    assert_eq!(window.rt.state.pane, Some(Pane::Thread { channel, root }));
+    for pane in [Some(Pane::Profile("UADA".into())), None] {
+        window.run(|s, tx| s.travel(false, tx));
+        assert_eq!(
+            (here(&window.rt.state), &window.rt.state.pane),
+            ("rust".into(), &pane)
+        );
+    }
+    window.run(|s, tx| s.travel(false, tx));
+    assert_eq!(here(&window.rt.state), "general");
+    assert!(window.rt.state.can_travel(true));
     drop(window);
     std::fs::remove_dir_all(&data).ok();
 }

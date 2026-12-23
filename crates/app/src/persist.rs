@@ -14,14 +14,15 @@ use rune::{Tx, Waker, WindowPlacement};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use taut_slack::Id;
 use taut_slack::client::Session;
 use taut_slack::proof;
 use taut_slack::store::Snapshot;
-use taut_slack::{Id, Store};
 
 use crate::looks::LOOKS;
 use crate::own_theme;
 use crate::theme::{self, Chrome, Look, Mode};
+use crate::trail::Trail;
 
 /// The app's own settings. Change them in `State::prefs`; `State::poll` saves them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -316,6 +317,9 @@ pub fn team_of(account: &str) -> &str {
 pub struct Saved {
     pub open: Option<Id>,
     pub recent: Vec<Id>,
+    /// The way back, which can lead to other workspaces.
+    #[serde(default)]
+    pub trail: Trail,
     pub store: Snapshot,
 }
 
@@ -326,6 +330,7 @@ impl Saved {
         Some(Self {
             open: serde_json::from_value(value["open"].take()).unwrap_or_default(),
             recent: serde_json::from_value(value["recent"].take()).unwrap_or_default(),
+            trail: serde_json::from_value(value["trail"].take()).unwrap_or_default(),
             store: Snapshot::rescue(value["store"].take()),
         })
     }
@@ -393,14 +398,9 @@ impl Files {
         read_copy(move || Some(path), waker)
     }
 
-    pub fn save_copy(&self, account: &Id, store: &Store, open: Option<Id>, recent: Vec<Id>) {
+    pub fn save_copy(&self, account: &Id, copy: impl FnOnce() -> Saved) {
         if self.writer.is_some() {
-            let copy = Saved {
-                open,
-                recent,
-                store: store.snapshot(),
-            };
-            self.write(&copy_name(account), copy);
+            self.write(&copy_name(account), copy());
         }
     }
 

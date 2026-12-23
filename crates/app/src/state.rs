@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use rune::{KeyEvent, Tx, Waker};
 use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 use taut_mock::Mock;
 use taut_plugins::{Action, Open, Plugins, Shared};
 use taut_slack::engine::{Cmd, Event, Outgoing, Source};
@@ -30,7 +31,7 @@ use crate::{
 };
 
 /// What the middle of the window shows.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Page {
     #[default]
     Empty,
@@ -67,7 +68,7 @@ pub enum Page {
 }
 
 /// A tab of the rail. It picks what the sidebar shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Tab {
     #[default]
     Home,
@@ -80,7 +81,7 @@ pub enum Tab {
 }
 
 /// What the side pane or the split card shows.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Pane {
     /// A conversation with its header and tabs. Only the split card shows it.
     Channel(Id),

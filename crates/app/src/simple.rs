@@ -8,6 +8,7 @@ use crate::overlay::{self, Overlay};
 use crate::state::{Pane, State, Tab};
 use crate::ui::{self, Look};
 use crate::{activity, chrome, settings, sidebar, theme};
+use serde::{Deserialize, Serialize};
 
 /// The zoom levels that Slack offers, from -3 to 5.
 pub const ZOOMS: [(i8, f32); 9] = [
@@ -35,7 +36,7 @@ pub fn zoom_by(s: &mut State, levels: i8) {
     };
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Level {
     #[default]
     Tabs,

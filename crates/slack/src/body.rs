@@ -942,6 +942,25 @@ fn rich_inline(value: &Value) -> Option<Inline> {
 
 // ---- mrkdwn ----
 
+/// Whether a letter is a mark over or under the one before it.
+pub fn is_mark(letter: char) -> bool {
+    matches!(letter, '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}')
+}
+
+/// So many marks on a letter stay near its line. More of them cover the lines above and below.
+pub const MOST_MARKS: usize = 3;
+
+/// Takes the marks away that would go over other lines. Slack's client cuts a name off at the
+/// edges of its line.
+pub fn calm(mut text: String) -> String {
+    let mut marks = 0;
+    text.retain(|letter| {
+        marks = if is_mark(letter) { marks + 1 } else { 0 };
+        marks <= MOST_MARKS
+    });
+    text
+}
+
 /// Decodes Slack's three escapes.
 pub fn unescape(text: &str) -> String {
     if !text.contains('&') {

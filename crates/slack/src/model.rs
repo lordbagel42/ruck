@@ -60,17 +60,26 @@ pub struct Team {
     pub workspace: Id,
 }
 
+/// The file of an earlier build can still have the names as people wrote them.
+fn calm<'de, D: Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    String::deserialize(from).map(body::calm)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct User {
     pub id: Id,
     pub handle: String,
+    #[serde(deserialize_with = "calm")]
     pub real_name: String,
+    #[serde(deserialize_with = "calm")]
     pub display_name: String,
+    #[serde(deserialize_with = "calm")]
     pub title: String,
     pub pronouns: String,
     pub phone: String,
     pub email: String,
+    #[serde(deserialize_with = "calm")]
     pub status_text: String,
     pub status_emoji: String,
     /// When Slack clears the status, in Unix seconds. 0 keeps it.
@@ -186,13 +195,13 @@ impl User {
         Some(Self {
             id: Id::new(id),
             handle: text(value, "name"),
-            real_name: or(text(profile, "real_name"), text(value, "real_name")),
-            display_name: text(profile, "display_name"),
-            title: text(profile, "title"),
+            real_name: body::calm(or(text(profile, "real_name"), text(value, "real_name"))),
+            display_name: body::calm(text(profile, "display_name")),
+            title: body::calm(text(profile, "title")),
             pronouns: text(profile, "pronouns"),
             phone: text(profile, "phone"),
             email: text(profile, "email"),
-            status_text: body::unescape(&text(profile, "status_text")),
+            status_text: body::calm(body::unescape(&text(profile, "status_text"))),
             status_emoji: text(profile, "status_emoji").trim_matches(':').to_owned(),
             status_until: profile["status_expiration"].as_i64().unwrap_or(0),
             avatar: some(profile, "image_72")
@@ -1590,6 +1599,18 @@ mod tests {
         assert!(message.files[0].is_image());
         assert_eq!(message.ts.to_string(), "1712345678.123456");
         assert_eq!(message.edited.unwrap().secs(), 1_712_345_679);
+    }
+
+    #[test]
+    fn marks_on_a_name_stay_near_its_line() {
+        let wild = format!("Z{}oe\u{301}", "\u{35a}".repeat(200));
+        let profile = json!({"display_name": wild, "real_name": "Zoé Ngọc", "title": wild});
+        let user = User::from_json(&json!({"id": "U1", "profile": profile})).unwrap();
+        let calm = "Z\u{35a}\u{35a}\u{35a}oe\u{301}";
+        assert_eq!((user.name(), &*user.title), (calm, calm));
+        assert_eq!(user.real_name, "Zoé Ngọc");
+        let kept = json!({"id": "U1", "display_name": wild});
+        assert_eq!(serde_json::from_value::<User>(kept).unwrap().name(), calm);
     }
 
     #[test]

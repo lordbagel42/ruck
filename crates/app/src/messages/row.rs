@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rune::{Cursor, El, Link, LinkPaint, Span, Tx, col, el, memo, rich, row, text};
 use rustc_hash::FxHasher;
 use taut_plugins::{Hook, Place, Tag};
-use taut_slack::body::{Block, Inline};
+use taut_slack::body::{Block, Inline, MOST_MARKS, is_mark};
 use taut_slack::model::{ChannelKind, Delivery, Message};
 use taut_slack::{Id, Ts};
 
@@ -1014,9 +1014,8 @@ fn is_tall(words: &str) -> bool {
     }
     let mut marks = 0;
     words.chars().any(|letter| {
-        let is_mark = matches!(letter, '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}');
-        marks = if is_mark { marks + 1 } else { 0 };
-        marks > 3
+        marks = if is_mark(letter) { marks + 1 } else { 0 };
+        marks > MOST_MARKS
     })
 }
 

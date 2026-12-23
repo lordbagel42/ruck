@@ -343,6 +343,8 @@ pub fn message_key(s: &mut State, channel: &Id, ts: Ts, key: &str, tx: &mut Tx) 
         let spot = messages::hovered_key(s).unwrap_or_default();
         beside(s, spot, Side::Bottom, Align::End);
     } else {
+        // No menu is open, so nothing may open where the last one was.
+        s.menus.at = [0.0; 2];
         (item.run)(s, tx);
     }
     true
@@ -1020,7 +1022,11 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
                     channel: react.clone(),
                     ts,
                 };
-                let anchor = messages::hovered_key(s).unwrap_or_default();
+                // From a menu under the pointer, the picker takes the place of the menu.
+                let anchor = match s.menus.place() == [0.0; 2] {
+                    true => messages::hovered_key(s).unwrap_or_default(),
+                    false => String::new(),
+                };
                 emoji_picker::open(s, target, anchor, tx);
             })
             .keys("R")

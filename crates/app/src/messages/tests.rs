@@ -733,6 +733,29 @@ fn a_link_in_a_message_has_its_own_menu() {
 }
 
 #[test]
+fn a_reaction_from_the_menu_opens_at_the_pointer() {
+    let mut reader = Reader::new("general");
+    let ts = reader.say("a short one");
+    let key = reader.spot.key(ts);
+    let all = reader.window.rt.elements();
+    let row = all.iter().find(|one| one.key.as_deref() == Some(&*key));
+    let [left, top, ..] = row.expect("the message shows").rect;
+    let (x, y) = (left + 300.0, top + 10.0);
+    reader.window.rt.pointer_move(x, y);
+    reader.window.rt.secondary_down(x, y);
+    reader.window.rt.secondary_up(x, y);
+    reader.window.frame();
+    reader.window.press(Key::Text("r".into()));
+    reader.window.frame();
+    let all = reader.window.rt.elements();
+    let picker = all
+        .iter()
+        .find(|one| one.key.as_deref() == Some("emoji-picker"));
+    let [at, ..] = picker.expect("the picker is open").rect;
+    assert!((at - x).abs() < 10.0, "{at} is not at {x}");
+}
+
+#[test]
 fn messages_of_a_hidden_person_wait_for_a_press() {
     let mut reader = Reader::new("general");
     let ts = reader.say("Nobody <@U0ME> asked");

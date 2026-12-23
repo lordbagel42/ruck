@@ -32,6 +32,7 @@ const TIGHT_CODES: rune::TextStyle = rune::TextStyle {
 };
 /// How long the user rests before the network is asked, in seconds.
 const REST: f64 = 0.15;
+const HEIGHT: f32 = 470.0;
 const FREQUENT: usize = 36;
 const CUSTOM: &str = "Custom";
 const FREQUENTLY: &str = "Frequently Used";
@@ -483,6 +484,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut room = cx.window_height() - 70.0;
     let picker = if ui.anchor.is_empty() || cx.layout(&ui.anchor).is_none() {
         let [x, y] = s.menus.place();
+        // Where it has no room below or above the point, it goes up as far as it needs.
+        let (height, end) = (room.min(HEIGHT) + 12.0, cx.window_height());
+        let y = match y + height > end && y < height {
+            true => end - height,
+            false => y,
+        };
         picker.anchored_rect([x, y, 1.0, 1.0], Side::Bottom, Align::Start, 4.0)
     } else if ui.target == Target::Composer {
         // Slack puts it over the whole box, at its left edge.
@@ -504,7 +511,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .modal_tx(true, overlay::close)
         .w(362.0)
         // The huddle's window can be low.
-        .h(room.min(470.0))
+        .h(room.min(HEIGHT))
         .radius(6.0)
         .fill(theme::bg())
         .clip_rounded(6.0);

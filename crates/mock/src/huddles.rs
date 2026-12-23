@@ -532,11 +532,6 @@ impl World {
                 let thread = thread.filter(|root| micros(root).is_some_and(|root| root > 0));
                 return self.join_huddle(me, channel, thread, base);
             }
-            "rooms.leave" => {
-                let id = room(self)?;
-                self.exit_huddle(&id, me);
-                self.end_huddle(&id);
-            }
             "rooms.notifyMember" => {
                 let user = text("user_id").to_owned();
                 if !self.users.contains_key(&user) {

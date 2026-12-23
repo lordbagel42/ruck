@@ -588,17 +588,8 @@ pub fn leave(s: &mut State, tx: &mut Tx) {
     }
     if !live.room.is_empty() {
         let team = live.team.clone();
-        let params = vec![
-            ("channel_id", live.channel.to_string()),
-            ("call_id", live.room.clone()),
-            ("attendee_id", live.attendee.clone()),
-            ("reason", "user_left".to_owned()),
-        ];
-        // The media server tells Slack too, so a failure changes nothing.
-        s.at(&team, |s| {
-            s.ask("rooms.leave", params, |_, _, _| {});
-            clear_status(s, &live);
-        });
+        // The media server tells Slack that the user left.
+        s.at(&team, |s| clear_status(s, &live));
     }
     if let Some(window) = s.huddle.window.take() {
         window.close();

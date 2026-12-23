@@ -1,7 +1,7 @@
 //! The shortcuts of apps for a message. The menu has the last ones that the user ran, and a window
 //! finds the others, because a large workspace has hundreds.
 
-use rune::{Cursor, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
+use rune::{Cursor, El, Key, KeyEvent, TextEdit, Tx, col, row, text};
 use taut_slack::model::AppAction;
 use taut_slack::{Id, Ts};
 

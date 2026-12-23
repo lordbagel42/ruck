@@ -2328,6 +2328,15 @@ fn search(world: &World, me: &str, query: &str, params: &Params) -> Value {
                     .iter()
                     .all(|word| text.contains(word.trim_matches('"')))
             {
+                // Slack says how many replied, and not who.
+                let mut message = message.clone();
+                if let Some(message) = message.as_object_mut() {
+                    message.remove("reply_users");
+                    message.remove("reply_users_count");
+                    if message.get("thread_ts") == message.get("ts") {
+                        message.remove("thread_ts");
+                    }
+                }
                 let hit = json!({
                     "iid": format!("{id}-{at}"),
                     "channel": channel.info,

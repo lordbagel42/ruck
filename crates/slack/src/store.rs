@@ -755,7 +755,9 @@ impl Store {
 
     /// A message that another one links to, or `None` until Slack said what it is.
     pub fn linked(&self, channel: &Id, ts: Ts) -> Option<Linked> {
-        if let Some(message) = self.message(channel, ts) {
+        // The answer of a search does not say who replied.
+        let partial = |message: &Message| message.reply_count > 0 && message.reply_users.is_empty();
+        if let Some(message) = self.message(channel, ts).filter(|it| !partial(it)) {
             return Some(Some(message.clone()));
         }
         let place = (channel.clone(), ts);

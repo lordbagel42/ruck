@@ -1185,6 +1185,19 @@ impl State {
         messages::show(self, channel, ts, tx);
     }
 
+    /// Opens a channel at a message with replies, and its thread.
+    pub fn open_start(&mut self, channel: &Id, root: Ts, tx: &mut Tx) {
+        let pane = Pane::Thread {
+            channel: channel.clone(),
+            root,
+        };
+        if self.window_by_keys(pane, None, tx) {
+            return;
+        }
+        self.open_message(channel, root, tx);
+        self.open_thread(channel, root, tx);
+    }
+
     /// Opens a thread at one of its replies.
     pub fn open_reply(&mut self, channel: &Id, root: Ts, ts: Ts, tx: &mut Tx) {
         let pane = Pane::Thread {

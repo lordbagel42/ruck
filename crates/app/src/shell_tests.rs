@@ -1701,3 +1701,28 @@ fn a_shortcut_of_an_app_is_found_by_its_app_and_comes_first_after_it_ran() {
     ));
     assert_eq!(names(&window)[0], "Reply anonymously");
 }
+
+/// A result with replies shows who wrote them, which the search does not say, and opens the thread.
+#[test]
+fn a_found_message_with_replies_opens_its_thread() {
+    let mut window = Window::new();
+    window.loaded();
+    window.run(|s, tx| crate::search::open(s, "is:thread", tx));
+    window.until("the search has an answer", |s| !s.search.hits.is_empty());
+    let (channel, ts) = {
+        let hits = &window.rt.state.search.hits;
+        let mut hits = hits.iter().filter(|hit| hit.message.reply_count > 0);
+        let hit = hits.next().expect("a message with replies");
+        assert!(hit.message.reply_users.is_empty());
+        (hit.channel.clone(), hit.message.ts)
+    };
+    let place = channel.clone();
+    window.until("the people who replied are here", move |s| {
+        let known = s.store().linked(&place, ts).flatten();
+        known.is_some_and(|message| !message.reply_users.is_empty())
+    });
+    window.click(&format!("result-{channel}-{ts}"));
+    let state = &window.rt.state;
+    assert_eq!(state.page, Page::Channel(channel.clone()));
+    assert_eq!(state.pane, Some(Pane::Thread { channel, root: ts }));
+}

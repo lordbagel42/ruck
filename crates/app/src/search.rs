@@ -29,7 +29,7 @@ pub struct Ui {
     query: String,
     tab: Tab,
     sort: Sort,
-    hits: Vec<SearchHit>,
+    pub hits: Vec<SearchHit>,
     total: u32,
     pages: u32,
     load: Load,
@@ -1156,6 +1156,7 @@ pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
     let now = s.store().message(channel, ts).filter(|_| found).cloned();
     let message = now.as_deref().unwrap_or(message);
     let thread = message.thread_ts.filter(|root| *root != ts);
+    let starts = found && thread.is_none() && message.reply_count > 0;
     let user = message.user.as_ref();
     let profile = user.and_then(|user| s.store().user(user).cloned());
     let mine = user == Some(&s.store().me);
@@ -1258,6 +1259,16 @@ pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
             content = content.child(reactions::view(s, &place, channel, message));
         }
         content = content.children(pills(channel, message, whole));
+        if starts {
+            let known = s.store().linked(channel, ts).flatten();
+            let known = known.filter(|known| known.reply_count > 0);
+            let open = channel.clone();
+            content = content.child(
+                row_parts::replies(s, known.as_deref().unwrap_or(message))
+                    .mt(4.0)
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.open_start(&open, ts, tx)),
+            );
+        }
     }
     let open = channel.clone();
     row()
@@ -1278,6 +1289,7 @@ pub fn card(s: &State, channel: &Id, name: &str, message: &Message) -> El {
         .hover_border(theme::edge())
         .on_press(move |s: &mut State, tx: &mut Tx| match thread {
             Some(root) => s.open_reply(&open, root, ts, tx),
+            None if starts => s.open_start(&open, ts, tx),
             None => s.open_message(&open, ts, tx),
         })
         .child(match &message.icon_url {
@@ -1295,7 +1307,7 @@ fn show_whole(channel: &Id, ts: Ts) -> impl Fn(&mut State) + Clone + 'static {
     }
 }
 
-/// How many replies and files a result has.
+/// How many files a result has that it does not show.
 fn pills(channel: &Id, message: &Message, whole: bool) -> Option<El> {
     let ts = message.ts;
     let pill = |key: &str, label: String| {
@@ -1318,20 +1330,6 @@ fn pills(channel: &Id, message: &Message, whole: bool) -> Option<El> {
     };
     let number = |words: String| text(words).font(theme::LABEL).color(theme::faint());
     let mut out = Vec::new();
-    if message.reply_count > 0 {
-        let count = message.reply_count;
-        let (channel, root) = (channel.clone(), message.thread_ts.unwrap_or(ts));
-        let label = format!("{count} {}", if count == 1 { "reply" } else { "replies" });
-        out.push(
-            pill("replies", label)
-                .child(Icon::Reply.el(14.0, theme::faint()))
-                .child(number(count.to_string()))
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    s.open_channel(&channel, tx);
-                    s.open_thread(&channel, root, tx);
-                }),
-        );
-    }
     let hanging = message.files.len() + message.attachments.len();
     if hanging > 0 && !whole {
         out.push(

@@ -1038,7 +1038,11 @@ fn extras(s: &State, spot: &Spot, message: &Message) -> Vec<El> {
         out.push(reactions::view(s, spot.prefix(), &spot.channel, message));
     }
     if spot.thread.is_none() && message.reply_count > 0 && !message.is_reply() {
-        out.push(replies(s, spot, message));
+        let (channel, root) = (spot.channel.clone(), message.ts);
+        out.push(
+            replies(s, message)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.open_thread(&channel, root, tx)),
+        );
     }
     out
 }
@@ -1103,7 +1107,7 @@ fn failed(spot: &Spot, ts: Ts) -> El {
 }
 
 /// Who replied, how often and when, under the first message of a thread.
-fn replies(s: &State, spot: &Spot, message: &Message) -> El {
+pub fn replies(s: &State, message: &Message) -> El {
     let count = message.reply_count;
     /// How many faces fit. The last one tells how many more people replied.
     const FACES: usize = 5;
@@ -1146,9 +1150,8 @@ fn replies(s: &State, spot: &Spot, message: &Message) -> El {
             .child(el().size(8.0, 8.0).radius(4.0).fill(theme::danger()))
             .child(text("Unread").font(theme::LABEL).color(theme::muted()))
     });
-    let (channel, root) = (spot.channel.clone(), message.ts);
     row()
-        .key(format!("replies-{root}"))
+        .key(format!("replies-{}", message.ts))
         .role("button")
         .label(format!("{count} {words}. {last}"))
         .focusable(true)
@@ -1189,7 +1192,6 @@ fn replies(s: &State, spot: &Spot, message: &Message) -> El {
                 .el(18.0, theme::edited())
                 .group_opacity(0.0, 1.0),
         )
-        .on_press(move |s: &mut State, tx: &mut Tx| s.open_thread(&channel, root, tx))
 }
 
 /// The one button for every action, in the simplified layout.

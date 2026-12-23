@@ -1,7 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="722" height="722" viewBox="200 200 624 624">
-	<title>Ruck</title>
-	<path fill="#F08A4B" d="M528 266a66 66 0 0 1 132 0v164a66 66 0 0 1-132 0zM692 332v-66a66 66 0 1 1 66 66z" />
-	<path fill="#F6B26B" transform="rotate(90 512 512)" d="M528 266a66 66 0 0 1 132 0v164a66 66 0 0 1-132 0zM692 332v-66a66 66 0 1 1 66 66z" />
-	<path fill="#B7410E" transform="rotate(180 512 512)" d="M528 266a66 66 0 0 1 132 0v164a66 66 0 0 1-132 0zM692 332v-66a66 66 0 1 1 66 66z" />
-	<path fill="#DE5B26" transform="rotate(270 512 512)" d="M528 266a66 66 0 0 1 132 0v164a66 66 0 0 1-132 0zM692 332v-66a66 66 0 1 1 66 66z" />
-</svg>

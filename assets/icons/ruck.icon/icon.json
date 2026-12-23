@@ -5,8 +5,8 @@
       "layers": [
         {
           "glass": true,
-          "image-name": "pinwheel.svg",
-          "name": "pinwheel"
+          "image-name": "r.svg",
+          "name": "r"
         }
       ],
       "shadow": { "kind": "neutral", "opacity": 0.6 },

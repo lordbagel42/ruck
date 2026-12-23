@@ -172,6 +172,29 @@ fn signs_stay_signs_where_the_user_wants_markup() {
     window.write("*bold* `a<b` :smile: ");
     window.press_with(Key::Enter, rune::Mods::SHIFT);
     window.write("- one");
+#[test]
+fn an_address_is_a_link_at_once() {
+    let mut window = window();
+    window.write("see https://a.b/c");
+    let links = |window: &Window| {
+        let spot = super::current(&window.rt.state).unwrap();
+        let edit = window.rt.state.composer.text(&spot).unwrap();
+        let marks = edit.marks().iter();
+        let marks = marks.map(|mark| edit.text[mark.start..mark.end].to_owned());
+        marks.collect::<Vec<_>>()
+    };
+    assert_eq!(links(&window), ["https://a.b/c"]);
+    window.write(". ");
+    assert_eq!(links(&window), ["https://a.b/c"]);
+    for _ in 0..20 {
+        window.press_with(Key::Text("z".into()), CTRL);
+    }
+    assert_eq!(typed(&window), "");
+    window.rt.paste("or https://d.e now");
+    window.frame();
+    assert_eq!(links(&window), ["https://d.e"]);
+}
+
     assert_eq!(typed(&window), "*bold* `a<b` 😄 \n- one");
     sends(&mut window, "*bold* `a&lt;b` :smile: \n• one");
     window.press(Key::Up);

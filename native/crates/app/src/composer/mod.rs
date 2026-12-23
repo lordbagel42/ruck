@@ -700,7 +700,6 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
             None if plain => {}
             None => {
                 rules::format(edit, markdown);
-                rules::address(edit);
                 if signs {
                     rules::symbols(edit);
                 }
@@ -710,7 +709,9 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
             }
         }
     }
-    rules::relink(s.composer.text_mut(spot));
+    if !plain {
+        rules::addresses(s.composer.text_mut(spot));
+    }
     edited(s, spot, tx);
     if spot.is_new() && !s.composer.text_mut(spot).text.trim().is_empty() {
         notify(s, spot, tx.clock());

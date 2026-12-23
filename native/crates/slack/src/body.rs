@@ -2,6 +2,8 @@
 //!
 //! Parsing runs on the network threads. The UI only walks the result.
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -1096,26 +1098,15 @@ pub fn link_addresses(items: Vec<Inline>) -> Vec<Inline> {
             continue;
         }
         let mut plain = 0;
-        let mut at = 0;
-        while let Some(found) = text[at..].find("http").map(|found| at + found) {
-            at = found + 4;
-            let inside_word = text[..found]
-                .chars()
-                .next_back()
-                .is_some_and(char::is_alphanumeric);
-            let Some(end) = address_end(&text[found..]).filter(|_| !inside_word) else {
-                continue;
-            };
-            if found > plain {
-                out.push(Inline::Text(text[plain..found].to_owned(), style));
+        for found in addresses(&text) {
+            if found.start > plain {
+                out.push(Inline::Text(text[plain..found.start].to_owned(), style));
             }
             out.push(Inline::Link {
-                url: text[found..found + end].to_owned(),
+                url: text[found].to_owned(),
                 label: None,
                 style,
             });
-            at = found + end;
-            plain = at;
         }
         if plain < text.len() {
             out.push(Inline::Text(text[plain..].to_owned(), style));
@@ -1125,6 +1116,7 @@ pub fn link_addresses(items: Vec<Inline>) -> Vec<Inline> {
 }
 
 /// The length of the web address at the start of `text`, without the punctuation after it.
+            plain = found.end;
 pub fn address_end(text: &str) -> Option<usize> {
     let host = text
         .strip_prefix("https://")
@@ -1140,6 +1132,22 @@ pub fn address_end(text: &str) -> Option<usize> {
         let closes = |open: char| url.matches(last).count() > url.matches(open).count();
         let drop = match last {
             '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' | '_' | '~' => true,
+/// Where the web addresses in a text are.
+pub fn addresses(text: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(found) = text[at..].find("http").map(|found| at + found) {
+        at = found + 4;
+        let before = text[..found].chars().next_back();
+        let inside_word = before.is_some_and(char::is_alphanumeric);
+        if let Some(end) = address_end(&text[found..]).filter(|_| !inside_word) {
+            at = found + end;
+            out.push(found..at);
+        }
+    }
+    out
+}
+
             ')' => closes('('),
             ']' => closes('['),
             '}' => closes('{'),

@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use rune::{Block as Line, Mark, TextEdit};
+use rune::{Block as Line, Mark, MarkRange, TextEdit};
 use taut_slack::body;
 
 /// The shortcode that the user just closed with a colon, and where it is.
@@ -176,59 +176,52 @@ pub fn divider(edit: &mut TextEdit) {
     });
 }
 
-/// Makes a link of the web address that a space or a new line ended just now.
-pub fn address(edit: &mut TextEdit) {
+/// Makes links of the web addresses in the text, as they are now. This is no step of its own for
+/// an undo.
+pub fn addresses(edit: &mut TextEdit) {
+    if !edit.text.contains("://") {
+        return;
+    }
     let caret = edit.focus;
-    if edit.anchor != caret || edit.active_block() == Line::Code {
-        return;
-    }
-    let before = &edit.text[..caret];
-    let typed = before.trim_end_matches([' ', '\n']);
-    if typed.len() + 1 != caret {
-        return;
-    }
-    let start = typed.rfind(char::is_whitespace).map_or(0, |at| at + 1);
-    let Some(end) = body::address_end(&typed[start..]) else {
-        return;
+    let word = {
+        let (before, after) = edit.text.split_at(caret);
+        let start = before.rfind(char::is_whitespace).map_or(0, |at| at + 1);
+        let end = after.find(char::is_whitespace);
+        start..end.map_or(edit.text.len(), |at| caret + at)
     };
-    let range = start..start + end;
-    let marked = edit.marks().iter();
-    if marked.clone().any(|mark| {
-        let blocks = matches!(mark.mark, Mark::Link(_) | Mark::Code | Mark::Pill(_));
-        blocks && mark.start < range.end && range.start < mark.end
-    }) {
-        return;
-    }
-    let address = edit.text[range.clone()].to_owned();
-    link(edit, range, Some(&address));
-}
-
-/// Keeps a link that shows its own address true while the user changes that address.
-pub fn relink(edit: &mut TextEdit) {
-    let caret = edit.focus;
-    let mut marks = edit.marks().iter();
-    let found = marks.find_map(|mark| match &mark.mark {
-        Mark::Link(url) if mark.start < caret && caret <= mark.end => {
-            Some((mark.start..mark.end, url.clone()))
+    let mut marks = edit.marks().to_vec();
+    // The user changes this address, so its link starts anew.
+    marks.retain(|mark| {
+        let Mark::Link(url) = &mark.mark else {
+            return true;
+        };
+        let shown = &edit.text[mark.start..mark.end];
+        let touches = mark.start < caret && caret <= mark.end;
+        let near = touches || word.start <= mark.start && mark.end <= word.end;
+        !(near && shown.contains("://") && (touches || shown == url))
+    });
+    let mut code = Vec::new();
+    let mut at = 0;
+    for (line, block) in edit.text.split('\n').zip(edit.blocks()) {
+        if *block == Line::Code {
+            code.push(at..at + line.len());
         }
-        _ => None,
-    });
-    let Some((range, url)) = found else { return };
-    let shown = edit.text[range.clone()].to_owned();
-    if shown == url || !shown.contains("://") {
-        return;
+        at += line.len() + 1;
     }
-    let whole = body::address_end(&shown) == Some(shown.len());
-    link(edit, range, whole.then_some(&shown));
-}
-
-fn link(edit: &mut TextEdit, range: Range<usize>, url: Option<&str>) {
-    let caret = edit.focus;
-    edit.undo_group(|edit| {
-        edit.set_selection(range.start, range.end);
-        edit.set_link(url);
-        edit.set_caret(caret);
-    });
+    for found in body::addresses(&edit.text) {
+        let taken = marks.iter().any(|mark| {
+            let blocks = matches!(mark.mark, Mark::Link(_) | Mark::Code | Mark::Pill(_));
+            blocks && mark.start < found.end && found.start < mark.end
+        });
+        if !taken && !code.iter().any(|code| code.contains(&found.start)) {
+            let url = edit.text[found.clone()].to_owned();
+            marks.push(MarkRange::new(found, Mark::Link(url)));
+        }
+    }
+    marks.sort_by_key(|mark| mark.start);
+    if marks != edit.marks() {
+        edit.set_marks(marks);
+    }
 }
 
 /// Applies only the formats inside a line, such as `*bold*`.
@@ -318,24 +311,55 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_address_is_a_link_that_stays_true() {
+    fn an_address_is_a_link_that_stays_true() {
         let mut edit = draft::blank();
         let write = |edit: &mut TextEdit, text: &str| {
             for c in text.chars() {
                 edit.insert(c.encode_utf8(&mut [0; 4]));
                 format(edit, false);
-                address(edit);
-                relink(edit);
+                addresses(edit);
             }
         };
-        write(&mut edit, "see https://a.b/x, or");
         let read = |edit: &TextEdit| body::to_mrkdwn(&draft::read(edit));
-        assert_eq!(edit.active_link(), None);
-        assert_eq!(edit.marks().len(), 1);
-        assert_eq!(read(&edit), "see <https://a.b/x>, or");
-        edit.set_caret("see https://a.b/x".len());
+        let links = |edit: &TextEdit| -> Vec<String> {
+            let marks = edit.marks().iter();
+            marks
+                .map(|mark| edit.text[mark.start..mark.end].to_owned())
+                .collect()
+        };
+        write(&mut edit, "see https://a.b");
+        assert_eq!(links(&edit), ["https://a.b"]);
+        write(&mut edit, ".c/x, or");
+        assert_eq!(links(&edit), ["https://a.b.c/x"]);
+        assert_eq!(read(&edit), "see <https://a.b.c/x>, or");
+        edit.set_caret("see https://a.b.c/x".len());
         write(&mut edit, "yz");
-        assert_eq!(read(&edit), "see <https://a.b/xyz>, or");
+        assert_eq!(read(&edit), "see <https://a.b.c/xyz>, or");
+
+        // Also several at once, but not in code. A link with other words stays.
+        let mut edit = draft::blank();
+        edit.insert("`https://no.no` https://a.b https://c.d");
+        edit.set_selection(1, 14);
+        edit.toggle_mark(Mark::Code);
+        edit.set_caret(edit.text.len());
+        addresses(&mut edit);
+        assert_eq!(
+            links(&edit),
+            ["https://no.no", "https://a.b", "https://c.d"]
+        );
+        assert_eq!(edit.marks()[0].mark, Mark::Code);
+        let mut edit = draft::blank();
+        edit.insert("https://a.b");
+        edit.set_selection(0, 11);
+        edit.set_link(Some("https://long.example"));
+        edit.set_caret(11);
+        edit.insert(" ");
+        edit.set_link(None);
+        edit.insert("https://c.d");
+        addresses(&mut edit);
+        let kept = Mark::Link("https://long.example".into());
+        assert_eq!(edit.marks()[0].mark, kept);
+        assert_eq!(edit.marks().len(), 2);
     }
 
     #[test]

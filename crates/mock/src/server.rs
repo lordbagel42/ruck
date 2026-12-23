@@ -71,6 +71,10 @@ pub struct State {
 type Reports = BTreeMap<String, (Value, Vec<u8>)>;
 
 impl State {
+    pub fn delay(&self, ms: u64) {
+        self.latency.store(ms, Ordering::Relaxed);
+    }
+
     pub fn trickle(&self, rate: u64) {
         self.trickle.store(rate, Ordering::Relaxed);
     }
@@ -913,18 +917,24 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             let messages = &world.channels[channel].messages;
             let first = messages.get(&root).ok_or("thread_not_found")?;
             let name = ts(root);
-            let after = at("oldest").unwrap_or(root).max(root);
-            let limit = limit(200);
+            let inclusive = u64::from(text("inclusive") == "true");
+            let after = at("oldest").map_or(root, |ts| ts - inclusive).max(root);
+            let before = at("latest").unwrap_or(u64::MAX).max(after + 1);
+            // The first message counts too.
+            let limit = limit(200).saturating_sub(1).max(1);
+            let mut replies: Vec<_> = messages
+                .range(after + 1..=before)
+                .filter(|(_, m)| m["thread_ts"] == name.as_str())
+                .map(|(_, m)| m.clone())
+                .collect();
+            let more = limit < replies.len();
+            // The replies next to the bound. Slack can leave the cursor out.
+            if more && at("latest").is_ok() && at("oldest").is_err() {
+                replies.drain(..replies.len() - limit);
+            }
+            replies.truncate(limit);
             let mut all = vec![world.personal(me, channel, first)];
-            all.extend(
-                messages
-                    .range(after + 1..)
-                    .filter(|(_, m)| m["thread_ts"] == name.as_str())
-                    .map(|(_, m)| m.clone()),
-            );
-            // Slack can leave the cursor out. The client goes on from its last message.
-            let more = limit < all.len();
-            all.truncate(limit);
+            all.extend(replies);
             Ok(json!({"messages": all, "has_more": more}))
         }
         "conversations.mark" => {

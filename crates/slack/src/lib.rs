@@ -25,6 +25,6 @@ pub mod trace;
 pub mod unread_threads;
 
 pub use client::{Client, Error, Session};
-pub use engine::{Cmd, Engine, Event};
+pub use engine::{Cmd, Engine, Event, Part};
 pub use id::{Id, Ts};
 pub use store::Store;

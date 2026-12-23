@@ -38,7 +38,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use taut_slack::engine::{Event, Todo};
 use taut_slack::model::{Delivery, Message};
 use taut_slack::store::{Load, Timeline};
-use taut_slack::{Id, Store, Ts};
+use taut_slack::{Id, Part, Store, Ts, otel};
 
 pub use apps::contact;
 pub use list::view;
@@ -54,9 +54,6 @@ const MARK_SECS: f64 = 2.5;
 const NEW_FROM_TOP: f32 = 80.0;
 /// About how many messages fit in a list.
 const SHOWN: usize = 8;
-/// How many replies a jump needs below its goal while more load. They fill any window, so the list
-/// is not at its end, where it would follow what comes.
-const BELOW: usize = 50;
 
 /// The key of the message at the top of a list, and where it is. None is the end.
 type Place = Option<(String, f32)>;
@@ -341,10 +338,9 @@ pub fn fold_all(s: &mut State, spot: &Spot, folded: bool) {
 }
 
 /// Whether the messages around a time are loaded.
-fn covers(timeline: &Timeline, ts: Ts) -> bool {
-    if timeline.loading_newer && !timeline.detached {
-        let below = timeline.messages.iter().rev().take_while(|m| m.ts > ts);
-        return below.count() >= BELOW;
+fn covers(timeline: &Timeline, thread: Option<Ts>, ts: Ts) -> bool {
+    if let Some(root) = thread {
+        return timeline.covers(root, ts);
     }
     let (Some(first), Some(last)) = (timeline.messages.first(), timeline.messages.last()) else {
         return false;
@@ -358,7 +354,8 @@ fn seeks(s: &State, spot: &Spot, timeline: &Timeline) -> bool {
     let Some(Goal::Message { ts, .. }) = goal.filter(|_| spot.thread.is_some()) else {
         return false;
     };
-    timeline.load == Load::Loading || timeline.loading_newer && !covers(timeline, ts)
+    timeline.load == Load::Loading
+        || timeline.load == Load::Ready && !covers(timeline, spot.thread, ts)
 }
 
 fn hover(s: &mut State, spot: &Spot, ts: Ts, on: bool, now: f64) {
@@ -486,6 +483,39 @@ fn last_read(s: &State, spot: &Spot) -> Option<Ts> {
     (!read.is_zero()).then_some(read)
 }
 
+/// The part of a thread that its goal needs and that is not loaded.
+fn missing(s: &State, spot: &Spot) -> Option<Part> {
+    let reading = s.messages.reading(spot)?;
+    let (goal, root) = (reading.goal?, spot.thread?);
+    let store = s.store();
+    let timeline = timeline(&store, spot).filter(|timeline| timeline.load == Load::Ready)?;
+    let part = match goal {
+        Goal::Message { ts, .. } => Part::Around(ts),
+        Goal::End => Part::End,
+        Goal::Open => match place_in(s, spot) {
+            Some(part) => part,
+            None if reading.new_line.is_some() => store.next_part(&spot.channel, root),
+            None => Part::Start,
+        },
+    };
+    (!timeline.has_part(root, part)).then_some(part)
+}
+
+/// Whether a list shows already, so what it has must stay.
+pub fn is_open(s: &State, spot: &Spot) -> bool {
+    s.messages.reading(spot).is_some()
+}
+
+/// The part of a thread where the reader left it.
+pub fn place_in(s: &State, spot: &Spot) -> Option<Part> {
+    let place = (spot.channel.clone(), spot.thread);
+    Some(match s.messages.places.get(&place)? {
+        // Only the first row is no message.
+        Some((key, _)) => Ts::parse(key).map_or(Part::Start, Part::Around),
+        None => Part::End,
+    })
+}
+
 /// Scrolls to the goal of a list once its messages are there.
 fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
     let Some(reading) = s.messages.reading(spot) else {
@@ -494,6 +524,11 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
     let (Some(goal), line) = (reading.goal, reading.new_line) else {
         return;
     };
+    if let Some((root, part)) = spot.thread.zip(missing(s, spot)) {
+        let cmd = s.store_mut().open_thread_at(&spot.channel, root, part);
+        s.send(cmd);
+        return;
+    }
     let viewport = list::viewport_key(spot);
     let mut mark = None;
     let day = {
@@ -506,7 +541,7 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
             return;
         }
         if let Goal::Message { ts, .. } = goal
-            && !covers(timeline, ts)
+            && !covers(timeline, spot.thread, ts)
         {
             return;
         }
@@ -556,6 +591,11 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
         };
         messages[top].ts
     };
+    otel::event("list goes to", |span| {
+        span.set("channel", &spot.channel)
+            .debug("thread", &spot.thread)
+            .debug("goal", &goal);
+    });
     let above = line.map(|_| Side::Above);
     let until = tx.clock() + MARK_SECS;
     if let Some(ts) = mark {
@@ -600,7 +640,10 @@ fn to_end(s: &mut State, spot: &Spot, tx: &mut Tx) {
     if let Some(reading) = s.messages.reading_mut(spot) {
         reading.goal = Some(Goal::End);
     }
-    let cmd = s.store_mut().open(&spot.channel);
+    let cmd = match spot.thread {
+        Some(root) => s.store_mut().open_thread_at(&spot.channel, root, Part::End),
+        None => s.store_mut().open(&spot.channel),
+    };
     s.send(cmd);
 }
 
@@ -655,6 +698,10 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
                     && reading.read.is_zero()
                 {
                     reading.new_line = line;
+                }
+                // The rows tell again where the reader is in the longer list.
+                if let Some(reading) = s.messages.reading_mut(&spot) {
+                    reading.near = [false; 2];
                 }
                 aim(s, &spot, tx);
             }

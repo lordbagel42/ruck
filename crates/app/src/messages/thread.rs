@@ -6,7 +6,7 @@ use rune::{Cursor, Cx, El, ScrollSpec, Tx, col, el, row, text};
 use rustc_hash::{FxHashMap, FxHashSet};
 use taut_slack::model::{Message, ThreadPreview};
 use taut_slack::store::Load;
-use taut_slack::{Id, Ts};
+use taut_slack::{Id, Part, Ts};
 
 use super::reactions::join;
 use super::row::{self as message_row, Spot};
@@ -46,6 +46,7 @@ pub fn body(s: &State, spot: &Spot, root: Ts, cx: &mut Cx<State>) -> El {
                 .min_h(0.0)
                 .items_stretch()
                 .child(list::scroller(s, spot))
+                .children(list::jump_button(s, spot))
                 .children(find::view(s, spot)),
         )
         .child(composer::view(s, &spot.channel, Some(root), cx))
@@ -270,7 +271,7 @@ fn card(s: &State, thread: &ThreadPreview, cx: &mut Cx<State>) -> El {
     let store = s.store();
     let loaded = store
         .thread(&channel, root)
-        .filter(|timeline| timeline.load == Load::Ready);
+        .filter(|timeline| timeline.load == Load::Ready && !timeline.detached);
     let mut messages = vec![thread.root.clone()];
     match loaded {
         Some(timeline) => {
@@ -283,7 +284,7 @@ fn card(s: &State, thread: &ThreadPreview, cx: &mut Cx<State>) -> El {
         None => messages.extend(thread.replies.iter().cloned()),
     }
     let total = loaded.map_or(thread.root.reply_count as usize, |timeline| {
-        timeline.messages.len() - 1
+        timeline.reply_total(root)
     });
     let hidden = total.saturating_sub(messages.len() - 1);
     let mut body = col()
@@ -308,7 +309,11 @@ fn card(s: &State, thread: &ThreadPreview, cx: &mut Cx<State>) -> El {
             .pl(60.0)
             .py(4.0)
             .on_press(move |s: &mut State| {
-                s.messages.page.unfolded.insert(key.clone());
+                // Another press shows the page before what is there.
+                if !s.messages.page.unfolded.insert(key.clone()) {
+                    let cmd = s.store_mut().load_replies(&key.0, key.1, false);
+                    s.send(cmd);
+                }
                 load(s, &key);
             }),
         );
@@ -389,6 +394,7 @@ fn card(s: &State, thread: &ThreadPreview, cx: &mut Cx<State>) -> El {
 }
 
 fn load(s: &mut State, (channel, root): &(Id, Ts)) {
-    let cmd = s.store_mut().open_thread(channel, *root);
+    // The card ends at the newest reply.
+    let cmd = s.store_mut().open_thread_at(channel, *root, Part::End);
     s.send(cmd);
 }

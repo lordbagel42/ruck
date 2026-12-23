@@ -5,7 +5,7 @@ use std::ops::Range;
 use rune::{Cursor, Cx, El, GrowthSpec, ScrollSpec, Tx, VisibleRows, col, el, row, text};
 use taut_slack::model::ChannelKind;
 use taut_slack::store::{Load, Timeline};
-use taut_slack::{Id, Ts};
+use taut_slack::{Cmd, Id, Ts};
 
 use super::row::{Spot, is_empty_tombstone};
 use super::thread::count_line;
@@ -103,9 +103,11 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
                         });
                         let row = item
                             .unwrap_or_else(|| super::row::view(s, &rows, &timeline.messages, at));
-                        let replies = timeline.messages.len() as u32 - 1;
-                        if at == 0 && rows.thread.is_some() && replies > 0 {
-                            return col().w_full().child(row).child(count_line(replies));
+                        if let Some(root) = rows.thread.filter(|_| at == 0) {
+                            let replies = timeline.reply_total(root) as u32;
+                            let gap = timeline.has_more.then(|| gap(s, &rows));
+                            let line = (replies > 0).then(|| count_line(replies));
+                            return col().w_full().child(row).children(line).children(gap);
                         }
                         row
                     }
@@ -165,25 +167,35 @@ pub fn load_more(s: &mut State, spot: &Spot) {
     let near = s.messages.reading(spot).map(|reading| reading.near);
     let [older, newer] = near.unwrap_or_default();
     if older {
-        let cmd = s.store_mut().load_older(&spot.channel);
+        let cmd = load_older(s, spot);
         s.send(cmd);
     }
     if newer {
-        let cmd = s.store_mut().load_newer(&spot.channel);
+        let cmd = match spot.thread {
+            Some(root) => s.store_mut().load_replies(&spot.channel, root, true),
+            None => s.store_mut().load_newer(&spot.channel),
+        };
         s.send(cmd);
+    }
+}
+
+fn load_older(s: &State, spot: &Spot) -> Option<Cmd> {
+    match spot.thread {
+        Some(root) => s.store_mut().load_replies(&spot.channel, root, false),
+        None => s.store_mut().load_older(&spot.channel),
     }
 }
 
 /// Loads pages before the reader gets to them. Returns whether the window changes.
 fn visible(s: &mut State, spot: &Spot, rows: &VisibleRows) -> bool {
     let range = rows.overlapping.clone();
-    if spot.thread.is_none() {
-        let count = timeline(&s.store(), spot).map_or(0, |timeline| timeline.messages.len());
-        if let Some(reading) = s.messages.reading_mut(spot) {
-            reading.near = [range.start < AHEAD, range.end + AHEAD / 2 > count];
-        }
-        load_more(s, spot);
+    let count = timeline(&s.store(), spot).map_or(0, |timeline| timeline.messages.len());
+    if let Some(reading) = s.messages.reading_mut(spot)
+        && (spot.thread.is_none() || reading.goal.is_none())
+    {
+        reading.near = [range.start < AHEAD, range.end + AHEAD / 2 > count];
     }
+    load_more(s, spot);
     load_pictures(s, spot, &range);
     let line = s.messages.new_line(spot);
     let (side, day) = {
@@ -355,7 +367,15 @@ fn lead(s: &State, spot: &Spot, has_more: bool) -> El {
     if spot.thread.is_some() {
         return el().h(THREAD_TOP);
     }
-    if has_more && s.link.offline {
+    if has_more {
+        return gap(s, spot);
+    }
+    intro(s, &spot.channel)
+}
+
+/// In place of messages that are not loaded: older ones load, or why they do not.
+fn gap(s: &State, spot: &Spot) -> El {
+    if s.link.offline {
         return row()
             .w_full()
             .h(48.0)
@@ -368,12 +388,12 @@ fn lead(s: &State, spot: &Spot, has_more: bool) -> El {
                     .color(theme::text()),
             );
     }
-    let broken = |timeline: &Timeline| timeline.page_error.is_some();
-    if has_more && s.store().timeline(&spot.channel).is_some_and(broken) {
-        let channel = spot.channel.clone();
+    let broken = timeline(&s.store(), spot).is_some_and(|timeline| timeline.page_error.is_some());
+    if broken {
+        let spot = spot.clone();
         let again = ui::link("older-again", "Try again").on_press(move |s: &mut State| {
-            s.store_mut().forgive_page(&channel);
-            let older = s.store_mut().load_older(&channel);
+            s.store_mut().forgive_page(&spot.channel, spot.thread);
+            let older = load_older(s, &spot);
             s.send(older);
         });
         return row()
@@ -388,14 +408,11 @@ fn lead(s: &State, spot: &Spot, has_more: bool) -> El {
             )
             .child(again);
     }
-    if has_more {
-        return el().w_full().h(48.0).center().child(
-            text("Loading history…")
-                .font(theme::LABEL)
-                .color(theme::faint()),
-        );
-    }
-    intro(s, &spot.channel)
+    el().w_full().h(48.0).center().child(
+        text("Loading history…")
+            .font(theme::LABEL)
+            .color(theme::faint()),
+    )
 }
 
 /// Where a conversation starts.
@@ -498,7 +515,7 @@ fn new_banner(s: &State, spot: &Spot) -> Option<El> {
         (false, _) => "messages",
     };
     let more = timeline(&s.store(), spot)
-        .is_some_and(|t| t.has_more && t.messages.first().is_some_and(|m| m.ts > line));
+        .is_some_and(|t| t.detached || !super::covers(t, spot.thread, line));
     let more = if more { "+" } else { "" };
     let (jump, done) = (spot.clone(), spot.clone());
     let arrow = match side {
@@ -531,6 +548,14 @@ fn new_banner(s: &State, spot: &Spot) -> Option<El> {
                         .color(white),
                 )
                 .on_press(move |s: &mut State, tx: &mut Tx| {
+                    let gone = |t: &Timeline| !super::covers(t, jump.thread, line);
+                    if jump.thread.is_some() && timeline(&s.store(), &jump).is_some_and(gone) {
+                        let goal = super::Goal::Message {
+                            ts: line,
+                            mark: false,
+                        };
+                        return super::seek(s, &jump, goal, tx);
+                    }
                     let store = s.store();
                     let first = timeline(&store, &jump)
                         .and_then(|t| t.messages.get(t.messages.partition_point(|m| m.ts <= line)))
@@ -557,10 +582,12 @@ fn new_banner(s: &State, spot: &Spot) -> Option<El> {
     Some(over("over-new", banner))
 }
 
-fn jump_button(s: &State, spot: &Spot) -> Option<El> {
+pub fn jump_button(s: &State, spot: &Spot) -> Option<El> {
     let reading = s.messages.reading(spot)?;
     let detached = timeline(&s.store(), spot).is_some_and(|timeline| timeline.detached);
-    if !reading.far && !detached {
+    // In Slack, a thread has no such button. Here it leads to replies that are not loaded.
+    let far = reading.far && spot.thread.is_none();
+    if !far && !detached {
         return None;
     }
     let label = "Latest messages";
@@ -593,7 +620,7 @@ fn jump_button(s: &State, spot: &Spot) -> Option<El> {
 /// Loads and shows what was said around a time.
 pub fn jump_to_time(s: &mut State, channel: &Id, ts: Ts, tx: &mut Tx) {
     let spot = Spot::new(s, channel, None);
-    let known = timeline(&s.store(), &spot).is_some_and(|t| super::covers(t, ts));
+    let known = timeline(&s.store(), &spot).is_some_and(|t| super::covers(t, None, ts));
     if !known {
         let cmd = s.store_mut().open_at(channel, ts);
         s.send(cmd);

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use taut_mock::Mock;
 use taut_plugins::{Action, Open, Plugins, Shared};
 use taut_slack::engine::{Cmd, Event, Outgoing, Source};
-use taut_slack::{Engine, Id, Store, Ts, otel, store};
+use taut_slack::{Engine, Id, Part, Store, Ts, otel, store};
 
 use crate::connection::{Kept, Link};
 use crate::images::Pictures;
@@ -1124,7 +1124,16 @@ impl State {
         if self.window_by_keys(pane.clone(), None, tx) {
             return;
         }
-        let cmd = self.store_mut().open_thread(channel, root);
+        let spot = messages::Spot::new(self, channel, Some(root));
+        let part = match self.messages.reply {
+            Some((_, ts)) => Some(Part::Around(ts)),
+            None if messages::is_open(self, &spot) => None,
+            None => messages::place_in(self, &spot),
+        };
+        let cmd = match part {
+            Some(part) => self.store_mut().open_thread_at(channel, root, part),
+            None => self.store_mut().open_thread(channel, root),
+        };
         self.send(cmd);
         messages::moderation::ask(self);
         // In the window of a thread, the next one takes its place.

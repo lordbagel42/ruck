@@ -625,7 +625,7 @@ fn a_page_that_fails_loads_again_only_when_asked() {
     };
     store.apply(failed, Instant::now());
     assert!(store.load_older(&channel).is_none());
-    store.forgive_page(&channel);
+    store.forgive_page(&channel, None);
     assert!(matches!(
         store.load_older(&channel),
         Some(Cmd::History { before: Some(at), .. }) if at == Ts::parse("5.0").unwrap()

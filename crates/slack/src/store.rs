@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use crate::body::{Body, Inline};
 use crate::client::Error;
 use crate::emoji;
-use crate::engine::{ChannelNews, Cmd, Event, Outgoing, PAGE, Todo};
+use crate::engine::{ChannelNews, Cmd, Event, Outgoing, PAGE, Part, REPLIES, Todo};
 use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
 use crate::model::{
@@ -68,6 +68,8 @@ pub struct Timeline {
     pub version: u64,
     /// The newest page is on its way.
     asking: bool,
+    /// The part of a thread that was asked for last. Answers to earlier questions do not count.
+    part: Option<Part>,
     /// What that page may not have, because it came after the request: new messages, and the
     /// user's own ones while the list does not reach the newest message.
     late: Vec<Arc<Message>>,
@@ -208,6 +210,104 @@ impl Timeline {
         self.detached = true;
         self.loading_older = false;
         self.loading_newer = false;
+        self.version += 1;
+    }
+}
+
+/// What only a thread does. Its first message is always there, also where the replies that follow
+/// it are not loaded.
+impl Timeline {
+    /// The first reply that is loaded.
+    fn first_reply(&self, root: Ts) -> Option<Ts> {
+        let mut replies = self.messages.iter().filter(|m| m.is_sent());
+        replies.find(|m| m.ts != root).map(|m| m.ts)
+    }
+
+    /// How many replies the thread has, also those that are not loaded.
+    pub fn reply_total(&self, root: Ts) -> usize {
+        let loaded = self.messages.iter().filter(|m| m.ts != root).count();
+        let said = self.get(root).map_or(0, |root| root.reply_count as usize);
+        if self.has_more || self.detached {
+            said.max(loaded)
+        } else {
+            loaded
+        }
+    }
+
+    /// Whether what a part would bring is here.
+    pub fn has_part(&self, root: Ts, part: Part) -> bool {
+        self.load == Load::Ready
+            && match part {
+                Part::Start => !self.has_more,
+                Part::End => !self.detached,
+                Part::Around(ts) | Part::Before(ts) | Part::After(ts) => self.covers(root, ts),
+            }
+    }
+
+    /// Whether the replies around a time are loaded.
+    pub fn covers(&self, root: Ts, ts: Ts) -> bool {
+        let Some(last) = self.messages.last() else {
+            return false;
+        };
+        let after_first = || self.first_reply(root).is_some_and(|first| first <= ts);
+        (!self.has_more || after_first()) && (!self.detached || ts <= last.ts)
+    }
+
+    /// Takes in a part of the thread that has this first message.
+    fn add_part(
+        &mut self,
+        root: Ts,
+        part: Part,
+        mut page: Vec<Arc<Message>>,
+        older: bool,
+        newer: bool,
+    ) {
+        let first = page.iter().position(|message| message.ts == root);
+        let first = first.map(|at| page.remove(at));
+        match part {
+            Part::Before(before) => {
+                self.loading_older = false;
+                if self.first_reply(root) == Some(before) {
+                    page.retain(|message| message.ts < before);
+                    self.has_more = older;
+                    self.messages.extend(page);
+                    self.messages.sort_by_key(|message| message.ts);
+                }
+            }
+            Part::After(after) => {
+                self.loading_newer = false;
+                if self.detached && self.messages.last().is_some_and(|m| m.ts == after) {
+                    self.messages
+                        .extend(page.into_iter().filter(|m| m.ts > after));
+                    self.detached = newer;
+                    if !newer {
+                        for message in std::mem::take(&mut self.late) {
+                            self.put(message);
+                        }
+                    }
+                }
+            }
+            Part::Start | Part::Around(_) | Part::End if self.part != Some(part) => {}
+            Part::Start | Part::Around(_) | Part::End => {
+                let known = self.position(root).ok().map(|at| self.messages.remove(at));
+                if newer {
+                    self.replace(page, older);
+                } else {
+                    self.merge_newest(page, older);
+                    self.late.clear();
+                    self.loading_older = false;
+                    self.loading_newer = false;
+                }
+                if let Some(message) = known {
+                    self.put(message);
+                }
+                self.asking = false;
+                self.load = Load::Ready;
+            }
+        }
+        if let Some(message) = first {
+            self.put(message);
+        }
         self.version += 1;
     }
 }
@@ -1284,8 +1384,12 @@ impl Store {
     }
 
     /// The page that failed may load again.
-    pub fn forgive_page(&mut self, channel: &Id) {
-        if let Some(timeline) = self.timelines.get_mut(channel)
+    pub fn forgive_page(&mut self, channel: &Id, thread: Option<Ts>) {
+        let timeline = match thread {
+            Some(root) => self.replies.get_mut(&(channel.clone(), root)),
+            None => self.timelines.get_mut(channel),
+        };
+        if let Some(timeline) = timeline
             && timeline.page_error.take().is_some()
         {
             timeline.version += 1;
@@ -1326,7 +1430,46 @@ impl Store {
         })
     }
 
+    /// Call when a thread shows, and again after the connection was gone. A thread that is loaded
+    /// stays where it is. Returns the request it needs.
     pub fn open_thread(&mut self, channel: &Id, root: Ts) -> Option<Cmd> {
+        let part = self.next_part(channel, root);
+        let timeline = self.thread_entry(channel, root);
+        let stale = std::mem::take(&mut timeline.stale);
+        match timeline.load {
+            Load::Loading => None,
+            Load::Ready if !stale || timeline.detached => None,
+            // What came meanwhile is at the end.
+            Load::Ready => self.ask_part(channel, root, Part::End),
+            Load::Empty | Load::Failed(_) => self.ask_part(channel, root, part),
+        }
+    }
+
+    /// Loads a part of a thread that is not there yet, for a jump in the thread.
+    pub fn open_thread_at(&mut self, channel: &Id, root: Ts, part: Part) -> Option<Cmd> {
+        let part = match part {
+            Part::Around(ts) if ts <= root => Part::Start,
+            part => part,
+        };
+        let timeline = self.thread_entry(channel, root);
+        if timeline.has_part(root, part) {
+            return self.open_thread(channel, root);
+        }
+        self.ask_part(channel, root, part)
+    }
+
+    /// Where the user goes on reading a thread.
+    pub fn next_part(&self, channel: &Id, root: Ts) -> Part {
+        let known = self.message(channel, root);
+        match known.and_then(|root| root.last_read.map(|read| (read, root.latest_reply))) {
+            Some((read, _)) if read.is_zero() || read == root => Part::Start,
+            Some((read, Some(latest))) if read < latest => Part::Around(read),
+            Some(_) => Part::End,
+            None => Part::Start,
+        }
+    }
+
+    fn thread_entry(&mut self, channel: &Id, root: Ts) -> &mut Timeline {
         let used = self.touch();
         let known = self.message(channel, root).cloned();
         let timeline = self.replies.entry((channel.clone(), root)).or_default();
@@ -1336,19 +1479,57 @@ impl Store {
         {
             timeline.put(root);
         }
-        let load = !matches!(timeline.load, Load::Loading)
-            && (timeline.stale || timeline.load != Load::Ready);
-        if load && timeline.load != Load::Ready {
+        timeline
+    }
+
+    fn ask_part(&mut self, channel: &Id, root: Ts, part: Part) -> Option<Cmd> {
+        let timeline = self.replies.get_mut(&(channel.clone(), root))?;
+        // The first page has all of a short thread.
+        let count = timeline
+            .get(root)
+            .map_or(0, |root| root.reply_count as usize);
+        let short = count > 0 && count < REPLIES - 1 && timeline.load != Load::Ready;
+        let part = if short { Part::Start } else { part };
+        if timeline.asking && timeline.part == Some(part) {
+            return None;
+        }
+        if timeline.load != Load::Ready {
             timeline.load = Load::Loading;
         }
-        timeline.stale = false;
-        if load {
-            // Stays on, because a long thread comes in several answers.
-            timeline.ask();
-        }
-        load.then(|| Cmd::Thread {
+        timeline.ask();
+        timeline.part = Some(part);
+        Some(Cmd::Thread {
             channel: channel.clone(),
             root,
+            part,
+        })
+    }
+
+    /// Call when the user nears the first or the last reply that is loaded.
+    pub fn load_replies(&mut self, channel: &Id, root: Ts, newer: bool) -> Option<Cmd> {
+        let timeline = self.replies.get_mut(&(channel.clone(), root))?;
+        if timeline.load != Load::Ready || timeline.page_error.is_some() {
+            return None;
+        }
+        let part = if newer {
+            if timeline.loading_newer || !timeline.detached {
+                return None;
+            }
+            let last = timeline.messages.last()?.ts;
+            timeline.loading_newer = true;
+            Part::After(last)
+        } else {
+            if timeline.loading_older || !timeline.has_more {
+                return None;
+            }
+            let first = timeline.first_reply(root)?;
+            timeline.loading_older = true;
+            Part::Before(first)
+        };
+        Some(Cmd::Thread {
+            channel: channel.clone(),
+            root,
+            part,
         })
     }
 
@@ -1698,7 +1879,10 @@ impl Store {
         let timeline = self.replies.get(&(channel.clone(), root));
         let timeline = timeline.filter(|timeline| timeline.load == Load::Ready);
         let (first, newest) = match timeline {
-            Some(timeline) => (timeline.messages.first()?, timeline.messages.last()?.ts),
+            Some(timeline) => {
+                let (first, last) = (timeline.messages.first()?, timeline.messages.last()?.ts);
+                (first, first.latest_reply.map_or(last, |ts| ts.max(last)))
+            }
             // The page of all threads has the newest replies of each.
             None => {
                 let mut threads = self.threads.iter();
@@ -2014,29 +2198,34 @@ impl Store {
             Event::Thread {
                 channel,
                 root,
+                part,
                 messages,
-                more,
+                older,
+                newer,
             } => {
-                let mut messages = self.number(messages);
+                let messages = self.number(messages);
                 let timeline = self.replies.entry((channel, root)).or_default();
-                if more && let Some(last) = messages.last().map(|last| last.ts) {
-                    // A thread that loads again keeps the replies that did not come yet.
-                    let known = timeline.messages.iter();
-                    let rest = known.filter(|message| message.ts > last && message.is_sent());
-                    messages.extend(rest.cloned());
-                }
-                timeline.merge_newest(messages, false);
-                timeline.loading_newer = more;
-                timeline.load = Load::Ready;
+                timeline.add_part(root, part, messages, older, newer);
             }
             Event::ThreadFailed {
                 channel,
                 root,
+                part,
                 error,
             } => {
                 if let Some(timeline) = self.replies.get_mut(&(channel, root)) {
-                    timeline.loading_newer = false;
-                    timeline.load = Load::Failed(error);
+                    match part {
+                        Part::Before(_) | Part::After(_) => {
+                            timeline.page_error = Some(error);
+                            timeline.loading_older = false;
+                            timeline.loading_newer = false;
+                        }
+                        _ if timeline.part != Some(part) => {}
+                        _ => {
+                            timeline.asking = false;
+                            timeline.load = Load::Failed(error);
+                        }
+                    }
                     timeline.version += 1;
                 }
             }
@@ -2512,10 +2701,12 @@ impl Store {
         }
         if let Some(timeline) = self.replies.get_mut(&(channel.clone(), root)) {
             timeline.own = own.or(timeline.own);
-            if timeline.asking {
+            if timeline.asking || timeline.detached {
                 timeline.late.push(message.clone());
             }
-            timeline.put(message);
+            if !timeline.detached {
+                timeline.put(message);
+            }
         }
     }
 

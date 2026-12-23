@@ -172,6 +172,17 @@ pub fn poll(s: &mut State) -> bool {
     let Some(spot) = s.messages.find.spot.clone() else {
         return false;
     };
+    // Only what is loaded can be searched, so the rest follows page by page.
+    if let Some(root) = spot
+        .thread
+        .filter(|_| !s.messages.find.query.text.trim().is_empty())
+    {
+        let pages =
+            [true, false].map(|newer| s.store_mut().load_replies(&spot.channel, root, newer));
+        for page in pages {
+            s.send(page);
+        }
+    }
     let version = super::timeline(&s.store(), &spot).map_or(0, |thread| thread.version);
     if version == s.messages.find.version {
         return false;

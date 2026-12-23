@@ -30,6 +30,8 @@ use crate::otel::{self, Context, Span};
 use crate::{guard, report, trace};
 
 pub const PAGE: usize = 60;
+/// How many replies of a thread load at once. Nearly every thread has fewer.
+pub const REPLIES: usize = 200;
 const USERS_PER_CALL: usize = 100;
 /// What Slack's client asks for when the user looks for an emoji.
 const EMOJI_PER_CALL: u32 = 250;
@@ -94,6 +96,19 @@ pub enum Progress {
     Failed(Error),
 }
 
+/// Which replies of a thread to load.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Part {
+    Start,
+    Around(Ts),
+    /// The newest replies.
+    End,
+    /// The page before a reply that is loaded.
+    Before(Ts),
+    /// The page after it.
+    After(Ts),
+}
+
 #[derive(Debug)]
 pub enum Cmd {
     /// Loads the newest page, or the page before a message.
@@ -111,9 +126,12 @@ pub enum Cmd {
         channel: Id,
         ts: Ts,
     },
+    /// Loads one part of a thread. A thread can have a million replies, and Slack asks for a pause
+    /// after a few thousand, so nobody waits for all of them.
     Thread {
         channel: Id,
         root: Ts,
+        part: Part,
     },
     /// Loads users, channels, user groups and companies by their IDs, and custom emoji by their
     /// names with a `:` in front.
@@ -416,13 +434,18 @@ pub enum Event {
     Thread {
         channel: Id,
         root: Ts,
+        part: Part,
+        /// The first message of the thread comes with each part.
         messages: Vec<Arc<Message>>,
-        /// Newer replies are on their way.
-        more: bool,
+        /// Slack has replies between the first message and these.
+        older: bool,
+        /// Slack has replies after these.
+        newer: bool,
     },
     ThreadFailed {
         channel: Id,
         root: Ts,
+        part: Part,
         error: Error,
     },
     /// Threads that the user follows, newest first. `first` ones replace what is known.
@@ -1422,61 +1445,27 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 (Err(error), _) | (_, Err(error)) => Event::HistoryFailed { channel, error },
             });
         }
-        Cmd::Thread { channel, root } => {
-            let ts = root.to_string();
-            let mut messages = Vec::new();
-            let (mut cursor, mut after) = (String::new(), None::<String>);
-            loop {
-                let mut params = vec![
-                    ("channel", channel.as_str()),
-                    ("ts", ts.as_str()),
-                    ("limit", "200"),
-                    ("inclusive", "true"),
-                    // The first message can be gone while its answers stay.
-                    ("include_tombstones", "true"),
-                    WITH_METADATA,
-                ];
-                if !cursor.is_empty() {
-                    params.push(("cursor", cursor.as_str()));
-                } else if let Some(after) = &after {
-                    params.push(("oldest", after));
-                }
-                match client.call("conversations.replies", &params).await {
-                    Ok(page) => {
-                        let known = messages.len();
-                        messages.extend(Message::list_from_json(&page["messages"]));
-                        // The first message comes with each page, and the last one a second time.
-                        messages.sort_by_key(|message: &Arc<Message>| message.ts);
-                        messages.dedup_by_key(|message| message.ts);
-                        cursor = next_cursor(&page);
-                        // Slack can say that there is more and not give a cursor.
-                        after = messages.last().map(|last| last.ts.to_string());
-                        let more = page["has_more"] == true && messages.len() > known;
-                        // The reader sees the first page at once; the rest replaces it.
-                        out.send(Event::Thread {
-                            channel: channel.clone(),
-                            root,
-                            messages: messages.clone(),
-                            more,
-                        });
-                        if !more {
-                            let said = messages.first().map_or(0, |root| root.reply_count);
-                            let missing = i64::from(said) - (messages.len() as i64 - 1);
-                            trace::measure("thread_replies", messages.len() as f64 - 1.0);
-                            trace::measure("thread_replies_missing", missing as f64);
-                            return;
-                        }
-                    }
-                    Err(error) => {
-                        out.send(Event::ThreadFailed {
-                            channel,
-                            root,
-                            error,
-                        });
-                        return;
-                    }
-                }
-            }
+        Cmd::Thread {
+            channel,
+            root,
+            part,
+        } => {
+            out.send(match replies(&client, &channel, root, part).await {
+                Ok((messages, older, newer)) => Event::Thread {
+                    channel,
+                    root,
+                    part,
+                    messages,
+                    older,
+                    newer,
+                },
+                Err(error) => Event::ThreadFailed {
+                    channel,
+                    root,
+                    part,
+                    error,
+                },
+            });
         }
         Cmd::ChannelInfo(channel) => {
             channel_info(client.clone(), channel.clone(), out.clone()).await;
@@ -2314,13 +2303,6 @@ fn commands(value: &Value) -> Vec<Command> {
     out
 }
 
-fn next_cursor(page: &Value) -> String {
-    page["response_metadata"]["next_cursor"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned()
-}
-
 /// Sends the messages of each conversation one after the other, in the order the user wrote them.
 async fn sender(client: Client, mut queue: UnboundedReceiver<(Outgoing, Span)>, out: Out) {
     let mut lanes: FxHashMap<Id, UnboundedSender<(Outgoing, Span)>> = FxHashMap::default();
@@ -3048,6 +3030,77 @@ async fn user_info(client: Client, user: Id, out: Out) {
     if !found.is_empty() {
         out.send(Event::Users(found));
     }
+}
+
+/// A part of a thread, and whether Slack has replies before and after it.
+async fn replies(
+    client: &Client,
+    channel: &Id,
+    root: Ts,
+    part: Part,
+) -> Result<(Vec<Arc<Message>>, bool, bool), Error> {
+    let thread = root.to_string();
+    // Slack gives the replies next to a bound, and the first ones where there is none.
+    let page = async |bound: Option<(&'static str, Ts)>, limit: usize| {
+        let limit = limit.to_string();
+        let at = bound.map(|(name, ts)| (name, ts.to_string()));
+        let mut params = vec![
+            ("channel", channel.as_str()),
+            ("ts", &thread),
+            ("limit", &limit),
+            ("inclusive", "true"),
+            // The first message can be gone while its answers stay.
+            ("include_tombstones", "true"),
+            WITH_METADATA,
+        ];
+        params.extend(at.as_ref().map(|(name, ts)| (*name, ts.as_str())));
+        let page = client.call("conversations.replies", &params).await?;
+        let messages = Message::list_from_json(&page["messages"]);
+        Ok::<_, Error>((messages, page["has_more"] == true))
+    };
+    let (mut messages, older, newer) = match part {
+        Part::Start => {
+            let (messages, more) = page(None, REPLIES).await?;
+            if !more {
+                let said = messages.first().map_or(0, |root| root.reply_count);
+                let missing = i64::from(said) - (messages.len() as i64 - 1);
+                trace::measure("thread_replies_missing", missing as f64);
+            }
+            (messages, false, more)
+        }
+        Part::End => {
+            let (messages, more) = page(Some(("latest", Ts::now())), REPLIES).await?;
+            (messages, more, false)
+        }
+        Part::Before(ts) => {
+            let (messages, more) = page(Some(("latest", ts)), REPLIES).await?;
+            (messages, more, false)
+        }
+        Part::After(ts) => {
+            let (messages, more) = page(Some(("oldest", ts)), REPLIES).await?;
+            (messages, false, more)
+        }
+        Part::Around(ts) => {
+            let (before, after) = tokio::join!(
+                page(Some(("latest", ts)), REPLIES / 2),
+                page(Some(("oldest", ts)), REPLIES / 2),
+            );
+            let ((mut messages, older), (after, newer)) = (before?, after?);
+            messages.extend(after);
+            (messages, older, newer)
+        }
+    };
+    messages.sort_by_key(|message| message.ts);
+    messages.dedup_by_key(|message| message.ts);
+    // A page with nothing new must not make the app ask for it again.
+    let any = |fits: &dyn Fn(Ts) -> bool| messages.iter().any(|m| m.ts != root && fits(m.ts));
+    let (older, newer) = match part {
+        Part::Before(ts) => (older && any(&|at| at < ts), newer),
+        Part::After(ts) => (older, newer && any(&|at| at > ts)),
+        Part::Around(ts) => (older && any(&|at| at <= ts), newer && any(&|at| at > ts)),
+        Part::Start | Part::End => (older, newer),
+    };
+    Ok((messages, older, newer))
 }
 
 async fn count_members(client: &Client, channel: Id, out: &Out) {

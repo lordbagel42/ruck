@@ -276,6 +276,11 @@ impl Mock {
             .expect("the canvas has this section");
     }
 
+    /// Lets each answer take this many milliseconds.
+    pub fn delay(&self, ms: u64) {
+        self.state.delay(ms);
+    }
+
     /// Sends files with this many bytes in a second. 0 sends them at once.
     pub fn trickle(&self, rate: u64) {
         self.state.trickle(rate);

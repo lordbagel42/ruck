@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use taut_mock::{ME, Mock, Options};
 use taut_slack::engine::{Outgoing, Source};
 use taut_slack::model::Delivery;
-use taut_slack::{Client, Cmd, Engine, Error, Event, Id, Session, Store};
+use taut_slack::{Client, Cmd, Engine, Error, Event, Id, Part, Session, Store, Ts};
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -285,7 +285,7 @@ fn threads_users_and_search() {
 }
 
 #[test]
-fn a_long_thread_loads_whole() {
+fn a_long_thread_loads_in_parts() {
     let mock = mock();
     let general = Id::from("C0001GENERAL");
     let mut app = App::new(&mock, ME);
@@ -301,19 +301,80 @@ fn a_long_thread_loads_whole() {
     app.until("the replies are over", move |app| {
         app.store.message(&id, root).unwrap().reply_count == 450
     });
-    let cmd = app.store.open_thread(&general, root).expect("a request");
-    app.engine.send(cmd);
+    let load = |app: &mut App, cmd: Option<Cmd>| {
+        let before = app.store.thread(&general, root).unwrap().version;
+        app.engine.send(cmd.expect("a request"));
+        let id = general.clone();
+        app.until("the part loads", move |app| {
+            app.store.thread(&id, root).unwrap().version > before
+        });
+        let thread = app.store.thread(&general, root).unwrap();
+        assert_eq!(thread.reply_total(root), 450);
+        assert_eq!(thread.messages[0].ts, root);
+        let numbers = thread.messages[1..].iter().map(|m| {
+            let number = m.text.strip_prefix("reply ").unwrap();
+            number.parse::<usize>().unwrap()
+        });
+        let numbers: Vec<_> = numbers.collect();
+        assert!(numbers.windows(2).all(|pair| pair[0] + 1 == pair[1]));
+        let ends = (numbers[0], numbers[numbers.len() - 1]);
+        (ends, thread.has_more, thread.detached)
+    };
+    let cmd = app.store.open_thread(&general, root);
+    let part = load(&mut app, cmd);
+    assert_eq!(part, ((0, 198), false, true));
+    let there = app.store.thread(&general, root).unwrap().messages[150].ts;
+    assert!(
+        app.store
+            .open_thread_at(&general, root, Part::Around(there))
+            .is_none()
+    );
+
+    // The end, and then the page before it.
+    let cmd = app.store.open_thread_at(&general, root, Part::End);
+    let part = load(&mut app, cmd);
+    assert_eq!(part, ((251, 449), true, false));
+    let cmd = app.store.load_replies(&general, root, false);
+    let part = load(&mut app, cmd);
+    assert_eq!(part, ((53, 449), true, false));
+
+    // Around a reply, on to the end and back to the start.
+    let cmd = app
+        .store
+        .open_thread_at(&general, root, Part::Around(there));
+    assert!(cmd.is_none(), "it is loaded");
+    let first = app.store.thread(&general, root).unwrap().messages[1].ts;
+    let cmd = app.store.open_thread_at(&general, root, Part::Start);
+    load(&mut app, cmd);
+    let cmd = app
+        .store
+        .open_thread_at(&general, root, Part::Around(Ts(first.0 + 1)));
+    assert!(cmd.is_none(), "it is loaded");
+    let cmd = app.store.load_replies(&general, root, true);
+    let part = load(&mut app, cmd);
+    assert_eq!(part, ((0, 396), false, true));
+    // A new reply shows once the thread reaches it.
+    let reply = serde_json::json!({"channel": "general", "thread_ts": root.to_string(),
+        "text": "reply 450"});
+    control(&app, &mock, "say", reply);
     let id = general.clone();
-    app.until("all pages load", move |app| {
-        app.store.thread(&id, root).unwrap().messages.len() == 451
+    app.until("the reply comes", move |app| {
+        app.store.message(&id, root).unwrap().reply_count == 451
     });
+    let newest = |app: &App| {
+        let thread = app.store.thread(&general, root).unwrap();
+        thread.messages.last().unwrap().text.clone()
+    };
+    assert_eq!(newest(&app), "reply 396");
+    let cmd = app.store.load_replies(&general, root, true);
+    app.engine.send(cmd.expect("a request"));
+    let id = general.clone();
+    app.until("the end loads", move |app| {
+        !app.store.thread(&id, root).unwrap().detached
+    });
+    assert_eq!(newest(&app), "reply 450");
     let thread = app.store.thread(&general, root).unwrap();
-    let texts: Vec<_> = thread.messages[1..]
-        .iter()
-        .map(|m| m.text.clone())
-        .collect();
-    let all: Vec<_> = (0..450).map(|number| format!("reply {number}")).collect();
-    assert_eq!(texts, all);
+    assert_eq!(thread.messages.len(), 452);
 }
 
 /// Slack's directory says less than the start does.

@@ -23,8 +23,12 @@ struct Reader {
 
 impl Reader {
     fn new(channel: &str) -> Self {
+        Self::on(Window::new(), channel)
+    }
+
+    fn on(window: Window, channel: &str) -> Self {
         let mut reader = Self {
-            window: Window::new(),
+            window,
             spot: Spot {
                 channel: Id::new(""),
                 thread: None,
@@ -413,24 +417,31 @@ fn a_jump_to_an_old_message_leads_back_to_the_newest() {
     assert!(reader.top_of(newest).is_some(), "back at the end");
 }
 
+/// Says many short things in a thread of #general and gives the time of each.
+fn long_thread(reader: &mut Reader, count: usize) -> Vec<Ts> {
+    let mock = reader.window.rt.state.mock.as_ref().unwrap();
+    let channel = &reader.spot.channel;
+    let root = mock.say(channel, json!({"user": "UADA", "text": "A long thread"}));
+    reader.spot.thread = Ts::parse(&root);
+    (0..count)
+        .map(|at| {
+            let text = format!("pebble{at:03}");
+            let reply = json!({"user": "UADA", "text": text, "thread_ts": root});
+            Ts::parse(&mock.say(channel, reply)).unwrap()
+        })
+        .collect()
+}
+
 #[test]
 fn a_search_result_opens_its_long_thread_at_the_reply() {
-    // Slack gives 200 replies at a time. One is at the end of such a page and one is on the last.
-    for place in [195, 430] {
-        let mut reader = Reader::new("general");
+    // One is in the middle and one is near the end.
+    for place in [195, 640] {
+        // Many short replies fit in a high window.
+        let mut reader = Reader::on(Window::sized(1300.0, 1700.0), "general");
+        let replies = long_thread(&mut reader, 650);
+        reader.window.rt.state.mock.as_ref().unwrap().delay(80);
         let channel = reader.spot.channel.clone();
-        let mock = reader.window.rt.state.mock.as_ref().unwrap();
-        let root = mock.say(&channel, json!({"user": "UADA", "text": "A long thread"}));
-        let replies: Vec<Ts> = (0..450)
-            .map(|at| {
-                let text = format!("pebble{at:03}");
-                let reply = json!({"user": "UADA", "text": text, "thread_ts": root});
-                Ts::parse(&mock.say(&channel, reply)).unwrap()
-            })
-            .collect();
-        reader.spot.thread = Ts::parse(&root);
-
-        // The second one is in a thread that is open and loaded.
+        // The second one is in a thread that is open and has another part.
         for at in [place, 30] {
             let ctrl = rune::Mods {
                 cmd: true,
@@ -447,15 +458,67 @@ fn a_search_result_opens_its_long_thread_at_the_reply() {
             reader.rest();
             reader.window.click(&result);
             let spot = reader.spot.clone();
-            reader.window.until("the whole thread loads", |s| {
+            reader.window.until("the reply loads", |s| {
                 let store = s.store();
-                super::timeline(&store, &spot).is_some_and(|t| t.messages.len() == 451)
+                super::timeline(&store, &spot).is_some_and(|t| t.index_of(replies[at]).is_some())
             });
-            reader.rest();
-            let y = reader.top_of(replies[at]).expect("the reply shows");
-            assert!((200.0..500.0).contains(&y), "in the middle, not at {y}");
+            // What loads around it must not move it.
+            let mut tops = Vec::new();
+            for _ in 0..100 {
+                reader.window.frame();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                tops.push(reader.top_of(replies[at]).expect("the reply shows"));
+            }
+            let y = tops[tops.len() - 1];
+            assert!((250.0..1590.0).contains(&y), "in the middle, not at {y}");
+            assert!(
+                tops[1..].iter().all(|top| (top - y).abs() < 2.0),
+                "{tops:?}"
+            );
         }
     }
+}
+
+#[test]
+fn a_long_thread_loads_where_the_reader_is() {
+    let mut reader = Reader::new("general");
+    let replies = long_thread(&mut reader, 900);
+    let (channel, root) = (reader.spot.channel.clone(), reader.spot.thread.unwrap());
+    let loaded = |reader: &Reader| {
+        let store = reader.window.rt.state.store();
+        super::timeline(&store, &reader.spot).map_or(0, |t| t.messages.len())
+    };
+    reader
+        .window
+        .run(|s, tx| s.open_reply(&channel, root, replies[450], tx));
+    reader.window.until("the reply loads", |s| {
+        s.store().message(&channel, replies[450]).is_some()
+    });
+    reader.rest();
+    assert!(loaded(&reader) < 500, "{} are loaded", loaded(&reader));
+    // The reader goes up to the start, and each reply is there once.
+    for _ in 0..400 {
+        if reader.top_of(root).is_some() && reader.top_of(replies[0]).is_some() {
+            break;
+        }
+        reader.window.rt.wheel(1100.0, 400.0, 400.0);
+        reader.window.frame();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(reader.top_of(replies[0]).is_some(), "at the start");
+    // The thread says how many replies it has, as the message in the channel does.
+    let words = texts(&reader.window);
+    let counts = words.iter().filter(|text| *text == "900 replies").count();
+    assert_eq!(counts, 2, "{words:?}");
+
+    reader.window.click("jump-end");
+    let spot = reader.spot.clone();
+    reader.window.until("the end loads", |s| {
+        let store = s.store();
+        !super::timeline(&store, &spot).unwrap().detached
+    });
+    reader.rest();
+    assert!(reader.top_of(replies[899]).is_some(), "at the end");
 }
 
 #[test]

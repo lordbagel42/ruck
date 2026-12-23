@@ -611,7 +611,11 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         content = content.child(veil_link(spot, message.ts, veiled));
     }
 
-    let mut line = row().w_full().items_start().child(gutter).child(content);
+    let mut line = row()
+        .w_full()
+        .items_start()
+        .child(gutter)
+        .child(super::text_menu::on(content));
     if look.decoration.dim {
         line = line.opacity(0.4);
     }

@@ -24,6 +24,7 @@ pub(crate) mod speed;
 pub mod spoken;
 #[cfg(test)]
 pub(crate) mod tests;
+mod text_menu;
 pub mod thread;
 pub mod viewer;
 pub mod when;
@@ -62,6 +63,8 @@ type Place = Option<(String, f32)>;
 
 #[derive(Default)]
 pub struct Ui {
+    /// What reads words of a message aloud.
+    voice: Option<std::process::Child>,
     /// The thread that opens now and the reply that it opens at. A loaded thread that begins at its
     /// end does not scroll again in the same frame.
     pub reply: Option<(Ts, Ts)>,

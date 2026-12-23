@@ -15,7 +15,10 @@ use taut_slack::Id;
 use taut_slack::engine::Cmd;
 use taut_slack::model::User;
 
-pub use card::{Card, hover_avatar, hover_link, is_over_card, person, tick, view as card_view};
+pub use card::{
+    Card, close as close_card, hover_avatar, hover_link, is_over_card, person, tick,
+    view as card_view,
+};
 pub use edit::{open as open_edit, view as edit_view};
 pub use hide::{unhide, view as hide_view};
 pub use status::{open_status, set_status_emoji, status_view};

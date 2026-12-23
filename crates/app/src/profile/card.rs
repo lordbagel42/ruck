@@ -1,6 +1,6 @@
-//! The card that opens when the pointer rests on a name, a photo or a link to a message.
+//! The card that opens when the pointer rests on a name, a photo or a link.
 
-use rune::{Align, Cursor, Cx, El, Side, Tx, col, row, text};
+use rune::{Align, Cursor, Cx, El, Side, Tx, col, row, spacer, text};
 use taut_slack::body::{Inline, Style};
 use taut_slack::engine::Cmd;
 use taut_slack::{Id, Ts};
@@ -8,7 +8,7 @@ use taut_slack::{Id, Ts};
 use crate::icons::Icon;
 use crate::state::{Page, State};
 use crate::ui::{self, Look};
-use crate::{cards, links, routes, theme};
+use crate::{cards, links, menus, routes, theme};
 
 /// How many seconds the pointer rests before the card opens.
 const REST: f64 = 0.45;
@@ -29,6 +29,8 @@ pub struct Card {
 enum Of {
     Person(Id),
     Message(Id, Ts),
+    /// Any other link, by its address.
+    Page(String),
 }
 
 impl Of {
@@ -37,10 +39,16 @@ impl Of {
         if let Some(user) = id.strip_prefix("u:") {
             return Some(Self::Person(Id::new(user)));
         }
-        match routes::own_message(s, links::address(id), Style::default())? {
-            Inline::Message { channel, ts, .. } => Some(Self::Message(channel, ts)),
-            _ => None,
+        let address = links::address(id);
+        if let Some(Inline::Message { channel, ts, .. }) =
+            routes::own_message(s, address, Style::default())
+        {
+            return Some(Self::Message(channel, ts));
         }
+        let is_page = ["https://", "http://", "mailto:"]
+            .iter()
+            .any(|scheme| address.starts_with(scheme));
+        is_page.then(|| Self::Page(address.to_owned()))
     }
 }
 
@@ -138,7 +146,7 @@ pub fn person(s: &State) -> Option<&Id> {
     let card = s.profile.card.as_ref();
     match &card.filter(|card| card.open)?.of {
         Of::Person(user) => Some(user),
-        Of::Message(..) => None,
+        Of::Message(..) | Of::Page(_) => None,
     }
 }
 
@@ -151,6 +159,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
     let out = match &card.of {
         Of::Person(user) => profile(s, user, cx)?,
         Of::Message(channel, ts) => cards::over_link(s, channel, *ts)?,
+        Of::Page(address) => page(address),
     };
     let out = out.on_hover_change(|s: &mut State, on, tx| {
         if let Some(card) = &mut s.profile.card {
@@ -167,10 +176,58 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
         (At::Rect(rect), Of::Message(..)) => {
             out.anchored_rect(*rect, Side::Top, Align::Start, 12.0)
         }
+        (At::Rect(rect), Of::Page(_)) => out.anchored_rect(*rect, Side::Top, Align::Center, 12.0),
         (At::Key(key), _) => out.anchored(key.clone(), Side::Right, Align::Start, 6.0),
     };
     // Keeps presses on the card away from the messages under it.
     Some(out.cursor(Cursor::Default).on_press(|_: &mut State| {}))
+}
+
+/// Where a link leads, with a button that opens it and one that copies it.
+fn page(address: &str) -> El {
+    let (opened, copied) = (address.to_owned(), address.to_owned());
+    let head = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(Icon::Link.el(16.0, theme::body()))
+        .child(text("Link").font(theme::BODY_BOLD).color(theme::body()))
+        .child(spacer())
+        .child(
+            ui::icon_button("link-card-open", "Open in browser", Icon::External).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    close(s);
+                    s.browse(&opened, tx);
+                },
+            ),
+        )
+        .child(
+            ui::icon_button("link-card-copy", "Copy link", Icon::Copy).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    menus::copy(s, copied.clone(), "the link", tx);
+                },
+            ),
+        );
+    ui::surface(col())
+        .key("link-card")
+        .role("dialog")
+        .label("Link")
+        .w_fit()
+        .min_w(280.0)
+        .max_w(400.0)
+        .padding(16.0)
+        .gap(8.0)
+        .radius(8.0)
+        .fill(theme::bg())
+        .child(head)
+        .child(
+            text(address.to_owned())
+                .font(theme::BODY)
+                .color(theme::body())
+                .wrap_anywhere()
+                .max_lines(5)
+                .selectable(true),
+        )
 }
 
 fn profile(s: &State, user: &Id, cx: &mut Cx<State>) -> Option<El> {

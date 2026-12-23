@@ -733,6 +733,25 @@ fn a_link_in_a_message_has_its_own_menu() {
 }
 
 #[test]
+fn a_link_shows_its_address_in_a_card() {
+    let mut reader = Reader::new("general");
+    let url = "https://example.com/a/Long/address";
+    reader.say(&format!("see <{url}|the page>"));
+    let (x, y) = reader.window.rt.find(url).expect("the link shows");
+    reader.window.rt.pointer_move(x, y);
+    reader
+        .window
+        .until("the card", |s| s.profile.card.is_some());
+    for _ in 0..40 {
+        reader.window.frame();
+    }
+    assert!(texts(&reader.window).iter().any(|text| text == url));
+    reader.window.click("link-card-copy");
+    let news = crate::overlay::news(&reader.window.rt.state);
+    assert_eq!(news, "Copied the link");
+}
+
+#[test]
 fn a_reaction_from_the_menu_opens_at_the_pointer() {
     let mut reader = Reader::new("general");
     let ts = reader.say("a short one");

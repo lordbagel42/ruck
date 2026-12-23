@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use rune::{
     Color, El, GridTrack, InlineImage, LineHeightMode, Link, LinkPaint, PillStyle, PointerPress,
-    Span, SpanBox, SurfaceFit, TextStyle, Tx, col, el, rich, row, text,
+    PopupItem, PopupMenu, Span, SpanBox, SurfaceFit, TextStyle, Tx, col, el, rich, row, text,
 };
 use taut_plugins::rules::clean_link;
 use taut_slack::body::{self, Block, Body, Inline, Style};
@@ -17,9 +17,7 @@ use crate::blocks::{self, Host};
 use crate::icons::Icon;
 use crate::menus::Item;
 use crate::state::State;
-use crate::{
-    cards, documents, images, links, menus, profile, routes, search, theme, ui, workflows,
-};
+use crate::{cards, documents, images, keys, links, menus, profile, search, theme, ui, workflows};
 
 /// More emoji than this in a message keep their usual size.
 const MAX_JUMBO: usize = 23;
@@ -874,14 +872,10 @@ impl<'a> Run<'a> {
                     span
                 });
                 let id = links::id(url, label.as_deref());
-                let mut link = Link::new(range, id)
+                // The pointer opens a card with the address.
+                let link = Link::new(range, id)
                     .href(url.clone())
                     .hover(LinkPaint::new().underline(theme::link()));
-                // The pointer opens the message in a card.
-                let is_message = || routes::own_message(self.s, url, *style).is_some();
-                if shown != url && !is_message() {
-                    link = link.help(url.clone());
-                }
                 self.links.push(link);
             }
             Inline::User(user, style) => {
@@ -1131,14 +1125,16 @@ fn finish(run: Run, uncopied: Option<Range<usize>>) -> El {
                 );
             })
             .on_link(move |s: &mut State, id, tx| {
+                profile::close_card(s);
                 if !workflows::open_link(s, id, on.clone(), tx) {
                     follow(s, id, tx);
                 }
             })
             .on_link_hover(profile::hover_link);
     }
+    // On a Mac, the menu of the message opens beside the words, and that of the system on them.
     // Slack keeps such text at the left, though its words run from the right.
-    if backwards {
+    if backwards || keys::MAC {
         out.w_fit().max_w_full().self_start()
     } else {
         out
@@ -1159,15 +1155,39 @@ pub fn follow(s: &mut State, id: &str, tx: &mut Tx) {
     }
 }
 
-/// The menu of a person, a channel, or the address of any other link.
+/// The menu of a person, a channel, or the address of any other link. macOS shows its own for an
+/// address, as it does in Slack.
 pub fn link_menu(s: &mut State, id: &str, address: Option<&str>, at: PointerPress, tx: &mut Tx) {
     if let Some(address) = address {
+        profile::close_card(s);
         let (label, what, text) = match address.strip_prefix("mailto:") {
             Some(email) => ("Copy email address", "the email address", email.to_owned()),
             None => ("Copy link", "the link", address.to_owned()),
         };
-        let copy = Item::plain(label, move |s, tx| menus::copy(s, text.clone(), what, tx));
-        return menus::show(s, vec![copy.into()], [at.x, at.y], tx);
+        let id = id.to_owned();
+        if keys::MAC {
+            let label = match what {
+                "the link" => "Copy Link",
+                _ => "Copy Email Address",
+            };
+            let menu = PopupMenu::new()
+                .item(PopupItem::new("copy", label))
+                .item(PopupItem::new("open", "Open Link"));
+            return tx.popup_menu(
+                menu,
+                (at.x, at.y),
+                move |s: &mut State, picked, tx| match picked {
+                    Some("copy") => tx.copy(text),
+                    Some("open") => follow(s, &id, tx),
+                    _ => {}
+                },
+            );
+        }
+        let rows = vec![
+            Item::plain(label, move |s, tx| menus::copy(s, text.clone(), what, tx)).into(),
+            Item::plain("Open link", move |s, tx| follow(s, &id, tx)).into(),
+        ];
+        return menus::show(s, rows, [at.x, at.y], tx);
     }
     let target = match id.split_at_checked(2) {
         Some(("u:", user)) => menus::Target::User(Id::new(user)),

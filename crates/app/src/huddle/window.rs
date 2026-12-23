@@ -50,6 +50,7 @@ fn window(s: &State, cx: &mut Cx<State>) -> El {
     };
     live.videos.scale.set(scale);
     let large = size.0 >= 700.0 && size.1 >= 480.0;
+    s.huddle.small.set(!large);
     let shared = stage::active(live, &s.store().me);
     if let Some(share) = shared.as_ref().filter(|_| live.look.full) {
         let tools = el()

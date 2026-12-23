@@ -23,7 +23,7 @@ mod window;
 pub use video::{Place, known_screens, own_camera, own_film, own_screen};
 pub use window::TOOLBAR;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
@@ -76,6 +76,8 @@ pub const RAISED_HAND: &str = "raised_hand";
 
 #[derive(Default)]
 pub struct Ui {
+    /// Whether the last view of the window was a small one.
+    small: Cell<bool>,
     pub live: Option<Live>,
     lobby: Option<lobby::Lobby>,
     /// The time of the last [`tick`], in the main window and in the world.
@@ -1412,8 +1414,11 @@ pub fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
+/// Opens them over the huddle, where the user pressed the button. A small window grows first, as in
+/// Slack.
 fn open_preferences(s: &mut State, tx: &mut Tx) {
-    overlay::moved(s, false);
-    tx.focus_window("main");
+    if s.huddle.small.get() {
+        resize(s, true, tx);
+    }
     settings::open(s, "Audio & video");
 }

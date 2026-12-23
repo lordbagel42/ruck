@@ -326,6 +326,21 @@ fn rect(window: &Window, key: &str) -> [f32; 4] {
 }
 
 #[test]
+fn the_preferences_open_over_the_huddle() {
+    let mut window = inside();
+    turn(&mut window);
+    window.click("huddle-audio");
+    window
+        .rt
+        .click_by_role("menuitem", "Audio & video preferences");
+    window.frame();
+    assert!(crate::overlay::in_huddle(&window.rt.state));
+    rect(&window, "prefs");
+    window.click("dialog-close");
+    assert!(window.rt.state.overlay.is_none());
+}
+
+#[test]
 fn the_camera_settings_fit_in_the_small_window() {
     for (width, height) in [super::SMALL, super::LEAST] {
         let mut window = inside_of(Window::sized(width, height));

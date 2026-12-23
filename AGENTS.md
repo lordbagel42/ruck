@@ -29,7 +29,7 @@ Make things happen in a running `taut-mock` with `POST /mock/<action>` and JSON.
 | `delete` | `channel`, `ts` |
 | `typing` | `channel`, `user`, `thread_ts` |
 | `presence` | `user`, `active` |
-| `huddle` | `channel`, `action`: `join` (`user`, `tone` in Hz or `silent`, `muted`, `thread` for a new one), `outside` (a huddle with somebody who has no account), `leave` (`user` or all), `invite` (from `user`), `drop` and `remove` (`user`), `camera` and `share` (`user`, `on`), `end` |
+| `huddle` | `channel`, `action`: `join` (`user`, `tone` in Hz or `silent`, `muted`, `thread` for a new one), `outside` (a huddle with somebody who has no account), `leave` (`user` or all), `invite` (from `user`), `drop` and `remove` (`user`), `hang` (the media server stops for everybody), `camera` and `share` (`user`, `on`), `end` |
 | `event` | any socket event, sent as it is |
 | `fail` | `method`, `error`, `times`, `retry_after`: the next calls of a method fail |
 | `latency` | `ms`, for every call |

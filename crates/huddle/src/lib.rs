@@ -23,6 +23,7 @@ mod mp4;
 mod picture;
 mod pixels;
 mod playout;
+mod sdp;
 pub mod signal;
 #[cfg(test)]
 mod speed;

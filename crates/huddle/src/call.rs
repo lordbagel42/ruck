@@ -1,7 +1,7 @@
 //! One call: Chime's signaling socket and the WebRTC connection, with its reconnects.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     net::SocketAddr,
     sync::mpsc::Sender,
     time::{Duration, Instant},
@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use str0m::{
     Candidate, IceConnectionState, Input, Output, Rtc,
     bwe::{Bitrate, BweKind},
-    change::{SdpAnswer, SdpPendingOffer},
+    change::{SdpAnswer, SdpApi, SdpPendingOffer},
     media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTime, Mid},
     net::{Protocol, Receive},
 };
@@ -30,6 +30,7 @@ use crate::{
     Watch,
     audio::Audio,
     film::{News, Sent, Studio},
+    sdp::{self, Places},
     signal::{self, CONTENT, Duplex, Frame, Kind, Media, PingKind},
     steps::{Steps, Way},
     turn::{self, News as Relayed, Relay},
@@ -48,6 +49,8 @@ const RELAY: Duration = Duration::from_secs(3);
 const GIVE_UP: Duration = Duration::from_secs(120);
 /// What the network can surely take, until it was measured.
 const START: Bitrate = Bitrate::kbps(1500);
+/// The server does not adapt the videos to our network.
+const NO_ADAPTION: i32 = 2;
 /// The name that Amazon's client gives to its video.
 const VIDEO: &str = "AmazonChimeExpressVideo";
 /// The numbers that a video has in the offer. The type of H.264 is one that every client has.
@@ -103,6 +106,8 @@ pub async fn run(
         news,
         no_video: false,
         listens: false,
+        // Without randomness the number is only less useful to Amazon.
+        session: turn::id().map_or(0, |id| u32::from_be_bytes([id[0], id[1], id[2], id[3]])),
     };
     let mut since: Option<Instant> = None;
     let mut wait = Duration::from_millis(500);
@@ -159,6 +164,8 @@ struct Shared {
     no_video: bool,
     /// Whether somebody wants to know how loud the microphone is.
     listens: bool,
+    /// A random number that tells the server that a new connection belongs to the same call.
+    session: u32,
 }
 
 /// Our own video.
@@ -167,8 +174,8 @@ struct Take {
     id: u64,
     film: Film,
     studio: Studio,
-    /// The size on the network, once pictures come.
-    size: Option<(usize, usize)>,
+    /// Pictures come.
+    runs: bool,
 }
 
 /// What the threads for the videos tell the call.
@@ -224,7 +231,7 @@ impl Shared {
                     id,
                     film,
                     studio,
-                    size: None,
+                    runs: false,
                 });
             }
             Err(error) => (self.event)(Event::Film(Filming::Failed(error.to_string()))),
@@ -239,7 +246,7 @@ impl Shared {
             News::Runs(width, height) => {
                 self.steps
                     .step("camera runs", &[("width", &width), ("height", &height)]);
-                take.size = Some((width, height));
+                take.runs = true;
                 (self.event)(Event::Film(Filming::Runs(width, height)));
             }
             News::Ended(end) => {
@@ -377,10 +384,15 @@ struct Link<'a> {
     wake: Instant,
     audio: Mid,
     pending: Option<SdpPendingOffer>,
+    /// The number of the last offer. A browser begins with 2.
+    version: u32,
+    /// Which line of the offer is which.
+    places: Places,
     /// The server answered an offer.
     answered: bool,
-    /// The line for our own video, which is the first one after the sound.
-    camera: Option<Mid>,
+    /// The line for our own video, which is the first one after the sound. It is there from the
+    /// start and keeps still while there is no video, as in Amazon's client.
+    camera: Mid,
     /// The server takes our video.
     sends: bool,
     /// The number of our video, and whether the server wants none of it now.
@@ -420,9 +432,12 @@ impl<'a> Link<'a> {
     fn new(shared: &'a mut Shared, socket: Socket, udp: UdpSocket) -> Result<Self, Stop> {
         let now = Instant::now();
         let local = udp.local_addr().map_err(lost)?;
+        let places = Places::default();
+        let (number, names) = places.extension();
         let mut config = Rtc::builder()
             .clear_codecs()
             .enable_opus(true, false)
+            .set_extension(number, names)
             .enable_bwe(Some(START))
             .set_stats_interval(Some(Duration::from_secs(1)))
             // The playout buffer deals with lost packets, so do not hold sound back for long.
@@ -450,8 +465,10 @@ impl<'a> Link<'a> {
             wake: now,
             audio: Mid::from("0"),
             pending: None,
+            version: 1,
+            places,
             answered: false,
-            camera: None,
+            camera: Mid::from("1"),
             sends: false,
             own: None,
             paused: false,
@@ -474,17 +491,23 @@ impl<'a> Link<'a> {
         let mut join = Frame::new(Kind::Join);
         join.join = Some(signal::Join {
             protocol_version: Some(2),
-            max_num_of_videos: Some(25),
             // The server tells about changed streams.
             flags: Some(2),
             client_details: Some(signal::ClientDetails {
                 app_name: Some("Slack".into()),
                 platform_name: Some(std::env::consts::OS.into()),
-                client_source: Some("taut".into()),
+                client_source: Some("amazon-chime-sdk-js".into()),
+                sdk_version: Some("3.34.0".into()),
+                os_name: Some(std::env::consts::OS.into()),
                 ..Default::default()
             }),
-            audio_session_id: Some(join.timestamp_ms & u64::from(u32::MAX)),
+            audio_session_id: Some(self.shared.session.into()),
             wants_compressed_sdp: Some(false),
+            // The server pauses the videos of a client that says that it measures its network for
+            // the server, but does not.
+            adaption: Some(NO_ADAPTION),
+            adaptions: vec![NO_ADAPTION],
+            no_periodic_refresh: Some(true),
         });
         self.send(join).await?;
 
@@ -629,7 +652,7 @@ impl<'a> Link<'a> {
 
     /// Sends a frame of our own video.
     fn show(&mut self, sent: Sent) -> Result<(), Stop> {
-        let writer = self.camera.and_then(|mid| self.rtc.writer(mid));
+        let writer = self.rtc.writer(self.camera);
         if let Some(writer) = writer.filter(|_| self.sends && self.connected) {
             let Some(pt) = writer.payload_params().next().map(|params| params.pt()) else {
                 return Ok(());
@@ -711,7 +734,9 @@ impl<'a> Link<'a> {
     async fn subscribe(&mut self) -> Result<(), Stop> {
         let video = !self.shared.no_video;
         let take = self.shared.film.as_ref().filter(|_| video);
-        let camera = take.and_then(|take| Some((take.size?, &take.film)));
+        let camera = take
+            .filter(|take| take.runs)
+            .map(|take| (take.film.fps, take.film.kbps));
         let known = |stream: &u32| {
             let mut sources = self.sources.iter();
             sources.any(|source| source.stream_id == Some(*stream))
@@ -719,23 +744,23 @@ impl<'a> Link<'a> {
         let watches = self.shared.watches.iter().map(|watch| watch.stream);
         let mut wanted: Vec<u32> = watches.filter(|stream| video && known(stream)).collect();
 
-        let mut lost = Vec::new();
-        let mut changes = self.rtc.sdp_api();
-        if !self.answered {
-            self.audio = changes.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
-        }
         let direction = if camera.is_some() {
             Direction::SendRecv
         } else {
             Direction::Inactive
         };
-        match self.camera {
-            Some(mid) => changes.set_direction(mid, direction),
-            None if camera.is_some() || !wanted.is_empty() => {
-                let mid = changes.add_media(MediaKind::Video, direction, None, None, None);
-                self.camera = Some(mid);
-            }
-            None => {}
+        let mut lost = Vec::new();
+        let mut changes = self.rtc.sdp_api();
+        let add = |changes: &mut SdpApi<'_>, kind, direction| {
+            let mid = changes.add_media(kind, direction, None, None, None);
+            self.places.add(mid);
+            mid
+        };
+        if self.answered {
+            changes.set_direction(self.camera, direction);
+        } else {
+            self.audio = add(&mut changes, MediaKind::Audio, Direction::SendRecv);
+            self.camera = add(&mut changes, MediaKind::Video, direction);
         }
         // A line that somebody just left keeps still for one offer, so that the server and we
         // agree on whose packets it carries.
@@ -756,8 +781,7 @@ impl<'a> Link<'a> {
                 self.views[at].stream = stream;
                 changes.set_direction(self.views[at].mid, Direction::RecvOnly);
             } else {
-                let direction = Direction::RecvOnly;
-                let mid = changes.add_media(MediaKind::Video, direction, None, None, None);
+                let mid = add(&mut changes, MediaKind::Video, Direction::RecvOnly);
                 self.views.push(View {
                     mid,
                     stream,
@@ -772,8 +796,10 @@ impl<'a> Link<'a> {
             self.rtc.direct_api().remove_stream_rx(ssrc.into());
         }
         self.pending = Some(pending);
+        self.version += 1;
 
-        // The numbers are the ones that Amazon's client sends for every call.
+        // The fields and the numbers of the sound are the ones that Amazon's client sends.
+        let attendee = &self.shared.credentials.attendee;
         let mut send = vec![signal::Stream {
             stream_id: Some(1),
             group_id: Some(1),
@@ -781,23 +807,22 @@ impl<'a> Link<'a> {
             max_bitrate_kbps: Some(600),
             avg_bitrate_bps: Some(400_000),
             track_label: Some("AmazonChimeExpressAudio".into()),
+            attendee_id: Some(attendee.clone()),
             media: Some(Media::Audio as i32),
             ..Default::default()
         }];
-        if let Some(((width, height), film)) = camera {
+        if let Some((fps, kbps)) = camera {
             send.push(signal::Stream {
                 stream_id: Some(2),
                 group_id: Some(2),
-                width: Some(width as u32),
-                height: Some(height as u32),
-                framerate: Some(film.fps),
-                max_bitrate_kbps: Some(film.kbps),
-                avg_bitrate_bps: Some(film.kbps * 1000),
+                framerate: Some(fps),
+                max_bitrate_kbps: Some(kbps),
                 track_label: Some(VIDEO.into()),
+                attendee_id: Some(attendee.clone()),
                 media: Some(Media::Video as i32),
                 ..Default::default()
             });
-            let desired = Bitrate::kbps(film.kbps.into());
+            let desired = Bitrate::kbps(kbps.into());
             self.rtc.bwe().set_bitrate(Bitrate::ZERO, desired);
         }
         let duplex = if send.len() > 1 {
@@ -812,7 +837,7 @@ impl<'a> Link<'a> {
             receive: std::iter::once(0)
                 .chain(self.views.iter().map(|view| view.stream))
                 .collect(),
-            offer: Some(offer.to_sdp_string()),
+            offer: Some(sdp::offer(&offer.to_sdp_string(), self.version)),
             audio_host: Some(self.shared.credentials.audio_host.clone()),
             audio_checkin: Some(false),
             audio_muted: Some(self.shared.audio.muted),
@@ -842,7 +867,7 @@ impl<'a> Link<'a> {
         let mut allocations = ack.allocations.iter();
         let own = allocations.find(|one| one.track_label.as_deref() == Some(VIDEO));
         self.own = own.and_then(|own| own.stream_id);
-        let media = self.camera.and_then(|mid| self.rtc.media(mid));
+        let media = self.rtc.media(self.camera);
         self.sends = media.is_some_and(|media| media.direction().is_sending());
         self.paused = false;
         self.roll();
@@ -908,7 +933,8 @@ impl<'a> Link<'a> {
             && let Some(answer) = &ack.answer
             && let Some(pending) = self.pending.take()
         {
-            let answer = SdpAnswer::from_sdp_string(&clean(answer)).map_err(lost)?;
+            let answer =
+                SdpAnswer::from_sdp_string(&sdp::answer(answer, &self.places)).map_err(lost)?;
             self.rtc
                 .sdp_api()
                 .accept_answer(pending, answer)
@@ -1171,7 +1197,7 @@ impl<'a> Link<'a> {
                         .steps
                         .step("server asks for whole picture", &[("kind", &kind)]);
                     if let Some(take) = &self.shared.film
-                        && Some(request.mid) == self.camera
+                        && request.mid == self.camera
                     {
                         take.studio.refresh();
                     }
@@ -1204,7 +1230,7 @@ impl<'a> Link<'a> {
                     if stats.mid == self.audio {
                         self.lost[1] = stats.loss.unwrap_or(0.0);
                     }
-                    if Some(stats.mid) == self.camera {
+                    if stats.mid == self.camera {
                         self.seen = stats.packets > 0 && stats.remote.is_some();
                     }
                     self.lines.insert(
@@ -1246,7 +1272,7 @@ impl<'a> Link<'a> {
         if mid == self.audio {
             return "sound".to_owned();
         }
-        if Some(mid) == self.camera {
+        if mid == self.camera {
             return "camera".to_owned();
         }
         let view = self.views.iter().find(|view| view.mid == mid);
@@ -1305,50 +1331,5 @@ impl<'a> Link<'a> {
             self.pass_on();
         }
         let _ = self.socket.close(None).await;
-    }
-}
-
-/// Chime repeats a payload type and its lines when a stream has more than one codec setting, which
-/// a strict SDP parser refuses. This keeps the first of each.
-fn clean(answer: &str) -> String {
-    let mut seen = HashSet::new();
-    let mut out = String::with_capacity(answer.len());
-    for line in answer.lines() {
-        if line.starts_with("m=") {
-            seen.clear();
-            let mut types = HashSet::new();
-            let parts = line.split(' ').enumerate();
-            let kept: Vec<_> = parts
-                .filter(|(at, part)| *at < 3 || types.insert(*part))
-                .map(|(_, part)| part)
-                .collect();
-            out.push_str(&kept.join(" "));
-        } else if ["a=rtpmap:", "a=fmtp:", "a=rtcp-fb:"]
-            .iter()
-            .any(|start| line.starts_with(start))
-            && !seen.insert(line)
-        {
-            continue;
-        } else {
-            out.push_str(line);
-        }
-        out.push_str("\r\n");
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn cleaning_keeps_one_of_each_payload_line() {
-        let answer = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n\
-            m=video 9 UDP/TLS/RTP/SAVPF 96 97 97\r\na=rtpmap:97 rtx/90000\r\na=rtpmap:97 rtx/90000\r\n\
-            a=sendonly\r\nm=video 9 UDP/TLS/RTP/SAVPF 96 97\r\na=rtpmap:97 rtx/90000\r\n";
-        assert_eq!(
-            super::clean(answer),
-            "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n\
-            m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\na=rtpmap:97 rtx/90000\r\n\
-            a=sendonly\r\nm=video 9 UDP/TLS/RTP/SAVPF 96 97\r\na=rtpmap:97 rtx/90000\r\n"
-        );
     }
 }

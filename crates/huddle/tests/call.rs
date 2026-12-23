@@ -272,7 +272,6 @@ fn people_see_each_others_cameras_and_screens() {
     });
     let videos = ada.until_videos("camera", |videos| videos.len() == 1);
     assert!(videos[0].user.ends_with("USAM") && !videos[0].screen);
-    assert_eq!(videos[0].size, (640, 360));
     let from_sam = Place::new(600);
     ada.watch(&[(&videos[0], &from_sam)]);
     assert_eq!(from_sam.gets(5), (640, 360));

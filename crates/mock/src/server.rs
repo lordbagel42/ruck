@@ -2989,6 +2989,10 @@ async fn control(
                     state.meetings.stop(&id, input["user"].as_str(), None);
                     Ok(json!({}))
                 }
+                (Some(id), Some("hang")) => {
+                    state.meetings.hang(&id);
+                    Ok(json!({}))
+                }
                 (Some(id), Some("leave")) => {
                     state.dismiss(&id, input["user"].as_str());
                     Ok(json!({}))

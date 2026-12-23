@@ -156,7 +156,7 @@ fn present(debug: &str) -> String {
         rest = rest.strip_prefix(", ").unwrap_or(rest);
     }
     out.push_str(rest);
-    out
+    out.replace(",  }", " }")
 }
 
 #[cfg(test)]

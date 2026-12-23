@@ -141,14 +141,14 @@ pub struct ClientDetails {
     pub client_source: Option<String>,
     #[prost(string, optional, tag = "8")]
     pub sdk_version: Option<String>,
+    #[prost(string, optional, tag = "10")]
+    pub os_name: Option<String>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Join {
     #[prost(uint32, optional, tag = "1")]
     pub protocol_version: Option<u32>,
-    #[prost(uint32, optional, tag = "2")]
-    pub max_num_of_videos: Option<u32>,
     #[prost(uint32, optional, tag = "3")]
     pub flags: Option<u32>,
     #[prost(message, optional, tag = "4")]
@@ -157,6 +157,14 @@ pub struct Join {
     pub audio_session_id: Option<u64>,
     #[prost(bool, optional, tag = "7")]
     pub wants_compressed_sdp: Option<bool>,
+    /// How the server fits the videos to our network. 2 is not at all.
+    #[prost(int32, optional, tag = "10")]
+    pub adaption: Option<i32>,
+    #[prost(int32, repeated, packed = "false", tag = "11")]
+    pub adaptions: Vec<i32>,
+    /// The server does not ask a shared screen for a whole picture again and again.
+    #[prost(bool, optional, tag = "13")]
+    pub no_periodic_refresh: Option<bool>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]

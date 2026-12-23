@@ -37,6 +37,8 @@ use crate::server::State;
 
 /// How long a dropped attendee keeps its place, and an empty huddle stays open.
 const GRACE: Duration = Duration::from_secs(4);
+/// How long a server that hangs keeps its sockets open.
+const HANG: Duration = Duration::from_secs(12);
 /// Someone louder takes over after this much silence of the one who speaks.
 const HOLD: Duration = Duration::from_millis(200);
 
@@ -50,6 +52,8 @@ enum Cast {
     Refresh(u32),
     /// Ends the call with this audio status, or drops the socket without a word.
     Stop(Option<u32>),
+    /// The server hangs: no answer and no packet, until it drops the socket.
+    Hang,
 }
 
 struct Peer {
@@ -77,6 +81,13 @@ impl Meetings {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Lets the server of a meeting hang for everyone in it.
+    pub fn hang(&self, meeting: &str) {
+        if let Some(meeting) = self.lock().get(meeting) {
+            meeting.cast(None, &Cast::Hang);
+        }
     }
 
     /// Stops everyone in a meeting, or one user.
@@ -524,6 +535,14 @@ impl Line {
             }
         }
         if let Some(subscribe) = frame.subscribe {
+            if self.rtc.is_some() && is_strange(&subscribe) {
+                eprintln!("taut-mock: huddle: the server hangs after a strange offer");
+                let _ = self.outbox.send(Cast::Hang);
+                if let Some(meeting) = self.state.meetings.lock().get(&self.meeting) {
+                    meeting.cast(Some(self.id), &Cast::Hang);
+                }
+                return Ok(());
+            }
             let ack = self.subscribe(subscribe)?;
             self.send(&ack).await?;
             self.poll()?;
@@ -811,6 +830,10 @@ impl Line {
                     let _ = writer.request_keyframe(None, KeyframeRequestKind::Pli);
                 }
             }
+            Cast::Hang => {
+                tokio::time::sleep(HANG).await;
+                return Err(Gone(true));
+            }
             Cast::Stop(None) => return Err(Gone(true)),
             Cast::Stop(Some(status)) => {
                 let frame = Frame {
@@ -954,6 +977,15 @@ impl Line {
             });
         });
     }
+}
+
+/// Whether a later offer is one that Amazon's client never makes: a stream without its attendee,
+/// or video lines that the list of streams does not match. In real huddles the server hung for
+/// everybody right after such offers. Which of these it trips over is a guess.
+fn is_strange(subscribe: &signal::Subscribe) -> bool {
+    let offer = subscribe.offer.as_deref().unwrap_or_default();
+    let nameless = |stream: &signal::Stream| stream.attendee_id.is_none();
+    subscribe.send.iter().any(nameless) || subscribe.receive.len() != lines(offer, "video").len()
 }
 
 /// The names of an offer's lines of one kind, in order.

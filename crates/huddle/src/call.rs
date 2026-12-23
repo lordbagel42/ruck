@@ -47,6 +47,12 @@ const CONNECT: Duration = Duration::from_secs(12);
 const RELAY: Duration = Duration::from_secs(3);
 /// How long a broken call tries to come back.
 const GIVE_UP: Duration = Duration::from_secs(120);
+/// A server that says nothing more within this time after an offer, and then stays silent for
+/// [`HANGS`], hangs because of the offer. Every new offer would stop it again for everybody.
+const TRIPS: Duration = Duration::from_secs(3);
+const HANGS: Duration = Duration::from_secs(6);
+/// A connection that breaks so soon after an offer can have broken because of it.
+const SOON: Duration = Duration::from_secs(15);
 /// What the network can surely take, until it was measured.
 const START: Bitrate = Bitrate::kbps(1500);
 /// The server does not adapt the videos to our network.
@@ -104,6 +110,7 @@ pub async fn run(
         viewer: None,
         inside,
         news,
+        offered: None,
         no_video: false,
         listens: false,
         // Without randomness the number is only less useful to Amazon.
@@ -111,6 +118,8 @@ pub async fn run(
     };
     let mut since: Option<Instant> = None;
     let mut wait = Duration::from_millis(500);
+    // How many connections in a row broke soon after an offer.
+    let mut breaks = 0;
     loop {
         let mut connected = false;
         shared.steps.connection += 1;
@@ -122,6 +131,16 @@ pub async fn run(
             Stop::End(why) => return end(shared.event, why),
             Stop::Lost(why) => why,
         };
+        let offered = shared.offered.take();
+        if connected && offered.is_some_and(|at| at.elapsed() < SOON) {
+            breaks += 1;
+        } else {
+            breaks = 0;
+        }
+        if breaks == 2 {
+            let why = "the server stopped 2 times right after we joined";
+            return end(shared.event, End::Failed(why.into()));
+        }
         if connected {
             since = None;
             wait = Duration::from_millis(500);
@@ -160,6 +179,8 @@ struct Shared {
     viewer: Option<Sender<Job>>,
     inside: mpsc::UnboundedSender<Inside>,
     news: mpsc::UnboundedReceiver<Inside>,
+    /// When the last offer of this connection went out.
+    offered: Option<Instant>,
     /// The server refused our videos, so the call goes on with the sound alone.
     no_video: bool,
     /// Whether somebody wants to know how loud the microphone is.
@@ -407,6 +428,8 @@ struct Link<'a> {
     pings: u32,
     started: Instant,
     heard: Instant,
+    /// When the last packet came.
+    arrived: Instant,
     /// How unevenly the sound arrived at the last look.
     jitter: Duration,
     /// The part of the sound that got lost on its way here and there. The numbers for the whole
@@ -479,6 +502,7 @@ impl<'a> Link<'a> {
             pings: 0,
             started: now,
             heard: now,
+            arrived: now,
             jitter: Duration::ZERO,
             lost: [0.0; 2],
             seen: false,
@@ -843,6 +867,7 @@ impl<'a> Link<'a> {
             audio_muted: Some(self.shared.audio.muted),
             videos: Vec::new(),
         });
+        self.shared.offered = Some(Instant::now());
         self.send(frame).await
     }
 
@@ -1079,10 +1104,21 @@ impl<'a> Link<'a> {
             contents,
         };
         self.packets += 1;
+        self.arrived = Instant::now();
         self.rtc
             .handle_input(Input::Receive(Instant::now(), receive))
             .map_err(lost)?;
         self.poll()
+    }
+
+    /// Whether the last offer made the server hang.
+    fn hangs(&self, now: Instant) -> bool {
+        let silent = |since: Instant| now.saturating_duration_since(since) > HANGS;
+        let tripped = |at: Instant| self.heard.saturating_duration_since(at) < TRIPS;
+        self.connected
+            && self.shared.offered.is_some_and(tripped)
+            && silent(self.heard)
+            && silent(self.arrived)
     }
 
     /// Moves sound between the devices and the connection.
@@ -1091,6 +1127,10 @@ impl<'a> Link<'a> {
             return Err(lost("no sound connection"));
         }
         let now = Instant::now();
+        if self.hangs(now) {
+            let why = "the server stopped right after we joined or changed a video";
+            return Err(Stop::End(End::Failed(why.into())));
+        }
         if self.patience.is_some_and(|end| now >= end) {
             self.go_direct()?;
         }

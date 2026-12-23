@@ -458,6 +458,31 @@ fn a_call_survives_a_broken_network_and_ends_for_all() {
 }
 
 #[test]
+fn a_call_does_not_come_back_to_a_server_that_it_stops() {
+    let office = Office::new();
+    let mut ada = office.join("UADA", 440.0);
+    ada.until("connection", |event| *event == Event::Connected);
+    let mut sam = office.join("USAM", 700.0);
+    sam.until("connection", |event| *event == Event::Connected);
+
+    // The server hangs right after Sam's offer.
+    office.huddle(json!({"action": "hang"}));
+    let end = sam.until("end", |event| matches!(event, Event::Ended(_)));
+    assert!(matches!(end, Event::Ended(End::Failed(_))), "{end:?}");
+    let tries = |event: &Event| matches!(event, Event::Reconnecting(_));
+    assert!(!sam.seen.iter().any(tries), "{:?}", sam.seen);
+
+    // The server drops Sam twice right after he came.
+    let mut sam = office.join("USAM", 700.0);
+    for _ in 0..2 {
+        sam.until("connection", |event| *event == Event::Connected);
+        office.huddle(json!({"action": "drop", "user": "USAM"}));
+    }
+    let end = sam.until("end", |event| matches!(event, Event::Ended(_)));
+    assert!(matches!(end, Event::Ended(End::Failed(_))), "{end:?}");
+}
+
+#[test]
 fn a_wrong_token_ends_at_once() {
     let office = Office::new();
     drop(office.join("UADA", 440.0));

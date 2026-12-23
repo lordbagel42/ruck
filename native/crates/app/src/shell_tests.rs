@@ -68,6 +68,27 @@ fn the_switcher_opens_a_channel_in_home() {
 }
 
 #[test]
+fn the_switcher_opens_a_direct_message_in_its_tab() {
+    let mut window = Window::new();
+    use crate::state::Tab;
+    window.until("the names are here", |s| {
+        s.store().users().any(|user| user.handle == "ada")
+    });
+    let start = window.rt.state.page.clone();
+    let direct = window.rt.state.direct_with(&["UADA".into()]).unwrap();
+    for tab in [Tab::Home, Tab::Dms, Tab::Activity] {
+        window.run(move |s, tx| s.open_tab(tab, tx));
+        window.press_with(key('k'), CTRL);
+        window.write("ada");
+        window.press(Key::Enter);
+        assert_eq!(window.rt.state.page, Page::Channel(direct.clone()));
+        assert_eq!(window.rt.state.tab, Tab::Dms, "from {tab:?}");
+    }
+    window.run(|s, tx| s.open_tab(Tab::Home, tx));
+    assert_eq!(window.rt.state.page, start);
+}
+
+#[test]
 fn the_search_takes_filters_as_the_user_types_them() {
     let mut window = Window::new();
     let place = here(&window.rt.state);

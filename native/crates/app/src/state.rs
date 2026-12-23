@@ -1054,19 +1054,27 @@ impl State {
     }
 
     /// Opens a conversation that the user named, and not one of the list beside the page. That list
-    /// has no line for it, so this goes to Home. Only the DMs tab lists each direct message.
+    /// may have no line for it, so a direct message goes to the DMs tab and the rest to Home.
     pub fn jump_to(&mut self, channel: &Id, tx: &mut Tx) {
-        let direct = self.store().channel(channel).is_some_and(|one| one.is_dm());
-        let left = (self.page.clone(), self.pane.clone());
+        let (from, left) = (self.tab, (self.page.clone(), self.pane.clone()));
         self.open_channel(channel, tx);
+        let tab = if crate::dms::has(self, channel) {
+            Tab::Dms
+        } else {
+            Tab::Home
+        };
         // The keys can also open it in another window or in the split card.
         let here = self.page == Page::Channel(channel.clone()) && !self.in_window();
-        let listed = self.tab == Tab::Home || self.tab == Tab::Dms && direct;
-        if here && !listed && !self.in_split && !self.prefs.simple {
+        if here && self.tab != tab && !self.in_split && !self.prefs.simple {
             self.pane = None;
-            self.tab_pages.insert(self.tab, left);
-            self.tab = Tab::Home;
-            sidebar::reveal(self, tx);
+            self.tab_pages.insert(from, left);
+            self.tab = tab;
+            if tab == Tab::Dms {
+                self.send(Cmd::Previews);
+                crate::dms::reveal(channel, tx);
+            } else {
+                sidebar::reveal(self, tx);
+            }
         }
     }
 

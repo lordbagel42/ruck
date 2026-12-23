@@ -64,6 +64,17 @@ fn is_here(s: &State, id: &Id) -> bool {
     matches!(&s.page, Page::Channel(open) if open == id)
 }
 
+/// Whether the user can see this conversation in the list of the DMs tab.
+pub fn has(s: &State, id: &Id) -> bool {
+    let mut tabs = settings::rail(s).into_iter();
+    let shows = tabs.any(|one| one.tab == Tab::Dms && settings::shows_tab(s, one));
+    shows && list(s).contains(id)
+}
+
+pub fn reveal(id: &Id, tx: &mut Tx) {
+    tx.scroll_into_view_in("dm-viewport", id.to_string());
+}
+
 fn list(s: &State) -> Rc<[Id]> {
     let query = s.dms.find.text.trim().to_lowercase();
     let store = s.store();

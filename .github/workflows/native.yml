@@ -42,6 +42,8 @@ jobs:
           name: lint
           # as in .agents/setup
           packages: cmake nasm clang pkg-config libasound2-dev libpipewire-0.3-dev libssl-dev
+      # the version of the schema in biome.json. Only folders whose changes start this workflow
+      - run: npx -y @biomejs/biome@2.6.3 ci plugins scripts
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets
       # publish waits for this step, because the job still has to save its build

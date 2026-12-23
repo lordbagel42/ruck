@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepares an orb for the native client: Rust, dependencies and Rune's source for reference.
+# Prepares an orb for Ruck: Rust, dependencies and Rune's source for reference.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -8,8 +8,6 @@ if ! command -v cargo >/dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
 fi
 export PATH="$HOME/.cargo/bin:$PATH"
 
-[ -f native/Cargo.toml ] || exit 0
-
 # Huddles build Opus and OpenH264 from source, and link the system's libraries for sound, cameras,
 # shared screens and TLS.
 packages=(cmake nasm clang libasound2-dev libpipewire-0.3-dev libssl-dev pkg-config)
@@ -17,7 +15,6 @@ if ! dpkg -s "${packages[@]}" >/dev/null 2>&1; then
   sudo apt-get update -qq
   sudo apt-get install -y -qq "${packages[@]}"
 fi
-cd native
 rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install
 
 time cargo fetch --locked

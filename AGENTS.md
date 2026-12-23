@@ -1,14 +1,14 @@
 # Working on Ruck
 
-A Slack client in Rust: the UI is [Rune](https://github.com/anomalyco/rune), plugins are TypeScript in [PsychoScript](https://github.com/anomalyco/psychoscript). The rest of the repository is the older client mod, which this does not use. Its `docs/` do not apply here.
+A Slack client in Rust: the UI is [Rune](https://github.com/anomalyco/rune), plugins are TypeScript in [PsychoScript](https://github.com/anomalyco/psychoscript).
 
 ## Run it without Slack
 
 `taut-mock` answers Slack's Web API and socket with a seeded workspace, so the app runs its real code and nobody signs in. Never ask for a Slack account to test something. `--mock` also connects a second, small workspace that is not open; `taut-mock --second` serves only that one. With `--enterprise`, `taut` and `taut-mock` put the workspace into an Enterprise organization: IDs with `W` and `E`, a token for the organization beside the one for the workspace, and methods that refuse one of the two. `crates/mock/src/enterprise.rs` says which refusals people report and which are a guess.
 
 ```sh
-.agents/setup                                   # once, from the repository root
-. ~/.cargo/env && cd native
+.agents/setup                                   # once
+. ~/.cargo/env
 cargo run -- --mock                             # a window, with people talking
 cargo run -- --mock --quiet --scene main --snap /tmp/a.png --size 1280x800 --scale 2
 cargo run -p taut-mock -- --port 4040           # a server you can control
@@ -81,10 +81,10 @@ Every command takes `--json`. What it shows is private: messages, names and pict
 
 The goal is a close copy of Slack's current desktop client in its dark theme, and every feature it has. Do not design your own look.
 
-- `native/scripts/slack-reference TEXT` prints the rules of Slack's live stylesheet whose selector contains `TEXT`. Take sizes, spacing, radii, colours and states from it. Colours are `--dt_color-*` tokens in `.sk-client-theme--dark`.
-- `native/scripts/slack-client/slack-client OUT_DIR [SCENE...]` photographs Slack's real client on the same mock workspace: 41 views in 2 minutes, or one in 10 seconds. It needs `taut-mock` on port 4040. No sign-in, and no request reaches Slack's API. Scenes are in `scenes.mjs`. Make our snapshot at the same size and put the two side by side before you call a view done. raygen's Slack has parts that Slack still tries out (focus mode, the new Activity page) and the rounder cards of macOS 26. To see those, get his list with `CLOUDFLARE_ACCOUNT_ID=2fa4104b17af8808577f12883fa657b1 pnpm dlx wrangler@4 r2 object get taut-native/private/experiments.json --remote --file /tmp/experiments.json`, then run with `EXPERIMENTS=/tmp/experiments.json` and `--mac`. This is the variant to copy. Do not commit the list. With `MOCK` at a `taut-mock --enterprise` and `ENTERPRISE=1`, it signs in to the organization, and prints the token that each method got and what the mock refused.
+- `scripts/slack-reference TEXT` prints the rules of Slack's live stylesheet whose selector contains `TEXT`. Take sizes, spacing, radii, colours and states from it. Colours are `--dt_color-*` tokens in `.sk-client-theme--dark`.
+- `scripts/slack-client/slack-client OUT_DIR [SCENE...]` photographs Slack's real client on the same mock workspace: 41 views in 2 minutes, or one in 10 seconds. It needs `taut-mock` on port 4040. No sign-in, and no request reaches Slack's API. Scenes are in `scenes.mjs`. Make our snapshot at the same size and put the two side by side before you call a view done. raygen's Slack has parts that Slack still tries out (focus mode, the new Activity page) and the rounder cards of macOS 26. To see those, get his list with `CLOUDFLARE_ACCOUNT_ID=2fa4104b17af8808577f12883fa657b1 pnpm dlx wrangler@4 r2 object get taut-native/private/experiments.json --remote --file /tmp/experiments.json`, then run with `EXPERIMENTS=/tmp/experiments.json` and `--mac`. This is the variant to copy. Do not commit the list. With `MOCK` at a `taut-mock --enterprise` and `ENTERPRISE=1`, it signs in to the organization, and prints the token that each method got and what the mock refused.
 - `--css SELECTOR` prints the computed style and box of an element, `--steps FILE.mjs` drives the page with Playwright, `--light` and `--size WxH` change the look, `--log` lists each API call and which ones the mock lacks. Add missing answers to the mock when our app needs them, else to `stubs.mjs`.
-- `native/scripts/compare-requests [ACT...]` does the acts of `acts.mjs` in Ruck and compares the requests with a record of Slack's client. Run it after a change of what we send. It fails for a difference that `KNOWN` in `crates/app/src/requests.rs` does not explain. `--record` makes the record again. Add an act for each new kind of request. The mock accepts what Slack may not, so the record shows what Slack's client sends, and not what Slack allows.
+- `scripts/compare-requests [ACT...]` does the acts of `acts.mjs` in Ruck and compares the requests with a record of Slack's client. Run it after a change of what we send. It fails for a difference that `KNOWN` in `crates/app/src/requests.rs` does not explain. `--record` makes the record again. Add an act for each new kind of request. The mock accepts what Slack may not, so the record shows what Slack's client sends, and not what Slack allows.
 - The files belong to Slack. Read values from them. Never commit them, their icons or their pictures: draw icons that match in shape and weight.
 - Text is Lato, which Slack uses: 400 for text, 700 for bold, 900 for names and titles.
 
@@ -117,8 +117,8 @@ Look up Rune methods in `/tmp/src/rune/docs/api-index.md` before you guess, for 
 - Never hold `store_mut()` while you call a plugin, and never hold any store borrow across a call that takes `&mut State`. Clone the `Arc` you need, drop the borrow, then call.
 - Read users with `store.user(id)`. A miss is recorded and loaded, and `names_version` grows when it lands.
 - Tokens and cookies go only to Slack's hosts. `Client` enforces this. Never log them.
-- The app is "Ruck" in everything that a person sees. "Taut" is the client mod by Jeremy Woolley that the rest of this repository holds. Ruck has its own versions of Taut's plugins, but does not run plugin files written for Taut, so do not claim that. Some names from before stay, because another one loses what they hold: the folder with the user's data, the entry in the key store, the ID `app.taut.native`, the header `Taut-Key`, and `Taut.app/Contents/MacOS/taut` in the archive of an update, where installed builds look for it. The crates, the variables `TAUT_…` and the module `taut` of the plugins keep their names too.
-- The icon of the app is `assets/icons/ruck.svg`, and `scripts/icons` makes the other sizes from it. The icons in `../assets` belong to Taut. Do not use them.
-- Use colours and text styles from `theme.rs`, and parts from `ui.rs` and `icons.rs`. Colours are functions, such as `theme::bg()`, because light mode changes them. `native/scripts/theme-names FILE...` updates code that still has the old constants. Colours of the rail and the sidebar are in `s.prefs.chrome()`. Look at `--scene light` too.
+- The app is "Ruck" in everything that a person sees. "Taut" is the [client mod](https://github.com/jeremy46231/taut) by Jeremy Woolley that this repository held before. Ruck has its own versions of Taut's plugins, but does not run plugin files written for Taut, so do not claim that. Some names from before stay, because another one loses what they hold: the folder with the user's data, the entry in the key store, the ID `app.taut.native`, the header `Taut-Key`, and `Taut.app/Contents/MacOS/taut` in the archive of an update, where installed builds look for it. The crates, the variables `TAUT_…` and the module `taut` of the plugins keep their names too.
+- The icon of the app is `assets/icons/ruck.svg`, and `scripts/icons` makes the other sizes from it. Do not use Taut's icons.
+- Use colours and text styles from `theme.rs`, and parts from `ui.rs` and `icons.rs`. Colours are functions, such as `theme::bg()`, because light mode changes them. `scripts/theme-names FILE...` updates code that still has the old constants. Colours of the rail and the sidebar are in `s.prefs.chrome()`. Look at `--scene light` too.
 - Rune does not shrink items by default. Put `.min_h(0.0)` on each parent above a scroller and `.shrink()` on text that must truncate.
 - Tests go beside the code. Test what callers rely on, against the mock where the network matters.

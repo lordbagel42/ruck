@@ -1,4 +1,4 @@
-//! Measures the way around a large workspace. Run it with `native/scripts/measure`.
+//! Measures the way around a large workspace. Run it with `scripts/measure`.
 
 use std::sync::Arc;
 

@@ -2,8 +2,8 @@
 # Downloads the styles of Slack's current web client to /tmp/slack-ref, for looking up exact sizes,
 # colours and states. They are Slack's: read values from them, and never commit them.
 #
-#   native/scripts/slack-reference                       download, once
-#   native/scripts/slack-reference p-channel_sidebar__   print every rule whose selector has the text
+#   scripts/slack-reference                       download, once
+#   scripts/slack-reference p-channel_sidebar__   print every rule whose selector has the text
 set -euo pipefail
 out=/tmp/slack-ref
 agent='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36'

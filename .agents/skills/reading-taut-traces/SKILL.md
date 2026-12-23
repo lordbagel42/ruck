@@ -1,11 +1,11 @@
 ---
 name: reading-taut-traces
-description: Reads the live traces and bug reports of Ruck from ruck.raygen.dev with native/scripts/tn. Use for a bug report ID, or to find out what raygen's Ruck did, such as which requests it made, what Slack answered, or why a picture, video, message or notification is missing.
+description: Reads the live traces and bug reports of Ruck from ruck.raygen.dev with scripts/tn. Use for a bug report ID, or to find out what raygen's Ruck did, such as which requests it made, what Slack answered, or why a picture, video, message or notification is missing.
 ---
 
 # Reading Ruck's traces
 
-`native/scripts/tn` needs Python and `TAUT_ADMIN_KEY`, which raygen's orbs have. If the file is missing, the checkout is on `main`: `git fetch origin native && git show FETCH_HEAD:native/scripts/tn > /tmp/tn && chmod +x /tmp/tn`.
+`scripts/tn` needs Python and `TAUT_ADMIN_KEY`, which raygen's orbs have.
 
 One press, key or socket message is one trace. It holds the command, each request to Slack with its parameters and answer, each event, and the time until it shows. All times are UTC. Data arrives within 10 seconds and stays for 30 days; the traces around a bug report stay.
 

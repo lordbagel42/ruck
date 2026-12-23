@@ -30,10 +30,9 @@ runs:
           ~/packages
           ~/.rustup/toolchains/1.*
           ~/.cache/taut-cross/tools-*
-        key: tools-${{ steps.image.outputs.version }}-${{ hashFiles('native/rust-toolchain.toml', 'native/scripts/cross') }}-${{ inputs.packages }}
+        key: tools-${{ steps.image.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'scripts/cross') }}-${{ inputs.packages }}
     - if: steps.tools.outputs.cache-hit != 'true'
       shell: bash
-      working-directory: native
       env:
         PACKAGES: ${{ inputs.packages }}
         TARGET: ${{ inputs.target }}
@@ -62,15 +61,15 @@ runs:
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
           ~/.cargo/git
-          native/target
-        key: build-${{ inputs.name }}-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml', 'native/rust-toolchain.toml') }}-${{ github.sha }}
+          target
+        key: build-${{ inputs.name }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}-${{ github.sha }}
         restore-keys: |
-          build-${{ inputs.name }}-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml', 'native/rust-toolchain.toml') }}-
+          build-${{ inputs.name }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}-
           build-${{ inputs.name }}-
     # Cargo builds again what is newer than its last build, and a checkout makes every file new
     - shell: bash
       run: |
-        if last=$(cat native/target/commit) && git fetch -q --depth 1 origin "$last"; then
+        if last=$(cat target/commit) && git fetch -q --depth 1 origin "$last"; then
           git ls-files -z | xargs -0 touch -h -d 2020-01-01
           git diff -z --name-only "$last" HEAD | xargs -0r touch -c -h
         fi

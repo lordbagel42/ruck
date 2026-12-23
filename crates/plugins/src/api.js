@@ -1,5 +1,5 @@
 // The `taut` module that every plugin imports. The host evaluates this file once in each plugin's
-// VM and passes its native functions in. Types and docs for authors: native/plugins/taut.d.ts
+// VM and passes its native functions in. Types and docs for authors: plugins/taut.d.ts
 return {
   create(native, ui) {
     const hook = (name) => (fn) => {

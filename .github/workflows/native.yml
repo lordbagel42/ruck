@@ -7,9 +7,11 @@ on:
   push:
     branches: [main]
     paths: &paths
-      - native/**
-      - '!native/server/**'
-      - '!native/**/*.md'
+      - '**'
+      - '!server/**'
+      - '!.agents/**'
+      - '!.github/**'
+      - '!**/*.md'
       - .github/actions/native/**
       - .github/workflows/native.yml
   pull_request:
@@ -27,7 +29,6 @@ concurrency:
 defaults:
   run:
     shell: bash # with pipefail
-    working-directory: native
 
 jobs:
   lint:
@@ -56,7 +57,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git
-            native/target
+            target
           key: ${{ steps.setup.outputs.key }}
 
   test:
@@ -88,7 +89,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git
-            native/target
+            target
           key: ${{ steps.setup.outputs.key }}
 
   # on Linux, because this account gets no macOS runners
@@ -128,8 +129,8 @@ jobs:
         with:
           name: macos-aarch64
           path: |
-            native/target/package/*.tar.gz
-            native/target/package/*.dmg
+            target/package/*.tar.gz
+            target/package/*.dmg
           compression-level: 0
           retention-days: 7
           overwrite: true
@@ -166,7 +167,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: macos-aarch64
-          path: native/target/package
+          path: target/package
       - env:
           TAUT_UPDATE_KEY: ${{ secrets.TAUT_UPDATE_KEY }}
           TAUT_R2_KEY: ${{ secrets.TAUT_R2_KEY }}

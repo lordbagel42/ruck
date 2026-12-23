@@ -1,7 +1,7 @@
 //! A Slack workspace on this computer. It answers the same Web API methods and the same socket
 //! events as Slack, so the client runs its real code against it and nobody has to sign in.
 //!
-//! The control endpoints under `/mock/` make things happen: see `native/AGENTS.md`.
+//! The control endpoints under `/mock/` make things happen: see `AGENTS.md`.
 
 mod activity;
 mod apps;

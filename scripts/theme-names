@@ -1,6 +1,6 @@
 #!/bin/sh
 # Changes the old colour constants, such as `theme::BG`, to the functions that also know light mode.
-# Run it once on code that you wrote before the change: native/scripts/theme-names FILE...
+# Run it once on code that you wrote before the change: scripts/theme-names FILE...
 exec sed -i -E \
   -e 's/theme::STRONG\b/theme::text()/g' \
   -e 's/theme::(BG|RAISED|CANVAS|TEXT|MUTED|FAINT|LINK|SELECTED|GREEN|RED|DANGER|ORANGE|BORDER|EDGE|INPUT_EDGE|ACCENT|HOVER|PRESS|ACTIVE|YELLOW|SCRIM|SHADOW)\b/theme::\L\1\E()/g' \

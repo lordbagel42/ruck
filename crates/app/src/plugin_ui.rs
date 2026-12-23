@@ -41,7 +41,7 @@ pub fn blurred(content: El, strength: f32) -> El {
     )
 }
 
-/// Every plugin in `native/plugins`, which `build.rs` compiled.
+/// Every plugin in `plugins`, which `build.rs` compiled.
 pub const BUNDLED: &[Bundled] = include!(concat!(env!("OUT_DIR"), "/plugins.rs"));
 
 /// The inputs in plugin interfaces that someone edited. [`Shared`] has a copy of each, because

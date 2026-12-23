@@ -78,6 +78,6 @@ These rules are for the files in this folder:
 - Check the types and the style from the repository root:
 
 ```sh
-npx -y -p typescript@5.9 tsc -p native/plugins
-npx -y @biomejs/biome@2.6 check --write native/plugins
+npx -y -p typescript@5.9 tsc -p plugins
+npx -y @biomejs/biome@2.6 check --write plugins
 ```

@@ -8,7 +8,7 @@ exclude = ["vendor"]
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/jeremy46231/taut"
+repository = "https://github.com/lordbagel42/taut"
 publish = false
 
 [workspace.dependencies]

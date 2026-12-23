@@ -112,7 +112,7 @@ macro_rules! palette {
 
 pub const INK: Color = hex(0x1d_1c_1d);
 
-// Slack's own names are in the comments. `native/scripts/slack-reference --dt_color` lists them.
+// Slack's own names are in the comments. `scripts/slack-reference --dt_color` lists them.
 palette! {
     /// `base-pry`: the page.
     bg: hex(0x1a_1d_21), hex(0xff_ff_ff);

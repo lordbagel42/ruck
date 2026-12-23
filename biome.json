@@ -6,9 +6,9 @@
       "**",
       "!!**/dist",
       "!!**/.claude/worktrees",
-      "!**/*.icon",
       "!.agents/skills",
-      "!native/crates",
+      "!crates",
+      "!vendor",
       "!**/pnpm-lock.yaml"
     ]
   },
@@ -35,7 +35,7 @@
   },
   "overrides": [
     {
-      "includes": ["native/plugins/**"],
+      "includes": ["plugins/**"],
       "linter": {
         "domains": { "react": "none" },
         "rules": {

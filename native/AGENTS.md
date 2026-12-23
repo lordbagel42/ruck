@@ -105,6 +105,7 @@ Look up Rune methods in `/tmp/src/rune/docs/api-index.md` before you guess, for 
 
 ## Rules
 
+- Ship small changes without asking. When raygen asks for a small fix or a change of the look, and it is checked, commit it and push it to `main` at once. The push publishes a build to everybody, and he has approved that. Ask first only for a change that is large, risky or hard to undo.
 - Speed is the point. The UI thread never does I/O. Nothing runs per frame that can run per change. Rows are virtual, and memoized by `message.revision` and `State::look()`.
 - An idle window draws nothing. `poll` returns true only when something visible changed. Each poll may ask for a wake again, so ask for a fixed moment: a time that counts from now differs each time, and all of them wake the app.
 - `windows.rs` opens a channel, thread, canvas or list in a window of its own. All windows share one `State`. Before each turn of such a window, its `Views` (page, pane, overlay, lists of messages, menus) take the place of those of the main window, and go back after it. So a view needs no change, but what must differ by window belongs in `Views`. Work that needs the `Tx` of a window goes through `State::post`; `State::ask` does that for its answer. `State::in_window()` tells whether it is one of these windows.

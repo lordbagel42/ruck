@@ -5,7 +5,7 @@ use taut_slack::model::{Attachment, Message};
 
 use super::{Spot, body, files, glance};
 use crate::icons::Icon;
-use crate::menus::{self, Item};
+use crate::menus::{self, Item, Row};
 use crate::state::State;
 use crate::theme;
 
@@ -80,8 +80,7 @@ pub fn view(
             let Some(image) = attachment.image.as_ref().filter(|_| media) else {
                 return el();
             };
-            let picture = files::fitted(s, image, [TALL_WIDTH; 2], 12.0);
-            return hold(s, spot, message, attachment, picture.mb(6.0));
+            files::fitted(s, image, [TALL_WIDTH; 2], 12.0)
         }
     };
     let title = attachment.title.clone().unwrap_or_default();
@@ -89,6 +88,25 @@ pub fn view(
     let link = link.or(attachment.original_url.clone()).unwrap_or_default();
     let copied = link.clone();
     let id = attachment.id;
+    let remove = is_removable(s, message, attachment).then(|| remover(spot, message, id));
+    let card = card
+        .mb(6.0)
+        .on_secondary_press(move |s: &mut State, at, tx| {
+            let link = copied.clone();
+            let copy = Item::plain("Copy link", move |s, tx| {
+                menus::copy(s, link.clone(), "the link", tx);
+            });
+            let mut rows = Vec::new();
+            if let Some(remove) = remove.clone() {
+                rows.push(Item::plain("Remove preview", move |s, _| remove(s)).into());
+                rows.push(Row::Line);
+            }
+            rows.push(copy.into());
+            menus::show(s, rows, [at.x, at.y], tx);
+        });
+    if kind == Kind::Picture {
+        return removable(s, spot, message, attachment, card);
+    }
     let card = card
         .key(glance::key(spot, message.ts, id))
         .role("link")
@@ -99,17 +117,9 @@ pub fn view(
         .hover_border(theme::edge())
         .hover_group()
         .cursor(Cursor::Pointer)
-        .mb(6.0)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             glance::close(s);
             body::follow(s, &link, tx);
-        })
-        .on_secondary_press(move |s: &mut State, at, tx| {
-            let link = copied.clone();
-            let copy = Item::plain("Copy link", move |s, tx| {
-                menus::copy(s, link.clone(), "the link", tx);
-            });
-            menus::show(s, vec![copy.into()], [at.x, at.y], tx);
         });
     let card = if kind == Kind::Page && glance::is_worth_it(attachment) {
         let (spot, ts) = (spot.clone(), message.ts);
@@ -117,34 +127,54 @@ pub fn view(
     } else {
         card
     };
-    hold(s, spot, message, attachment, card)
+    removable(s, spot, message, attachment, card)
 }
 
 /// Slack lets authors take the preview of a link away again.
-fn hold(s: &State, spot: &Spot, message: &Message, attachment: &Attachment, card: El) -> El {
-    let mine = message.user.as_ref() == Some(&s.store().me);
-    if !mine || attachment.from_url.is_none() {
-        return card;
+fn is_removable(s: &State, message: &Message, attachment: &Attachment) -> bool {
+    message.user.as_ref() == Some(&s.store().me) && attachment.from_url.is_some()
+}
+
+fn remover(spot: &Spot, message: &Message, id: u32) -> impl Fn(&mut State) + Clone + 'static {
+    let (channel, ts) = (spot.channel.clone(), message.ts);
+    move |s| {
+        let cmd = s.store_mut().remove_attachment(&channel, ts, id);
+        s.send(cmd);
     }
-    let (channel, ts, id) = (spot.channel.clone(), message.ts, attachment.id);
+}
+
+/// Puts a button on the corner of a preview that takes it away, where the user may do that.
+/// Slack's button is white in the dark theme. This one has the look of the buttons over a message.
+pub(super) fn removable(
+    s: &State,
+    spot: &Spot,
+    message: &Message,
+    attachment: &Attachment,
+    preview: El,
+) -> El {
+    if !is_removable(s, message, attachment) {
+        return preview;
+    }
+    let id = attachment.id;
+    let remove = remover(spot, message, id);
     let cross = el()
         .key(format!("remove-preview-{id}"))
         .role("button")
-        .label("Remove the preview")
-        .help("Remove the preview")
+        .label("Remove preview")
+        .help("Remove preview")
         .cursor(Cursor::Pointer)
-        .pin(Some(-9.0), None, None, Some(-9.0))
+        .pin(None, Some(-9.0), Some(-9.0), None)
         .size(20.0, 20.0)
         .radius(10.0)
         .center()
-        .fill(theme::text())
+        .fill(theme::bg())
+        .hover_fill(theme::surface())
+        .border(1.0, theme::border())
+        .hover_border(theme::edge())
         .group_opacity(0.0, 1.0)
-        .child(Icon::Close.el(12.0, theme::bg()))
-        .on_press(move |s: &mut State| {
-            let cmd = s.store_mut().remove_attachment(&channel, ts, id);
-            s.send(cmd);
-        });
-    card.hover_group().child(cross)
+        .child(Icon::Close.el(12.0, theme::time()))
+        .on_press(move |s: &mut State| remove(s));
+    preview.hover_group().child(cross)
 }
 
 pub(super) fn name(attachment: &Attachment) -> El {

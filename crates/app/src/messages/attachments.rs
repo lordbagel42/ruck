@@ -158,33 +158,12 @@ fn one(s: &State, spot: &Spot, message: &Message, attachment: &Attachment) -> El
         let row = row().w_full().flex_wrap().gap(8.0).my(4.0).items_start();
         content = content.child(row.children(controls));
     }
-    let mut out = if quoted {
+    let out = if quoted {
         card(attachment, content)
     } else {
         frame(bar, content.children(footer(s, attachment)))
     };
-    // Slack lets authors take the preview of a link away again.
-    let mine = message.user.as_ref() == Some(&s.store().me);
-    if mine && attachment.from_url.is_some() {
-        let (channel, ts, id) = (spot.channel.clone(), message.ts, attachment.id);
-        out = out.child(
-            el().key(format!("remove-preview-{id}"))
-                .role("button")
-                .label("Remove the preview")
-                .help("Remove the preview")
-                .cursor(Cursor::Pointer)
-                .pin(Some(-20.0), Some(2.0), None, None)
-                .size(18.0, 18.0)
-                .center()
-                .group_opacity(0.0, 1.0)
-                .child(Icon::Close.el(14.0, theme::faint()))
-                .on_press(move |s: &mut State| {
-                    let cmd = s.store_mut().remove_attachment(&channel, ts, id);
-                    s.send(cmd);
-                }),
-        );
-    }
-    out
+    links::removable(s, spot, message, attachment, out)
 }
 
 /// The bar at the left side and what stands beside it.

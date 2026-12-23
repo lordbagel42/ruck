@@ -1337,3 +1337,46 @@ fn a_shared_message_opens_from_its_card_and_shows_more_in_place() {
     reader.rest();
     assert_eq!(reader.window.rt.state.here().as_deref(), Some("C0003SHIP"));
 }
+
+#[test]
+fn only_the_author_can_remove_the_preview_of_a_link() {
+    let mut reader = Reader::new("general");
+    let channel = reader.spot.channel.clone();
+    let url = "https://example.com/a-page";
+    let page = json!([{"id": 1, "from_url": url, "original_url": url, "title_link": url,
+        "title": "A page", "text": "What it says."}]);
+    for (user, rows) in [("UADA", 1), ("U0ME", 2)] {
+        let said = json!({"user": user, "text": url, "attachments": page});
+        let ts = {
+            let mock = reader.window.rt.state.mock.as_ref().unwrap();
+            Ts::parse(&mock.say(&channel, said)).unwrap()
+        };
+        reader.window.until("the message shows", |s| {
+            s.store().message(&channel, ts).is_some()
+        });
+        reader.rest();
+        let card = super::glance::key(&reader.spot, ts, 1);
+        let [x, y, ..] = {
+            let mut elements = reader.window.rt.elements().into_iter();
+            let found = elements.find(|it| it.key.as_deref() == Some(&*card));
+            found.expect("the preview shows").rect
+        };
+        reader.window.rt.secondary_down(x + 40.0, y + 40.0);
+        reader.window.rt.secondary_up(x + 40.0, y + 40.0);
+        reader.window.frame();
+        let words = texts(&reader.window);
+        let names = ["Remove preview", "Copy link"];
+        let shown = names
+            .iter()
+            .filter(|name| words.iter().any(|it| it == *name));
+        assert_eq!(shown.count(), rows, "{user}: {words:?}");
+        if user == "U0ME" {
+            reader.window.press(Key::Down);
+            reader.window.press(Key::Enter);
+            let store = reader.window.rt.state.store();
+            assert!(store.message(&channel, ts).unwrap().attachments.is_empty());
+        } else {
+            reader.window.press(Key::Escape);
+        }
+    }
+}

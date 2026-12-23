@@ -50,7 +50,7 @@ if [ "$(uname)" = Darwin ] || [ -n "${TAUT_CROSS:-}" ]; then
 	app=$root/Taut.app/Contents
 	mkdir -p "$app/MacOS" "$app/Resources/selfie_segmentation"
 	cp "$built/taut" "$app/MacOS/taut"
-	cp assets/icons/ruck.icns LICENSE "$app/Resources"
+	cp assets/icons/{ruck.icns,Assets.car} LICENSE "$app/Resources"
 	cp crates/huddle/assets/{README.md,LICENSE-APACHE-2.0} "$app/Resources/selfie_segmentation"
 	cat >"$app/Info.plist" <<-END
 		<?xml version="1.0" encoding="UTF-8"?>
@@ -65,6 +65,7 @@ if [ "$(uname)" = Darwin ] || [ -n "${TAUT_CROSS:-}" ]; then
 			<key>CFBundleShortVersionString</key><string>$number</string>
 			<key>CFBundleVersion</key><string>$stamp</string>
 			<key>CFBundleIconFile</key><string>ruck</string>
+			<key>CFBundleIconName</key><string>ruck</string>
 			<key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
 			<key>LSApplicationCategoryType</key><string>public.app-category.business</string>
 			<key>NSHighResolutionCapable</key><true/>

@@ -1,0 +1,17 @@
+{
+  "fill-specializations": [{ "value": "system-dark" }],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "pinwheel.svg",
+          "name": "pinwheel"
+        }
+      ],
+      "shadow": { "kind": "neutral", "opacity": 0.6 },
+      "translucency": { "enabled": true, "value": 0.2 }
+    }
+  ],
+  "supported-platforms": { "squares": "shared" }
+}

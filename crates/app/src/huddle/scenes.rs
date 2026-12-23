@@ -243,6 +243,18 @@ pub fn no_camera(s: &mut State, tx: &mut Tx) {
     });
 }
 
+/// macOS does not let Ruck use the camera.
+pub fn forbidden_camera(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, |s, tx| {
+        video::filmed(s, taut_huddle::Filming::Forbidden, tx)
+    });
+}
+
+/// The preferences over the huddle.
+pub fn preferences(s: &mut State, tx: &mut Tx) {
+    pose(s, tx, super::open_preferences);
+}
+
 pub fn plain(s: &mut State, tx: &mut Tx) {
     then(s, tx, |_, _| {});
 }

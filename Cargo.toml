@@ -26,6 +26,7 @@ rune-highlights = { git = "https://github.com/anomalyco/rune", rev = "af2e602af2
 procwatch = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
 rune-audio = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
+rune-media-av = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db", default-features = false }
 rune-objc = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
 
 axum = { version = "0.8", features = ["ws"] }

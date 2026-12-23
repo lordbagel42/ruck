@@ -1,6 +1,7 @@
 //! The videos of a huddle: where they show, which of them the call receives, and the user's own.
 
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc;
@@ -308,6 +309,11 @@ impl Videos {
 pub const NO_CAMERA: &str = "No cameras found. Make sure your camera is connected and that you’ve \
     granted permission to share video with Ruck.";
 
+pub const FORBIDDEN: &str = "macOS does not let Ruck use your camera. Turn on Ruck in System Settings, \
+    under Privacy & Security, Camera.";
+/// That page of the settings.
+const PRIVACY: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera";
+
 /// What to do about a camera that does not start.
 fn busy(why: &str) -> String {
     format!(
@@ -443,6 +449,7 @@ pub fn look_at(s: &mut State, id: Option<String>) {
     let film = taut_huddle::preview(film, move |event| {
         let problem = match event {
             Filming::Missing => Some(NO_CAMERA.to_owned()),
+            Filming::Forbidden => Some(FORBIDDEN.to_owned()),
             Filming::Failed(why) => Some(busy(&why)),
             Filming::Runs(..) | Filming::Ended => None,
         };
@@ -540,6 +547,12 @@ pub fn filmed(s: &mut State, news: Filming, tx: &mut Tx) {
         Filming::Missing => {
             live.videos.camera = None;
             s.toast(NO_CAMERA.to_owned(), tx);
+        }
+        Filming::Forbidden => {
+            live.videos.camera = None;
+            let open: overlay::Run = Rc::new(|s, tx| s.browse(PRIVACY, tx));
+            let button = Some(("Open settings", open));
+            overlay::toast_with(s, FORBIDDEN.to_owned(), button, tx);
         }
         Filming::Failed(why) => {
             live.videos.camera = None;

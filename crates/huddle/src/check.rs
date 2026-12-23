@@ -371,7 +371,7 @@ impl Test {
 fn stopped(film: &Filming) -> Option<Outcome> {
     match film {
         Filming::Runs(..) => None,
-        Filming::Missing => Some(Outcome::Denied),
+        Filming::Missing | Filming::Forbidden => Some(Outcome::Denied),
         Filming::Ended | Filming::Failed(_) => Some(Outcome::Failed),
     }
 }

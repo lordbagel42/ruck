@@ -5487,6 +5487,7 @@ dependencies = [
  "rten",
  "rten-tensor",
  "rtrb",
+ "rune-media-av",
  "serde_json",
  "sonora",
  "str0m",

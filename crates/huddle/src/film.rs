@@ -242,7 +242,7 @@ fn open(film: &Film) -> Box<dyn Source> {
     }
 }
 
-/// Why there are no pictures of a camera: there is none, or the user may not use it.
+/// Why there are no pictures of a camera: there is none.
 #[derive(Debug)]
 pub struct Missing;
 
@@ -253,6 +253,18 @@ impl std::fmt::Display for Missing {
 }
 
 impl std::error::Error for Missing {}
+
+/// The system does not let Ruck use the camera, with its answer. Only macOS does this.
+#[derive(Debug)]
+pub struct Forbidden(pub String);
+
+impl std::fmt::Display for Forbidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "The system does not allow the camera ({})", self.0)
+    }
+}
+
+impl std::error::Error for Forbidden {}
 
 /// The cameras of this machine. Asking the system can take a while.
 pub fn cameras() -> Vec<crate::Device> {

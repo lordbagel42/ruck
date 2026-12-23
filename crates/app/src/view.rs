@@ -542,6 +542,12 @@ pub const SCENES: &[Scene] = &[
     ("huddle-no-camera", |s| {
         s.scene = Some(huddle::scenes::no_camera);
     }),
+    ("huddle-forbidden-camera", |s| {
+        s.scene = Some(huddle::scenes::forbidden_camera);
+    }),
+    ("huddle-preferences", |s| {
+        s.scene = Some(huddle::scenes::preferences);
+    }),
     ("huddle-share", |s| s.scene = Some(huddle::scenes::share)),
     ("huddle-draw", |s| s.scene = Some(huddle::scenes::draw)),
     ("huddle-sharing", |s| {

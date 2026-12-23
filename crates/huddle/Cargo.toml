@@ -35,6 +35,9 @@ nokhwa = { version = "0.10.11", default-features = false, features = ["input-nat
 str0m = { workspace = true, features = ["vendored"] }
 xcap = "0.10"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rune-media-av = { workspace = true, features = ["macos-media"] }
+
 [dev-dependencies]
 serde_json.workspace = true
 reqwest.workspace = true

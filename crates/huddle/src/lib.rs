@@ -88,16 +88,21 @@ pub enum Filming {
     Runs(usize, usize),
     /// They ended by themselves, for example because the user stopped the share on the desktop.
     Ended,
-    /// There is no camera, or the user may not use it.
+    /// There is no camera.
     Missing,
+    /// The system does not let Ruck use the camera.
+    Forbidden,
     Failed(String),
 }
 
 impl From<codec::Error> for Filming {
     fn from(error: codec::Error) -> Self {
-        match error.is::<film::Missing>() {
-            true => Self::Missing,
-            false => Self::Failed(error.to_string()),
+        if error.is::<film::Missing>() {
+            Self::Missing
+        } else if error.is::<film::Forbidden>() {
+            Self::Forbidden
+        } else {
+            Self::Failed(error.to_string())
         }
     }
 }

@@ -488,6 +488,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             Filming::Runs(..) => {}
             Filming::Ended => ended = true,
             Filming::Missing => session.problem = Some("No cameras found".to_owned()),
+            Filming::Forbidden => session.problem = Some(huddle::video::FORBIDDEN.to_owned()),
             Filming::Failed(why) => session.problem = Some(why),
         }
     }

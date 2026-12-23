@@ -1,19 +1,18 @@
 //! Cameras and screens on macOS and Windows.
 
+#[cfg(target_os = "macos")]
+use std::sync::mpsc::channel;
 use std::{
-    sync::{
-        Arc,
-        mpsc::{RecvTimeoutError, channel},
-    },
+    sync::{Arc, mpsc::RecvTimeoutError},
     time::{Duration, Instant},
 };
 
 use nokhwa::{
     Camera,
-    utils::{
-        ApiBackend, CameraFormat, CameraInfo, FrameFormat, RequestedFormat, RequestedFormatType,
-    },
+    utils::{CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType},
 };
+#[cfg(target_os = "macos")]
+use rune_media_av::camera::Camera as System;
 use xcap::{FrameBufferPool, Monitor, VideoRecorderOptions};
 
 use crate::{
@@ -22,6 +21,9 @@ use crate::{
     film::{Feed, Film, Input, Missing, Source},
     pixels::{Layout, convert},
 };
+
+#[cfg(target_os = "macos")]
+use crate::film::Forbidden;
 
 /// How long a screen may take until its first picture.
 const FIRST: Duration = Duration::from_secs(10);
@@ -49,22 +51,32 @@ impl Source for Capture {
     }
 }
 
-/// The name that stays the same when the user connects another camera.
-fn id(info: &CameraInfo) -> String {
-    let id = info.misc();
-    if id.is_empty() { info.human_name() } else { id }
+/// The cameras, and how to open each one. The ID of a camera stays the same when the user connects
+/// another one.
+#[cfg(not(target_os = "macos"))]
+fn found() -> Vec<(CameraIndex, Device)> {
+    let all = nokhwa::query(nokhwa::utils::ApiBackend::Auto).unwrap_or_default();
+    let named = |info: nokhwa::utils::CameraInfo| {
+        let (id, name) = (info.misc(), info.human_name());
+        let id = if id.is_empty() { name.clone() } else { id };
+        (info.index().clone(), Device { id, name })
+    };
+    all.into_iter().map(named).collect()
 }
 
-fn found() -> Vec<CameraInfo> {
-    nokhwa::query(ApiBackend::Auto).unwrap_or_default()
+/// The same with the one that the system uses first. Rune also finds a camera with a cable on
+/// macOS 13, which nokhwa does not.
+#[cfg(target_os = "macos")]
+fn found() -> Vec<(CameraIndex, Device)> {
+    let named = |camera: rune_media_av::camera::CameraDevice| {
+        let (id, name) = (camera.id().to_owned(), camera.name().to_owned());
+        (CameraIndex::String(id.clone()), Device { id, name })
+    };
+    System::devices().into_iter().map(named).collect()
 }
 
 pub fn cameras() -> Vec<Device> {
-    let named = |info: CameraInfo| Device {
-        id: id(&info),
-        name: info.human_name(),
-    };
-    found().into_iter().map(named).collect()
+    found().into_iter().map(|(_, device)| device).collect()
 }
 
 pub fn screens() -> Vec<Device> {
@@ -81,22 +93,30 @@ pub fn screens() -> Vec<Device> {
 
 /// Asks the user to let Ruck use the camera, and tells whether somebody still waits for it. Only
 /// macOS asks, and only once.
+#[cfg(target_os = "macos")]
 fn ask(feed: &Feed) -> Result<bool, Error> {
-    if nokhwa::nokhwa_check() {
-        return Ok(true);
-    }
+    use rune_media_av::recorder::MediaPermission;
+
     let (tell, told) = channel();
-    nokhwa::nokhwa_initialize(move |allowed| {
-        let _ = tell.send(allowed);
+    System::request_permission(move |answer| {
+        let _ = tell.send(answer);
     });
     while feed.wanted() {
         match told.recv_timeout(LOOK) {
-            Ok(true) => return Ok(true),
+            Ok(MediaPermission::Granted) => return Ok(true),
+            Ok(answer) => return Err(Forbidden(format!("{answer:?}")).into()),
             Err(RecvTimeoutError::Timeout) => {}
-            _ => return Err(Missing.into()),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Forbidden("no answer".to_owned()).into());
+            }
         }
     }
     Ok(false)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn ask(_: &Feed) -> Result<bool, Error> {
+    Ok(true)
 }
 
 /// The format nearest to what the film needs. A camera often gives few pictures of a large size
@@ -125,19 +145,20 @@ fn layout(format: FrameFormat) -> Option<Layout> {
 }
 
 fn camera(wanted: Option<&str>, film: &Film, feed: &Arc<Feed>) -> Result<(), Error> {
-    let mut cameras = found();
-    let at = cameras
-        .iter()
-        .position(|info| Some(id(info).as_str()) == wanted);
-    if cameras.is_empty() {
-        return Err(Missing.into());
-    }
+    // First, because the system can hide its cameras until the user allows them.
     if !ask(feed)? {
         return Ok(());
     }
-    let info = cameras.swap_remove(at.unwrap_or(0));
+    let mut cameras = found();
+    let at = cameras
+        .iter()
+        .position(|(_, device)| Some(device.id.as_str()) == wanted);
+    if cameras.is_empty() {
+        return Err(Missing.into());
+    }
+    let (index, _) = cameras.swap_remove(at.unwrap_or(0));
     let any = RequestedFormat::with_formats(RequestedFormatType::None, &KINDS);
-    let mut camera = Camera::new(info.index().clone(), any)?;
+    let mut camera = Camera::new(index, any)?;
     if let Some(format) = nearest(&camera.compatible_camera_formats()?, film) {
         let exact = RequestedFormatType::Exact(format);
         camera.set_camera_requset(RequestedFormat::with_formats(exact, &KINDS))?;

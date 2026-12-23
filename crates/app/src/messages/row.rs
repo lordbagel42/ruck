@@ -132,7 +132,8 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
     let hovered = ui.is_hovered(spot, message.ts);
     (hovered, hovered && crate::overlay::covers_messages(s)).hash(&mut hash);
     ui.is_stepped(spot, message.ts).hash(&mut hash);
-    ui.is_marked(spot, message.ts).hash(&mut hash);
+    let marked = ui.marked(spot, message.ts);
+    marked.map(|marked| marked.fades).hash(&mut hash);
     spot.shows_thread(s, message.ts).hash(&mut hash);
     ui.folds().hash(&mut hash);
     ui.media.version(spot, message.ts).hash(&mut hash);
@@ -626,12 +627,20 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
     };
     let (place, ts) = (spot.clone(), message.ts);
     let channel = spot.channel.clone();
+    // It lies over the colour that the row has, which can be yellow, too.
+    let glow = s.messages.marked(spot, ts).map(|marked| {
+        el().inert()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(theme::edit_wash())
+            .live_opacity(&marked.glow)
+    });
     let mut out = col()
         .w_full()
         .role("listitem")
         .label(super::spoken::say(s, &spot.channel, message))
         .px(EDGE)
         .hover_fill(theme::surface())
+        .children(glow)
         .children(labels)
         .child(line)
         .on_hover_change(move |s: &mut State, on, tx: &mut Tx| {
@@ -645,8 +654,6 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         });
     if edits {
         out = out.fill(theme::edit_wash());
-    } else if s.messages.is_marked(spot, message.ts) {
-        out = out.fill(theme::mention_wash());
     } else if spot.shows_thread(s, message.ts) {
         out = out
             .fill(theme::yellow_wash())

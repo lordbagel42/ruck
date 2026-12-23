@@ -32,8 +32,9 @@ pub mod when;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
-use rune::Tx;
+use rune::{Tween, Tx};
 use rustc_hash::{FxHashMap, FxHashSet};
 use taut_slack::engine::{Event, Todo};
 use taut_slack::model::{Delivery, Message};
@@ -48,8 +49,8 @@ pub use row::Spot;
 use crate::state::{Page, Pane, State, Tab};
 use crate::{cards, documents};
 
-/// How long a message that the user jumped to stays marked.
-const MARK_SECS: f64 = 2.5;
+/// How long the light on a message that the user jumped to grows and fades, as in Slack.
+const GLOW_SECS: [f64; 2] = [0.6, 2.4];
 /// How far below the top the first new message opens.
 const NEW_FROM_TOP: f32 = 80.0;
 /// About how many messages fit in a list.
@@ -62,9 +63,9 @@ type Place = Option<(String, f32)>;
 pub struct Ui {
     /// What reads words of a message aloud.
     voice: Option<std::process::Child>,
-    /// The thread that opens now and the reply that it opens at. A loaded thread that begins at its
-    /// end does not scroll again in the same frame.
-    pub reply: Option<(Ts, Ts)>,
+    /// The message at which the channel (`None`) or the thread that opens now begins. Rune scrolls
+    /// to an end after all else in a frame, so a list that begins there does not jump any more.
+    pub jump: Option<(Option<Ts>, Ts)>,
     /// The lists that are open: of the page, of the side pane and of the split card.
     open: Vec<Reading>,
     /// The reader's place in each conversation and thread they left.
@@ -76,7 +77,7 @@ pub struct Ui {
     glance: Option<glance::Glance>,
     /// The pointer left the message for a menu that it opened.
     hover_held: bool,
-    marked: Option<(Spot, Ts, f64)>,
+    marked: Option<Marked>,
     looks: RefCell<look::Cache>,
     lexer: RefCell<rune_highlights::Highlighter>,
     rules: RefCell<Rc<look::Rules>>,
@@ -116,6 +117,30 @@ enum Goal {
 enum Side {
     Above,
     Below,
+}
+
+/// A message that the user jumped to, under a light.
+struct Marked {
+    spot: Spot,
+    ts: Ts,
+    fades: bool,
+    /// The end of this part of the light.
+    until: f64,
+    glow: Tween<f32>,
+}
+
+impl Marked {
+    fn new(spot: Spot, ts: Ts, fades: bool, now: f64) -> Self {
+        let secs = GLOW_SECS[usize::from(fades)];
+        let [from, to] = if fades { [1.0, 0.0] } else { [0.0, 1.0] };
+        Self {
+            spot,
+            ts,
+            fades,
+            until: now + secs,
+            glow: Tween::linear(from, to, Duration::from_secs_f64(secs)),
+        }
+    }
 }
 
 /// The reader's place in one open list.
@@ -177,8 +202,9 @@ impl Ui {
         self.stepped.is_some() && self.is_hovered(spot, ts)
     }
 
-    fn is_marked(&self, spot: &Spot, ts: Ts) -> bool {
-        matches!(&self.marked, Some((place, at, _)) if *at == ts && place == spot)
+    fn marked(&self, spot: &Spot, ts: Ts) -> Option<&Marked> {
+        let marked = self.marked.as_ref();
+        marked.filter(|marked| marked.ts == ts && marked.spot == *spot)
     }
 
     fn new_line(&self, spot: &Spot) -> Option<Ts> {
@@ -456,8 +482,8 @@ pub fn opened(s: &mut State, tx: &mut Tx) {
         if s.messages.reading(&spot).is_some() {
             continue;
         }
-        let goal = match s.messages.reply {
-            Some((root, ts)) if spot.thread == Some(root) => Goal::Message { ts, mark: true },
+        let goal = match s.messages.jump {
+            Some((thread, ts)) if spot.thread == thread => Goal::Message { ts, mark: true },
             _ => Goal::Open,
         };
         let mut reading = Reading::new(spot.clone(), goal);
@@ -597,10 +623,10 @@ fn aim(s: &mut State, spot: &Spot, tx: &mut Tx) {
             .debug("goal", &goal);
     });
     let above = line.map(|_| Side::Above);
-    let until = tx.clock() + MARK_SECS;
     if let Some(ts) = mark {
-        s.messages.marked = Some((spot.clone(), ts, until));
-        tx.wake_at(until);
+        let marked = Marked::new(spot.clone(), ts, false, tx.clock());
+        tx.wake_at(marked.until);
+        s.messages.marked = Some(marked);
     }
     if let Some(reading) = s.messages.reading_mut(spot) {
         reading.goal = None;
@@ -764,13 +790,14 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.messages.minute.replace(minute) != Some(minute);
     // Each poll must ask for the same moment. Those that differ all wake the app, each minute anew.
     tx.wake_at_unix((minute + 1) * 60_000);
-    if let Some((_, _, until)) = &s.messages.marked {
-        if now >= *until {
-            s.messages.marked = None;
-            changed = true;
-        } else {
-            tx.wake_at(*until);
+    if let Some(marked) = s.messages.marked.take_if(|marked| now >= marked.until) {
+        changed = true;
+        if !marked.fades {
+            s.messages.marked = Some(Marked::new(marked.spot, marked.ts, true, now));
         }
+    }
+    if let Some(marked) = &s.messages.marked {
+        tx.wake_at(marked.until);
     }
     if s.messages.hover_held && !crate::overlay::covers_messages(s) {
         s.messages.hover_held = false;

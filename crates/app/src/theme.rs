@@ -233,7 +233,7 @@ palette! {
     custom_wash: alpha(hex(0x1d_9b_d1), 0.1), alpha(hex(0x1d_9b_d1), 0.1);
     /// The row of a message that is pinned, saved or also sent to the channel.
     pinned: alpha(hex(0xf2_c7_44), 0.1), alpha(hex(0xf2_c7_44), 0.2);
-    /// The row of a message that the user edits.
+    /// The row of a message that the user edits, and the light on one that they jumped to.
     edit_wash: alpha(hex(0xf2_c7_44), 0.2), alpha(hex(0xf2_c7_44), 0.2);
     /// The line above new messages.
     new_line: hex(0xde_4e_2b), hex(0xe0_1e_5a);

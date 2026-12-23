@@ -297,7 +297,9 @@ impl State {
             (Pane::Channel(id), Some(ts)) => s.open_message(id, ts, tx),
             (Pane::Channel(id), None) => s.open_channel(id, tx),
             (Pane::Thread { channel, root }, at) => {
+                s.messages.jump = at.map(|ts| (Some(*root), ts));
                 s.open_thread(channel, *root, tx);
+                s.messages.jump = None;
                 if let Some(ts) = at {
                     messages::show_reply(s, channel, *root, ts, tx);
                 }

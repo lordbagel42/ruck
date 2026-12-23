@@ -1136,7 +1136,7 @@ impl State {
             return;
         }
         let spot = messages::Spot::new(self, channel, Some(root));
-        let part = match self.messages.reply {
+        let part = match self.messages.jump {
             Some((_, ts)) => Some(Part::Around(ts)),
             None if messages::is_open(self, &spot) => None,
             None => messages::place_in(self, &spot),
@@ -1181,7 +1181,9 @@ impl State {
         self.tabs_mut().leave(channel);
         let cmd = self.store_mut().open_at(channel, ts);
         self.send(cmd);
+        self.messages.jump = Some((None, ts));
         self.show_channel(channel, tx);
+        self.messages.jump = None;
         messages::show(self, channel, ts, tx);
     }
 
@@ -1212,9 +1214,9 @@ impl State {
         if !self.in_split && !alone && !self.shows_channel(channel) {
             self.open_channel(channel, tx);
         }
-        self.messages.reply = Some((root, ts));
+        self.messages.jump = Some((Some(root), ts));
         self.open_thread(channel, root, tx);
-        self.messages.reply = None;
+        self.messages.jump = None;
         messages::show_reply(self, channel, root, ts, tx);
     }
 

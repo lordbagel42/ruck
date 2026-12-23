@@ -405,7 +405,15 @@ fn a_jump_to_an_old_message_leads_back_to_the_newest() {
     });
     let y = reader.top_of(old).expect("the old message shows");
     assert!((250.0..500.0).contains(&y), "in the middle, not at {y}");
-    assert!(reader.window.rt.state.messages.is_marked(&reader.spot, old));
+    assert!(
+        reader
+            .window
+            .rt
+            .state
+            .messages
+            .marked(&reader.spot, old)
+            .is_some()
+    );
 
     reader.window.click("jump-end");
     let spot = reader.spot.clone();
@@ -415,6 +423,48 @@ fn a_jump_to_an_old_message_leads_back_to_the_newest() {
     });
     reader.rest();
     assert!(reader.top_of(newest).is_some(), "back at the end");
+}
+
+#[test]
+fn a_search_result_shows_its_message_in_the_channel_that_was_open() {
+    let mut reader = Reader::new("general");
+    let mock = reader.window.rt.state.mock.as_ref().unwrap();
+    let channel = reader.spot.channel.clone();
+    let say = |text: &str| {
+        let ts = mock.say(&channel, json!({"user": "UADA", "text": text}));
+        Ts::parse(&ts).unwrap()
+    };
+    let root = say("The start of a thread");
+    let mut last = root;
+    for at in 0..40 {
+        last = say(&format!("Something else {at}"));
+    }
+    let reply = json!({"user": "UADA", "text": "A reply", "thread_ts": root});
+    mock.say(&channel, reply);
+    reader.window.until("the messages arrive", |s| {
+        s.store().message(&channel, last).is_some()
+    });
+    reader.rest();
+    assert!(reader.top_of(last).is_some() && reader.top_of(root).is_none());
+    // The channel has all messages already, also when it opens again.
+    for with_thread in [false, true] {
+        reader
+            .window
+            .run(|s, tx| s.go(crate::state::Page::Search, tx));
+        reader.rest();
+        reader.window.run(|s, tx| match with_thread {
+            true => s.open_start(&channel, root, tx),
+            false => s.open_message(&channel, root, tx),
+        });
+        reader.rest();
+        let y = reader.top_of(root).expect("the message shows");
+        assert!((150.0..600.0).contains(&y), "in the middle, not at {y}");
+        reader.window.run(|s, tx| s.open_channel(&channel, tx));
+        reader
+            .window
+            .run(|s, tx| super::to_end(s, &super::Spot::new(s, &channel, None), tx));
+        reader.rest();
+    }
 }
 
 /// Says many short things in a thread of #general and gives the time of each.

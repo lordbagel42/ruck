@@ -43,6 +43,8 @@ pub struct Item {
     pub icon: Option<Icon>,
     /// Shows this emoji in place of the icon.
     pub emoji: String,
+    /// The address of the picture of an app. Empty for one without a picture.
+    pub app: Option<Box<str>>,
     /// Whose picture it shows.
     pub user: Option<Id>,
     pub danger: bool,
@@ -82,6 +84,7 @@ impl Item {
             label: label.into(),
             icon: Some(icon),
             emoji: String::new(),
+            app: None,
             user: None,
             danger: false,
             off: false,
@@ -128,6 +131,11 @@ impl Item {
 
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn app(mut self, picture: &str) -> Self {
+        self.app = Some(picture.into());
         self
     }
 
@@ -856,7 +864,9 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool, large: b
         let user = s.store().user(user).cloned();
         ui::avatar(&s.pictures, user.as_deref(), 20.0)
     });
+    let app = item.app.as_ref();
     line = line
+        .children(app.map(|url| blocks::shortcuts::icon(s, url, 20.0)))
         .children(person)
         .children(item.icon.map(|icon| {
             if !item.emoji.is_empty() {
@@ -937,6 +947,7 @@ fn plugin_rows<T: Clone + 'static>(
             label: entry.label.clone(),
             icon: entry.icon.as_deref().and_then(Icon::named),
             emoji: String::new(),
+            app: None,
             user: None,
             danger: false,
             off: false,

@@ -215,7 +215,7 @@ impl World {
                     {"app_id": "ADEPLOY", "app_name": "Deploy Bot", "teams": [self.team["id"]], "actions": [
                         {"action_id": "Aa0DEPLOY", "name": "Plan a release", "description": "Choose a service and a day", "type": "global_action", "callback_id": "plan"},
                         {"action_id": "Aa0FIX", "name": "Make a task", "description": "Keep this message as a task", "type": "message_action", "callback_id": "task"}]},
-                    {"app_id": OWL, "app_name": "Owl", "teams": [], "actions": [
+                    {"app_id": OWL, "app_name": "Owl", "icons": {"image_72": format!("{}/public/avatar/{OWL}.png", self.base())}, "teams": [], "actions": [
                         {"action_id": "owl-reply", "name": "Reply anonymously", "description": "", "type": "message_action"},
                         {"action_id": "owl-react", "name": "React anonymously", "description": "", "type": "message_action"}]},
                 ],

@@ -409,8 +409,9 @@ pub fn action_rows(s: &State, on: &Option<(Id, Ts)>) -> Vec<Row> {
     actions
         .map(|run| {
             let (name, app, on) = (run.name.clone(), run.app_name.clone(), on.clone());
+            let picture = run.icon.clone();
             let item = Item::plain(name, move |s, tx| run_action(s, &run, on.clone(), tx));
-            item.detail(app).into()
+            item.app(&picture).detail(app).into()
         })
         .collect()
 }

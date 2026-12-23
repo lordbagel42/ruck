@@ -164,20 +164,25 @@ pub fn view(s: &State) -> El {
     )
 }
 
+/// The picture of an app, or a sign for one without.
+pub fn icon(s: &State, url: &str, size: f32) -> El {
+    let radius = size / 4.5;
+    if !url.is_empty() {
+        return messages::files::square(s, url, size, radius);
+    }
+    row()
+        .size(size, size)
+        .center()
+        .radius(radius)
+        .fill(theme::surface())
+        .child(Icon::Apps.el(size * 0.6, theme::text()))
+}
+
 fn line(s: &State, at: usize, action: AppAction, active: bool) -> El {
     let color = |normal| if active { theme::on_color() } else { normal };
     let words = |words: &str, font, ink| {
         let words = text(words.to_owned()).font(font).color(color(ink));
         words.shrink().truncate()
-    };
-    let icon = match action.icon.as_str() {
-        "" => row()
-            .size(36.0, 36.0)
-            .center()
-            .radius(8.0)
-            .fill(theme::surface())
-            .child(Icon::Apps.el(20.0, theme::text())),
-        url => messages::files::square(s, url, 36.0, 8.0),
     };
     let line = row()
         .key(row_key(at))
@@ -191,7 +196,7 @@ fn line(s: &State, at: usize, action: AppAction, active: bool) -> El {
         .gap(12.0)
         .center_y()
         .radius(6.0)
-        .child(icon)
+        .child(icon(s, &action.icon, 36.0))
         .child(
             col()
                 .grow(1.0)

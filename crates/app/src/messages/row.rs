@@ -25,7 +25,6 @@ const GUTTER: f32 = 36.0;
 /// The room at both sides of a row.
 const EDGE: f32 = 16.0;
 pub const HIDDEN: &str = "You’re hiding messages from this person.";
-const QUICK: [&str; 3] = ["white_check_mark", "eyes", "raised_hands"];
 
 /// Where a message shows. One message can be in the channel, in the thread pane and in the split
 /// card at once.
@@ -1193,32 +1192,6 @@ fn replies(s: &State, spot: &Spot, message: &Message) -> El {
         .on_press(move |s: &mut State, tx: &mut Tx| s.open_thread(&channel, root, tx))
 }
 
-/// The reactions that one press gives. The user picks them in Slack's settings.
-fn quick(s: &State) -> Vec<String> {
-    let store = s.store();
-    let shown = store.pref("user_customized_quick_reactions_display_feature");
-    if shown.is_null() || shown == 0 || shown == "0" {
-        return Vec::new();
-    }
-    if store.pref_on(
-        "user_customized_quick_reactions_use_frequently_used_emoji",
-        false,
-    ) {
-        return crate::emoji_picker::frequent(&store, 3);
-    }
-    let keys = [
-        "user_customized_quick_reactions_emoji_1",
-        "user_customized_quick_reactions_emoji_2",
-        "user_customized_quick_reactions_emoji_3",
-    ];
-    let chosen = keys.into_iter().zip(QUICK).map(|(key, usual)| {
-        let name = store.pref(key).as_str().filter(|name| !name.is_empty());
-        name.unwrap_or(usual).trim_matches(':').to_owned()
-    });
-    chosen.collect()
-}
-
-/// The buttons over a hovered message.
 /// The one button for every action, in the simplified layout.
 fn actions_button(spot: &Spot, ts: Ts) -> El {
     let key = spot.more_key(ts);
@@ -1241,6 +1214,7 @@ fn actions_button(spot: &Spot, ts: Ts) -> El {
         })
 }
 
+/// The buttons over a hovered message. raygen does not want Slack's quick reactions here.
 fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
     let (prefix, ts) = (spot.prefix(), message.ts);
     // A line of Slack itself has nothing to answer or to forward.
@@ -1258,15 +1232,6 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
         .border(1.0, theme::border())
         .shadow(1.0, 2.0, theme::shadow())
         .cursor(Cursor::Default);
-    for name in quick(s) {
-        let channel = spot.channel.clone();
-        bar = bar.child(
-            tool(format!("quick-{name}"), &format!("React with :{name}:"))
-                .w(30.0)
-                .child(body::emoji(s, &name, 18.0))
-                .on_press(move |s: &mut State| s.react(&channel, ts, &name)),
-        );
-    }
     let anchor = format!("{prefix}react-{ts}");
     let (channel, key) = (spot.channel.clone(), anchor.clone());
     bar = bar.child(

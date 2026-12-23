@@ -1148,13 +1148,6 @@ const MESSAGES: &[Part] = &[
         true,
         "Convert my typed emoticons to emoji, so :D becomes 😄",
     ),
-    Part::Check(Check {
-        setting: Setting::Slack("user_customized_quick_reactions_display_feature", "1", "0"),
-        label: "Show one-click reactions on messages",
-        note: "",
-        default: true,
-        indent: false,
-    }),
     Part::Line,
     Part::Head("Inline media & links"),
     Part::Gap(4.0),

@@ -84,7 +84,7 @@ pub fn has_contents() -> bool {
 /// Ruck does with it.
 fn topic(name: &str) -> Option<Topic> {
     Some(match name {
-        "error" | "panic" | "crash" | "plugin" | "update" => Topic::Errors,
+        "error" | "panic" | "crash" | "plugin" | "update" | "handover" => Topic::Errors,
         "problem" => Topic::Refusals,
         "connection" | "socket opened" => Topic::Connection,
         "slow view" => Topic::Speed,

@@ -596,6 +596,10 @@ impl State {
 
     /// The app closes. Waits until everything is saved.
     pub fn quit(&mut self) {
+        // The new build has the files already.
+        if self.handover.is_some() {
+            return;
+        }
         // What the main window shows is what the next start opens.
         crate::windows::leave(self, None);
         self.quits();

@@ -29,9 +29,17 @@ impl Banner {
     }
 }
 
+/// Keeps the windows on the screen when the app gives up its place in the Dock, which hides them
+/// otherwise. Call it on the main thread.
+pub fn keep_windows() {
+    system::keep_windows();
+}
+
 #[cfg(not(target_os = "macos"))]
 mod system {
     use rune_notify::Notification;
+
+    pub fn keep_windows() {}
 
     pub fn post(banner: super::Banner) {
         let mut notification = Notification::new(banner.id, banner.title)
@@ -51,7 +59,8 @@ mod system {
 
     use rune_objc::cf::NSString;
     use rune_objc::{
-        AnyObject, BOOL, Block, RcBlock, Retained, autoreleasepool, class, from_objc_bool, msg_send,
+        AnyObject, BOOL, Block, NO, RcBlock, Retained, autoreleasepool, class, from_objc_bool,
+        msg_send,
     };
 
     use super::Banner;
@@ -77,6 +86,20 @@ mod system {
                     requestAuthorizationWithOptions: OPTIONS,
                     completionHandler: done.as_ptr()
                 ];
+            }
+        });
+    }
+
+    pub fn keep_windows() {
+        // SAFETY: each message has the arguments of its method in Apple's headers, and `at` is
+        // under the count of an array that does not change.
+        autoreleasepool(|| unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let windows: *mut AnyObject = msg_send![app, windows];
+            let count: usize = msg_send![windows, count];
+            for at in 0..count {
+                let window: *mut AnyObject = msg_send![windows, objectAtIndex: at];
+                let _: () = msg_send![window, setCanHide: NO];
             }
         });
     }

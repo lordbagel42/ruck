@@ -32,7 +32,7 @@ use taut_slack::trace::{self, What};
 use crate::launch::Launch;
 use crate::state::State;
 use crate::whats_new::{self, Change};
-use crate::{desktop, theme, times};
+use crate::{desktop, handover, theme, times};
 
 /// The UTC time of the build, such as 202612221530.
 const BUILD: Option<&str> = option_env!("TAUT_BUILD");
@@ -412,7 +412,9 @@ pub fn apply(launch: &Launch) {
         if changed {
             return Ok(true);
         }
-        Ok(!rune::is_headless() && loads_at_start() && place.install(now)?)
+        // Behind a handover, a window waits already.
+        let handed = std::env::var_os(handover::READY).is_some();
+        Ok(!rune::is_headless() && !handed && loads_at_start() && place.install(now)?)
     });
     match changed {
         Ok(true) => {}
@@ -446,7 +448,7 @@ fn loads_at_start() -> bool {
     told.recv_timeout(ANSWER) == Ok(true) && told.recv_timeout(LOAD) == Ok(true)
 }
 
-fn is_for_one_start(arg: &OsString) -> bool {
+pub fn is_for_one_start(arg: &OsString) -> bool {
     let arg = arg.to_string_lossy();
     arg == "--hidden" || arg.starts_with("slack:") || arg.starts_with("https:")
 }

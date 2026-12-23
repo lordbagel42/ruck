@@ -11,9 +11,10 @@ use crate::theme::Mode;
 use crate::ui::Look;
 use crate::{
     activity, builder, canvas, channel_tabs, chrome, compose, composer, details, directory,
-    documents, drafts, feedback, file_sections, files, header, huddle, huddles_page, icons, later,
-    lists, log, messages, overlay, own_theme, peek, plugin_ui, profile, search, settings,
-    shortcuts, sidebar, sign_in, simple, switcher, theme, ui, unreads, windows, workflows,
+    documents, drafts, feedback, file_sections, files, handover, header, huddle, huddles_page,
+    icons, later, lists, log, messages, overlay, own_theme, peek, plugin_ui, profile, search,
+    settings, shortcuts, sidebar, sign_in, simple, switcher, theme, ui, unreads, windows,
+    workflows,
 };
 
 type Scene = (&'static str, fn(&mut State));
@@ -698,6 +699,7 @@ pub const SCENES: &[Scene] = &[
             crate::whats_new::open(s);
         });
     }),
+    ("handover", |s| s.scene = Some(handover::scene)),
     ("update", |s| s.scene = Some(|s, _| s.update_ready = true)),
     ("offline", |s| {
         s.scene = Some(|s, _| s.link.offline = true);
@@ -761,7 +763,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let start = std::time::Instant::now();
     let view = draw(s, cx);
     log::drew(s, start.elapsed());
-    view.on_any_press(log::press)
+    view.children(handover::view(s, cx))
+        .on_any_press(log::press)
         .on_button(crate::keys::on_button)
         .motion(Spring::NONE)
         .hover_motion_within(Spring::NONE, Spring::NONE)
@@ -785,7 +788,7 @@ fn draw(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .child(settings::backdrop(s, cx.window_size()));
-    if s.engine.is_none() || s.sign_in.open {
+    if s.engine.is_none() && s.handover.is_none() || s.sign_in.open {
         let root = root.child(sign_in::view(s, cx));
         return root.children(feedback::view(s, cx));
     }

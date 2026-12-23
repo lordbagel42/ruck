@@ -163,6 +163,10 @@ pub struct State {
     pub desktop: crate::desktop::Ui,
     /// A newer build runs at the next start.
     pub update_ready: bool,
+    /// A newer build starts and takes the place of this process.
+    pub handover: Option<crate::handover::Handover>,
+    /// This process is the newer build, and the page of the older one still lies over its own.
+    pub arrival: Option<crate::handover::Arrival>,
     pub routes: crate::routes::Ui,
     pub spelling: crate::spelling::Ui,
     pub downloads: crate::downloads::Ui,
@@ -305,6 +309,8 @@ impl State {
             kept: Kept::default(),
             desktop: Default::default(),
             update_ready: false,
+            handover: None,
+            arrival: None,
             routes: Default::default(),
             spelling: Default::default(),
             downloads: Default::default(),
@@ -498,6 +504,10 @@ impl State {
     }
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        if self.handover.is_some() {
+            crate::handover::poll(self, now, tx);
+            return false;
+        }
         if self.in_window() {
             return windows::poll(self, now, tx);
         }
@@ -524,6 +534,7 @@ impl State {
         changed |= self.tick(now, tx);
         settings::sync(self, tx);
         changed |= overlay::tick(self, now, tx);
+        changed |= crate::handover::tick(self, now, tx);
         changed |= crate::feedback::tick(self, now, tx);
         changed |= composer::tick(self, now, tx);
         changed |= emoji_picker::tick(self, now);

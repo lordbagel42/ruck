@@ -10,7 +10,7 @@ use rune::{AppHandle, CloseResponse, Tray, TrayEvent, TrayIcon, TrayItem, TraySp
 
 use crate::launch::Launch;
 use crate::state::State;
-use crate::{notify, overlay, routes, settings};
+use crate::{handover, notify, overlay, routes, settings};
 use links::Holder;
 
 mod links;
@@ -43,6 +43,18 @@ struct Look {
     mentions: bool,
     unread: bool,
     paused: bool,
+}
+
+impl Ui {
+    /// Gives up the icons, so that the next process gets them. Two processes with an icon in the
+    /// Dock would leave a second one there.
+    pub fn leave_dock(&mut self) {
+        self.tray = None;
+        if let Some(app) = self.app.get() {
+            taut_banner::keep_windows();
+            app.set_dock_icon(false);
+        }
+    }
 }
 
 /// Makes this the only Ruck that uses the folder. Returns whether it is. If it is not, the one that
@@ -111,10 +123,13 @@ pub fn leave(s: &mut State, tx: &mut Tx) {
     tx.quit();
 }
 
-/// Ends Ruck and starts it again, which puts a new build in place.
+/// Puts a new build in the place of this one, or starts Ruck again.
 pub fn restart(s: &mut State, tx: &mut Tx) {
     if s.prefs.links_borrowed.is_some() {
         return give_links_back(s, restart);
+    }
+    if handover::begin(s, tx) {
+        return;
     }
     s.quit();
     tx.relaunch();

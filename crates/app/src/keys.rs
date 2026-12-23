@@ -28,6 +28,9 @@ pub fn name(key: &str) -> String {
 
 /// Keys that work wherever the focus is. Runs before the focused part sees them.
 pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.handover.is_some() {
+        return true;
+    }
     log::key(event);
     // This comes first, because the bug can be in the sign-in form or in a dialog.
     feedback::on_key(s);

@@ -10,7 +10,6 @@ on:
       - native/**
       - '!native/server/**'
       - '!native/**/*.md'
-      - assets/icons/**
       - .github/actions/native/**
       - .github/workflows/native.yml
   pull_request:

@@ -50,7 +50,7 @@ if [ "$(uname)" = Darwin ] || [ -n "${TAUT_CROSS:-}" ]; then
 	app=$root/Taut.app/Contents
 	mkdir -p "$app/MacOS" "$app/Resources/selfie_segmentation"
 	cp "$built/taut" "$app/MacOS/taut"
-	cp ../assets/icons/mac/{taut.icns,Assets.car} ../LICENSE "$app/Resources"
+	cp assets/icons/ruck.icns ../LICENSE "$app/Resources"
 	cp crates/huddle/assets/{README.md,LICENSE-APACHE-2.0} "$app/Resources/selfie_segmentation"
 	cat >"$app/Info.plist" <<-END
 		<?xml version="1.0" encoding="UTF-8"?>
@@ -64,8 +64,7 @@ if [ "$(uname)" = Darwin ] || [ -n "${TAUT_CROSS:-}" ]; then
 			<key>CFBundlePackageType</key><string>APPL</string>
 			<key>CFBundleShortVersionString</key><string>$number</string>
 			<key>CFBundleVersion</key><string>$stamp</string>
-			<key>CFBundleIconFile</key><string>taut</string>
-			<key>CFBundleIconName</key><string>taut</string>
+			<key>CFBundleIconFile</key><string>ruck</string>
 			<key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
 			<key>LSApplicationCategoryType</key><string>public.app-category.business</string>
 			<key>NSHighResolutionCapable</key><true/>
@@ -125,8 +124,8 @@ name=ruck_${version}_$arch
 root=$out/$name
 
 install -Ds "$built/taut" "$root/usr/bin/ruck"
-for size in 16 32 48 128; do
-	install -Dm644 "../assets/icons/icon-$size.png" "$root/usr/share/icons/hicolor/${size}x$size/apps/$id.png"
+for size in 16 32 48 128 256 512; do
+	install -Dm644 "assets/icons/icon-$size.png" "$root/usr/share/icons/hicolor/${size}x$size/apps/$id.png"
 done
 install -Dm644 ../LICENSE "$root/usr/share/doc/ruck/copyright"
 install -Dm644 -t "$root/usr/share/doc/ruck/selfie_segmentation" crates/huddle/assets/{README.md,LICENSE-APACHE-2.0}

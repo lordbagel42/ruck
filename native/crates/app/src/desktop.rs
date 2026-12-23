@@ -248,8 +248,8 @@ fn tooltip(look: Look) -> &'static str {
 
 /// The app's icon, with a red dot for mentions or a blue one for other unread messages.
 fn icon(look: Look) -> TrayIcon {
-    const SMALL: &[u8] = include_bytes!("../../../../assets/icons/icon-32.png");
-    const LARGE: &[u8] = include_bytes!("../../../../assets/icons/icon-48.png");
+    const SMALL: &[u8] = include_bytes!("../../../assets/icons/icon-32.png");
+    const LARGE: &[u8] = include_bytes!("../../../assets/icons/icon-48.png");
     let dot = match (look.mentions, look.unread) {
         (true, _) => Some([224, 30, 90]),
         (_, true) => Some([29, 155, 209]),

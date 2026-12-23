@@ -1,0 +1,30 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# dependencies = ["pillow==12.*", "resvg-py==0.2.*"]
+# ///
+"""Makes the icons of Ruck from assets/icons/ruck.svg. Needs uv. Run it after a change of that file."""
+
+import io
+from pathlib import Path
+
+from PIL import Image
+from resvg_py import svg_to_bytes
+
+folder = Path(__file__).resolve().parent.parent / "assets/icons"
+svg = (folder / "ruck.svg").read_text()
+
+
+def draw(source, side):
+    # Four times as large and then smaller, so that small sizes stay sharp.
+    big = Image.open(io.BytesIO(bytes(svg_to_bytes(svg_string=source, width=side * 4))))
+    return big.convert("RGBA").resize((side, side), Image.LANCZOS)
+
+
+sizes = [32, 64, 128, 256, 512]
+images = [draw(svg, side) for side in sizes]
+draw(svg, 1024).save(folder / "ruck.icns", append_images=images)
+
+# Linux draws no space around an icon, so cut most of what macOS wants there.
+close = svg.replace('viewBox="0 0 1024 1024"', 'viewBox="84 84 856 856"')
+for side in [16, 32, 48, 128, 256, 512]:
+    draw(close, side).save(folder / f"icon-{side}.png", optimize=True)

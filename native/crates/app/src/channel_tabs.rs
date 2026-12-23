@@ -1,15 +1,15 @@
 //! The tabs under a conversation's name: its messages, files, pins, links and folders.
 
-use rune::{Align, Cursor, Cx, El, Side, TextEdit, Tx, col, el, row, text};
+use rune::{Align, Cursor, Cx, El, Side, TextEdit, Tx, col, el, row, spacer, text};
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use taut_slack::Id;
 use taut_slack::engine::Cmd;
-use taut_slack::model::{Channel, ChannelTab};
+use taut_slack::model::{Channel, ChannelTab, File};
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
-use crate::messages::body;
+use crate::messages::{body, files};
 use crate::overlay::{self, Overlay};
 use crate::state::{Pane, State};
 use crate::ui::{self, Look};
@@ -28,6 +28,8 @@ pub struct Ui {
     links: Vec<Link>,
     pins: cards::List,
     files: crate::files::List,
+    /// The file in the open tab.
+    file: Option<Result<File, String>>,
     /// The page that an app draws for its conversation.
     home: Option<String>,
     title: TextEdit,
@@ -53,6 +55,8 @@ pub enum Tab {
     Folder(String),
     Canvas(Id),
     List(Id),
+    /// Any other file.
+    File(Id),
 }
 
 /// A link that the members keep on the channel, or a folder of them.
@@ -171,6 +175,19 @@ pub fn show(s: &mut State, tab: Tab, tx: &mut Tx) {
         Tab::Home => blocks::looked(s, &channel, "home"),
         Tab::List(id) => lists::load(s, &id),
         Tab::Canvas(id) => canvas::load(s, &id),
+        Tab::File(id) => {
+            s.tabs_mut().file = None;
+            let params = vec![("file", id.to_string())];
+            s.ask("files.info", params, move |s, result, _| {
+                let file = result.and_then(|found| {
+                    let file = serde_json::from_value(found["file"].clone());
+                    file.map_err(|error| error.to_string())
+                });
+                for tabs in of(s, &channel) {
+                    tabs.file = Some(file.clone());
+                }
+            });
+        }
         Tab::Files => {
             let params = vec![("channel", channel.to_string()), ("count", "60".into())];
             s.tabs_mut().files = crate::files::List::loading();
@@ -195,6 +212,15 @@ pub fn show(s: &mut State, tab: Tab, tx: &mut Tx) {
     s.part(tx);
 }
 
+fn file_icon(name: &str) -> Icon {
+    let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_lowercase());
+    match kind.as_deref().unwrap_or_default() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "svg" => Icon::Image,
+        "pdf" => Icon::Pdf,
+        _ => Icon::File,
+    }
+}
+
 /// The tabs that the members keep on a channel, without its messages.
 fn known(channel: &Channel) -> Vec<(Tab, String, Icon)> {
     let mut out: Vec<(Tab, String, Icon)> = Vec::new();
@@ -204,6 +230,7 @@ fn known(channel: &Channel) -> Vec<(Tab, String, Icon)> {
                 (Tab::Canvas(id.clone()), "Canvas", Icon::Canvas)
             }
             ("list", Some(id)) => (Tab::List(id.clone()), "List", Icon::CheckList),
+            ("native_file", Some(id)) => (Tab::File(id.clone()), "File", file_icon(&known.label)),
             ("files", _) => (Tab::Files, "Files", Icon::Files),
             ("pins", _) => (Tab::Pins, "Pins", Icon::Pin),
             ("workflows", _) => (Tab::Workflows, "Workflows", Icon::Bolt),
@@ -350,7 +377,7 @@ fn change(
 /// Where a tab is among those that the members keep.
 fn tab_at(channel: &Channel, tab: &Tab) -> Option<usize> {
     channel.tabs.iter().position(|one| match tab {
-        Tab::Canvas(id) | Tab::List(id) => one.file.as_ref() == Some(id),
+        Tab::Canvas(id) | Tab::List(id) | Tab::File(id) => one.file.as_ref() == Some(id),
         Tab::Files => one.kind == "files",
         Tab::Pins => one.kind == "pins",
         Tab::Workflows => one.kind == "workflows",
@@ -529,7 +556,7 @@ fn page_tab(s: &State, channel: &Channel, tab: Tab, label: &str, icon: Icon, her
         Tab::Pins => "channel-tab-pins".to_owned(),
         Tab::Workflows => "channel-tab-workflows".to_owned(),
         Tab::Folder(id) => format!("channel-tab-{id}"),
-        Tab::Canvas(id) | Tab::List(id) => format!("channel-tab-{id}"),
+        Tab::Canvas(id) | Tab::List(id) | Tab::File(id) => format!("channel-tab-{id}"),
     };
     let (open, channel) = (tab.clone(), channel.clone());
     let menu = tab.clone();
@@ -719,6 +746,7 @@ pub fn add_file(s: &mut State, channel: Id, tab: Tab, access: Option<&'static st
     let (kind, id) = match &tab {
         Tab::Canvas(id) => ("canvas", id),
         Tab::List(id) => ("list", id),
+        Tab::File(id) => ("native_file", id),
         _ => return,
     };
     let mut data = serde_json::json!({"file_id": id});
@@ -749,18 +777,6 @@ pub fn add_existing(s: &mut State, tx: &mut Tx) {
     documents::existing::open(s, &channel, tx);
 }
 
-fn new_canvas() -> Vec<Row> {
-    vec![
-        Item::new("New blank canvas", Icon::Plus, |s, _| begin_here(s)).into(),
-        Item::new("Add existing canvas", Icon::Canvas, add_existing).into(),
-        Item::new("Start with a template", Icon::Group, |s, tx| {
-            let to = documents::templates::To::Channel(s.tabs().channel.clone());
-            documents::templates::open(s, to, tx);
-        })
-        .into(),
-    ]
-}
-
 /// Shows the tab of the open channel that has this canvas. Returns whether there is one.
 pub fn show_canvas(s: &mut State, canvas: &Id, tx: &mut Tx) -> bool {
     let at = s.tabs().channel.clone();
@@ -782,19 +798,13 @@ pub fn shows(s: &State, canvas: &Id) -> bool {
 
 pub fn add_menu(s: &mut State, tx: &mut Tx) {
     let rows = vec![
-        Item::more("Canvas", |_| new_canvas())
-            .icon(Icon::Canvas)
-            .into(),
-        Item::new("List", Icon::CheckList, |s, tx| {
-            lists::templates::open(s, Some(s.tabs().channel.clone()), tx);
-        })
-        .into(),
+        Item::new("Files", Icon::Files, add_existing).into(),
         Item::new("Link", Icon::Link, add_link).into(),
         Item::new("Workflow", Icon::Bolt, workflows::add).into(),
         Item::new("Folder", Icon::Folder, add_folder).into(),
-        Item::new("Files", Icon::Files, |s, tx| show(s, Tab::Files, tx)).into(),
-        Item::new("Pins", Icon::Pin, |s, tx| show(s, Tab::Pins, tx)).into(),
         menus::Row::Line,
+        Item::plain("Show files shared here", |s, tx| show(s, Tab::Files, tx)).into(),
+        Item::plain("Show pins", |s, tx| show(s, Tab::Pins, tx)).into(),
         Item::plain("Edit tabs", |s, tx| {
             details::open_here(s, details::Tab::Tabs, tx);
         })
@@ -1055,6 +1065,48 @@ fn about(s: &State, id: &Id) -> El {
         )
 }
 
+/// A file as large as the page, with its name over it.
+fn file_page(s: &State, id: &Id) -> El {
+    let page = col().key("tab-page").w_full().grow(1.0).min_h(0.0);
+    let file = match &s.tabs().file {
+        Some(Ok(file)) if file.id == *id => file,
+        Some(Err(error)) => {
+            let words = format!("Could not load the file. {error}");
+            return page
+                .center()
+                .child(text(words).font(theme::BODY).color(theme::muted()));
+        }
+        _ => return page.center().child(ui::spinner(24.0, theme::muted())),
+    };
+    let more = file.clone();
+    let head = row()
+        .w_full()
+        .h(50.0)
+        .px(12.0)
+        .center_y()
+        .child(
+            text(file.label().to_owned())
+                .role("heading")
+                .font(theme::TITLE)
+                .color(theme::text())
+                .shrink()
+                .truncate(),
+        )
+        .child(spacer())
+        .child(
+            ui::icon_button("tab-file-more", "More actions", Icon::More).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    menus::show(s, crate::files::actions(&more), [0.0; 2], tx);
+                    menus::beside(s, "tab-file-more", Side::Bottom, Align::End);
+                },
+            ),
+        );
+    let width = s.card_width[usize::from(s.is_split())].get();
+    let shown = files::large(s, file, [(width - 112.0).max(200.0), 640.0]);
+    let list = ui::scroller("tab-list").grow(1.0).py(24.0).items_center();
+    page.child(head).child(list.child(shown))
+}
+
 /// What the open tab shows in place of the messages.
 pub fn page(s: &State, channel: &Id, cx: &mut Cx<State>) -> Option<El> {
     let list = match here(s, channel) {
@@ -1063,6 +1115,7 @@ pub fn page(s: &State, channel: &Id, cx: &mut Cx<State>) -> Option<El> {
         Tab::About => about(s, &app(s, channel)?),
         Tab::Canvas(id) => return Some(canvas::tab(s, &id, cx)),
         Tab::List(id) => return Some(lists::view(s, &id, cx)),
+        Tab::File(id) => return Some(file_page(s, &id)),
         Tab::Folder(id) => folder_page(s, &id),
         Tab::Files => s.tabs().files.view(
             s,

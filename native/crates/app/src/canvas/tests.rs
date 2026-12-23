@@ -478,9 +478,12 @@ fn an_existing_canvas_becomes_a_tab() {
     let mut window = Window::new();
     let channel = window.rt.state.here().unwrap();
     window.run(channel_tabs::add_existing);
-    // Every canvas shows first, then the ones that Slack finds.
+    // Every file shows first, then the canvases, then the ones that Slack finds.
     let shown = |s: &crate::state::State| s.documents.existing.shown();
-    window.until("the canvases load", |s| shown(s).len() > 3);
+    window.until("the files load", |s| shown(s).len() > 20);
+    window.click("canvas-pick-kind-1");
+    window.until("the canvases load", |s| (4..20).contains(&shown(s).len()));
+    window.run(|_, tx| tx.focus("canvas-pick-search", false));
     window.write("demo");
     window.until("Slack answers the search", |s| shown(s).len() == 1);
     let (id, name) = shown(&window.rt.state).remove(0);
@@ -547,4 +550,40 @@ fn a_refused_change_makes_canvases_read_only() {
     page.window
         .until("it loads again", |s| s.canvas.docs.contains_key(&id));
     assert!(!page.window.rt.state.canvas.docs[&id].editable);
+}
+
+#[test]
+fn a_picture_and_a_list_become_tabs() {
+    use crate::channel_tabs::{self, Tab};
+    let mut window = Window::new();
+    let channel = window.rt.state.here().unwrap();
+    let shown = |s: &crate::state::State| s.documents.existing.shown();
+    for (kind, tab) in [(7, Tab::File as fn(Id) -> Tab), (2, Tab::List)] {
+        window.run(channel_tabs::add_existing);
+        window.click(&format!("canvas-pick-kind-{kind}"));
+        window.until("the files load", |s| !shown(s).is_empty());
+        let (id, name) = shown(&window.rt.state).remove(0);
+        window.click(&format!("canvas-pick-{id}"));
+        window.click("canvas-pick-insert");
+        if window.rt.state.overlay.is_some() {
+            window.click("canvas-tab-ok");
+        }
+        window.until("the tab shows it", |s| {
+            channel_tabs::here(s, &channel) == tab(id.clone())
+        });
+        let texts = |window: &mut Window| {
+            window.rt.invalidate();
+            window.frame();
+            let texts = window.rt.elements().into_iter().filter_map(|it| it.text);
+            texts.filter(|text| **text == *name).count()
+        };
+        // The tab and the title of its page.
+        for _ in 0..200 {
+            if texts(&mut window) == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(texts(&mut window), 2, "{name}");
+    }
 }

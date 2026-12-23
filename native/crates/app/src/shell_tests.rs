@@ -218,8 +218,8 @@ fn a_folder_keeps_links_out_of_the_tabs() {
         panic!("no channel is open");
     };
     window.click("add-tab");
-    // Canvas, List, Link, Workflow, Folder.
-    for _ in 0..5 {
+    // Files, Link, Workflow, Folder.
+    for _ in 0..4 {
         window.press(Key::Down);
     }
     window.press(Key::Enter);

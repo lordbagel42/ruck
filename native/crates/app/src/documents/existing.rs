@@ -1,15 +1,18 @@
-//! The window that finds a canvas or a list, for the tab of a channel or for a message, and the one
-//! that asks who may do what with it.
+//! The window that finds a file for the tab of a channel, or a canvas or list for a message, and the
+//! one that asks who may do what with it.
 
 use std::rc::Rc;
 
 use rune::{Align, Cursor, El, Side, TextEdit, Tx, col, el, row, spacer, text};
 use taut_slack::Id;
+use taut_slack::model::File;
 
 use super::{Level, about, refresh, share};
 use crate::channel_tabs::{self, Tab};
 use crate::composer::{self, Spot};
 use crate::files::{self, By, Entry, Sort};
+use crate::icons::Icon;
+use crate::lists;
 use crate::menus::{self, Item};
 use crate::messages;
 use crate::overlay::{self, Overlay};
@@ -17,13 +20,32 @@ use crate::state::State;
 use crate::theme;
 use crate::ui::{self, Look};
 
+/// The kinds of files, as Slack's client names them and asks for them.
+const KINDS: [(&str, &str); 8] = [
+    (
+        "All Files",
+        "type:canvases type:lists type:pdfs type:documents type:spreadsheets type:presentations type:images -type:skill",
+    ),
+    ("Canvases", "type:quip -type:canvas_template"),
+    ("Lists", "type:list -type:list_template"),
+    ("PDFs", "type:pdfs"),
+    ("Documents", "type:documents"),
+    ("Spreadsheets", "type:spreadsheets"),
+    ("Presentations", "type:presentations"),
+    ("Images", "type:images"),
+];
+const CANVASES: usize = 1;
+const LISTS: usize = 2;
+
 #[derive(Default)]
 pub struct Ui {
     channel: Id,
     /// The message that gets it, or none for a tab of the channel.
     spot: Option<Spot>,
-    /// It looks for lists, and not for canvases.
-    lists: bool,
+    /// Which of [`KINDS`] shows.
+    kind: usize,
+    /// How many files of each kind fit the words.
+    counts: [Option<usize>; KINDS.len()],
     by: By,
     sort: Sort,
     query: TextEdit,
@@ -37,7 +59,7 @@ pub struct Ui {
 
 #[cfg(test)]
 impl Ui {
-    /// The canvases that show, with their names.
+    /// The files that show, with their names.
     pub fn shown(&self) -> Vec<(Id, String)> {
         let files = self.list.entries().iter().map(|entry| &entry.file);
         files
@@ -46,7 +68,7 @@ impl Ui {
     }
 }
 
-/// Opens the window for a canvas that becomes a tab of a channel.
+/// Opens the window for a file that becomes a tab of a channel.
 pub fn open(s: &mut State, channel: &Id, tx: &mut Tx) {
     let ui = Ui {
         channel: channel.clone(),
@@ -60,7 +82,7 @@ pub fn attach(s: &mut State, spot: &Spot, lists: bool, tx: &mut Tx) {
     let ui = Ui {
         channel: spot.channel.clone(),
         spot: Some(spot.clone()),
-        lists,
+        kind: if lists { LISTS } else { CANVASES },
         ..Ui::default()
     };
     show(s, ui, tx);
@@ -72,12 +94,40 @@ fn show(s: &mut State, ui: Ui, tx: &mut Tx) {
         ..ui
     };
     find(s);
+    count(s);
     tx.instant();
     overlay::push(s, Overlay::CanvasPick);
     tx.focus_when_shown("canvas-pick-search", false);
 }
 
-/// Asks Slack for the canvases or lists with the typed words.
+/// Asks Slack how many files of each kind have the typed words. Only the window for a tab shows it.
+fn count(s: &mut State) {
+    if s.documents.existing.spot.is_some() {
+        return;
+    }
+    let words = s.documents.existing.query.text.trim().to_owned();
+    for (at, (_, kind)) in KINDS.iter().enumerate().skip(1) {
+        let query = format!("{words} {kind}");
+        let params = vec![
+            ("module", "files".to_owned()),
+            ("query", query.trim().to_owned()),
+            ("count", "1".into()),
+        ];
+        let words = words.clone();
+        s.ask("search.modules.files", params, move |s, result, _| {
+            let ui = &mut s.documents.existing;
+            if ui.asked == words {
+                let total = result.ok().and_then(|found| {
+                    let total = found["pagination"]["total_count"].as_u64()?;
+                    usize::try_from(total).ok()
+                });
+                ui.counts[at] = total;
+            }
+        });
+    }
+}
+
+/// Asks Slack for the files with the typed words.
 fn find(s: &mut State) {
     let me = s.store().me.clone();
     let ui = &mut s.documents.existing;
@@ -88,15 +138,16 @@ fn find(s: &mut State) {
         By::Me => format!("from:<@{me}>"),
         By::Anyone | By::Others => String::new(),
     };
-    let (kind, place) = if ui.lists {
-        ("type:list", "desktop_lists_browser")
-    } else {
-        ("type:quip", "desktop_canvases_browser")
+    let (shown, kind) = (ui.kind, KINDS[ui.kind].1);
+    let (place, viewed) = match ui.kind {
+        CANVASES => ("desktop_canvases_browser", "last_read"),
+        LISTS => ("desktop_lists_browser", "last_read"),
+        _ => ("desktop_files_browser", "last_engaged"),
     };
     let query = [&words, mine.as_str(), kind];
     let query = query.into_iter().filter(|part| !part.is_empty());
     let sort = match ui.sort {
-        Sort::Viewed => "last_read",
+        Sort::Viewed => viewed,
         Sort::Updated => "timestamp",
     };
     let others = ui.by == By::Others;
@@ -113,7 +164,7 @@ fn find(s: &mut State) {
     ];
     s.ask("search.modules.files", params, move |s, result, _| {
         let ui = &mut s.documents.existing;
-        if ui.asked != words || ui.by != by || ui.sort != sorted {
+        if ui.asked != words || ui.by != by || ui.sort != sorted || ui.kind != shown {
             return;
         }
         ui.list.land(result);
@@ -137,6 +188,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) {
         Some((waiting, at)) if waiting == words => {
             if now >= *at {
                 find(s);
+                count(s);
             }
         }
         _ => {
@@ -148,20 +200,40 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) {
 
 fn choose(s: &mut State, id: &Id) {
     s.documents.existing.chosen = Some(id.clone());
-    // It says who can open the canvas already.
-    refresh(s, id);
+    if !matches!(chosen_tab(s), Some(Tab::File(_))) {
+        // It says who can open the canvas already.
+        refresh(s, id);
+    }
 }
 
-/// Adds the canvas, or asks first where the channel cannot open it yet.
+fn chosen(s: &State) -> Option<&File> {
+    let ui = &s.documents.existing;
+    let id = ui.chosen.as_ref()?;
+    let files = ui.list.entries().iter().map(|entry| &entry.file);
+    files.into_iter().find(|file| file.id == *id)
+}
+
+/// The tab that shows the chosen file.
+fn chosen_tab(s: &State) -> Option<Tab> {
+    let file = chosen(s)?;
+    let id = file.id.clone();
+    Some(if files::is_canvas(file) {
+        Tab::Canvas(id)
+    } else if files::is_list(file) {
+        Tab::List(id)
+    } else {
+        Tab::File(id)
+    })
+}
+
+/// Adds the file, or asks first where the channel cannot open it yet.
 fn insert(s: &mut State, tx: &mut Tx) {
     let ui = &s.documents.existing;
     let (Some(id), channel) = (ui.chosen.clone(), ui.channel.clone()) else {
         return;
     };
     if let Some(spot) = ui.spot.clone() {
-        let entries = ui.list.entries().iter();
-        let file = entries.map(|entry| &entry.file).find(|file| file.id == id);
-        let file = file.cloned();
+        let file = chosen(s).cloned();
         overlay::close(s, tx);
         if let Some(file) = file {
             let level = share::most(about(s, &id));
@@ -169,17 +241,19 @@ fn insert(s: &mut State, tx: &mut Tx) {
         }
         return;
     }
+    let Some(tab) = chosen_tab(s) else { return };
     overlay::close(s, tx);
     let store = s.store();
     let tabs = store.channel(&channel).map(|channel| &channel.tabs);
     let is_tab = tabs.is_some_and(|tabs| tabs.iter().any(|tab| tab.file.as_ref() == Some(&id)));
     drop(store);
     if is_tab {
-        return channel_tabs::show(s, Tab::Canvas(id), tx);
+        return channel_tabs::show(s, tab, tx);
     }
     let known = about(s, &id);
-    if known.is_some_and(|known| known.channels.iter().any(|(id, _)| *id == channel)) {
-        channel_tabs::add_file(s, channel, Tab::Canvas(id), None);
+    let is_shared = |known: &super::About| known.channels.iter().any(|(id, _)| *id == channel);
+    if matches!(tab, Tab::File(_)) || known.is_some_and(is_shared) {
+        channel_tabs::add_file(s, channel, tab, None);
     } else {
         overlay::push(s, Overlay::CanvasShare);
     }
@@ -192,32 +266,33 @@ fn level(s: &State) -> Level {
 }
 
 fn share(s: &mut State, tx: &mut Tx) {
-    let level = level(s);
+    let (level, tab) = (level(s), chosen_tab(s));
     let ui = std::mem::take(&mut s.documents.existing);
     overlay::close(s, tx);
-    if let Some(id) = ui.chosen {
-        channel_tabs::add_file(s, ui.channel, Tab::Canvas(id), Some(level.name()));
+    if let Some(tab) = tab {
+        channel_tabs::add_file(s, ui.channel, tab, Some(level.name()));
     }
 }
 
 pub fn view(s: &State) -> El {
     let ui = &s.documents.existing;
-    let (hint, search, title, new) = match (ui.lists, &ui.spot) {
-        (true, _) => (
+    if ui.spot.is_none() {
+        return tab_view(s);
+    }
+    let (hint, search, title, new) = if ui.kind == LISTS {
+        (
             "Try different keywords, or create a new list.",
             "Search by list name or keyword",
             "Attach a list",
             "Create New List",
-        ),
-        (false, spot) => (
+        )
+    } else {
+        (
             "Try different keywords, or create a new canvas.",
             "Search for canvases",
-            match spot {
-                Some(_) => "Attach a canvas",
-                None => "Add a canvas",
-            },
+            "Attach a canvas",
             "Create New Canvas",
-        ),
+        )
     };
     let entries = ui.list.entries();
     let lines = match ui.list.notice("No results", hint) {
@@ -234,14 +309,11 @@ pub fn view(s: &State) -> El {
         ui::off_button("canvas-pick-insert", "Insert")
     };
     let new = ui::button("canvas-pick-new", new, Look::Plain);
-    let (channel, lists) = (ui.channel.clone(), ui.lists);
-    let to_tab = ui.spot.is_none();
+    let lists = ui.kind == LISTS;
     let buttons = vec![
         new.on_press(move |s: &mut State, tx: &mut Tx| {
             overlay::close(s, tx);
-            if to_tab {
-                channel_tabs::begin_canvas(s, &channel);
-            } else if lists {
+            if lists {
                 files::new_list(s, tx);
             } else {
                 files::new_canvas(s);
@@ -266,7 +338,163 @@ pub fn view(s: &State) -> El {
     ui::modal("canvas-pick", title, 650.0, body, buttons, overlay::close)
 }
 
-/// Whose canvases show, and in which order.
+/// The window for a tab: the kinds of files at the left, and the files beside them.
+fn tab_view(s: &State) -> El {
+    let ui = &s.documents.existing;
+    let hint = "You may want to try adjusting your filters.";
+    let last = ui.list.entries().len().saturating_sub(1);
+    let lines = match ui.list.notice("No results", hint) {
+        Some(notice) => vec![notice],
+        None => {
+            let lines = ui.list.entries().iter().enumerate().map(|(at, entry)| {
+                let chosen = ui.chosen.as_ref() == Some(&entry.file.id);
+                let line = line(s, entry, chosen).px(12.0);
+                let under = if at == last { 0.0 } else { 1.0 };
+                line.border_sides([0.0, 0.0, under, 0.0], theme::border())
+            });
+            let edge = col().w_full().radius(12.0).clip_rounded(12.0);
+            vec![edge.border(1.0, theme::border()).children(lines)]
+        }
+    };
+    let add = "canvas-pick-insert";
+    let ok = if ui.chosen.is_some() {
+        let ok = ui::button(add, "Add Tab", Look::Primary);
+        ok.default_button().on_press(insert)
+    } else {
+        ui::off_button(add, "Add Tab")
+    };
+    let new = ui::button("canvas-pick-new", "+ Create New", Look::Plain).on_press(new_menu);
+    let buttons = vec![
+        new,
+        spacer(),
+        ui::button("canvas-pick-cancel", "Cancel", Look::Plain).on_press(overlay::close),
+        ok,
+    ];
+    let search = match ui.kind {
+        0 => "Search files".to_owned(),
+        3 => "Search PDFs".to_owned(),
+        kind => format!("Search {}", KINDS[kind].0.to_lowercase()),
+    };
+    let sides = row()
+        .w_full()
+        .gap(22.0)
+        .items_start()
+        .child(kinds(ui))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(8.0)
+                .child(filters(ui).pr(8.0))
+                .child(
+                    ui::scroller("canvas-pick-list")
+                        .h(400.0)
+                        .w_full()
+                        .pr(8.0)
+                        .children(lines),
+                ),
+        );
+    let body = vec![
+        ui::search_field(&ui.query, "canvas-pick-search", &search, |s| {
+            &mut s.documents.existing.query
+        }),
+        sides,
+    ];
+    ui::modal(
+        "canvas-pick",
+        "Add a tab",
+        950.0,
+        body,
+        buttons,
+        overlay::close,
+    )
+}
+
+fn new_menu(s: &mut State, tx: &mut Tx) {
+    let channel = s.documents.existing.channel.clone();
+    let [blank, list, template] = [(); 3].map(|()| channel.clone());
+    let rows = vec![
+        Item::new("Canvas", Icon::Canvas, move |s, tx| {
+            overlay::close(s, tx);
+            channel_tabs::begin_canvas(s, &blank);
+        })
+        .into(),
+        Item::new("List", Icon::CheckList, move |s, tx| {
+            overlay::close(s, tx);
+            lists::templates::open(s, Some(list.clone()), tx);
+        })
+        .into(),
+        Item::new("Canvas from a template", Icon::Group, move |s, tx| {
+            overlay::close(s, tx);
+            let to = super::templates::To::Channel(template.clone());
+            super::templates::open(s, to, tx);
+        })
+        .into(),
+    ];
+    menus::show(s, rows, [0.0; 2], tx);
+    menus::beside(s, "canvas-pick-new", Side::Bottom, Align::Start);
+}
+
+fn kinds(ui: &Ui) -> El {
+    let line = |at: usize| {
+        let on = ui.kind == at;
+        let (name, _) = KINDS[at];
+        let ink = |normal| if on { theme::on_color() } else { normal };
+        let font = if on { theme::LABEL_BOLD } else { theme::LABEL };
+        let words = |words: String, color| text(words).font(font).color(color);
+        let mark = match at {
+            0 => el().child(Icon::Slack.el(16.0, ink(theme::muted()))),
+            _ if on => el(),
+            // The line that joins the kinds.
+            _ => el().child(el().w(2.0).h(32.0).fill(theme::border())),
+        };
+        let count = ui.counts[at].map(|count| words(short(count), ink(theme::muted())));
+        let line = row()
+            .key(format!("canvas-pick-kind-{at}"))
+            .role("button")
+            .label(format!("Search all {name} in Slack"))
+            .a11y_selected(on)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .w_full()
+            .h(32.0)
+            .pl(8.0)
+            .pr(16.0)
+            .gap(8.0)
+            .center_y()
+            .radius(4.0)
+            .child(mark.w(20.0).center())
+            .child(words(name.to_owned(), ink(theme::text())))
+            .child(spacer())
+            .children(count)
+            .on_press(move |s: &mut State| {
+                let ui = &mut s.documents.existing;
+                ui.kind = at;
+                ui.chosen = None;
+                ui.list = files::List::loading();
+                find(s);
+            });
+        if on {
+            line.fill(theme::accent())
+        } else {
+            line.hover_fill(theme::hover())
+        }
+    };
+    let lines = (0..KINDS.len()).map(line);
+    col().w(284.0).ml(-20.0).children(lines)
+}
+
+/// A number as Slack writes it beside a kind of files, such as `1k`.
+fn short(count: usize) -> String {
+    match count {
+        0..1000 => count.to_string(),
+        _ => format!("{}k", count / 1000),
+    }
+}
+
+/// Whose files show, and in which order.
 fn filters(ui: &Ui) -> El {
     let by = |key: &'static str, label: &str, by: By| {
         ui::chip(key, None, label, ui.by == by, false)
@@ -276,10 +504,10 @@ fn filters(ui: &Ui) -> El {
                 find(s);
             })
     };
-    let all = if ui.lists {
-        "All lists"
-    } else {
-        "All canvases"
+    let all = match (&ui.spot, ui.kind) {
+        (None, _) => "All",
+        (_, LISTS) => "All lists",
+        _ => "All canvases",
     };
     let sort = ui::chip("canvas-pick-sort", None, ui.sort.label(), false, true)
         .radius(4.0)
@@ -324,7 +552,11 @@ fn line(s: &State, entry: &Entry, chosen: bool) -> El {
         .px(24.0)
         .gap(12.0)
         .center_y()
-        .child(messages::files::tile(&entry.file))
+        .child(if entry.file.is_image() {
+            messages::files::square(s, entry.file.picture_url(), 36.0, 8.0)
+        } else {
+            messages::files::tile(&entry.file)
+        })
         .child(
             col()
                 .grow(1.0)
@@ -360,10 +592,15 @@ pub fn share_view(s: &State) -> El {
             share::levels(s, "canvas-tab-level".into(), most, row, tx);
         });
     let place = ui::place_name(s, &ui.channel);
-    let body = format!("When you share a canvas here, anyone in {place} can access it.");
+    let noun = match chosen_tab(s) {
+        Some(Tab::List(_)) => "list",
+        _ => "canvas",
+    };
+    let title = format!("Share this {noun}?");
+    let body = format!("When you share a {noun} here, anyone in {place} can access it.");
     ui::modal(
         "canvas-tab-share",
-        "Share this canvas?",
+        &title,
         520.0,
         vec![
             el().w_full().child(

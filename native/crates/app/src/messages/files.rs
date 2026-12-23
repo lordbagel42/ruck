@@ -113,6 +113,11 @@ pub fn of_attachment(s: &State, spot: &Spot, ts: Ts, attachment: &Attachment) ->
 
 /// A file on its own, outside a message.
 pub fn single(s: &State, file: &File) -> El {
+    large(s, file, MAX)
+}
+
+/// The same with another largest size for a picture.
+pub fn large(s: &State, file: &File, max: [f32; 2]) -> El {
     if file.is_image() {
         let shown = body::Picture {
             url: file.picture_url().to_owned(),
@@ -120,7 +125,7 @@ pub fn single(s: &State, file: &File) -> El {
             width: file.original_w,
             height: file.original_h,
         };
-        picture(s, &shown)
+        fitted(s, &shown, max, 8.0)
     } else {
         card(s, file, CARD)
     }

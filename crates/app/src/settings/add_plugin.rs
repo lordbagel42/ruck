@@ -314,7 +314,7 @@ export default definePlugin({
 
 /// The page for a snapshot, with or without a plugin.
 pub fn scene(s: &mut State, shows_plugin: bool) {
-    super::open(s, "Ruck");
+    super::open(s, "Plugins");
     go(s, Some(Ui::default()));
     if shows_plugin {
         let url = "https://raw.githubusercontent.com/ada/plugins/main/Deadlines.tsx";

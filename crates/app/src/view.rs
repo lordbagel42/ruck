@@ -671,8 +671,14 @@ pub const SCENES: &[Scene] = &[
     ("preferences-advanced", |s| {
         s.scene = Some(|s, _| settings::open(s, "Advanced"));
     }),
-    ("preferences-taut", |s| {
+    ("preferences-plugins", |s| {
+        s.scene = Some(|s, _| settings::open(s, "Plugins"));
+    }),
+    ("preferences-ruck", |s| {
         s.scene = Some(|s, _| settings::open(s, "Ruck"));
+    }),
+    ("preferences-ruck-custom", |s| {
+        s.scene = Some(settings::custom_privacy);
     }),
     ("preferences-plugin", |s| {
         s.scene = Some(|s, _| settings::open_plugin(s, "Nicknames"));

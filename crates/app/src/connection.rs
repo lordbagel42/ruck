@@ -8,7 +8,7 @@ use taut_mock::Mock;
 use taut_slack::client::{Error, Session, WorkspaceToken};
 use taut_slack::engine::{Cmd, Event};
 use taut_slack::model::Message;
-use taut_slack::{Engine, Id};
+use taut_slack::{Engine, Id, trace};
 
 use crate::persist::{Frame, Saved, Settings, Workspace};
 use crate::state::{Page, Pane, State};
@@ -94,7 +94,9 @@ impl Link {
             Event::Boot(_) => self.error = None,
             Event::Connected { .. } => {
                 self.lost_at = None;
-                self.offline = false;
+                if std::mem::take(&mut self.offline) {
+                    trace::measure("offline", 0.0);
+                }
             }
             Event::Disconnected { .. } if self.lost_at.is_none() => {
                 self.lost_at = Some(tx.clock());
@@ -443,6 +445,7 @@ impl State {
         changed |= crate::menus::poll(self);
         if self.link.lost_at.is_some_and(|at| now >= at + PATIENCE) && !self.link.offline {
             self.link.offline = true;
+            trace::measure("offline", 1.0);
             changed = true;
         }
         changed |= crate::activity::tick(self, now, tx) | crate::later::tick(self, now, tx);
@@ -599,7 +602,7 @@ impl State {
         crate::downloads::quit(self);
         self.save_now();
         self.files.finish();
-        taut_slack::trace::finish();
+        trace::finish();
         crate::update::quit();
     }
 

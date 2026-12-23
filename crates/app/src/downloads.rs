@@ -10,7 +10,7 @@ use rune::{Cursor, El, FileDialogOptions, Tx, col, el, row, text};
 use serde::{Deserialize, Serialize};
 use taut_slack::client::Client;
 use taut_slack::model::File;
-use taut_slack::{Id, engine::Waker, otel};
+use taut_slack::{Id, engine::Waker, otel, trace};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
 
@@ -421,6 +421,8 @@ fn ended(s: &mut State, id: u64, end: Result<(), String>, path: Option<PathBuf>)
                 span.fail(error);
             }
         });
+        let step = if end.is_ok() { "done" } else { "failed" };
+        trace::step("download", step);
         item.path = path;
         item.stage = match end {
             Ok(()) => Stage::Done,

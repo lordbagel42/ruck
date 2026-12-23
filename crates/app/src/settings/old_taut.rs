@@ -111,7 +111,7 @@ pub fn take(s: &mut State, folder: &Path, asked: bool, tx: &mut Tx) {
                 text,
                 ok: "Show Plugins".into(),
                 danger: false,
-                run: Rc::new(|s, _| super::open(s, "Ruck")),
+                run: Rc::new(|s, _| super::open(s, "Plugins")),
             };
             overlay::push(s, Overlay::Ask(confirm, "Close".into()));
         }

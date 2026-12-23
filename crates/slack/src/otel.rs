@@ -6,6 +6,9 @@
 //! server trusts, and the server says so when Ruck starts. For all others [`trace`](crate::trace)
 //! stays the only log, and a span here costs one look at a number. No credential may go out from
 //! anywhere: all text passes [`clean`] on its way to the server or the disk.
+//!
+//! The user can turn them off, or leave out everything but names of methods, codes and numbers.
+//! What a [`Topic`] may never note has no span either. See [`crate::privacy`].
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -14,7 +17,7 @@ use std::future::Future;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -23,6 +26,8 @@ use regex::{Captures, Regex};
 use serde::Serialize;
 
 use crate::client::http;
+use crate::privacy::Topic;
+use crate::report;
 use crate::trace::SOURCE;
 
 /// How often the traces go out, so that somebody can follow them live.
@@ -42,6 +47,13 @@ const OFF: u8 = 0;
 const ASKING: u8 = 1;
 const ON: u8 = 2;
 static STATE: AtomicU8 = AtomicU8::new(OFF);
+/// Whether the user lets the traces go.
+static ALLOWED: AtomicBool = AtomicBool::new(true);
+/// Whether they may hold texts, and not only numbers.
+static CONTENTS: AtomicBool = AtomicBool::new(true);
+static STARTED: AtomicBool = AtomicBool::new(false);
+/// Counts how often [`clear`] ran. A span from before holds what may not go any more.
+static CLEARED: AtomicU64 = AtomicU64::new(0);
 
 /// Lines of JSON that wait for the next batch.
 static WAITING: Mutex<String> = Mutex::new(String::new());
@@ -55,12 +67,40 @@ static HURRY: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify:
 
 /// Whether anybody wants to know. Look at this before work that is only for a span.
 pub fn on() -> bool {
-    STATE.load(Ordering::Relaxed) != OFF
+    STATE.load(Ordering::Relaxed) != OFF && ALLOWED.load(Ordering::Relaxed)
 }
 
 /// Whether the server takes the traces of this device.
 pub fn trusted() -> bool {
-    STATE.load(Ordering::Relaxed) == ON
+    STATE.load(Ordering::Relaxed) == ON && ALLOWED.load(Ordering::Relaxed)
+}
+
+/// Whether the traces of this device hold what people wrote.
+pub fn has_contents() -> bool {
+    trusted() && CONTENTS.load(Ordering::Relaxed)
+}
+
+/// The topic of the spans with a name. Those without one hold what the socket brings and what
+/// Ruck does with it.
+fn topic(name: &str) -> Option<Topic> {
+    Some(match name {
+        "error" | "panic" | "crash" | "plugin" | "update" => Topic::Errors,
+        "problem" => Topic::Refusals,
+        "connection" | "socket opened" => Topic::Connection,
+        "slow view" => Topic::Speed,
+        "page" => Topic::Pages,
+        "press" => Topic::Clicks,
+        "shortcut" => Topic::Shortcuts,
+        "key" => Topic::Keys,
+        "notification" => Topic::Notifications,
+        "download" => Topic::Downloads,
+        "huddle" => Topic::Huddles,
+        "play" | "player" => Topic::Media,
+        "file" | "upload" | "fetch" | "picture" => Topic::Requests,
+        // A method of Slack.
+        name if name.contains(['.', '/']) => Topic::Requests,
+        _ => return None,
+    })
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -142,6 +182,8 @@ pub struct Span(Option<Box<Open>>);
 struct Open {
     context: Context,
     parent: u64,
+    /// [`CLEARED`] at the start.
+    cleared: u64,
     name: Cow<'static, str>,
     /// Unix microseconds.
     at: u64,
@@ -165,6 +207,16 @@ pub fn child(parent: Context, name: impl Into<Cow<'static, str>>) -> Span {
     if !on() {
         return Span(None);
     }
+    let mut name = name.into();
+    if topic(&name).is_some_and(|topic| !topic.is_noted()) {
+        return Span(None);
+    }
+    // A plugin chooses the names of its own calls.
+    if !CONTENTS.load(Ordering::Relaxed)
+        && let Cow::Owned(method) = &name
+    {
+        name = report::method(method).to_owned().into();
+    }
     let trace = match parent.trace {
         0 => u128::from(random()) << 64 | u128::from(random()),
         trace => trace,
@@ -173,7 +225,8 @@ pub fn child(parent: Context, name: impl Into<Cow<'static, str>>) -> Span {
     Span(Some(Box::new(Open {
         context: Context { trace, span },
         parent: parent.span,
-        name: name.into(),
+        cleared: CLEARED.load(Ordering::Relaxed),
+        name,
         at: now(),
         start: Instant::now(),
         attributes: String::new(),
@@ -228,6 +281,16 @@ impl Span {
         self
     }
 
+    /// The same for something that has no contents, such as a part of [`crate::trace`].
+    pub fn known(&mut self, key: &str, value: impl Serialize) -> &mut Self {
+        if let Some(open) = &mut self.0
+            && let Ok(value) = serde_json::to_string(&value)
+        {
+            open.write(key, &value);
+        }
+        self
+    }
+
     /// Keeps something as its `Debug` text, up to a length. The rest is not even written.
     pub fn debug(&mut self, key: &str, value: &dyn std::fmt::Debug) -> &mut Self {
         if self.0.is_some() {
@@ -257,13 +320,19 @@ impl Span {
 
     pub fn fail(&mut self, error: impl std::fmt::Display) -> &mut Self {
         if let Some(open) = &mut self.0 {
-            open.error = Some(error.to_string());
+            let error = error.to_string();
+            open.error = Some(match CONTENTS.load(Ordering::Relaxed) {
+                true => error,
+                false => report::code(&error).to_owned(),
+            });
         }
         self
     }
 
     fn end(&mut self, kind: &str) {
-        if let Some(open) = self.0.take() {
+        if let Some(open) = self.0.take()
+            && open.cleared == CLEARED.load(Ordering::Relaxed)
+        {
             keep(&open.line(kind));
         }
     }
@@ -277,6 +346,14 @@ impl Drop for Span {
 
 impl Open {
     fn add(&mut self, key: &str, value: &str) {
+        // Numbers, `true`, `false` and `null` say nothing that somebody wrote.
+        let plain = !value.starts_with(['"', '{', '[']);
+        if plain || CONTENTS.load(Ordering::Relaxed) {
+            self.write(key, value);
+        }
+    }
+
+    fn write(&mut self, key: &str, value: &str) {
         let key = serde_json::to_string(key).unwrap_or_default();
         // Writing to a string cannot fail.
         let _ = write!(self.attributes, ",{key}:{value}");
@@ -472,7 +549,8 @@ fn take() -> Option<Batch> {
 }
 
 /// Starts to keep traces, and asks the server from time to time whether it wants them. `key` names
-/// this device, as in a bug report. `folder` is for what a run leaves over.
+/// this device, as in a bug report. `folder` is for what a run leaves over. After [`allow`] turned
+/// them off and on again, this goes on.
 pub fn start(server: String, key: String, folder: Option<PathBuf>, build: String) {
     if key.is_empty() {
         return;
@@ -483,6 +561,9 @@ pub fn start(server: String, key: String, folder: Option<PathBuf>, build: String
         FOLDER.set(folder.clone()).ok();
     }
     STATE.store(ASKING, Ordering::Relaxed);
+    if STARTED.swap(true, Ordering::Relaxed) {
+        return hurry();
+    }
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -493,9 +574,21 @@ pub fn start(server: String, key: String, folder: Option<PathBuf>, build: String
     });
 }
 
-/// Ends it, because the user does not want it or the server does not.
-pub(crate) fn stop() {
-    STATE.store(OFF, Ordering::Relaxed);
+/// Puts the user's choice into effect. `less` says that a topic may note less than before.
+pub(crate) fn allow(traces: bool, contents: bool, less: bool) {
+    let before = ALLOWED.swap(traces, Ordering::Relaxed);
+    let had = CONTENTS.swap(contents, Ordering::Relaxed);
+    if !traces {
+        STATE.store(OFF, Ordering::Relaxed);
+    }
+    if less || before && !traces || had && !contents {
+        clear();
+    }
+}
+
+/// Deletes all that waits.
+fn clear() {
+    CLEARED.fetch_add(1, Ordering::Relaxed);
     lock(&WAITING).clear();
     lock(&QUEUE).clear();
     if let Some(folder) = FOLDER.get() {
@@ -514,17 +607,26 @@ async fn upload(http: &reqwest::Client, server: &str, key: &str) {
     lock(&QUEUE).extend(left);
     let mut asked = None;
     loop {
+        if !ALLOWED.load(Ordering::Relaxed) {
+            // `start` wakes it. Until then the server hears nothing from this device.
+            HURRY.notified().await;
+            asked = None;
+            continue;
+        }
         if asked.is_none_or(|at: Instant| at.elapsed() > ASK_AGAIN) {
             match ask(http, server, key).await {
                 Some(true) => STATE.store(ON, Ordering::Relaxed),
-                Some(false) => stop(),
+                Some(false) => {
+                    STATE.store(OFF, Ordering::Relaxed);
+                    clear();
+                }
                 None => {}
             }
             asked = Some(Instant::now());
         }
         match STATE.load(Ordering::Relaxed) {
             OFF => {
-                tokio::time::sleep(ASK_AGAIN).await;
+                let _ = tokio::time::timeout(ASK_AGAIN, HURRY.notified()).await;
                 continue;
             }
             // Without an answer it asks again soon.
@@ -596,7 +698,7 @@ fn left(folder: Option<&Path>) -> Vec<Batch> {
 
 /// Writes the rest for the next run, when the app closes or fails.
 pub(crate) fn save() {
-    if STATE.load(Ordering::Relaxed) != ON {
+    if !trusted() {
         return;
     }
     // The uploader may have one of them for a moment. After a panic, this thread itself may.

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use taut_slack::Id;
 use taut_slack::client::Session;
+use taut_slack::privacy::{Level, Privacy};
 use taut_slack::proof;
 use taut_slack::store::Snapshot;
 
@@ -90,8 +91,11 @@ pub struct Prefs {
     pub downloads: Vec<crate::downloads::Item>,
     /// The same while Ruck has the links only for a sign-in in the browser.
     pub links_borrowed: Option<String>,
-    /// What Ruck does goes to Ruck's server. See `taut_slack::trace` for what that is.
-    pub shares_log: bool,
+    /// What a version of Ruck from before `privacy` may send. Such a version can come back when
+    /// an update fails, so this is on only where the user allows all that it sends.
+    shares_log: bool,
+    /// None until the user changes it.
+    privacy: Option<Privacy>,
     /// The plugin settings of Taut came over, or there were none to wait for.
     pub older_taken: bool,
     /// The time of the newest change that the user saw in What's new.
@@ -138,6 +142,7 @@ impl Default for Prefs {
             downloads: Vec::new(),
             links_borrowed: None,
             shares_log: true,
+            privacy: None,
             older_taken: false,
             news_seen: 0,
             report_key: String::new(),
@@ -208,6 +213,21 @@ impl From<Frame> for WindowPlacement {
 }
 
 impl Prefs {
+    /// What Ruck may note about itself, and where that may go.
+    pub fn privacy(&self) -> Privacy {
+        let older = match self.shares_log {
+            true => Level::Basic,
+            // Bug reports had the log all the same.
+            false => Level::Reports,
+        };
+        self.privacy.clone().unwrap_or_else(|| Privacy::of(older))
+    }
+
+    pub fn set_privacy(&mut self, privacy: Privacy) {
+        self.shares_log = privacy.covers_older();
+        self.privacy = Some(privacy);
+    }
+
     /// The colours of the rail and the sidebar.
     pub fn chrome(&self) -> Chrome {
         if theme::is_focus() {
@@ -626,6 +646,28 @@ mod tests {
             assert_eq!(mode(&path), 0o700);
         }
         fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn who_sent_no_log_before_still_sends_none() {
+        let read = |file: &str| serde_json::from_str::<Prefs>(file).unwrap().privacy();
+        assert_eq!(read(r#"{"shares_log":true}"#), Privacy::of(Level::Basic));
+        assert_eq!(read(r#"{"shares_log":false}"#), Privacy::of(Level::Reports));
+
+        // An older version takes over with the same file.
+        for (level, sends) in [
+            (Level::Nothing, false),
+            (Level::Reports, false),
+            (Level::Basic, true),
+            (Level::Everything, true),
+        ] {
+            let mut prefs = Prefs::default();
+            prefs.set_privacy(Privacy::of(level));
+            let file = serde_json::to_value(&prefs).unwrap();
+            assert_eq!(file["shares_log"], sends, "{level:?}");
+            let again: Prefs = serde_json::from_value(file).unwrap();
+            assert_eq!(again.privacy().level, level);
+        }
     }
 
     #[test]

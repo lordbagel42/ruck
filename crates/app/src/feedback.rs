@@ -11,8 +11,8 @@ use rune::{
     PointerEvent, SurfaceFit, TextEdit, Tx, col, el, row, spacer, text, text_input,
 };
 use taut_slack::engine::Source;
-use taut_slack::otel;
 use taut_slack::trace::{self, Element, Entry, Report, Snapshot, What};
+use taut_slack::{otel, privacy};
 
 use crate::composer::upload::{self, Attached};
 use crate::state::State;
@@ -103,7 +103,7 @@ pub fn open(s: &mut State, _: &mut Tx) {
         over: None,
         parts: Vec::new(),
         picture: None,
-        attach: false,
+        attach: s.prefs.privacy().picture,
         lists: false,
         answer: None,
         error: None,
@@ -299,15 +299,21 @@ fn nearest_in(all: &[ElementInfo], [x, y]: [f32; 2]) -> Option<Part> {
     })
 }
 
+/// The keys that end in words from outside, such as the name of an emoji or the title of a card.
+const OUTSIDE: [&str; 6] = ["cards", "contact", "disconnect", "more", "quick", "run"];
+
 /// The names in a path that say which part it is. Keys also hold IDs, times, addresses and names
 /// of people, and none of these pass.
-fn name(path: &str) -> String {
+pub fn name(path: &str) -> String {
     let word = |word: &&str| {
         (2..=20).contains(&word.len()) && word.bytes().all(|byte| byte.is_ascii_lowercase())
     };
     let mut names: Vec<String> = Vec::new();
     for key in path.split('/') {
-        let words: Vec<_> = key.split('-').take_while(word).collect();
+        let mut words: Vec<_> = key.split('-').take_while(word).collect();
+        if words.first().is_some_and(|first| OUTSIDE.contains(first)) {
+            words.truncate(1);
+        }
         if !words.is_empty() {
             names.push(words.join("-"));
         }
@@ -460,6 +466,7 @@ fn snapshot(s: &State, all: &[ElementInfo]) -> Snapshot {
         let own = one.path.split('/').any(|key| key == LAYER);
         one.key.is_some() && !own && one.visible[2] > 0.0 && one.visible[3] > 0.0
     };
+    let all = if s.prefs.privacy().layout() { all } else { &[] };
     let parts = all.iter().filter(shown).map(|one| trace::Part {
         role: one.role,
         name: name(&one.path),
@@ -814,11 +821,12 @@ fn card(s: &State, form: &Form) -> El {
         )
         .child(ui::link("feedback-again", "Change").on_press(again));
     let entries = &form.report.context.entries;
+    let layout = s.prefs.privacy().layout();
     let sent = col()
         .w_full()
         .gap(2.0)
         .items_start()
-        .child(small(summary(entries)).wrap())
+        .child(small(summary(entries, layout)).wrap())
         .children((!entries.is_empty()).then(|| {
             let label = match form.lists {
                 true => "Hide details",
@@ -951,18 +959,22 @@ fn again(s: &mut State) {
     }
 }
 
-fn summary(entries: &[Entry]) -> String {
-    let requests = entries
-        .iter()
-        .filter(|one| matches!(one.what, What::Request { .. }));
-    let requests = requests.count();
-    let others = entries.len() - requests;
+fn summary(entries: &[Entry], layout: bool) -> String {
+    let count = |fits: fn(&What) -> bool| entries.iter().filter(|one| fits(&one.what)).count();
+    let requests = count(|what| matches!(what, What::Request { .. }));
+    let inputs = count(|what| matches!(what, What::Click { .. } | What::Key { .. }));
+    let others = entries.len() - requests - inputs;
+    let layout = if layout {
+        " and the layout at your click"
+    } else {
+        ""
+    };
     format!(
-        "Sends the last {} seconds ({} and {}) and the layout at your click, {}.",
-        trace::RECENT.as_secs(),
+        "Sends the last {} ({}, {inputs} of your clicks and keys, and {}){layout}, {}.",
+        settings::span(privacy::recent().as_secs()),
         ui::count(requests, "request"),
         ui::count(others, "other event"),
-        match otel::trusted() {
+        match otel::has_contents() {
             true => "with the messages and names in them",
             false => "without messages or names",
         },
@@ -990,8 +1002,24 @@ fn line(entry: &Entry, to: i64) -> String {
         What::Page(page) => format!("page {}", page.view),
         What::Error { source, place } => format!("{source} error at {place}"),
         What::Measure { name, value } => format!("{name}: {value:.1}"),
+        What::Dialog { name: Some(name) } => format!("window {name} opened"),
+        What::Dialog { name: None } => "window closed".to_owned(),
+        What::Window { focused, size } => {
+            let [width, height] = size;
+            let focus = if *focused { "in use" } else { "not in use" };
+            format!("Ruck {focus}, {width} × {height}")
+        }
+        What::Click {
+            button, part, with, ..
+        } => format!("{with}{button} click on {part}"),
+        What::Key { keys, .. } => format!("key {keys}"),
+        What::Step { feature, step } => format!("{feature}: {step}"),
     };
-    format!("−{ago:.1} s  {what}")
+    let times = match entry.times {
+        1 => String::new(),
+        times => format!(", {times} times"),
+    };
+    format!("−{ago:.1} s  {what}{times}")
 }
 
 // ---- scenes ----
@@ -1072,6 +1100,7 @@ mod tests {
                 "root / preview",
             ),
             ("root/person-Orpheus Dino", "root / person"),
+            ("root/quick-orpheus", "root / quick"),
         ];
         for (path, wanted) in cases {
             assert_eq!(name(path), wanted, "{path}");
@@ -1242,6 +1271,45 @@ mod tests {
             .physical_input(PhysicalInput::Modifiers(Mods::NONE));
         window.frame();
         assert!(!is_open(&window.rt.state));
+    }
+
+    #[test]
+    fn a_report_has_clicks_and_shortcuts_but_not_what_the_user_types() {
+        let mut window = Window::new();
+        window.click("composer");
+        // Together no other test writes them, and all tests share one log.
+        for letter in ["ž", "ů", "ř"] {
+            window.press(Key::Text(letter.into()));
+        }
+        let altgr = Mods {
+            cmd: true,
+            ctrl: true,
+            alt: true,
+            ..Mods::NONE
+        };
+        window.press_with(Key::Text("ß".into()), altgr);
+        window.click("tab-dms");
+        let mods = Mods {
+            shift: true,
+            ..Mods::CMD
+        };
+        window.press_with(Key::Command('e'), mods);
+        window.press(Key::Function(9));
+        let entries = serde_json::to_value(Report::new().context.entries).expect("JSON");
+        let all = entries.as_array().expect("a list");
+        let has = |fits: &dyn Fn(&serde_json::Value) -> bool| all.iter().any(fits);
+        assert!(has(&|one| one["kind"] == "click"
+            && one["button"] == "primary"
+            && one["part"]
+                .as_str()
+                .is_some_and(|it| it.ends_with("tab-dms"))));
+        let command = if crate::keys::MAC { "Cmd" } else { "Ctrl" };
+        assert!(has(&|one| one["keys"] == format!("{command}+Shift+E")));
+        assert!(has(&|one| one["keys"] == "F9"));
+        let written = entries.to_string();
+        for letter in ["ž", "ů", "ř", "Ž", "Ů", "Ř", "ß"] {
+            assert!(!written.contains(letter), "{letter} is in {written}");
+        }
     }
 
     #[test]

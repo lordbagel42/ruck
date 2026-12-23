@@ -18,8 +18,8 @@ use crate::sides::Side;
 use crate::state::{Page, Pane, State};
 use crate::trail::Trail;
 use crate::{
-    canvas, channel_tabs, chrome, emoji_picker, keys, lists, menus, messages, overlay, profile,
-    settings, switcher, theme, view,
+    canvas, channel_tabs, chrome, emoji_picker, keys, lists, log, menus, messages, overlay,
+    profile, settings, switcher, theme, view,
 };
 
 /// Slack shows one column in a window that is not wider than this.
@@ -475,11 +475,13 @@ fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let shift = event.mods.shift;
     if s.overlay.is_none() && !event.mods.alt {
         if !shift && event.is_command('w') {
+            log::key(event);
             tx.close_window();
             return true;
         }
         // The rest of the app is in the main window.
         let Key::Command(key) = event.key else {
+            log::key(event);
             return false;
         };
         let here = matches!(
@@ -490,9 +492,11 @@ fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             ) | ('+' | 'i' | '\\' | '|', true)
         );
         if !here {
+            log::key(event);
             return false;
         }
     } else if event.mods.alt && matches!(event.key, Key::Up | Key::Down) {
+        log::key(event);
         return false;
     }
     keys::capture(s, event, tx)

@@ -1,4 +1,4 @@
-//! The Preferences dialog: Slack's pages, and Ruck's own page after them.
+//! The Preferences dialog: Slack's pages, and Ruck's own pages after them.
 //!
 //! The pages are lists of [`Part`]s in `settings/pages.rs`. A part names the setting it changes by
 //! Slack's name. The store has the value, and Slack keeps it for the user's other apps.
@@ -14,6 +14,7 @@ mod old_taut;
 mod pages;
 mod plugins;
 pub mod report;
+mod ruck;
 mod verbosity;
 
 use std::borrow::Cow;
@@ -42,6 +43,7 @@ pub use devices::{follow as use_devices, scene as test_devices, shows as shows_d
 pub use effects::sync;
 pub use pages::{DAYS, rail, set_zone, shows_tab, zone_select};
 pub use plugins::open as open_plugin;
+pub use ruck::{scene as custom_privacy, span};
 pub use verbosity::sync_view;
 
 /// Slack's size, where the window has room for it.
@@ -239,7 +241,7 @@ fn tab(page: &'static pages::Page, open: &pages::Page) -> El {
 }
 
 fn open_page(s: &mut State, title: &'static str) {
-    if title == "Ruck" {
+    if title == "Plugins" {
         s.plugins.read_all();
     }
     if title == "Messages & media" {

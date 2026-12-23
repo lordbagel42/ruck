@@ -229,6 +229,7 @@ pub fn toggle(s: &mut State, spot: &Spot, ts: Ts, file: &File) {
     otel::event("play", |span| {
         span.set("url", &url).debug("file", file);
     });
+    trace::step("player", "wanted");
     let film = fetch(s, url, &ext);
     s.messages.media.playing = Some(Playing {
         spot: spot.clone(),
@@ -351,6 +352,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                     span.set("file", &playing.file.id)
                         .set("complete", end.is_some());
                 });
+                trace::step("player", "plays");
                 playing.player = Some(player);
                 playing.version += 1;
                 changed = true;
@@ -398,6 +400,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             what: "player".into(),
             code: playing.file.filetype.clone(),
         });
+        trace::step("player", "failed");
         otel::event("player", |span| {
             span.fail(&why).debug("file", &playing.file);
             span.set("other_places", &playing.others);

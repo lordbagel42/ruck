@@ -419,7 +419,8 @@ def report(args, db):
     if args.screenshot and one["screenshot"]:
         pathlib.Path(args.screenshot).write_bytes(ask(f"reports/{id_}/screenshot"))
     until = moment(one["until"])
-    since = until - args.range
+    # The user chooses how far back a report looks.
+    since = until - args.range if args.range else moment(one["since"])
     sync(db, since - DELAY, max(until, moment(one["received"])) + DELAY)
     rows = db.execute(
         "select * from spans where session = ? and at between ? and ? order by at",
@@ -437,8 +438,8 @@ def report(args, db):
     print(f"snapshot  {short(sorted(one['snapshot'] or {}), 300)} (--json shows it)")
     saved = f"in {args.screenshot}" if args.screenshot else "--screenshot FILE.png saves it"
     print(f"picture   {saved if one['screenshot'] else 'none'}")
-    print(f"\nThe {args.range} seconds before it, {len(rows)} spans:" if rows else
-          "\nThere are no traces of this time, so here is the short log:")
+    print(f"\nThe {until - since:.0f} seconds before it, {len(rows)} spans:" if rows else
+          "\nThere are no traces of this time, so here is the log of the report:")
     for row in rows:
         show(row)
     for entry in [] if rows else one["entries"]:
@@ -513,7 +514,8 @@ def main():
     command(reports, "the newest bug reports", json_)
     one = command(report, "a bug report with the traces from before it", json_)
     one.add_argument("id")
-    one.add_argument("--range", type=duration, default=30, help="how long before it (default 30s)")
+    one.add_argument("--range", type=duration,
+                     help="how long before it (default: as long as the report's own log)")
     one.add_argument("--screenshot", metavar="FILE", help="save its picture here")
     one = command(trust, "let the device that sent a report send traces and start agents")
     one.add_argument("id")

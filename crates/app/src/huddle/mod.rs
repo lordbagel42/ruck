@@ -35,7 +35,7 @@ use taut_huddle::{Call, Command, Credentials, Device, Devices, End, Fake, Voice}
 use taut_plugins::huddle_json;
 use taut_slack::engine::{Cmd, Event};
 use taut_slack::huddles::{self, Entry, Huddle, Peer, ReactionKind, Transcript};
-use taut_slack::{Id, Ts, otel};
+use taut_slack::{Id, Ts, otel, trace};
 
 pub use panels::{Panel, view as panel_view};
 pub use parts::{bar, card, faces, header_button, invites, sidebar_mark};
@@ -826,6 +826,13 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
             span.set("room", &live.room).debug("event", &event);
         });
     }
+    match &event {
+        Heard::Connected => trace::step("huddle", "connected"),
+        Heard::Reconnecting => trace::step("huddle", "connection broke"),
+        Heard::Microphone(false) => trace::step("huddle", "no microphone"),
+        Heard::Ended(_) => trace::step("huddle", "ended"),
+        _ => {}
+    }
     match event {
         Heard::Connected => {
             let first = live.status_at.is_infinite();
@@ -1314,6 +1321,7 @@ fn resize(s: &State, large: bool, tx: &mut Tx) {
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    crate::log::key(event);
     feedback::on_key(s);
     if feedback::is_open(s) {
         return false;

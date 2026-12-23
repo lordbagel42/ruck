@@ -12,7 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use taut_banner::Banner;
 use taut_slack::engine::Event;
 use taut_slack::model::Message;
-use taut_slack::{Id, Store, Ts, otel};
+use taut_slack::{Id, Store, Ts, otel, trace};
 
 use crate::menus::{Item, Row};
 use crate::messages::body;
@@ -381,6 +381,7 @@ pub fn landed(s: &mut State, event: &Event) {
         otel::event("notification", |span| {
             span.set("not_because", refused);
         });
+        trace::step("notification", refused.unwrap_or("shows"));
         if refused.is_none() {
             let waits = (channel.clone(), message.clone(), Instant::now());
             s.link.unnamed.push(waits);

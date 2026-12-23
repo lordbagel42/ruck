@@ -2,18 +2,20 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use rune::{Key, KeyEvent, PointerButton, PointerEvent, Tx};
+use rune::{Key, KeyEvent, Mods, PointerButton, PointerEvent, Tx};
 use taut_slack::Id;
 use taut_slack::model::ChannelKind;
 use taut_slack::otel::{self, Context, Span};
-use taut_slack::trace;
+use taut_slack::privacy::{self, Topic};
+use taut_slack::trace::{self, What};
 
 use crate::launch::Launch;
 use crate::persist::Prefs;
 use crate::state::{Page, Pane, State};
-use crate::update;
+use crate::{feedback, overlay, update};
 
 /// How often the log gets the numbers of [`Pace`].
 const EVERY: Duration = Duration::from_secs(60);
@@ -51,24 +53,45 @@ thread_local! {
     });
 }
 
+/// The folder for the traces, where this app may send any.
+static TRACES: OnceLock<Option<PathBuf>> = OnceLock::new();
+
 /// Starts the log. What happens on a test workspace goes to a server only if `TAUT_SERVER` names
 /// one.
 pub fn start(launch: &Launch, folder: Option<PathBuf>, prefs: &mut Prefs) {
     let real = launch.mock.is_none() && launch.session.is_none();
     let quiet = cfg!(test) || rune::is_headless();
     let named = std::env::var_os("TAUT_SERVER").is_some();
-    if quiet || !(real || named) {
+    let sends = !quiet && (real || named);
+    if sends {
+        let traces = folder
+            .as_ref()
+            .map(|folder| folder.with_file_name("traces"));
+        TRACES.set(traces).ok();
+    }
+    allow(prefs);
+    if sends {
+        trace::upload(trace::server(None), folder);
+    }
+}
+
+/// Puts what the user allows into effect.
+pub fn allow(prefs: &mut Prefs) {
+    // All tests of this crate share one log.
+    if cfg!(test) {
         return;
     }
-    trace::share(prefs.shares_log);
-    trace::upload(trace::server(None), folder.clone());
-    if prefs.shares_log {
+    let choice = prefs.privacy();
+    privacy::allow(&choice);
+    if let Some(folder) = TRACES.get()
+        && choice.traces()
+        && !otel::on()
+    {
         if prefs.report_key.is_empty() {
             prefs.report_key = trace::key();
         }
-        let folder = folder.map(|folder| folder.with_file_name("traces"));
         let key = prefs.report_key.clone();
-        otel::start(trace::server(None), key, folder, update::version());
+        otel::start(trace::server(None), key, folder.clone(), update::version());
     }
 }
 
@@ -82,26 +105,95 @@ pub fn acted(name: &'static str, about: impl FnOnce(&mut Span)) {
 }
 
 /// Notes a key that does something. Those that write are not here, because a password is also
-/// written.
-pub fn key(s: &State, event: &KeyEvent) {
-    let writes = matches!(event.key, Key::Text(_)) && !event.mods.cmd && !event.mods.ctrl;
-    if s.engine.is_some() && !writes {
-        acted("key", |span| {
-            span.debug("key", &event.key).debug("with", &event.mods);
-        });
+/// written. With Alt, or with the AltGr of some keyboards, a key can write too.
+pub fn key(event: &KeyEvent) {
+    let shortcut = match event.key {
+        Key::Text(_) => return,
+        Key::Command(_) | Key::Function(_) => true,
+        _ => event.mods.cmd || event.mods.ctrl || event.mods.alt,
+    };
+    pressed(event, shortcut);
+}
+
+/// Notes the keys of a shortcut, also where they could write.
+pub fn pressed(event: &KeyEvent, shortcut: bool) {
+    let topic = if shortcut {
+        Topic::Shortcuts
+    } else {
+        Topic::Keys
+    };
+    if !topic.is_noted() {
+        return;
     }
+    let keys = held(event.mods)
+        + &match &event.key {
+            Key::Command(key) => key.to_uppercase().to_string(),
+            Key::Text(text) => text.to_uppercase(),
+            Key::Function(number) => format!("F{number}"),
+            other => format!("{other:?}"),
+        };
+    acted(if shortcut { "shortcut" } else { "key" }, |span| {
+        span.known("keys", &keys);
+    });
+    trace::note(What::Key { keys, shortcut });
+}
+
+/// The keys that somebody holds, such as `Ctrl+Shift+`.
+fn held(mods: Mods) -> String {
+    let command = if crate::keys::MAC { "Cmd+" } else { "Ctrl+" };
+    let names = [
+        (crate::keys::MAC && mods.ctrl, "Ctrl+"),
+        (mods.cmd, command),
+        (mods.alt, "Alt+"),
+        (mods.shift, "Shift+"),
+    ];
+    let names = names.iter().filter(|(on, _)| *on);
+    names.map(|(_, name)| *name).collect()
 }
 
 /// Notes a press of the mouse, with the parts under it.
-pub fn press(s: &mut State, _: PointerButton, at: PointerEvent, tx: &mut Tx) {
-    if !otel::on() || s.engine.is_none() {
+pub fn press(_: &mut State, button: PointerButton, at: PointerEvent, tx: &mut Tx) {
+    if !Topic::Clicks.is_noted() {
         return;
     }
+    let button = match button {
+        PointerButton::Primary => "primary",
+        PointerButton::Secondary => "secondary",
+        PointerButton::Middle => "middle",
+        PointerButton::Back => "back",
+        PointerButton::Forward => "forward",
+        _ => "other",
+    };
     let mut span = otel::root("press");
     ACTED.set(Some((span.context(), Instant::now())));
-    tx.elements_at(at.window_x, at.window_y, move |_: &mut State, found, _| {
+    let (x, y, with) = (at.window_x, at.window_y, held(tx.mods()));
+    tx.elements_at(x, y, move |_: &mut State, found, _| {
         let part = found.iter().find(|part| part.key().is_some());
-        span.set("part", part.map(|part| part.path()));
+        let path = part.map(|part| part.path());
+        let part = path.map_or_else(String::new, feedback::name);
+        span.set("part", path);
+        span.known("name", &part).known("button", button);
+        trace::note(What::Click {
+            button,
+            part,
+            point: [x as i32, y as i32],
+            with,
+        });
+    });
+}
+
+/// Notes that the user chose something in the menu bar of a Mac, by a press or by its keys. Neither
+/// comes to the window.
+pub fn menu(menu: &'static str, item: &'static str) {
+    let part = format!("{menu} / {item}");
+    acted("press", |span| {
+        span.known("name", &part).known("button", "menu");
+    });
+    trace::note(What::Click {
+        button: "menu",
+        part,
+        point: [0, 0],
+        with: String::new(),
     });
 }
 
@@ -203,8 +295,11 @@ fn ms(time: Duration) -> f64 {
     (time.as_secs_f64() * 1e5).round() / 100.0
 }
 
-/// Tells the log where the user is.
+/// Tells the log where the user is, and how the window is.
 pub fn look(s: &State) {
+    let (width, height) = s.window.get();
+    trace::window(s.window_focused, [width as u32, height as u32]);
+    trace::dialog(s.overlay.as_ref().map(overlay::Overlay::name));
     let conversation = match (&s.page, &s.pane) {
         (Page::Channel(id) | Page::Thread { channel: id, .. }, _)
         | (_, Some(Pane::Thread { channel: id, .. })) => kind(s, id),

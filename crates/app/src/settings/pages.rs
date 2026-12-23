@@ -4,7 +4,7 @@ use rune::{Cursor, Cx, El, Key, PayloadHoverPhase, Tx, col, el, row, text};
 
 use super::{
     Check, Choice, Part, Setting, accounts, appearance, check, devices, explained, field, holds,
-    inverse, option, parts, plugins, radio, report, select, set, small, verbosity, words,
+    inverse, option, parts, plugins, radio, ruck, select, set, small, verbosity, words,
 };
 use crate::icons::Icon;
 use crate::messages::when;
@@ -86,9 +86,14 @@ pub const PAGES: &[Page] = &[
         view: |s, cx| parts(s, cx, ADVANCED),
     },
     Page {
-        title: "Ruck",
+        title: "Plugins",
         icon: Icon::Puzzle,
         view: plugins::view,
+    },
+    Page {
+        title: "Ruck",
+        icon: Icon::Sliders,
+        view: ruck::view,
     },
 ];
 
@@ -1858,29 +1863,6 @@ const ADVANCED: &[Part] = &[
     Part::Head("Download location"),
     Part::Gap(8.0),
     Part::Own(download_options),
-    Part::Line,
-    Part::Head("Help make Ruck better"),
-    Part::Gap(12.0),
-    Part::Check(Check {
-        setting: Setting::App(
-            |p| p.shares_log,
-            |p, on| {
-                p.shares_log = on;
-                taut_slack::trace::share(on);
-            },
-        ),
-        label: "Send a log to the people who make Ruck",
-        note: "It has the names of Slack’s methods, error codes, times, sizes, the kind of page that is open, and where Ruck failed. It has no messages, names, IDs, tokens or cookies. Only the devices of Ruck’s owner also send messages, names and IDs.",
-        default: true,
-        indent: false,
-    }),
-    Part::Line,
-    Part::Head("What Slack refused"),
-    Part::Text(
-        "~A report for the people who make Ruck. It has the names of Slack’s methods, the error codes, how often and when. It has no messages, names, tokens or cookies.~",
-    ),
-    Part::Gap(10.0),
-    Part::Own(report::view),
 ];
 
 /// What this computer does with Ruck.

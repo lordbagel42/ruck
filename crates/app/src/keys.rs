@@ -28,7 +28,7 @@ pub fn name(key: &str) -> String {
 
 /// Keys that work wherever the focus is. Runs before the focused part sees them.
 pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    log::key(s, event);
+    log::key(event);
     // This comes first, because the bug can be in the sign-in form or in a dialog.
     feedback::on_key(s);
     if feedback::is_open(s) {
@@ -42,6 +42,10 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if plugin_shortcut(event).is_some_and(|pressed| s.plugins.press_shortcut(&pressed, tx)) {
+        // The others are in the log already. This one wrote nothing, because a plugin took it.
+        if matches!(event.key, Key::Text(_)) {
+            log::pressed(event, true);
+        }
         return true;
     }
     if crate::huddle::key(s, event, tx) {

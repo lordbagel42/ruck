@@ -2,18 +2,18 @@
 //! the same [`Entry`]s, so the server needs only one model.
 //!
 //! [`upload`] sends the log, and what is left at the end of a run waits in a small file for the
-//! next one. That is how a crash gets there. Without the user's leave ([`share`]) nothing goes to
-//! the disk or to the server.
+//! next one. That is how a crash gets there. The user chooses for each [`Topic`] whether it is
+//! noted at all and whether it goes to the disk and the server, see [`privacy`].
 //!
 //! An entry holds names, codes, sizes and times. It never holds what people wrote, the name or ID
-//! of a person, a channel or a workspace, an address, a token or a cookie. Names that the app
+//! of a person, a channel or a workspace, an address, a token or a cookie. A key is in it only
+//! when it writes nothing. Names that the app
 //! chooses are `&'static str`, so that nothing else can get in. Names from outside go through the
 //! filters of [`report`].
 
 use std::collections::VecDeque;
 use std::panic;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,6 +21,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 
 use crate::client::{Client, http};
+use crate::privacy::{self, Share, Topic};
 use crate::store::client_msg_id as uuid;
 use crate::{otel, report};
 
@@ -32,14 +33,15 @@ pub const SERVER: &str = "https://ruck.raygen.dev";
 pub const LARGEST: usize = 10 << 20;
 /// How long the server may take for one request.
 const PATIENCE: Duration = Duration::from_secs(30);
-/// How far back a bug report looks.
-pub const RECENT: Duration = Duration::from_secs(30);
 /// The longest description that the server takes, in characters.
 pub const LONGEST: usize = 4000;
 /// The most entries that stay in memory, and that the server takes at once.
 const MOST: usize = 2000;
 /// How often the log goes to the server.
 const EVERY: Duration = Duration::from_secs(20);
+/// So long the same thing again counts on in the entry that is there, in milliseconds. A key that
+/// somebody holds down comes 30 times a second.
+const TOGETHER: i64 = 5000;
 
 /// One thing that happened.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -51,6 +53,16 @@ pub struct Entry {
     pub at: i64,
     #[serde(flatten)]
     pub what: What,
+    /// How often it came in a row.
+    #[serde(skip_serializing_if = "is_one")]
+    pub times: u32,
+    /// Whether the user let it go to the server by itself when it happened.
+    #[serde(skip)]
+    goes: bool,
+}
+
+fn is_one(times: &u32) -> bool {
+    *times == 1
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -83,6 +95,70 @@ pub enum What {
     },
     /// A number, such as the time that a frame took.
     Measure { name: &'static str, value: f64 },
+    /// A window over the app opened, or the last one closed.
+    Dialog { name: Option<&'static str> },
+    /// Ruck's main window changed. The size is in points.
+    Window { focused: bool, size: [u32; 2] },
+    /// The user pressed a button of the mouse.
+    Click {
+        /// Such as `primary`.
+        button: &'static str,
+        /// The names of the part and of those around it, without what belongs to the user.
+        part: String,
+        /// Where, in points of the window.
+        point: [i32; 2],
+        /// Such as `Shift+`, or empty.
+        with: String,
+    },
+    /// The user pressed keys that write nothing, such as `Ctrl+Shift+K` or `Escape`.
+    Key { keys: String, shortcut: bool },
+    /// Something that takes a while went on.
+    Step {
+        /// `notification`, `download`, `huddle` or `player`.
+        feature: &'static str,
+        /// How far it is, or why it did not happen.
+        step: &'static str,
+    },
+}
+
+impl What {
+    fn topic(&self) -> Topic {
+        match self {
+            Self::Request { .. } => Topic::Requests,
+            Self::Problem { .. } => Topic::Refusals,
+            Self::Page(_) => Topic::Pages,
+            Self::Error { .. } => Topic::Errors,
+            Self::Measure { name, .. } => match *name {
+                "socket_open" | "offline" => Topic::Connection,
+                "channels" | "channels_joined" | "people_not_found" => Topic::Counts,
+                "thread_replies" | "thread_replies_missing" => Topic::Counts,
+                _ => Topic::Speed,
+            },
+            Self::Dialog { .. } => Topic::Dialogs,
+            Self::Window { .. } => Topic::Window,
+            Self::Click { .. } => Topic::Clicks,
+            Self::Key { shortcut: true, .. } => Topic::Shortcuts,
+            Self::Key { .. } => Topic::Keys,
+            Self::Step { feature, .. } => match *feature {
+                "notification" => Topic::Notifications,
+                "download" => Topic::Downloads,
+                "huddle" => Topic::Huddles,
+                _ => Topic::Media,
+            },
+        }
+    }
+
+    /// Whether this goes into the entry of `last`, which came just before.
+    fn goes_on(&self, last: &Self) -> bool {
+        match self {
+            Self::Key { .. } | Self::Step { .. } => self == last,
+            // A window that somebody resizes has another size in each frame.
+            Self::Window { focused, .. } => {
+                matches!(last, Self::Window { focused: before, .. } if before == focused)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Where the user is, without which channel or person it is.
@@ -107,7 +183,7 @@ pub struct Source {
     pub session: String,
 }
 
-/// Entries of the last [`RECENT`] time, oldest first.
+/// Entries of the last [`privacy::recent`] time, oldest first.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Context {
     /// Unix milliseconds.
@@ -296,13 +372,14 @@ struct Log {
     last: u64,
     /// The last entry that the server has.
     sent: u64,
+    /// When the last entry was that had no more room.
+    lost: Option<i64>,
     page: Page,
+    dialog: Option<&'static str>,
+    window: Option<(bool, [u32; 2])>,
     /// Where the rest of the log waits for the next run.
     folder: Option<PathBuf>,
 }
-
-/// Whether the user lets Ruck send the log.
-static SHARED: AtomicBool = AtomicBool::new(false);
 
 static LOG: LazyLock<Mutex<Log>> = LazyLock::new(Mutex::default);
 
@@ -317,21 +394,53 @@ fn now() -> i64 {
 
 impl Log {
     fn add(&mut self, at: i64, what: What) {
+        let share = what.topic().share();
+        if share == Share::Never {
+            return;
+        }
+        // What happens without the user's leave does not go later either.
+        let goes = share == Share::Always;
+        if let Some(last) = self.entries.back_mut()
+            && what.goes_on(&last.what)
+            && last.seq > self.sent
+            && last.goes == goes
+            && at - last.at < TOGETHER
+        {
+            last.what = what;
+            last.times += 1;
+            return;
+        }
         if self.entries.len() == MOST {
-            self.entries.pop_front();
+            self.lost = self.entries.pop_front().map(|entry| entry.at);
         }
         self.last += 1;
-        let seq = self.last;
-        self.entries.push_back(Entry { seq, at, what });
-        // What happens without the user's leave does not go later either.
-        if !SHARED.load(Ordering::Relaxed) {
-            self.sent = seq;
+        self.entries.push_back(Entry {
+            seq: self.last,
+            at,
+            what,
+            times: 1,
+            goes,
+        });
+    }
+
+    /// Deletes what the user no longer lets Ruck note.
+    fn forget(&mut self) {
+        self.entries.retain(|entry| entry.what.topic().is_noted());
+        for entry in &mut self.entries {
+            entry.goes &= entry.what.topic().share() == Share::Always;
+        }
+        if !Topic::Pages.is_noted() {
+            self.page = Page::default();
         }
     }
 
     /// What the server does not have yet, as JSON, with the number of its last entry.
     fn rest(&self) -> Option<(u64, String)> {
-        let entries: Vec<_> = self.entries.iter().filter(|e| e.seq > self.sent).collect();
+        let entries: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|e| e.goes && e.seq > self.sent)
+            .collect();
         let last = entries.last()?.seq;
         let batch = Batch {
             v: VERSION,
@@ -343,9 +452,6 @@ impl Log {
 
     /// Writes the rest for the next run. The last seconds of a run are in no other place.
     fn save(&self) {
-        if !SHARED.load(Ordering::Relaxed) {
-            return;
-        }
         if let (Some(folder), Some((_, rest))) = (&self.folder, self.rest()) {
             // There is nobody to tell when this fails.
             let _ = std::fs::create_dir_all(folder);
@@ -354,18 +460,14 @@ impl Log {
     }
 
     fn recent(&self, to: i64) -> Context {
-        let from = to - RECENT.as_millis() as i64;
+        let from = to - privacy::recent().as_millis() as i64;
         let entries: Vec<_> = self
             .entries
             .iter()
             .filter(|e| e.at >= from)
             .cloned()
             .collect();
-        // The oldest one that is left can be younger than the time that the report covers.
-        let cut = self
-            .entries
-            .front()
-            .is_some_and(|e| e.seq > 1 && e.at > from);
+        let cut = self.lost.is_some_and(|at| at >= from);
         Context {
             from,
             to,
@@ -386,18 +488,22 @@ pub fn server(client: Option<&Client>) -> String {
 }
 
 pub fn note(what: What) {
-    tell(&what);
-    log().add(now(), what);
+    if what.topic().is_noted() {
+        tell(&what);
+        log().add(now(), what);
+    }
 }
 
-/// Says the same in the traces, with what it belongs to. A request has a span there already.
+/// Says the same in the traces, with what it belongs to. The others have a span there already.
 fn tell(what: &What) {
     let name = match what {
-        What::Request { .. } => return,
+        What::Request { .. } | What::Click { .. } | What::Key { .. } | What::Step { .. } => return,
         What::Problem { .. } => "problem",
         What::Page(_) => "page",
         What::Error { .. } => "error",
         What::Measure { .. } => "measure",
+        What::Dialog { .. } => "dialog",
+        What::Window { .. } => "window",
     };
     otel::event(name, |span| match what {
         What::Problem { what, code } => {
@@ -407,7 +513,7 @@ fn tell(what: &What) {
             span.set("source", source).fail(place);
         }
         other => {
-            span.set("about", other);
+            span.known("about", other);
         }
     });
 }
@@ -422,18 +528,18 @@ pub fn error(source: &'static str, place: &str) {
     note(What::Error { source, place });
 }
 
-/// Lets the log go to the server, or keeps it here.
-pub fn share(on: bool) {
-    let before = SHARED.swap(on, Ordering::Relaxed);
-    if !on {
-        otel::stop();
-    }
-    if before && !on {
-        let folder = log().folder.clone();
-        // What waits there was written while the user let it go.
-        if let Some(folder) = folder {
-            let _ = std::fs::remove_dir_all(folder);
-        }
+/// Notes a step of something that takes a while. See [`What::Step`].
+pub fn step(feature: &'static str, step: &'static str) {
+    note(What::Step { feature, step });
+}
+
+/// Deletes what the user no longer lets Ruck note or send.
+pub(crate) fn forget() {
+    let mut log = log();
+    log.forget();
+    // What waits there was written while the user let it go.
+    if let Some(folder) = &log.folder {
+        let _ = std::fs::remove_dir_all(folder);
     }
 }
 
@@ -466,7 +572,7 @@ async fn send_log(http: &reqwest::Client, to: &str, folder: Option<PathBuf>) {
         .map(|all| all.flatten().map(|file| file.path()).collect())
         .unwrap_or_default();
     loop {
-        if !SHARED.load(Ordering::Relaxed) {
+        if !privacy::shares() {
             tokio::time::sleep(EVERY).await;
             continue;
         }
@@ -499,10 +605,26 @@ pub fn finish() {
 /// Tells where the user is now.
 pub fn page(page: Page) {
     let mut log = log();
-    if log.page != page {
+    if log.page != page && Topic::Pages.is_noted() {
         tell(&What::Page(page));
         log.page = page;
         log.add(now(), What::Page(page));
+    }
+}
+
+/// Tells which window lies over the app now.
+pub fn dialog(name: Option<&'static str>) {
+    let before = std::mem::replace(&mut log().dialog, name);
+    if before != name {
+        note(What::Dialog { name });
+    }
+}
+
+/// Tells how the main window is now.
+pub fn window(focused: bool, size: [u32; 2]) {
+    let before = log().window.replace((focused, size));
+    if before != Some((focused, size)) {
+        note(What::Window { focused, size });
     }
 }
 
@@ -563,14 +685,14 @@ mod tests {
         let mut log = Log::default();
         log.add(9_999, measure("before"));
         log.add(10_000, measure("first"));
-        log.add(40_000, measure("last"));
-        let context = log.recent(40_000);
+        log.add(130_000, measure("last"));
+        let context = log.recent(130_000);
         let seqs: Vec<_> = context.entries.iter().map(|entry| entry.seq).collect();
         assert_eq!((seqs, context.cut), (vec![2, 3], false));
         for _ in 0..MOST {
-            log.add(40_001, measure("more"));
+            log.add(130_001, measure("more"));
         }
-        let context = log.recent(40_001);
+        let context = log.recent(130_001);
         assert_eq!((context.entries.len(), context.cut), (MOST, true));
     }
 

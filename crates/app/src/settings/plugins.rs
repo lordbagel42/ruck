@@ -92,7 +92,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> Vec<El> {
 
 /// Opens the settings of one plugin.
 pub fn open(s: &mut State, id: &str) {
-    super::open(s, "Ruck");
+    super::open(s, "Plugins");
     s.settings.plugins.show(Rc::from(id));
 }
 
@@ -184,8 +184,6 @@ fn list(s: &State) -> Vec<El> {
         };
         out.push(text(none).font(theme::BODY).color(theme::muted()).pt(16.0));
     }
-    out.push(line());
-    out.push(small(&format!("Ruck {}", env!("CARGO_PKG_VERSION"))));
     out
 }
 

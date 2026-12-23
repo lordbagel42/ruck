@@ -199,7 +199,7 @@ fn a_plugin_from_the_web_runs_only_after_a_look_at_it() {
     let file = std::sync::Arc::new(std::sync::Mutex::new(EXAMPLE.to_owned()));
     let url = serve(file.clone());
 
-    window.run(|s, _| open(s, "Ruck"));
+    window.run(|s, _| open(s, "Plugins"));
     window.click("plugin-add-page");
     window.click("plugin-address");
     window.write("ftp://a.example/A.tsx");
@@ -490,7 +490,7 @@ fn the_plugins_of_the_older_taut_come_over() {
     assert!(state.overlay.is_none() && !state.plugins.get("WhoReacted").unwrap().enabled);
 
     // The button does it again, and what the user saved here stays.
-    window.run(|s, _| open(s, "Ruck"));
+    window.run(|s, _| open(s, "Plugins"));
     window.click("plugin-older");
     let state = &window.rt.state;
     assert!(state.plugins.get("WhoReacted").unwrap().is_running());
@@ -502,4 +502,28 @@ fn the_plugins_of_the_older_taut_come_over() {
     window.click("plugin-older");
     assert!(overlay::news(&window.rt.state).contains("already has all of it"));
     std::fs::remove_dir_all(folder).ok();
+}
+
+#[test]
+fn the_user_chooses_what_ruck_notes() {
+    use taut_slack::privacy::{Level, Share, Topic};
+    let mut window = Window::new();
+    window.run(|s, _| open(s, "Ruck"));
+    let now = |window: &Window| window.rt.state.prefs.privacy();
+    assert_eq!(now(&window).level, Level::Basic);
+
+    window.click("privacy-clicks");
+    // The menu has Never, Bug reports and Always.
+    window.click("menu-0-2");
+    assert_eq!(now(&window).share(Topic::Clicks), Share::Always);
+    assert_eq!(now(&window).share(Topic::Keys), Share::Reports);
+    assert!(texts(&mut window).contains("with your own changes"));
+
+    window.click("privacy-traces");
+    assert!(!now(&window).traces());
+
+    window.run(|_, tx| tx.scroll_into_view("privacy-Nothing"));
+    window.click("privacy-Nothing");
+    assert_eq!(now(&window).share(Topic::Clicks), Share::Never);
+    assert!(!texts(&mut window).contains("with your own changes"));
 }

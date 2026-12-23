@@ -2,7 +2,7 @@
 
 A plugin is one `.tsx` file with a default export. Ruck runs it in a sandbox: it has no files, no processes and no DOM, it reaches only the hosts and the methods of Slack that it names, and it never sees the user's Slack token.
 
-1. Open Preferences, then Ruck, and press **New plugin**. Ruck makes the file in your plugin folder and puts the types beside it, so that your editor checks what you write.
+1. Open Preferences, then Plugins, and press **New plugin**. Ruck makes the file in your plugin folder and puts the types beside it, so that your editor checks what you write.
 2. Turn the plugin on. Each time you save the file, Ruck starts it again.
 3. If it fails, its row in Preferences shows the error. `console.log` writes to the terminal that Ruck runs in.
 
@@ -56,7 +56,7 @@ export default definePlugin({
 
 ## Share it
 
-Put the file on the web, for example on GitHub. Others press **Add Plugin** in Preferences, then Ruck, and give its address or the file. Ruck shows them the name, the description, the `hosts` and the `slack` list before the plugin runs. A plugin with an address also has a button that looks for a new version.
+Put the file on the web, for example on GitHub. Others press **Add Plugin** in Preferences, then Plugins, and give its address or the file. Ruck shows them the name, the description, the `hosts` and the `slack` list before the plugin runs. A plugin with an address also has a button that looks for a new version.
 
 ## How it works
 

@@ -62,7 +62,7 @@ On somebody's real workspace, which only its owner can offer you, always set `TA
 `scripts/ruck` reads the traces that the apps of trusted devices send to `ruck.raygen.dev`, at most 10 seconds after something happened. It needs only Python and `TAUT_ADMIN_KEY`, which raygen's orbs have. One press, key or socket message is one trace: the command, each request to Slack with its parameters and answer, each event, and the time until it shows. Start here for a bug report or a question about what the app did.
 
 ```sh
-scripts/ruck report ID                     # a bug report and the 30 seconds before it
+scripts/ruck report ID                     # a bug report and what happened before it
 scripts/ruck sessions                      # the runs of the app
 scripts/ruck find TEXT --range 2h          # spans with this text, such as an ID or a word of a message
 scripts/ruck find --name 'conversations.*' --error --min-ms 500
@@ -75,7 +75,7 @@ scripts/ruck sql "select ..."              # all else; --help explains the rest
 
 Every command takes `--json`. What it shows is private: messages, names and pictures of real people. Say what you found in general words, and never put it into Git, an issue or another public place.
 
-`crates/slack/src/otel.rs` makes the spans. When you add something that can fail or take time, give it a span with `otel::span`, and an error with `fail`. `client.rs` and `engine.rs` do this for each request, command and event already. All text goes through `clean`, which hides credentials; a new kind of credential needs `otel::secret`. To see your own traces, set `TAUT_SERVER` for the app and for `ruck` to a `wrangler dev` of `server/`. A device that is not trusted sends none of this, and `scripts/ruck trust REPORT` trusts the one that sent a report.
+`crates/slack/src/otel.rs` makes the spans. When you add something that can fail or take time, give it a span with `otel::span`, and an error with `fail`. `client.rs` and `engine.rs` do this for each request, command and event already. All text goes through `clean`, which hides credentials; a new kind of credential needs `otel::secret`. To see your own traces, set `TAUT_SERVER` for the app and for `ruck` to a `wrangler dev` of `server/`. A device that is not trusted sends none of this, only the entries of `crates/slack/src/trace.rs`: requests, errors, pages, clicks, shortcuts and more, without anything that people wrote. The user chooses in Preferences, then Ruck, which of them Ruck notes and which go out by themselves (`crates/slack/src/privacy.rs`). A new kind of entry needs a `Topic` and a line in `settings/ruck.rs` that says all that it holds. It also needs its name in `KINDS` of `server/src/index.ts`, and the server must have that before the app ships, because it refuses a whole report with a kind that it does not know. A new name of a span that holds one of these topics belongs in `otel::topic`. `scripts/ruck trust REPORT` trusts the device that sent a report.
 
 ## Copy Slack's interface
 

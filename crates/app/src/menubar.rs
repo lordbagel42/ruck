@@ -10,7 +10,7 @@ use crate::state::State;
 use crate::{
     chrome, compose, create, desktop, downloads, help, invite, keys, settings, shortcuts, sidebar,
 };
-use crate::{sign_in, simple, switcher};
+use crate::{log, sign_in, simple, switcher};
 
 type Run = fn(&mut State, &mut Tx);
 
@@ -126,6 +126,13 @@ pub fn open(s: &mut State, tx: &mut Tx) {
     menus::width(s, 180.0);
 }
 
+fn noted(menu: &'static str, label: &'static str, run: Run) -> MenuItem<State> {
+    MenuItem::with_action(label, move |s: &mut State, tx: &mut Tx| {
+        log::menu(menu, label);
+        run(s, tx);
+    })
+}
+
 /// Gives the menus to the Mac's menu bar. It has the ones for Edit and the app itself already.
 pub fn native(mut app: App<State>) -> App<State> {
     if !keys::MAC {
@@ -138,14 +145,14 @@ pub fn native(mut app: App<State>) -> App<State> {
                 // The menu with the app's name has this one.
                 Do(_, "Q", _) => continue,
                 Do(label, key, run) => {
-                    let item = MenuItem::new(*label, *run).id(format!("{title}-{label}"));
+                    let item = noted(title, label, *run).id(format!("{title}-{label}"));
                     let keys = format!("mod+{}", key.to_lowercase());
                     match keys.parse() {
                         Ok(keys) if !key.is_empty() => item.key_equivalent(keys),
                         _ => item,
                     }
                 }
-                Key(label, _, run) => MenuItem::new(*label, *run).id(format!("{title}-{label}")),
+                Key(label, _, run) => noted(title, label, *run).id(format!("{title}-{label}")),
                 Gap => MenuItem::separator(),
             };
             app = app.menu_item(item.menu(*title));

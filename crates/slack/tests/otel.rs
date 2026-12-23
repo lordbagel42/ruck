@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use taut_mock::{ME, Mock, Options};
 use taut_slack::engine::Outgoing;
+use taut_slack::privacy::{self, Level, Privacy, Share, Topic};
 use taut_slack::{Cmd, Engine, Event, Id, Session, otel, trace};
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -148,7 +149,46 @@ fn a_run_is_traced_from_the_command_to_its_result_without_credentials() {
         assert!(at.is_none(), "{secret} is in {near:?}");
     }
 
-    trace::share(false);
+    // Without contents, only names of methods, codes and numbers are left.
+    let mut choice = Privacy::default();
+    choice.set_contents(false);
+    choice.set(Topic::Clicks, Share::Never);
+    let before = otel::root("chat.update");
+    privacy::allow(&choice);
+    assert!(!folder.exists(), "what waits has contents");
+    drop(before);
+    let mut span = otel::root("chat.postMessage".to_owned());
+    span.set("text", "the dino park").set("status", 200);
+    span.fail("no_text");
+    drop(span);
+    otel::root("Orpheus wrote".to_owned()).fail("meet Orpheus");
+    drop(otel::root("press"));
+    trace::finish();
+    let files = std::fs::read_dir(&folder).unwrap().flatten();
+    let left: Vec<Value> = files
+        .flat_map(|file| read(&std::fs::read(file.path()).unwrap()))
+        .filter(|line| line["kind"] != "source")
+        .collect();
+    let left: Vec<_> = left
+        .iter()
+        .map(|line| json!([line["name"], line["error"], line["attributes"]]))
+        .collect();
+    let wanted = [
+        json!(["chat.postMessage", "no_text", {"status": 200}]),
+        json!(["?", "?", {}]),
+    ];
+    assert_eq!(left, wanted);
+
+    privacy::allow(&Privacy::of(Level::Nothing));
     assert!(!folder.exists(), "nothing waits without the leave");
     assert!(!otel::on());
+
+    // The user can take it back, and then the server is asked again.
+    privacy::allow(&Privacy::default());
+    otel::start(mock.url(), key, Some(folder), "1".into());
+    let end = Instant::now() + LIMIT;
+    while !otel::trusted() {
+        assert!(Instant::now() < end, "the traces do not go on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

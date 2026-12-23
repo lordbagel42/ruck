@@ -2271,6 +2271,7 @@ fn app_actions(value: &Value) -> Vec<AppAction> {
                     app_name: text(app, "app_name"),
                     name: emoji::replace_shortcodes(&text(action, "name")),
                     description: text(action, "description"),
+                    icon: text(&app["icons"], "image_72"),
                     on_message,
                 });
             }

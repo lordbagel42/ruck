@@ -699,6 +699,9 @@ pub const SCENES: &[Scene] = &[
             crate::whats_new::open(s);
         });
     }),
+    ("message-shortcuts", |s| {
+        s.scene = Some(crate::blocks::shortcuts::scene)
+    }),
     ("handover", |s| s.scene = Some(handover::scene)),
     ("update", |s| s.scene = Some(|s, _| s.update_ready = true)),
     ("offline", |s| {

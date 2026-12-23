@@ -24,6 +24,7 @@ use crate::ui::{self, Look};
 use crate::{settings, theme, times, workflows};
 
 pub mod files;
+pub mod shortcuts;
 
 pub use files::view as files_view;
 
@@ -175,6 +176,7 @@ pub struct Ui {
     /// Every window and home that Slack sent.
     known: FxHashMap<String, View>,
     list: Option<List>,
+    shortcuts: shortcuts::Ui,
     /// Grows on every change, so that a drawn message notices.
     pub version: u64,
 }
@@ -375,6 +377,7 @@ fn choose(s: &mut State, owner: &Owner, control: &Control, chosen: Value, tx: &m
 
 /// Runs a shortcut of an app, on a message or on nothing.
 pub fn run_action(s: &mut State, action: &AppAction, on: Option<(Id, Ts)>, tx: &mut Tx) {
+    shortcuts::used(s, &action.id);
     let channel = on.as_ref().map(|(channel, _)| channel.clone());
     let channel = channel.or_else(|| s.shared.open.borrow().channel.clone());
     let mut context = json!({});
@@ -402,16 +405,12 @@ pub fn run_action(s: &mut State, action: &AppAction, on: Option<(Id, Ts)>, tx: &
 
 /// The lines of a menu with the shortcuts of apps.
 pub fn action_rows(s: &State, on: &Option<(Id, Ts)>) -> Vec<Row> {
-    let store = s.store();
-    let actions = store.app_actions.iter();
-    let actions = actions.filter(|action| action.on_message == on.is_some());
+    let actions = shortcuts::ordered(s, on.is_some()).into_iter();
     actions
-        .map(|action| {
-            let (run, on) = (action.clone(), on.clone());
-            let item = Item::plain(action.name.clone(), move |s, tx| {
-                run_action(s, &run, on.clone(), tx);
-            });
-            item.detail(action.app_name.clone()).into()
+        .map(|run| {
+            let (name, app, on) = (run.name.clone(), run.app_name.clone(), on.clone());
+            let item = Item::plain(name, move |s, tx| run_action(s, &run, on.clone(), tx));
+            item.detail(app).into()
         })
         .collect()
 }

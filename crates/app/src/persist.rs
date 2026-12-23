@@ -63,6 +63,8 @@ pub struct Prefs {
     pub collapsed: BTreeSet<String>,
     /// What the user searched for, newest first.
     pub searches: Vec<String>,
+    /// The shortcuts of apps that the user ran, newest first.
+    pub shortcuts: Vec<String>,
     /// The devices for huddles, or none for those that the system uses.
     pub microphone: Option<String>,
     pub camera: Option<String>,
@@ -125,6 +127,7 @@ impl Default for Prefs {
             simple_hover: false,
             collapsed: BTreeSet::new(),
             searches: Vec::new(),
+            shortcuts: Vec::new(),
             microphone: None,
             camera: None,
             speaker: None,

@@ -1335,6 +1335,8 @@ pub struct AppAction {
     pub app_name: String,
     pub name: String,
     pub description: String,
+    /// The address of the app's picture.
+    pub icon: String,
     /// It acts on a message.
     pub on_message: bool,
 }

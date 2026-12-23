@@ -1173,7 +1173,7 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
     }
     let on = Some((id.clone(), ts));
     if writable && !blocks::action_rows(s, &on).is_empty() {
-        rows.push(Item::more("Connect to apps", move |s| blocks::action_rows(s, &on)).into());
+        rows.push(Item::more("Connect to apps", move |s| blocks::shortcuts::rows(s, &on)).into());
     }
     if matches!(rows.last(), Some(Row::Line)) {
         rows.pop();

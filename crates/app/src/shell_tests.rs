@@ -1676,3 +1676,28 @@ fn a_menu_beside_a_menu_stays_at_its_row() {
         window.run(crate::overlay::close);
     }
 }
+
+/// The menu has a few shortcuts of apps. A window finds the others and remembers what ran.
+#[test]
+fn a_shortcut_of_an_app_is_found_by_its_app_and_comes_first_after_it_ran() {
+    use crate::blocks::shortcuts;
+    let mut window = Window::new();
+    window.loaded();
+    window.until("the shortcuts are here", |s| {
+        !s.store().app_actions.is_empty()
+    });
+    let names = |window: &Window| -> Vec<String> {
+        let actions = shortcuts::ordered(&window.rt.state, true).into_iter();
+        actions.map(|action| action.name).collect()
+    };
+    assert_eq!(names(&window)[0], "Make a task");
+    window.run(shortcuts::scene);
+    window.frame();
+    window.write("owl reply");
+    window.press(rune::Key::Enter);
+    assert!(!matches!(
+        window.rt.state.overlay,
+        Some(crate::overlay::Overlay::Shortcuts)
+    ));
+    assert_eq!(names(&window)[0], "Reply anonymously");
+}

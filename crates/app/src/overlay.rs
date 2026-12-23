@@ -73,6 +73,8 @@ pub enum Overlay {
     AppList,
     /// Takes files for a field of an app's window.
     AppFiles,
+    /// Finds a shortcut of an app for a message.
+    Shortcuts,
     /// Adds a link to the message, or changes one.
     Link,
     /// Picks a colour of the user's theme, beside its field.
@@ -184,6 +186,7 @@ impl Overlay {
             Self::App => "app",
             Self::AppList => "app_list",
             Self::AppFiles => "app_files",
+            Self::Shortcuts => "shortcuts",
             Self::Link => "link",
             Self::Color(..) => "color",
             Self::ThemeImport => "theme_import",
@@ -476,6 +479,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
         Overlay::Profile => profile::edit_view(s, cx),
         Overlay::Hide(user) => profile::hide_view(s, user),
         Overlay::AppFiles => blocks::files_view(s),
+        Overlay::Shortcuts => blocks::shortcuts::view(s),
         Overlay::FileName => composer::rename_view(s),
         Overlay::AddEmoji => emoji_add::view(s),
         Overlay::Forward => composer::forward::view(s, cx),

@@ -15,6 +15,7 @@ use taut_slack::{Id, Ts, emoji};
 use super::{apps, files, find, look, when};
 use crate::blocks::{self, Host};
 use crate::icons::Icon;
+use crate::menus::Item;
 use crate::state::State;
 use crate::{
     cards, documents, images, links, menus, profile, routes, search, theme, ui, workflows,
@@ -1077,7 +1078,11 @@ fn finish(run: Run, uncopied: Option<Range<usize>>) -> El {
     if paint.jumbo && !run.text.is_empty() {
         style.line_height = JUMBO;
     }
-    let has_url = run.links.iter().any(|link| link.href.is_some());
+    let addresses: Vec<_> = run
+        .links
+        .iter()
+        .map(|link| (link.id.clone(), link.href.clone()))
+        .collect();
     let has_links = !run.links.is_empty();
     let backwards = rune::Direction::of(&run.text) == Some(rune::Direction::Rtl);
     let mut out = rich(run.text, run.spans)
@@ -1113,17 +1118,24 @@ fn finish(run: Run, uncopied: Option<Range<usize>>) -> El {
             Some(Host::Message(channel, message)) => Some((channel.clone(), message.ts)),
             _ => None,
         };
+        // Rune's own menu for addresses yields to the menu of the message.
         out = out
+            .on_link_secondary(move |s: &mut State, id, at, tx| {
+                let of = addresses.iter().find(|(other, _)| *other == id);
+                link_menu(
+                    s,
+                    id,
+                    of.and_then(|(_, address)| address.as_deref()),
+                    at,
+                    tx,
+                );
+            })
             .on_link(move |s: &mut State, id, tx| {
                 if !workflows::open_link(s, id, on.clone(), tx) {
                     follow(s, id, tx);
                 }
             })
             .on_link_hover(profile::hover_link);
-        // Rune's own menu for addresses opens or copies them.
-        if !has_url {
-            out = out.on_link_secondary(|s: &mut State, id, at, tx| link_menu(s, id, at, tx));
-        }
     }
     // Slack keeps such text at the left, though its words run from the right.
     if backwards {
@@ -1147,7 +1159,16 @@ pub fn follow(s: &mut State, id: &str, tx: &mut Tx) {
     }
 }
 
-pub fn link_menu(s: &mut State, id: &str, at: PointerPress, tx: &mut Tx) {
+/// The menu of a person, a channel, or the address of any other link.
+pub fn link_menu(s: &mut State, id: &str, address: Option<&str>, at: PointerPress, tx: &mut Tx) {
+    if let Some(address) = address {
+        let (label, what, text) = match address.strip_prefix("mailto:") {
+            Some(email) => ("Copy email address", "the email address", email.to_owned()),
+            None => ("Copy link", "the link", address.to_owned()),
+        };
+        let copy = Item::plain(label, move |s, tx| menus::copy(s, text.clone(), what, tx));
+        return menus::show(s, vec![copy.into()], [at.x, at.y], tx);
+    }
     let target = match id.split_at_checked(2) {
         Some(("u:", user)) => menus::Target::User(Id::new(user)),
         Some(("c:", channel)) => menus::Target::Channel(Id::new(channel)),

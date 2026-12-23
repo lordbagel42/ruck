@@ -708,6 +708,31 @@ fn a_notice_about_a_canvas_leads_to_its_tab() {
 }
 
 #[test]
+fn a_link_in_a_message_has_its_own_menu() {
+    let mut reader = Reader::new("general");
+    reader
+        .say("<@UBRAM> see <https://example.com/first|the first> and <https://example.com/second>");
+    for (link, item) in [
+        ("https://example.com/first", "Copy link"),
+        ("https://example.com/second", "Copy link"),
+        ("u:UBRAM", "View profile"),
+    ] {
+        let (x, y) = reader.window.rt.find(link).expect("the link shows");
+        reader.window.rt.pointer_move(x, y);
+        reader.window.rt.secondary_down(x, y);
+        reader.window.rt.secondary_up(x, y);
+        reader.window.frame();
+        let shown = texts(&reader.window);
+        assert!(shown.iter().any(|text| text == item), "{link}: {shown:?}");
+        assert!(
+            !shown.iter().any(|text| text == "Forward message…"),
+            "{link}"
+        );
+        reader.window.press(Key::Escape);
+    }
+}
+
+#[test]
 fn messages_of_a_hidden_person_wait_for_a_press() {
     let mut reader = Reader::new("general");
     let ts = reader.say("Nobody <@U0ME> asked");

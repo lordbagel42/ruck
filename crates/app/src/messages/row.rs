@@ -874,7 +874,7 @@ fn head(s: &State, spot: &Spot, look: &Look, shows: fn(&Tag) -> bool) -> El {
             .link(Link::new(0..end, format!("u:{user}")).hover(hover))
             .on_link(|s: &mut State, id, tx| body::follow(s, id, tx))
             .on_link_hover(profile::hover_link)
-            .on_link_secondary(|s: &mut State, id, at, tx| body::link_menu(s, id, at, tx));
+            .on_link_secondary(|s: &mut State, id, at, tx| body::link_menu(s, id, None, at, tx));
     }
     let mut line = row().h(22.5).gap(4.0).items_center().child(label);
     // In a direct message, everybody knows who writes.

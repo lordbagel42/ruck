@@ -832,6 +832,7 @@ fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::C
             Some(ChannelKind::Mpim) => "Also sent to the group",
             _ => "Also sent to the channel",
         };
+        tint = Some(theme::pinned());
         add(Icon::Thread, theme::link(), label.to_owned(), 0);
     }
     (out, tint)
@@ -1240,11 +1241,13 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
     let (prefix, ts) = (spot.prefix(), message.ts);
     // A line of Slack itself has nothing to answer or to forward.
     let small = notice(message).is_some();
+    // Nothing is above the first message of a thread, where the buttons could go.
+    let top = if spot.thread == Some(ts) { 4.0 } else { -17.0 };
     let mut bar = row()
         .key(format!("{prefix}tools"))
         .role("toolbar")
         .label("Message actions")
-        .pin(None, Some(-17.0), Some(16.0), None)
+        .pin(None, Some(top), Some(16.0), None)
         .padding(5.0)
         .radius(12.0)
         .fill(theme::bg())

@@ -229,7 +229,7 @@ palette! {
     found: alpha(hex(0x2b_a5_ce), 0.45), alpha(hex(0x12_64_a3), 0.35);
     found_here: alpha(hex(0x2b_a5_ce), 0.7), alpha(hex(0x12_64_a3), 0.55);
     link_wash_hover: alpha(hex(0x1d_9b_d1), 0.2), alpha(hex(0x1d_9b_d1), 0.2);
-    /// The row of a pinned or saved message.
+    /// The row of a message that is pinned, saved or also sent to the channel.
     pinned: alpha(hex(0xf2_c7_44), 0.1), alpha(hex(0xf2_c7_44), 0.2);
     /// The row of a message that the user edits.
     edit_wash: alpha(hex(0xf2_c7_44), 0.2), alpha(hex(0xf2_c7_44), 0.2);

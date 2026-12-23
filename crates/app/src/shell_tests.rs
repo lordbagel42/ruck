@@ -4,6 +4,7 @@ use rune::{A11yAuditRule, Key, Mods};
 use taut_mock::{ME, Mock, Options};
 use taut_slack::Id;
 use taut_slack::model::Message;
+use taut_slack::store::Load;
 
 use crate::channel_tabs::{self, Tab};
 use crate::composer;
@@ -1725,4 +1726,65 @@ fn a_found_message_with_replies_opens_its_thread() {
     let state = &window.rt.state;
     assert_eq!(state.page, Page::Channel(channel.clone()));
     assert_eq!(state.pane, Some(Pane::Thread { channel, root: ts }));
+}
+
+#[test]
+fn a_notification_loads_its_conversation_before_the_click() {
+    let mut window = Window::new();
+    let channel: Id = "C0006HARDWARE".into();
+    assert!(window.rt.state.store().timeline(&channel).is_none());
+    let say = |window: &Window, message: serde_json::Value| {
+        let mock = window.rt.state.mock.as_ref().unwrap();
+        taut_slack::Ts::parse(&mock.say("C0006HARDWARE", message)).unwrap()
+    };
+    let asked = |window: &Window| {
+        let mock = window.rt.state.mock.as_ref().unwrap();
+        let mut requests = mock.requests();
+        let pages = ["conversations.history", "conversations.replies"];
+        // The page before the first one loads ahead of the reader, as always.
+        let ahead = |it: &serde_json::Value| {
+            it["params"]["latest"].is_string() && it["params"]["inclusive"].is_null()
+        };
+        requests.retain(|it| pages.contains(&it["method"].as_str().unwrap()) && !ahead(it));
+        requests
+    };
+    let has = |s: &State, root, ts| {
+        let store = s.store();
+        let thread = store.thread(&channel, root);
+        thread.is_some_and(|it| it.load == Load::Ready && it.get(ts).is_some())
+    };
+    let old = say(
+        &window,
+        serde_json::json!({"user": "UADA", "text": "an old thread"}),
+    );
+    window.until("the old message", |s| {
+        s.store().channel(&channel).unwrap().latest == old
+    });
+    assert!(window.rt.state.store().timeline(&channel).is_none());
+
+    let text = format!("<@{ME}> a new thread");
+    let root = say(&window, serde_json::json!({"user": "UADA", "text": text}));
+    let text = format!("<@{ME}> an answer");
+    let answer = say(
+        &window,
+        serde_json::json!({"user": "UADA", "text": text, "thread_ts": old.to_string()}),
+    );
+    window.until("both threads and the channel", |s| {
+        let ready =
+            |it: &taut_slack::store::Timeline| it.load == Load::Ready && it.messages.len() > 2;
+        s.store().timeline(&channel).is_some_and(ready) && has(s, old, answer) && has(s, root, root)
+    });
+    let later = say(
+        &window,
+        serde_json::json!({"user": "UADA", "text": "more", "thread_ts": root.to_string()}),
+    );
+    window.until("the reply", |s| has(s, root, later));
+
+    asked(&window);
+    window.run(|s, tx| s.open_message(&channel, root, tx));
+    window.run(|s, tx| s.open_thread(&channel, root, tx));
+    wait_for_text(&mut window, "more");
+    window.run(|s, tx| s.open_reply(&channel, old, answer, tx));
+    wait_for_text(&mut window, "an old thread");
+    assert_eq!(asked(&window), Vec::<serde_json::Value>::new());
 }

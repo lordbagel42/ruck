@@ -3,7 +3,7 @@
 use std::mem::Discriminant;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use rune::{LocalTime, Tx};
@@ -12,6 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use taut_banner::Banner;
 use taut_slack::engine::Event;
 use taut_slack::model::Message;
+use taut_slack::store::Load;
 use taut_slack::{Id, Store, Ts, otel, trace};
 
 use crate::menus::{Item, Row};
@@ -29,6 +30,9 @@ pub struct Notifier {
     clicks: Option<mpsc::Receiver<Click>>,
     /// Conversations with a notification on the screen.
     shown: FxHashSet<Id>,
+    /// The conversations and threads of new notifications, whose people and pictures load once
+    /// their messages are there.
+    warming: Vec<(Id, Option<Ts>, Instant)>,
     /// When each conversation or thread last made a sound.
     pub heard: FxHashMap<(Id, Option<Ts>), Instant>,
     /// When each kind of sound of a huddle was last heard.
@@ -385,8 +389,10 @@ pub fn landed(s: &mut State, event: &Event) {
         if refused.is_none() {
             let waits = (channel.clone(), message.clone(), Instant::now());
             s.link.unnamed.push(waits);
+            preload(s, channel, message);
         }
     }
+    warm(s);
     if let Event::Message { channel, message } = event
         && s.is_watched(channel, None)
         && !message.is_reply()
@@ -408,6 +414,59 @@ pub fn landed(s: &mut State, event: &Event) {
             s.link.unnamed.push((channel, message, since));
         }
     }
+}
+
+/// How long the people of a preloaded conversation can take.
+const WARMTH: Duration = Duration::from_secs(10);
+/// About as many messages as fit on a large screen.
+const SCREEN: usize = 30;
+
+/// Loads the conversation of a notification and its thread, so that a click shows them at once.
+fn preload(s: &mut State, channel: &Id, message: &Arc<Message>) {
+    let thread = message.thread_ts.filter(|_| message.is_reply());
+    let cmds = s.store_mut().preload(channel, message);
+    for cmd in cmds {
+        s.send(cmd);
+    }
+    let since = Instant::now();
+    s.notifier.warming.push((channel.clone(), None, since));
+    if thread.is_some() {
+        s.notifier.warming.push((channel.clone(), thread, since));
+    }
+}
+
+/// Loads the names and pictures of the preloaded messages that a click will show.
+fn warm(s: &mut State) {
+    let mut warming = std::mem::take(&mut s.notifier.warming);
+    warming.retain(|(channel, thread, since)| {
+        let store = s.store();
+        let timeline = match thread {
+            Some(root) => store.thread(channel, *root),
+            None => store.timeline(channel),
+        };
+        let mut done = false;
+        if let Some(timeline) = timeline.filter(|it| it.load == Load::Ready) {
+            done = true;
+            for message in timeline.messages.iter().rev().take(SCREEN) {
+                let user = message.user.as_ref();
+                let person = user.and_then(|id| store.user(id));
+                done &= user.is_none() || person.is_some();
+                // The pictures belong to the workspace that is open.
+                if s.link.aside {
+                    continue;
+                }
+                if let Some(url) = person.and_then(|person| person.avatar.as_deref()) {
+                    s.pictures.get(url);
+                }
+                let files = message.files.iter().filter(|_| store.prefs.show_files);
+                for file in files.filter(|file| file.is_image()) {
+                    s.pictures.get(file.picture_url());
+                }
+            }
+        }
+        !done && since.elapsed() < WARMTH
+    });
+    s.notifier.warming = warming;
 }
 
 fn show(s: &mut State, channel: &Id, message: &Message) {

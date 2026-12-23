@@ -1450,6 +1450,35 @@ impl Store {
         }
     }
 
+    /// Loads what a new message belongs to, before the user looks at it. What is loaded or on its
+    /// way stays as it is, and so does a conversation in a view, where the reader may have scrolled
+    /// back. Returns the requests this needs.
+    pub fn preload(&mut self, channel: &Id, message: &Arc<Message>) -> [Option<Cmd>; 2] {
+        let held = self.held.iter().any(|(held, _)| held == channel);
+        let page = if held || self.shown.contains(channel) {
+            None
+        } else {
+            self.open(channel)
+        };
+        let Some(root) = message.thread_ts.filter(|_| message.is_reply()) else {
+            // Nobody has replied yet, so this is the whole thread. Replies come by the socket.
+            if message.reply_count == 0 && self.thread(channel, message.ts).is_none() {
+                let thread = self.thread_entry(channel, message.ts);
+                thread.put(message.clone());
+                thread.load = Load::Ready;
+            }
+            return [page, None];
+        };
+        let known = self.thread(channel, root);
+        let known = known.is_some_and(|it| matches!(it.load, Load::Loading | Load::Ready));
+        let replies = if known {
+            self.open_thread(channel, root)
+        } else {
+            self.open_thread_at(channel, root, Part::Around(message.ts))
+        };
+        [page, replies]
+    }
+
     /// Loads a part of a thread that is not there yet, for a jump in the thread.
     pub fn open_thread_at(&mut self, channel: &Id, root: Ts, part: Part) -> Option<Cmd> {
         let part = match part {

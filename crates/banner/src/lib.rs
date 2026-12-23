@@ -35,11 +35,19 @@ pub fn keep_windows() {
     system::keep_windows();
 }
 
+/// Whether the videos that start from now on give their pictures as BGRA. Rune asks macOS for NV12,
+/// and cannot show that for a video with an odd width or height.
+pub fn odd_videos(on: bool) {
+    system::odd_videos(on);
+}
+
 #[cfg(not(target_os = "macos"))]
 mod system {
     use rune_notify::Notification;
 
     pub fn keep_windows() {}
+
+    pub fn odd_videos(_: bool) {}
 
     pub fn post(banner: super::Banner) {
         let mut notification = Notification::new(banner.id, banner.title)
@@ -56,17 +64,82 @@ mod system {
 #[cfg(target_os = "macos")]
 mod system {
     use std::ptr;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use rune_objc::cf::NSString;
     use rune_objc::{
-        AnyObject, BOOL, Block, NO, RcBlock, Retained, autoreleasepool, class, from_objc_bool,
-        msg_send,
+        AnyObject, BOOL, Block, Class, NO, RcBlock, Retained, Sel, autoreleasepool, class,
+        from_objc_bool, lookup_class, msg_send, sel,
     };
 
     use super::Banner;
 
     #[link(name = "UserNotifications", kind = "framework")]
     unsafe extern "C" {}
+
+    /// `-[AVPlayerItemVideoOutput initWithPixelBufferAttributes:]`.
+    type Init = unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject) -> *mut AnyObject;
+
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn class_getInstanceMethod(class: *const Class, name: Sel) -> *mut AnyObject;
+        fn method_getImplementation(method: *mut AnyObject) -> Option<Init>;
+        fn method_setImplementation(method: *mut AnyObject, new: Init) -> Option<Init>;
+    }
+
+    /// `kCVPixelFormatType_32BGRA`
+    const BGRA: u32 = 0x4247_5241;
+
+    static ODD: AtomicBool = AtomicBool::new(false);
+    static INIT: OnceLock<Init> = OnceLock::new();
+
+    pub fn odd_videos(on: bool) {
+        ODD.store(on, Ordering::Release);
+        if !on || INIT.get().is_some() {
+            return;
+        }
+        let Some(class) = lookup_class(c"AVPlayerItemVideoOutput") else {
+            return;
+        };
+        // SAFETY: `Init` is the type of this method in Apple's headers. `INIT` holds the old one
+        // before a call can reach `init`.
+        unsafe {
+            let method = class_getInstanceMethod(class, sel!(initWithPixelBufferAttributes:));
+            if method.is_null() {
+                return;
+            }
+            if let Some(old) = method_getImplementation(method)
+                && INIT.set(old).is_ok()
+            {
+                method_setImplementation(method, init);
+            }
+        }
+    }
+
+    unsafe extern "C" fn init(
+        output: *mut AnyObject,
+        name: Sel,
+        wanted: *mut AnyObject,
+    ) -> *mut AnyObject {
+        let Some(old) = INIT.get() else {
+            return ptr::null_mut();
+        };
+        if !ODD.load(Ordering::Acquire) || wanted.is_null() {
+            // SAFETY: these are the arguments of the caller.
+            return unsafe { old(output, name, wanted) };
+        }
+        // SAFETY: `wanted` is a dictionary, and its copy lives until the pool ends. The key is the
+        // text of `kCVPixelBufferPixelFormatTypeKey`.
+        autoreleasepool(|| unsafe {
+            let wanted: *mut AnyObject =
+                msg_send![class!(NSMutableDictionary), dictionaryWithDictionary: wanted];
+            let bgra: *mut AnyObject = msg_send![class!(NSNumber), numberWithUnsignedInt: BGRA];
+            let key = NSString::from_str("PixelFormatType");
+            let _: () = msg_send![wanted, setObject: bgra, forKey: key.as_objc_ptr()];
+            old(output, name, wanted)
+        })
+    }
 
     /// `UNAuthorizationOptions`: badge, sound and alert.
     const OPTIONS: usize = 1 | 1 << 1 | 1 << 2;

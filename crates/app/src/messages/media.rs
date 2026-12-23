@@ -55,6 +55,8 @@ struct Playing {
     others: Vec<(String, String)>,
     /// `None` until enough of the copy is here.
     player: Option<Player>,
+    /// Whether macOS gives the pictures in the form for odd sizes, see `taut_banner::odd_videos`.
+    odd: bool,
     /// Whether the player stands still until more of the copy is here.
     waits: bool,
     /// How many seconds it waits for. Each time that a slow line runs dry, it is more.
@@ -238,6 +240,7 @@ pub fn toggle(s: &mut State, spot: &Spot, ts: Ts, file: &File) {
         film,
         others,
         player: None,
+        odd: false,
         waits: false,
         need: START,
         speed: 1.0,
@@ -337,6 +340,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             }
             _ => {
                 let path = playing.film.path().to_owned();
+                taut_banner::odd_videos(playing.odd);
                 let player = match &end {
                     Some(_) if audio => Player::audio(path),
                     Some(_) => Player::file(path),
@@ -393,6 +397,20 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         playing.shown = shown;
         playing.version += 1;
         changed = true;
+    }
+    if let Some(why) = &error
+        && why.contains("even dimensions")
+        && !playing.odd
+    {
+        otel::event("player", |span| {
+            span.set("file", &playing.file.id).set("odd", true);
+        });
+        playing.odd = true;
+        playing.player = None;
+        playing.waits = false;
+        playing.version += 1;
+        tx.wake_after(STEP);
+        return true;
     }
     if let Some(why) = error {
         // The words can hold the address of the file, so the log gets none of them.

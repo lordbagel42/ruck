@@ -546,7 +546,7 @@ fn a_file_of_a_form_goes_to_the_next_step() {
     });
     settle(&mut window);
     window.click(&crate::blocks::first_control(&window.rt.state).unwrap());
-    let path = std::env::temp_dir().join("taut-form.txt");
+    let path = std::env::temp_dir().join(format!("taut-form-{}.txt", std::process::id()));
     std::fs::write(&path, "wet").unwrap();
     window.run(|s, tx| crate::blocks::files::take_paths(s, &[&path], tx));
     let view = |s: &State| {

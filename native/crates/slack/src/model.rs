@@ -816,6 +816,11 @@ pub struct Attachment {
     pub quoted_user: Option<Id>,
     pub quoted_channel: Option<Id>,
     pub quoted_ts: Option<Ts>,
+    /// The quoted message is a reply, or began a thread.
+    #[serde(default)]
+    pub is_reply: bool,
+    #[serde(default)]
+    pub is_root: bool,
     /// Files of the quoted message.
     pub files: Vec<File>,
 }
@@ -924,6 +929,8 @@ impl Attachment {
                 .map(Id::from),
             quoted_channel: some("channel_id").map(Id::from),
             quoted_ts: value["ts"].as_str().and_then(Ts::parse),
+            is_reply: value["is_reply_unfurl"] == true,
+            is_root: value["is_thread_root_unfurl"] == true,
             files: decode_each(value["files"].clone()),
         }
     }

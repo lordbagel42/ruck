@@ -87,6 +87,8 @@ pub struct Ui {
     emails: email::Ui,
     /// Messages whose link previews the reader asked for.
     released: FxHashSet<(Id, Ts)>,
+    /// Shared messages that show all of their text, by the message that holds them.
+    opened: FxHashSet<(Id, Ts, u32)>,
     /// Messages of hidden people that the reader looks at anyway.
     unveiled: FxHashSet<(Id, Ts)>,
     pictures_seen: u64,
@@ -187,13 +189,14 @@ impl Ui {
     }
 
     /// Changes whenever the reader folds something.
-    fn folds(&self) -> [usize; 6] {
+    fn folds(&self) -> [usize; 7] {
         let page = self.page.folds();
         [
             self.folded.len(),
             self.unfolded.len(),
             self.emails.version(),
             self.released.len(),
+            self.opened.len(),
             self.unveiled.len(),
             page,
         ]

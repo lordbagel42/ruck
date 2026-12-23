@@ -86,6 +86,15 @@ pub fn short(secs: i64, hours_24: bool) -> String {
     format!("{day}{}{clock}", lang::open().at)
 }
 
+/// `9:41 AM` for today, else `Yesterday`, else as [`stamp`].
+pub fn compact(secs: i64, hours_24: bool) -> String {
+    match relative(secs, today()) {
+        _ if day(secs) == today() => clock(secs, hours_24),
+        Some(name) => name.to_owned(),
+        None => stamp(secs, hours_24),
+    }
+}
+
 /// The same with the day as a number in a row: `Mar 4th at 9:41 AM`.
 pub fn stamp(secs: i64, hours_24: bool) -> String {
     let day = relative(secs, today()).map_or_else(

@@ -1147,3 +1147,36 @@ fn an_email_shows_its_words_and_not_its_html() {
     let folded = words(&reader);
     assert!(folded.contains("From Paper & Ink") && !folded.contains("zine@example.com"));
 }
+
+#[test]
+fn a_shared_message_opens_from_its_card_and_shows_more_in_place() {
+    let mut reader = Reader::new("design");
+    let ts = {
+        let store = reader.window.rt.state.store();
+        store.newest("C0003SHIP").map(|message| message.ts)
+    };
+    let ts = ts.map_or("1700000000.000100".to_owned(), |ts| ts.to_string());
+    let lines = "Bring these:\nmugs\nplates\nspoons\nforks\nnapkins";
+    reader.post(
+        json!({"type": "message", "user": "UADA", "text": "Saving this", "attachments": [{
+        "id": 1, "is_msg_unfurl": true, "is_reply_unfurl": true, "channel_id": "C0003SHIP",
+        "ts": ts, "author_id": "UGRACE", "text": lines}]}),
+    );
+    reader.rest();
+    let shows = |reader: &Reader, words: &str| {
+        let mut all = texts(&reader.window).into_iter();
+        all.any(|text| text.contains(words))
+    };
+    assert!(shows(&reader, "From a thread in") && shows(&reader, "forks"));
+    assert!(!shows(&reader, "napkins"));
+    reader.window.click("quoted-more-1");
+    reader.rest();
+    assert!(shows(&reader, "napkins") && shows(&reader, "Show less"));
+    assert_eq!(
+        reader.window.rt.state.here().as_deref(),
+        Some("C0007DESIGN")
+    );
+    reader.window.click("quoted-open-1");
+    reader.rest();
+    assert_eq!(reader.window.rt.state.here().as_deref(), Some("C0003SHIP"));
+}

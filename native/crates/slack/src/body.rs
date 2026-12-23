@@ -404,6 +404,107 @@ pub fn parse(blocks: &Value, text: &str) -> Body {
     }
 }
 
+/// The start of a long body, as Slack shows it on the card of a shared message: at most `lines`
+/// lines and `chars` letters. None where all of it fits.
+pub fn cut(content: &[Block], mut chars: usize, mut lines: usize) -> Option<Body> {
+    // Answers with what fits of one text, and whether that is all of it.
+    let mut take = |items: &[Inline], lines: &mut usize| {
+        let mut out = Vec::new();
+        for item in items {
+            let Inline::Text(text, style) = item else {
+                let size = match item {
+                    Inline::Link { url, label, .. } => {
+                        label.as_deref().unwrap_or(url).chars().count()
+                    }
+                    Inline::Emoji(_) => 1,
+                    _ => 10,
+                };
+                out.push(item.clone());
+                chars = chars.saturating_sub(size);
+                continue;
+            };
+            let end = text.match_indices('\n').nth(*lines - 1).map(|(at, _)| at);
+            let end = end.filter(|end| end + 1 < text.len());
+            let part = &text[..end.unwrap_or(text.len())];
+            if let Some((at, _)) = part.char_indices().nth(chars) {
+                let start = part[..at].trim_end_matches([' ', '.', ',', '_', '-', '…']);
+                out.push(Inline::Text(format!("{start}…"), *style));
+                return (out, false);
+            }
+            out.push(Inline::Text(part.to_owned(), *style));
+            if end.is_some() {
+                return (out, false);
+            }
+            chars -= part.chars().count();
+            *lines = lines.saturating_sub(part.matches('\n').count()).max(1);
+        }
+        (out, true)
+    };
+    let mut out = Body::new();
+    for (at, block) in content.iter().enumerate() {
+        let whole = match block {
+            Block::Text(items) => {
+                let (items, whole) = take(items, &mut lines);
+                out.push(Block::Text(items));
+                whole
+            }
+            Block::Quote(items) => {
+                let (items, whole) = take(items, &mut lines);
+                out.push(Block::Quote(items));
+                whole
+            }
+            Block::Code(code) => {
+                let text = [Inline::Text(code.clone(), Style::default())];
+                let (items, whole) = take(&text, &mut lines);
+                let part = items.into_iter().map(|item| match item {
+                    Inline::Text(text, _) => text,
+                    _ => String::new(),
+                });
+                out.push(Block::Code(part.collect()));
+                whole
+            }
+            Block::List {
+                ordered,
+                indent,
+                start,
+                items,
+            } => {
+                let mut some = Vec::new();
+                let mut whole = true;
+                for (at, item) in items.iter().enumerate() {
+                    let (item, fits) = take(item, &mut lines);
+                    some.push(item);
+                    let is_last = at + 1 == items.len();
+                    whole = fits && (is_last || lines > 1);
+                    if !whole {
+                        break;
+                    }
+                    if !is_last {
+                        lines -= 1;
+                    }
+                }
+                out.push(Block::List {
+                    ordered: *ordered,
+                    indent: *indent,
+                    start: *start,
+                    items: some,
+                });
+                whole
+            }
+            other => {
+                out.push(other.clone());
+                true
+            }
+        };
+        let is_last = at + 1 == content.len();
+        if !whole || !is_last && lines <= 1 {
+            return Some(out);
+        }
+        lines -= usize::from(!is_last);
+    }
+    None
+}
+
 /// The text of a body, for search, previews, copying and notifications. `name` resolves mentions.
 pub fn plain_text(body: &[Block], mut name: impl FnMut(&Inline) -> String) -> String {
     let mut out = String::new();
@@ -1743,6 +1844,30 @@ mod tests {
             Block::Code("a\n\nb".into()),
         ];
         assert_eq!(parse(&to_blocks(&content), ""), content);
+    }
+
+    #[test]
+    fn long_shared_messages_are_cut_after_five_lines_or_700_letters() {
+        let plain = Style::default();
+        let words = |words: &str| Block::Text(vec![text(words, plain)]);
+        let list = |items: &[&str]| Block::List {
+            ordered: false,
+            indent: 0,
+            start: 1,
+            items: items.iter().map(|item| vec![text(item, plain)]).collect(),
+        };
+        let cut = |content: &[Block]| cut(content, 700, 5);
+        let long = [words("a"), list(&["b", "c", "d", "e", "f"]), words("g")];
+        let start = vec![words("a"), list(&["b", "c", "d", "e"])];
+        assert_eq!(cut(&long), Some(start));
+        assert_eq!(cut(&[words("a"), list(&["b", "c", "d", "e"])]), None);
+        assert_eq!(cut(&[words("a\nb\nc\nd\ne")]), None);
+        let five = Some(vec![words("a\nb\nc\nd\ne")]);
+        assert_eq!(cut(&[words("a\nb\nc\nd\ne\nf")]), five);
+        assert_eq!(cut(&[words("a\nb\nc\nd\ne"), words("f")]), five);
+        assert_eq!(cut(&[words(&"é".repeat(700))]), None);
+        let start = words(&format!("{}…", "é".repeat(700)));
+        assert_eq!(cut(&[words(&"é".repeat(701))]), Some(vec![start]));
     }
 
     #[test]

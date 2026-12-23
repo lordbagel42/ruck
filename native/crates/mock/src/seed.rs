@@ -1030,6 +1030,32 @@ fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
             "from_url": format!("https://test-workspace.slack.com/archives/{channel}/p{}", quoted.replace('.', "")),
             "text": "The hot loop now fits in one cache line. It is about *3 times* faster than the version from `main`.", "footer": "Posted in #general"}]}),
     );
+    let private = world
+        .channels
+        .iter()
+        .find_map(|(id, channel)| (channel.info["name"] == "team-1").then(|| id.clone()));
+    let line = |text: &str| json!({"type": "rich_text_section", "elements": [{"type": "text", "text": text}]});
+    let items = [
+        "$75 for each person who comes",
+        "T-shirts",
+        "Lanyards",
+        "Pins",
+        "Stickers",
+        "Prizes",
+    ];
+    let blocks = json!([{"type": "rich_text", "elements": [
+        line("So that it is written down, this is what you get:"),
+        {"type": "rich_text_list", "style": "bullet", "indent": 0, "elements": items.map(line)},
+        line("All that is more has to come from sponsors.")]}]);
+    let reply = quoted.clone();
+    add(
+        world,
+        json!({"user": "UTOMO", "text": "Saving this", "attachments": [{
+            "is_msg_unfurl": true, "is_share": true, "is_reply_unfurl": true, "channel_id": private, "ts": reply, "author_id": "UGRACE", "author_name": "Grace", "color": "D0D0D0",
+            "from_url": format!("https://test-workspace.slack.com/archives/{}/p{}?thread_ts={quoted}", private.as_deref().unwrap_or_default(), reply.replace('.', "")),
+            "text": "So that it is written down, this is what you get:", "message_blocks": [{"team": "T0001TEST", "channel": private, "ts": reply, "message": {"blocks": blocks}}],
+            "footer": "From a thread in team-1"}]}),
+    );
     add(
         world,
         json!({"user": "UPRIYA", "text": "Release plan", "blocks": [

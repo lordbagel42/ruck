@@ -828,7 +828,7 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
     }
     match &event {
         Heard::Connected => trace::step("huddle", "connected"),
-        Heard::Reconnecting => trace::step("huddle", "connection broke"),
+        Heard::Reconnecting(_) => trace::step("huddle", "connection broke"),
         Heard::Microphone(false) => trace::step("huddle", "no microphone"),
         Heard::Ended(_) => trace::step("huddle", "ended"),
         _ => {}
@@ -844,7 +844,7 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
                 sounds::huddle(s, Cue::Join { own: true });
             }
         }
-        Heard::Reconnecting => live.link = Link::Broken,
+        Heard::Reconnecting(_) => live.link = Link::Broken,
         Heard::Health(health) => return health::heard(s, health),
         Heard::Heard(level) => return health::listened(s, level),
         Heard::People(people) => {

@@ -10,6 +10,7 @@ publish.workspace = true
 cpal = { version = "0.18", features = ["pulseaudio"] }
 fast_image_resize = "6"
 futures-util.workspace = true
+openssl = "0.10"
 openh264 = { version = "0.9", default-features = false, features = ["source"] }
 opus = "0.4"
 prost.workspace = true

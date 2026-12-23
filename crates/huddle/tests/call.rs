@@ -413,6 +413,7 @@ fn two_people_hear_each_other_mute_talk_and_leave() {
     let Event::Health(health) = health else {
         unreachable!()
     };
+    assert!(health.relayed, "the call does not take the relay");
     assert!(health.latency.is_some_and(|time| time.as_millis() < 500));
     assert!(health.lost < 0.05, "{health:?}");
     sam.call.send(Command::Mute(false));
@@ -446,7 +447,7 @@ fn a_call_survives_a_broken_network_and_ends_for_all() {
     ada.until_hears(700.0);
 
     office.huddle(json!({"action": "drop", "user": "UADA"}));
-    ada.until("reconnect", |event| *event == Event::Reconnecting);
+    ada.until("reconnect", |event| matches!(event, Event::Reconnecting(_)));
     ada.until("connection", |event| *event == Event::Connected);
     ada.until_hears(700.0);
     sam.until_hears(440.0);

@@ -26,6 +26,7 @@ mod playout;
 pub mod signal;
 #[cfg(test)]
 mod speed;
+pub mod turn;
 mod view;
 
 pub use audio::{Device, Devices, Fake, Voice};
@@ -102,8 +103,8 @@ impl From<codec::Error> for Filming {
 pub enum Event {
     /// Sound flows now.
     Connected,
-    /// The connection broke, and the call tries to make a new one.
-    Reconnecting,
+    /// The connection broke for this reason, and the call tries to make a new one.
+    Reconnecting(String),
     /// Everyone in the call, after each change.
     People(Vec<Person>),
     /// How loud each attendee speaks, from 0 to 1. The others are silent.
@@ -135,6 +136,10 @@ pub struct Health {
     pub delay: Duration,
     /// Whether our own video reaches the server.
     pub seen: bool,
+    /// Whether the packets go through a relay.
+    pub relayed: bool,
+    /// How many packets came from the server.
+    pub packets: u32,
 }
 
 /// Why a call ended.

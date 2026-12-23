@@ -5479,6 +5479,7 @@ dependencies = [
  "futures-util",
  "nokhwa",
  "openh264",
+ "openssl",
  "opus",
  "pipewire",
  "prost",

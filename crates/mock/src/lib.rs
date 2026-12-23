@@ -21,6 +21,7 @@ mod list_history;
 mod lists;
 mod org;
 mod pages;
+mod relay;
 mod requests;
 mod runs;
 mod saved;

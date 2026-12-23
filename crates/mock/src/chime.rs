@@ -389,6 +389,7 @@ pub async fn socket(
                 external,
                 socket,
                 udp,
+                relay: crate::relay::Relay::start().await.ok(),
                 rtc: None,
                 wake: Instant::now(),
                 audio: Mid::from("0"),
@@ -418,6 +419,7 @@ struct Line {
     external: String,
     socket: WebSocket,
     udp: UdpSocket,
+    relay: Option<crate::relay::Relay>,
     rtc: Option<Rtc>,
     wake: Instant,
     audio: Mid,
@@ -505,7 +507,7 @@ impl Line {
         if frame.join.is_some() {
             let ack = Frame {
                 join_ack: Some(signal::JoinAck {
-                    turn: None,
+                    turn: self.relay.as_ref().map(|relay| relay.turn.clone()),
                     video_subscription_limit: Some(25),
                 }),
                 ..Frame::new(Kind::JoinAck)

@@ -31,6 +31,7 @@ use crate::{
     audio::Audio,
     film::{News, Sent, Studio},
     signal::{self, CONTENT, Duplex, Frame, Kind, Media, PingKind},
+    turn::{self, News as Relayed, Relay},
     view::{self, Coded, Job},
 };
 
@@ -40,6 +41,8 @@ type Inbox = mpsc::UnboundedReceiver<Command>;
 const TICK: Duration = Duration::from_millis(10);
 const PING: Duration = Duration::from_secs(10);
 const CONNECT: Duration = Duration::from_secs(12);
+/// How long a relay may take before the call goes without one.
+const RELAY: Duration = Duration::from_secs(3);
 /// How long a broken call tries to come back.
 const GIVE_UP: Duration = Duration::from_secs(120);
 /// What the network can surely take, until it was measured.
@@ -103,7 +106,7 @@ pub async fn run(
         if since.elapsed() > GIVE_UP {
             return end(shared.event, End::Failed(why));
         }
-        (shared.event)(Event::Reconnecting);
+        (shared.event)(Event::Reconnecting(why));
         shared.audio.playout.reset();
         tokio::select! {
             () = sleep(wait) => {}
@@ -310,6 +313,13 @@ struct Link<'a> {
     udp: UdpSocket,
     local: SocketAddr,
     rtc: Rtc,
+    relay: Option<Relay>,
+    /// When to stop waiting for the relay.
+    patience: Option<Instant>,
+    /// The way to the server is known, so the first offer can go out.
+    ready: bool,
+    /// The packets that came from the server.
+    packets: u32,
     /// When the WebRTC state wants to run again.
     wake: Instant,
     audio: Mid,
@@ -370,14 +380,16 @@ impl<'a> Link<'a> {
         config
             .codec_config()
             .add_h264(types.0, types.1, true, profile);
-        let mut rtc = config.build(now);
-        rtc.add_local_candidate(Candidate::host(local, "udp").map_err(lost)?);
         Ok(Self {
             shared,
             socket,
             udp,
             local,
-            rtc,
+            rtc: config.build(now),
+            relay: None,
+            patience: None,
+            ready: false,
+            packets: 0,
             wake: now,
             audio: Mid::from("0"),
             pending: None,
@@ -468,6 +480,9 @@ impl<'a> Link<'a> {
                     Some(command) => self.command(command).await?,
                 },
                 Some(news) = self.shared.news.recv() => self.inside(news).await?,
+            }
+            if std::mem::take(&mut self.ready) {
+                self.subscribe().await?;
             }
         }
     }
@@ -566,6 +581,47 @@ impl<'a> Link<'a> {
             self.subscribe().await?;
         }
         Ok(())
+    }
+
+    /// Finds the way to the media server. Amazon's own client only takes the relay, where the server
+    /// names one.
+    async fn route(&mut self, turn: Option<signal::Turn>) -> Result<(), Stop> {
+        let turn = turn.unwrap_or_default();
+        if let Some(place) = turn::server(&turn.uris)
+            && let Ok(Ok(found)) = timeout(RELAY, tokio::net::lookup_host(place)).await
+            && let Some(server) = found
+                .into_iter()
+                .find(|to| to.is_ipv4() == self.local.is_ipv4())
+        {
+            let (user, password) = (turn.username, turn.password);
+            let (user, password) = (user.unwrap_or_default(), password.unwrap_or_default());
+            let now = Instant::now();
+            self.relay = Some(Relay::new(server, user, password, now).map_err(lost)?);
+            self.patience = Some(now + RELAY);
+            self.pass_on();
+            return Ok(());
+        }
+        self.go_direct()
+    }
+
+    /// Takes the way without a relay.
+    fn go_direct(&mut self) -> Result<(), Stop> {
+        self.relay = None;
+        self.patience = None;
+        let own = Candidate::host(self.local, "udp").map_err(lost)?;
+        self.rtc.add_local_candidate(own);
+        self.ready = true;
+        Ok(())
+    }
+
+    /// Sends what waits for the relay.
+    fn pass_on(&mut self) {
+        if let Some(relay) = &mut self.relay {
+            for bytes in relay.out.drain(..) {
+                // A full socket drops the packet, like the network would.
+                let _ = self.udp.try_send_to(&bytes, relay.server);
+            }
+        }
     }
 
     /// Asks the server for the sound and the videos, with an offer for the WebRTC connection.
@@ -762,8 +818,8 @@ impl<'a> Link<'a> {
                 _ => lost(format!("{status} {text}")),
             });
         }
-        if frame.join_ack.is_some() {
-            self.subscribe().await?;
+        if let Some(ack) = frame.join_ack {
+            self.route(ack.turn).await?;
         }
         if let Some(ack) = frame.subscribe_ack
             && let Some(answer) = &ack.answer
@@ -866,6 +922,37 @@ impl<'a> Link<'a> {
     }
 
     fn receive(&mut self, packet: &[u8], source: SocketAddr) -> Result<(), Stop> {
+        let relay = self.relay.as_mut().filter(|relay| relay.server == source);
+        let Some(relay) = relay else {
+            return self.take(packet, source, self.local);
+        };
+        let news = relay.receive(packet, Instant::now());
+        let own = relay.address;
+        self.pass_on();
+        match news {
+            Ok(Some(Relayed::Ready(address))) if self.patience.take().is_some() => {
+                let own = Candidate::relayed(address, self.local, "udp").map_err(lost)?;
+                self.rtc.add_local_candidate(own);
+                self.ready = true;
+                Ok(())
+            }
+            Ok(Some(Relayed::Data(from, data))) => match own {
+                Some(own) => self.take(data, from, own),
+                None => Ok(()),
+            },
+            Ok(_) => Ok(()),
+            Err(_) if self.patience.is_some() => self.go_direct(),
+            Err(error) => Err(lost(error)),
+        }
+    }
+
+    /// Reads a packet that came to one of our addresses.
+    fn take(
+        &mut self,
+        packet: &[u8],
+        source: SocketAddr,
+        destination: SocketAddr,
+    ) -> Result<(), Stop> {
         // Anything on the network can send us a packet, so one that is not WebRTC is no error.
         let Ok(contents) = packet.try_into() else {
             return Ok(());
@@ -873,9 +960,10 @@ impl<'a> Link<'a> {
         let receive = Receive {
             proto: Protocol::Udp,
             source,
-            destination: self.local,
+            destination,
             contents,
         };
+        self.packets += 1;
         self.rtc
             .handle_input(Input::Receive(Instant::now(), receive))
             .map_err(lost)?;
@@ -888,6 +976,13 @@ impl<'a> Link<'a> {
             return Err(lost("no sound connection"));
         }
         let now = Instant::now();
+        if self.patience.is_some_and(|end| now >= end) {
+            self.go_direct()?;
+        }
+        if let Some(relay) = &mut self.relay {
+            relay.tick(now).map_err(lost)?;
+            self.pass_on();
+        }
         let (rtc, mid, connected) = (&mut self.rtc, self.audio, self.connected);
         self.shared.audio.tick(now, |packet| {
             if !connected {
@@ -929,8 +1024,15 @@ impl<'a> Link<'a> {
                     return Ok(());
                 }
                 Output::Transmit(send) => {
-                    // A full socket drops the packet, like the network would.
-                    let _ = self.udp.try_send_to(&send.contents, send.destination);
+                    let relay = self.relay.as_mut();
+                    if let Some(relay) = relay.filter(|it| it.address == Some(send.source)) {
+                        let sent = relay.send(send.destination, &send.contents, Instant::now());
+                        sent.map_err(lost)?;
+                        self.pass_on();
+                    } else {
+                        // A full socket drops the packet, like the network would.
+                        let _ = self.udp.try_send_to(&send.contents, send.destination);
+                    }
                 }
                 Output::Event(str0m::Event::Connected) => {
                     self.connected = true;
@@ -939,7 +1041,12 @@ impl<'a> Link<'a> {
                 }
                 Output::Event(str0m::Event::IceConnectionStateChange(
                     IceConnectionState::Disconnected,
-                )) => return Err(lost("the sound connection broke")),
+                )) => {
+                    let refused = self.relay.as_ref().and_then(|relay| relay.refused.as_ref());
+                    let why = refused.map(|refused| format!(": {refused}"));
+                    let why = why.unwrap_or_default();
+                    return Err(lost(format!("the sound connection broke{why}")));
+                }
                 Output::Event(str0m::Event::Closed) => {
                     return Err(lost("the server closed the sound connection"));
                 }
@@ -1004,6 +1111,8 @@ impl<'a> Link<'a> {
                         lost: self.lost[0].max(self.lost[1]),
                         delay: self.shared.audio.delay(),
                         seen: self.seen && self.shared.film.is_some(),
+                        relayed: self.relay.is_some(),
+                        packets: self.packets,
                     }));
                 }
                 Output::Event(_) => {}
@@ -1030,6 +1139,10 @@ impl<'a> Link<'a> {
             }
         };
         let _ = timeout(Duration::from_secs(2), answer).await;
+        if let Some(relay) = &mut self.relay {
+            relay.leave(Instant::now());
+            self.pass_on();
+        }
         let _ = self.socket.close(None).await;
     }
 }

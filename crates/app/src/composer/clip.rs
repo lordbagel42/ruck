@@ -31,6 +31,12 @@ pub struct Ui {
     looked: bool,
 }
 
+impl Ui {
+    pub fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+}
+
 /// What the message box shows about a voice message.
 #[derive(Clone, Debug)]
 pub struct Info {

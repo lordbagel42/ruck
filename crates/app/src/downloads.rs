@@ -497,6 +497,10 @@ pub fn quit(s: &mut State) {
     }
 }
 
+pub fn is_busy(s: &State) -> bool {
+    !s.downloads.live.is_empty()
+}
+
 /// Nothing runs at the start, whatever the last run wrote.
 pub fn restore(items: &mut [Item]) {
     for item in items {

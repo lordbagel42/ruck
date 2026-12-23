@@ -624,7 +624,10 @@ impl Updater {
             }
             if ready && let Some(app) = app() {
                 ready = false;
-                app.update(|s, _| s.update_ready = true);
+                app.update(|s, tx| {
+                    s.update_ready = true;
+                    s.touched = tx.clock();
+                });
             }
             tokio::time::sleep(pause).await;
         }

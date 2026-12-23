@@ -152,7 +152,7 @@ fn held(mods: Mods) -> String {
 }
 
 /// Notes a press of the mouse, with the parts under it.
-pub fn press(_: &mut State, button: PointerButton, at: PointerEvent, tx: &mut Tx) {
+pub fn press(button: PointerButton, at: PointerEvent, tx: &mut Tx) {
     if !Topic::Clicks.is_noted() {
         return;
     }

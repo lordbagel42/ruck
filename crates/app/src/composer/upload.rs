@@ -89,6 +89,10 @@ impl Ui {
         self.count += 1;
         self.count
     }
+
+    pub fn is_sending(&self) -> bool {
+        !self.uploads.is_empty() || !self.alone.is_empty()
+    }
 }
 
 /// Adds files to the message box.

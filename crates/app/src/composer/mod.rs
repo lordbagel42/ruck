@@ -203,6 +203,26 @@ pub struct Ui {
     sync: sync::Ui,
 }
 
+/// Whether a new process would lose something that the user makes or sends. Slack keeps the drafts.
+pub fn is_busy(s: &State) -> bool {
+    let ui = &s.composer;
+    let is_lost = |draft: &Draft| {
+        let words = !draft.text.text.trim().is_empty();
+        !draft.files.is_empty() || draft.due.is_some() || words && draft.saved.is_none()
+    };
+    ui.editing.is_some()
+        || ui.clip.is_recording()
+        || ui.upload.is_sending()
+        || ui.drafts.values().any(is_lost)
+}
+
+/// Whether the user is in the middle of a message.
+pub fn is_writing(s: &State) -> bool {
+    let ui = &s.composer;
+    let draft = ui.last.as_ref().and_then(|spot| ui.drafts.get(spot));
+    draft.is_some_and(|draft| !draft.text.text.trim().is_empty())
+}
+
 /// A note that waits until the user is done with another one.
 struct Held {
     spot: Spot,

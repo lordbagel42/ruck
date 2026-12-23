@@ -769,8 +769,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let start = std::time::Instant::now();
     let view = draw(s, cx);
     log::drew(s, start.elapsed());
+    let view = match s.update_ready {
+        true => handover::notice(view),
+        false => view,
+    };
     view.children(handover::view(s, cx))
-        .on_any_press(log::press)
+        .on_any_press(|s: &mut State, button, at, tx: &mut Tx| {
+            s.touched = tx.clock();
+            log::press(button, at, tx);
+        })
         .on_button(crate::keys::on_button)
         .motion(Spring::NONE)
         .hover_motion_within(Spring::NONE, Spring::NONE)

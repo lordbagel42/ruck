@@ -35,6 +35,12 @@ pub fn keep_windows() {
     system::keep_windows();
 }
 
+/// Whether macOS shows a window of this app, also behind other programs. Elsewhere nobody knows.
+/// Call it on the main thread.
+pub fn is_seen() -> bool {
+    system::is_seen()
+}
+
 /// Whether the videos that start from now on give their pictures as BGRA. Rune asks macOS for NV12,
 /// and cannot show that for a video with an odd width or height.
 pub fn odd_videos(on: bool) {
@@ -46,6 +52,10 @@ mod system {
     use rune_notify::Notification;
 
     pub fn keep_windows() {}
+
+    pub fn is_seen() -> bool {
+        false
+    }
 
     pub fn odd_videos(_: bool) {}
 
@@ -175,6 +185,24 @@ mod system {
                 let _: () = msg_send![window, setCanHide: NO];
             }
         });
+    }
+
+    pub fn is_seen() -> bool {
+        /// `NSWindowOcclusionStateVisible`
+        const VISIBLE: usize = 1 << 1;
+        // SAFETY: as in `keep_windows`.
+        autoreleasepool(|| unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let windows: *mut AnyObject = msg_send![app, windows];
+            let count: usize = msg_send![windows, count];
+            (0..count).any(|at| {
+                let window: *mut AnyObject = msg_send![windows, objectAtIndex: at];
+                let state: usize = msg_send![window, occlusionState];
+                // The icon in the menu bar has a window, too.
+                let main: BOOL = msg_send![window, canBecomeMainWindow];
+                from_objc_bool(main) && state & VISIBLE != 0
+            })
+        })
     }
 
     /// The caller has checked `available`.

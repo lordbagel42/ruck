@@ -163,6 +163,8 @@ pub struct State {
     pub desktop: crate::desktop::Ui,
     /// A newer build runs at the next start.
     pub update_ready: bool,
+    /// When the user last did something in a window.
+    pub touched: f64,
     /// A newer build starts and takes the place of this process.
     pub handover: Option<crate::handover::Handover>,
     /// This process is the newer build, and the page of the older one still lies over its own.
@@ -309,6 +311,7 @@ impl State {
             kept: Kept::default(),
             desktop: Default::default(),
             update_ready: false,
+            touched: 0.0,
             handover: None,
             arrival: None,
             routes: Default::default(),
@@ -568,6 +571,7 @@ impl State {
             changed = true;
         }
         self.note_place(tx);
+        crate::handover::watch(self, now, tx);
         changed
     }
 
@@ -1387,6 +1391,7 @@ impl State {
 
     pub fn on_focus(&mut self, focused: bool, tx: &mut Tx) {
         self.window_focused = focused;
+        self.touched = tx.clock();
         if focused && !self.in_window() && std::mem::take(&mut self.desktop.closed) {
             // The new window has no focus of its own yet.
             composer::opened(self, tx);

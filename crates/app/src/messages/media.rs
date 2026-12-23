@@ -44,6 +44,12 @@ pub struct Ui {
     muted: bool,
 }
 
+impl Ui {
+    pub fn has_player(&self) -> bool {
+        self.playing.is_some()
+    }
+}
+
 struct Playing {
     spot: Spot,
     ts: Ts,

@@ -185,6 +185,11 @@ impl Reading {
 }
 
 impl Ui {
+    /// Whether each list shows its newest message.
+    pub fn is_at_end(&self) -> bool {
+        self.open.iter().all(|it| it.at_bottom && it.goal.is_none())
+    }
+
     fn reading(&self, spot: &Spot) -> Option<&Reading> {
         self.open.iter().find(|reading| reading.spot == *spot)
     }

@@ -17,13 +17,15 @@ use std::time::Duration;
 use rune::{Cx, El, FramePixels, Pixels, SurfaceFit, Tween, Tx, el};
 use taut_slack::otel;
 
-use crate::state::State;
-use crate::{theme, update};
+use crate::state::{Page, Pane, State};
+use crate::{channel_tabs, composer, downloads, feedback, theme, update};
 
 /// Rune puts a file in the folder with this name when the first frame of a process shows.
 pub const READY: &str = "RUNE_READY_DIR";
 /// Rune then waits for the end of this process.
 const AFTER: &str = "RUNE_RELAUNCH_AFTER";
+/// With this, Rune opens its first window without the focus.
+const INACTIVE: &str = "RUNE_OPEN_INACTIVE=1";
 /// A start takes about a second.
 const LIMIT: f64 = 12.0;
 /// How often to look for that file.
@@ -37,6 +39,12 @@ const PATIENCE: f64 = 2.0;
 /// The page is complete when nothing loads for so long, in seconds.
 const CALM: f64 = 0.15;
 const FADE: f64 = 0.15;
+/// An update opens by itself when the user did nothing here for so long, in seconds.
+const REST: f64 = 10.0;
+/// After so long nobody reads or writes any more, in seconds.
+const AWAY: f64 = 300.0;
+/// How often to look again while something holds the update back, in seconds.
+const AGAIN: f64 = 5.0;
 
 pub struct Handover {
     /// None in a scene, which starts nothing.
@@ -133,7 +141,7 @@ pub fn begin(s: &mut State, tx: &mut Tx) -> bool {
     s.quit();
     rune::release_instance();
     s.desktop.leave_dock();
-    match start(&exe, READY, ready.into()) {
+    match start(&exe, READY, ready.into(), s.window_focused) {
         Ok(child) => {
             let until = tx.clock() + LIMIT;
             let began = tx.unix_ms();
@@ -159,6 +167,67 @@ pub fn begin(s: &mut State, tx: &mut Tx) -> bool {
             false
         }
     }
+}
+
+/// Notices when the user moves the pointer or scrolls. Only a window with an update needs this,
+/// because Rune scrolls faster without it.
+pub fn notice(view: El) -> El {
+    view.on_pointer_move_local(|s: &mut State, _, tx: &mut Tx| {
+        s.touched = tx.clock();
+        tx.live_only();
+    })
+    .on_wheel(|s: &mut State, _, tx: &mut Tx| {
+        s.touched = tx.clock();
+        tx.live_only();
+        false
+    })
+}
+
+/// Opens an update when the user rests, unless they would lose something or notice more than the
+/// light.
+pub fn watch(s: &mut State, now: f64, tx: &mut Tx) {
+    if !s.update_ready || s.handover.is_some() || s.arrival.is_some() {
+        return;
+    }
+    let rested = now - s.touched;
+    if rested < REST {
+        return tx.wake_at(s.touched + REST);
+    }
+    // A window that nobody sees would come to the front.
+    let seen = s.window_focused || taut_banner::is_seen();
+    if seen && !is_busy(s) && (keeps_place(s) || rested >= AWAY) && begin(s, tx) {
+        return;
+    }
+    // Each poll must ask for the same moment.
+    tx.wake_at(((now / AGAIN).floor() + 1.0) * AGAIN);
+}
+
+/// Whether a new process would end or lose something.
+fn is_busy(s: &State) -> bool {
+    s.overlay.is_some()
+        || s.engine.is_none()
+        || s.link.offline
+        || s.sign_in.open
+        || s.sign_in.waits()
+        || s.prefs.links_borrowed.is_some()
+        || s.huddle.live.is_some()
+        || !s.split.is_empty()
+        || !s.windows.is_empty()
+        || matches!(s.page, Page::Compose | Page::Workflow(_))
+        || !s.asks.then.is_empty()
+        || feedback::is_open(s)
+        || composer::is_busy(s)
+        || downloads::is_busy(s)
+        || s.messages.media.has_player()
+}
+
+/// Whether the user can go on in the new window as in this one. It opens each conversation at its
+/// end and every other page at its start, and keys that come during the change are lost.
+fn keeps_place(s: &State) -> bool {
+    let page = matches!(&s.page, Page::Channel(id)
+        if s.draw(false, || channel_tabs::here(s, id)) == channel_tabs::Tab::default());
+    let pane = matches!(s.pane, None | Some(Pane::Thread { .. } | Pane::Profile(_)));
+    page && pane && s.messages.is_at_end() && !composer::is_writing(s)
 }
 
 /// Makes a folder that no other user can look into.
@@ -262,7 +331,8 @@ pub fn scene(s: &mut State, tx: &mut Tx) {
     freeze(s, None, tx);
 }
 
-fn start(exe: &Path, name: &str, value: OsString) -> io::Result<Child> {
+/// Without `focused`, the program that the user works in keeps the keys.
+fn start(exe: &Path, name: &str, value: OsString, focused: bool) -> io::Result<Child> {
     let args = std::env::args_os().skip(1);
     let args = args.filter(|arg| !update::is_for_one_start(arg));
     let bundle = exe.ancestors().nth(3).filter(|_| cfg!(target_os = "macos"));
@@ -272,7 +342,11 @@ fn start(exe: &Path, name: &str, value: OsString) -> io::Result<Child> {
             let mut open = Command::new("/usr/bin/open");
             let mut set = OsString::from(format!("{name}="));
             set.push(&value);
-            open.args(["-n", "--env"]).arg(set).arg(bundle);
+            open.args(["-n", "--env"]).arg(set);
+            if !focused {
+                open.args(["-g", "--env", INACTIVE]);
+            }
+            open.arg(bundle);
             open.arg("--args").args(args);
             open
         }
@@ -321,7 +395,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) {
     if cfg!(target_os = "macos") {
         return tx.relaunch();
     }
-    if let Err(error) = start(&exe, AFTER, std::process::id().to_string().into()) {
+    if let Err(error) = start(&exe, AFTER, std::process::id().to_string().into(), true) {
         eprintln!("ruck: cannot start again: {error}");
     }
     tx.quit();
@@ -416,5 +490,18 @@ mod tests {
         window.until("the picture goes", |s| s.arrival.is_none());
         window.frame();
         assert!(!covered(&window));
+    }
+
+    #[test]
+    fn an_update_waits_until_nothing_can_be_lost() {
+        let mut window = Window::new();
+        window.loaded();
+        window.until("the messages are here", |s| s.messages.is_at_end());
+        window.until("nothing loads", |s| !super::is_busy(s));
+        assert!(super::keeps_place(&window.rt.state));
+        window.write("half a thought");
+        assert!(super::is_busy(&window.rt.state));
+        window.until("Slack has the draft", |s| !super::is_busy(s));
+        assert!(!super::keeps_place(&window.rt.state));
     }
 }

@@ -566,13 +566,15 @@ fn people_who_come_and_go_share_one_line() {
 fn a_message_becomes_a_to_do_and_is_done() {
     let mut reader = Reader::new("cats");
     let ts = reader.say("Feed them");
-    let y = reader.top_of(ts).expect("the message shows");
+    // The middle, because the first message of a day has the date above it.
+    let key = reader.spot.key(ts);
+    let (_, y) = reader.window.rt.find(&key).expect("the message shows");
     let label = |reader: &Reader| {
         let shown = texts(&reader.window);
         let found = shown.iter().find(|text| text.contains(" · View to-dos"));
         found.cloned()
     };
-    reader.window.rt.pointer_move(700.0, y + 10.0);
+    reader.window.rt.pointer_move(700.0, y);
     reader.rest();
     reader.window.click("todo");
     reader.rest();

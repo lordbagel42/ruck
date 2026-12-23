@@ -9,7 +9,18 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const HOUR = /^\d{4}-\d\d-\d\dT\d\d$/
 const BATCH = /^\d{13}-[0-9a-f-]{36}-\d{1,9}\.gz$/
 const PLATFORM = /^[a-z0-9]+-[a-z0-9_]+$/
-const KINDS = ['request', 'problem', 'page', 'error', 'measure']
+const KINDS = [
+  'request',
+  'problem',
+  'page',
+  'error',
+  'measure',
+  'dialog',
+  'window',
+  'click',
+  'key',
+  'step',
+]
 const MOST_JSON = 2 << 20
 const MOST_PICTURE = 10 << 20
 const MOST_TRACES = 32 << 20

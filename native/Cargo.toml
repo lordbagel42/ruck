@@ -61,17 +61,20 @@ debug = false
 [profile.dev.package.taut-huddle]
 opt-level = 2
 
+# GitHub releases each push to main, so this builds only what changed. Whole-program optimization
+# takes 6 minutes more. It reads a saved workspace in 50 ms instead of 60, and most else is less than
+# a tenth faster. Dependencies seldom change, so they get all the time they want.
 [profile.release]
-lto = "thin"
-codegen-units = 1
+incremental = true
 panic = "abort"
 strip = "symbols"
 
-# Optimized, but quicker to link than release. Use it for measurements in an orb.
+[profile.release.package."*"]
+codegen-units = 1
+
+# For measurements: the same with the names of functions.
 [profile.fast]
 inherits = "release"
-lto = false
-codegen-units = 16
 strip = "debuginfo"
 
 [workspace.lints.rust]

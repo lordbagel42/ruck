@@ -226,6 +226,18 @@ impl Item {
         })
     }
 
+    /// Somebody wrote the user's name, a group, a keyword or everybody.
+    pub fn is_mention(&self) -> bool {
+        let kinds = [
+            "at_user",
+            "at_user_group",
+            "keyword",
+            "at_channel",
+            "at_everyone",
+        ];
+        kinds.contains(&self.kind.as_str())
+    }
+
     /// The first message of the thread that it is about.
     pub fn root_place(&self) -> Option<(Id, Ts)> {
         let thread = matches!(self.what, What::Thread { .. });

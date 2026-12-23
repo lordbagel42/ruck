@@ -71,6 +71,14 @@ pub fn square(s: &State, url: &str, size: f32, radius: f32) -> El {
     }
 }
 
+/// A picture of a message, small and without a press of its own.
+pub fn small(s: &State, file: &File, max: [f32; 2]) -> El {
+    let size = [file.original_w, file.original_h];
+    image(s, file.picture_url(), size, max, 6.0)
+        .role("img")
+        .label(file.spoken().to_owned())
+}
+
 /// A picture from a block or a link preview. A press shows it large.
 pub fn picture(s: &State, picture: &body::Picture) -> El {
     fitted(s, picture, MAX, 8.0)

@@ -10,7 +10,7 @@ use super::{Filter, ask, clear_before, clear_one, mark, pick_one, press, show_vi
 use crate::cards::Load;
 use crate::icons::Icon;
 use crate::menus::{self, Row, Target};
-use crate::messages::{body, when};
+use crate::messages::{body, files, when};
 use crate::plugin_ui::{blur_of, blurred};
 use crate::state::{Pane, State};
 use crate::{composer, connect, theme, times, ui};
@@ -18,6 +18,9 @@ use crate::{composer, connect, theme, times, ui};
 /// The height of most rows, for the ones that are not on the screen.
 const TALL: f32 = 99.0;
 const DENSE: f32 = 50.0;
+/// The largest size of a picture in a row, and how many show.
+const PICTURE: [f32; 2] = [200.0, 96.0];
+const PICTURES: usize = 3;
 /// The place gets less room in a list that is less wide.
 const WIDE: f32 = 700.0;
 
@@ -89,7 +92,8 @@ pub fn list(s: &State) -> El {
     });
     let dense = s.activity.dense;
     col()
-        .key("activity-list")
+        .key(super::LIST)
+        .on_hover_change(|s: &mut State, on, _: &mut Tx| s.activity.over = on)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -398,6 +402,16 @@ fn words(s: &State, item: &Item, lines: usize) -> El {
     blurred(words, blur_of(s, &item.channel).text)
 }
 
+/// The pictures of the message, small. Slack's page only names them.
+fn pictures(s: &State, item: &Item) -> Option<El> {
+    let files = &item.message.as_ref()?.files;
+    let files = files.iter().filter(|file| file.is_image()).take(PICTURES);
+    let shown: Vec<El> = files.map(|file| files::small(s, file, PICTURE)).collect();
+    let line = || row().w_full().pt(6.0).gap(8.0).inert();
+    let blur = blur_of(s, &item.channel).text;
+    (!shown.is_empty()).then(|| blurred(line().children(shown), blur))
+}
+
 /// Where it happened.
 fn place(s: &State, item: &Item, icon: bool) -> El {
     let quiet = |words: &str| {
@@ -502,6 +516,7 @@ fn tall(s: &State, item: &Item, look: &Look) -> El {
                 .shrink()
                 .child(head)
                 .children(said.then(|| words(s, item, 2)))
+                .children(pictures(s, item))
                 .child(place(s, item, true).h(16.25).mt(8.0))
                 .children(pills),
         )

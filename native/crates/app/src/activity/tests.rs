@@ -136,3 +136,100 @@ fn the_user_clears_and_takes_it_back() {
     });
     assert!(again(&mut window));
 }
+
+#[test]
+fn a_mention_in_a_followed_thread_is_one_row() {
+    let mut window = window();
+    let thread = |item: &&super::Item| item.kind == "thread_v2";
+    let items = &window.rt.state.activity.lists[0].items;
+    let followed = items.iter().find(thread).unwrap();
+    let (channel, root) = (followed.channel.clone(), followed.thread.unwrap());
+    let reply = |window: &Window, text: &str| {
+        let mock = window.rt.state.mock.as_ref().unwrap();
+        let reply = json!({"text": text, "user": "UADA", "thread_ts": root.to_string()});
+        mock.say(&channel, reply);
+    };
+    let rows = |s: &State, text: &str| {
+        let items = s.activity.lists[0].items.iter();
+        let said = items.filter(|item| {
+            let message = item.message.as_ref();
+            item.channel == channel && message.is_some_and(|message| message.text == text)
+        });
+        said.map(|item| item.kind.clone()).collect::<Vec<_>>()
+    };
+
+    // Slack sends both the mention and the thread.
+    reply(&window, "hello <@U0ME>");
+    window.until("the mention is here", |s| {
+        rows(s, "hello <@U0ME>").contains(&"at_user".to_owned())
+    });
+    say(&window, "C0002RANDOM", "last <@U0ME>");
+    window.until("all news is here", |s| first(s) == "last <@U0ME>");
+    let twins = |s: &State| {
+        let items = s.activity.lists[0].items.iter();
+        items
+            .filter(|item| item.thread == Some(root))
+            .map(|item| item.kind.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(!twins(&window.rt.state).contains(&"thread_v2".to_owned()));
+
+    // It is also so in what loads.
+    window.run(|s, _| {
+        s.activity.lists[0].load = Load::Never;
+        super::open(s);
+    });
+    window.until("it loads again", |s| s.activity.lists[0].load == Load::Done);
+    assert!(!twins(&window.rt.state).contains(&"thread_v2".to_owned()));
+
+    // A later reply without a mention brings the thread back.
+    reply(&window, "and more");
+    window.until("the thread is on top", |s| {
+        s.activity.lists[0].items[0].kind == "thread_v2"
+    });
+    assert!(twins(&window.rt.state).contains(&"at_user".to_owned()));
+}
+
+#[test]
+fn news_scrolls_up_unless_the_user_is_in_the_list() {
+    let mut window = window();
+    window.run(|s, tx| s.open_tab(Tab::Activity, tx));
+    window.until("the invitations over the list load", |s| {
+        crate::connect::to_review(s).is_some()
+    });
+    let rest = |window: &mut Window| (0..90).for_each(|_| window.frame());
+    let top = |window: &Window, key: &str| {
+        let key = format!("activity-row-{key}");
+        let elements = window.rt.elements().into_iter();
+        let mut rows = elements.filter(|one| one.key.as_deref() == Some(&*key));
+        rows.next().map(|row| row.rect[1])
+    };
+    let key = |s: &State, at: usize| s.activity.list().items[at].key.clone();
+    window.run(|_, tx| tx.scroll_to_instant(super::LIST, 0.0, 0.0));
+    rest(&mut window);
+    let start = top(&window, &key(&window.rt.state, 0)).unwrap();
+    say(&window, "C0002RANDOM", "one for <@U0ME>");
+    window.until("it is the first row", |s| first(s) == "one for <@U0ME>");
+    rest(&mut window);
+    assert_eq!(top(&window, &key(&window.rt.state, 0)), Some(start));
+
+    // The pointer is on the list.
+    window.rt.pointer_move(700.0, 500.0);
+    window.rt.wheel(700.0, 500.0, -500.0);
+    rest(&mut window);
+    let shown = (0..9).map(|at| key(&window.rt.state, at));
+    let mut shown = shown.filter_map(|key| Some((top(&window, &key)?, key)));
+    let (before, read) = shown.find(|(top, _)| *top > start).unwrap();
+    say(&window, "C0002RANDOM", "two for <@U0ME>");
+    window.until("it is the first row", |s| first(s) == "two for <@U0ME>");
+    rest(&mut window);
+    assert_eq!(top(&window, &read), Some(before));
+
+    // It is somewhere else.
+    window.rt.pointer_move(700.0, 5.0);
+    window.frame();
+    say(&window, "C0002RANDOM", "three for <@U0ME>");
+    window.until("it is the first row", |s| first(s) == "three for <@U0ME>");
+    rest(&mut window);
+    assert_eq!(top(&window, &key(&window.rt.state, 0)), Some(start));
+}

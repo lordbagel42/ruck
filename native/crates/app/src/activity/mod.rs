@@ -30,6 +30,10 @@ pub use head::{Window, window};
 
 /// How many new messages stay here until Slack says what they are.
 const RECENT: usize = 64;
+/// The key of the list that scrolls.
+const LIST: &str = "activity-list";
+/// A user who scrolled less than this is still at the top.
+const NEAR_TOP: f32 = 40.0;
 /// How many lists of tabs and filters stay loaded.
 const KEPT: usize = 8;
 
@@ -49,6 +53,8 @@ pub struct Ui {
     /// The row that has the keyboard, and the one under the pointer.
     active: Option<String>,
     hovered: Option<String>,
+    /// The pointer is on the list.
+    over: bool,
     /// The page that opens now belongs beside the list.
     pub opens: bool,
     /// The choices under "Mentions" show in the menu with the filters.
@@ -97,6 +103,7 @@ impl Default for Ui {
             open: None,
             active: None,
             hovered: None,
+            over: false,
             opens: false,
             unfolded: false,
             recent: VecDeque::new(),
@@ -315,6 +322,7 @@ fn land(s: &mut State, filter: &Filter, items: Vec<Item>, next: Option<String>, 
     };
     list.load = Load::Done;
     let old = std::mem::replace(&mut list.items, items);
+    drop_twins(&mut list.items);
     if more {
         list.busy = false;
         list.next = next;
@@ -324,6 +332,7 @@ fn land(s: &mut State, filter: &Filter, items: Vec<Item>, next: Option<String>, 
                 list.items.push(item);
             }
         }
+        drop_twins(&mut list.items);
         return;
     }
     // The pages after the first one stay, where they still fit under it.
@@ -342,8 +351,19 @@ fn land(s: &mut State, filter: &Filter, items: Vec<Item>, next: Option<String>, 
     list.items.extend(rest);
 }
 
+/// Slack also sends the thread, DM or channel of a mention, and shows only the mention.
+fn drop_twins(items: &mut Vec<Item>) {
+    let mentions = items.iter().filter(|item| item.is_mention());
+    let mentions: BTreeSet<Ts> = mentions.map(|item| item.at).collect();
+    items.retain(|item| match item.kind.as_str() {
+        "thread_v2" => !mentions.contains(&item.at),
+        "dm" | "channel" => !mentions.contains(&item.ts),
+        _ => true,
+    });
+}
+
 /// Something arrived. Slack says what belongs on the page, so nothing loads again.
-pub fn landed(s: &mut State, event: &Event, _: &mut Tx) {
+pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
     follow_marks(s, event);
     match event {
         Event::Message { channel, message } => {
@@ -367,7 +387,7 @@ pub fn landed(s: &mut State, event: &Event, _: &mut Tx) {
         Event::Other { kind, value } => match (kind.as_str(), value["subtype"].as_str()) {
             ("activity", Some("activity_updated")) => {
                 if let Some(item) = Item::from_json(&value["entry"]) {
-                    arrive(s, item);
+                    arrive(s, item, tx);
                 }
             }
             ("activity", Some("activity_deleted")) => {
@@ -385,7 +405,7 @@ pub fn landed(s: &mut State, event: &Event, _: &mut Tx) {
 }
 
 /// Puts something new on the lists, with its message.
-fn arrive(s: &mut State, item: Item) {
+fn arrive(s: &mut State, item: Item, tx: &mut Tx) {
     if hidden(s).iter().any(|kind| *kind == item.kind) {
         return;
     }
@@ -396,15 +416,27 @@ fn arrive(s: &mut State, item: Item) {
     let missing = know(s, &mut items);
     let [mut item] = items;
     if missing.is_empty() {
-        return put(s, item);
+        return put(s, item, tx);
     }
-    cards::fetch(s, &missing, move |s, found, _| {
+    cards::fetch(s, &missing, move |s, found, tx| {
         item.fill(&found);
-        put(s, item);
+        put(s, item, tx);
     });
 }
 
-fn put(s: &mut State, item: Item) {
+/// Shows the newest row, unless the user is in the list further down.
+fn show_newest(tx: &mut Tx) {
+    tx.read_scroll_offset(LIST, |s: &mut State, at, tx| {
+        let Some(at) = at else { return };
+        let reads = s.activity.over || s.activity.active.is_some();
+        if at.offset[1] > 0.0 && (at.offset[1] < NEAR_TOP || !reads) {
+            tx.scroll_to(LIST, 0.0, 0.0);
+        }
+    });
+}
+
+fn put(s: &mut State, item: Item, tx: &mut Tx) {
+    show_newest(tx);
     let fits: Vec<bool> = {
         let lists = s.activity.lists.iter();
         lists.map(|list| list.filter.fits(s, &item)).collect()
@@ -430,6 +462,7 @@ fn put(s: &mut State, item: Item) {
         // Later pages bring the older ones.
         if at < list.items.len() || list.next.is_none() {
             list.items.insert(at, item.clone());
+            drop_twins(&mut list.items);
         }
     }
 }
@@ -500,7 +533,7 @@ fn show_view(s: &mut State, id: &str, tx: &mut Tx) {
     ui.picked = None;
     ui.find = None;
     ui.turn += 1;
-    tx.scroll_to_instant("activity-list", 0.0, 0.0);
+    tx.scroll_to_instant(LIST, 0.0, 0.0);
     reload(s);
 }
 

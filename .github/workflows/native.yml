@@ -11,6 +11,7 @@ on:
       - '!native/server/**'
       - '!native/**/*.md'
       - assets/icons/**
+      - .github/actions/native/**
       - .github/workflows/native.yml
   pull_request:
     paths: *paths
@@ -30,23 +31,66 @@ defaults:
     working-directory: native
 
 jobs:
-  check:
-    name: Lint & test
+  lint:
+    name: Lint
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      # as in .agents/setup, and GStreamer for the tests with video
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake nasm clang pkg-config libasound2-dev libpipewire-0.3-dev libssl-dev \
-            gstreamer1.0-{plugins-base,plugins-good,plugins-bad,libav,alsa}
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - id: setup
+        uses: ./.github/actions/native
         with:
-          workspaces: native
+          name: lint
+          # as in .agents/setup
+          packages: cmake nasm clang pkg-config libasound2-dev libpipewire-0.3-dev libssl-dev
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets
-      - run: cargo test --locked --workspace --no-fail-fast
+      # publish waits for this step, because the job still has to save its build
+      - &passed
+        name: Passed
+        run: git rev-parse HEAD >target/commit
+      - &save
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          # as in .github/actions/native
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+            native/target
+          key: ${{ steps.setup.outputs.key }}
+
+  test:
+    name: Test ${{ matrix.part }} of 8
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v7
+      - id: setup
+        uses: ./.github/actions/native
+        with:
+          name: test
+          # as for lint, and GStreamer for the tests with video
+          packages: >-
+            cmake nasm clang pkg-config libasound2-dev libpipewire-0.3-dev libssl-dev
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-alsa
+      - run: curl -fsSL https://get.nexte.st/0.9/linux | tar -xz -C ~/.cargo/bin
+      - run: cargo nextest run --locked --workspace --lib --test '*' --no-fail-fast --partition count:${{ matrix.part }}/8
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0 # quicker to build, link and save
+      - *passed
+      - if: github.ref == 'refs/heads/main' && matrix.part == 1
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+            native/target
+          key: ${{ steps.setup.outputs.key }}
 
   # on Linux, because this account gets no macOS runners
   package:
@@ -56,18 +100,13 @@ jobs:
     environment: native-release # its secrets are for main only
     steps:
       - uses: actions/checkout@v7
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends lld-19 llvm-19 cmake nasm xorriso zstd libssl-dev zlib1g-dev libbz2-dev liblzma-dev
-      - run: rustup toolchain install && rustup target add aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - id: setup
+        uses: ./.github/actions/native
         with:
-          workspaces: native
-      # not the SDK, which is Apple's: other runs can read the cache
-      - uses: actions/cache@v6
-        with:
-          path: ~/.cache/taut-cross/tools-*
-          key: cross-${{ hashFiles('native/scripts/cross') }}
+          name: package
+          packages: lld-19 llvm-19 cmake nasm xorriso zstd libssl-dev zlib1g-dev libbz2-dev liblzma-dev
+          target: aarch64-apple-darwin
+      # never into a cache, because the SDK is Apple's and other runs can read the caches
       - name: Load Apple's SDK
         env:
           TAUT_R2_KEY: ${{ secrets.TAUT_R2_KEY }}
@@ -94,19 +133,37 @@ jobs:
             native/target/package/*.dmg
           compression-level: 0
           retention-days: 7
+          overwrite: true
+      - *passed
+      - *save
 
-  # apart from the build, so that no dependency's build script runs beside the key of the updates
+  # Apart from the build, so that no dependency's build script runs beside the key of the updates.
+  # It starts with the others and waits, because a job that starts after them costs 20 s more.
   publish:
     name: Publish to tn.raygen.dev
-    needs: [check, package]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: native-release
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
           # What's new comes from the commits
-          fetch-depth: 0
+          fetch-depth: 300
+      - name: Wait for the app, the lints and the tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          passed=0
+          until [ "$passed" = 10 ]; do # 8 parts of the tests, and 2 more jobs
+            sleep 5
+            jobs=$(gh api "$RUN/jobs") || continue
+            if jq -e 'any(.jobs[]; .conclusion | IN("failure", "cancelled", "timed_out"))' <<<"$jobs"; then exit 1; fi
+            passed=$(jq '[.jobs[].steps[]? | select(.name == "Passed" and .conclusion == "success")] | length' <<<"$jobs")
+          done
       - uses: actions/download-artifact@v8
         with:
           name: macos-aarch64

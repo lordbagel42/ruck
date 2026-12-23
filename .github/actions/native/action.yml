@@ -1,0 +1,73 @@
+name: Set up Ruck
+description: Loads the packages, Rust, and what the last build on main left behind
+
+inputs:
+  name:
+    description: Names the caches. Jobs that build the same way share them.
+    required: true
+  packages:
+    description: Packages of Ubuntu
+    default: ''
+  target:
+    description: Another system to build for
+    default: ''
+
+outputs:
+  key:
+    description: The key to save this build with, for the next one
+    value: ${{ steps.build.outputs.cache-primary-key }}
+
+runs:
+  using: composite
+  steps:
+    - id: image
+      shell: bash
+      run: echo "version=$ImageVersion" >>"$GITHUB_OUTPUT"
+    - id: tools
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/packages
+          ~/.rustup/toolchains/1.*
+          ~/.cache/taut-cross/tools-*
+        key: tools-${{ steps.image.outputs.version }}-${{ hashFiles('native/rust-toolchain.toml', 'native/scripts/cross') }}-${{ inputs.packages }}
+    - if: steps.tools.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: native
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        mkdir -p ~/packages/partial
+        if [ -n "$PACKAGES" ]; then
+          sudo apt-get update
+          sudo apt-get install -y --download-only --no-install-recommends -o Dir::Cache::archives="$HOME/packages" $PACKAGES
+          sudo rm -rf ~/packages/{partial,lock}
+        fi
+        rustup toolchain install
+        [ -z "$TARGET" ] || rustup target add "$TARGET"
+    # apt-get takes half a minute for this, most of it for the manual
+    - shell: bash
+      run: |
+        find ~/packages -name '*.deb' -print0 |
+          sudo xargs -0r -P 4 -I{} sh -c 'dpkg-deb --fsys-tarfile "$1" | tar -x -C / --keep-directory-symlink' - {}
+        sudo ldconfig
+    - id: build
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git
+          native/target
+        key: build-${{ inputs.name }}-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml', 'native/rust-toolchain.toml') }}-${{ github.sha }}
+        restore-keys: |
+          build-${{ inputs.name }}-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml', 'native/rust-toolchain.toml') }}-
+          build-${{ inputs.name }}-
+    # Cargo builds again what is newer than its last build, and a checkout makes every file new
+    - shell: bash
+      run: |
+        if last=$(cat native/target/commit) && git fetch -q --depth 1 origin "$last"; then
+          git ls-files -z | xargs -0 touch -h -d 2020-01-01
+          git diff -z --name-only "$last" HEAD | xargs -0r touch -c -h
+        fi

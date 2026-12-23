@@ -199,12 +199,12 @@ pub fn sample(s: &mut State) {
             "Put the copy button after the reactions of a message",
         ),
         change(
-            30,
+            24,
             "perf",
             "Compile the bundled plugins when the app is built",
         ),
         change(
-            31,
+            25,
             "feat",
             "Sign in with the browser, as Slack’s own app does",
         ),

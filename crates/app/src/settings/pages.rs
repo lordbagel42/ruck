@@ -1598,6 +1598,11 @@ const AUDIO: &[Part] = &[
         false,
         "Send a warning if you’re starting a huddle in a channel with more than 150 members",
     ),
+    check(
+        "huddles_show_join_preview",
+        true,
+        "Show audio and video preview",
+    ),
     Part::Own(devices::blur),
     Part::Gap(16.0),
     Part::Head("Huddle motion"),

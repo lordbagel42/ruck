@@ -829,3 +829,38 @@ fn a_huddle_sounds_until_the_user_mutes_it() {
     window.click("bar-leave");
     assert_eq!(heard(&window), [true, false], "all sounds are off");
 }
+
+#[test]
+fn the_user_sees_who_is_there_before_they_go_in() {
+    let mut window = Window::new();
+    let channel = general(&window);
+    window.run(|s, tx| {
+        drop(s.store_mut().set_pref("huddles_show_join_preview", true));
+        s.open_channel(&channel, tx);
+    });
+    window.click("huddle");
+    turn(&mut window);
+    window.click("lobby-cancel");
+    assert!(window.rt.state.huddle.lobby.is_none());
+    window.rt.set_window_key(None);
+    window.rt.invalidate();
+    window.frame();
+
+    window.click("huddle");
+    turn(&mut window);
+    window.click("lobby-speaker");
+    let menu = &window.rt.state.overlay;
+    assert!(matches!(menu, Some(crate::overlay::Overlay::Menu)));
+    window.press(rune::Key::Escape);
+    assert!(window.rt.state.overlay.is_none());
+    window.click("lobby-camera");
+    window.click("lobby-mic");
+    assert!(window.rt.state.huddle.live.is_none(), "joined too early");
+    window.click("lobby-join");
+    window.until("the user is in, muted and with the camera on", |s| {
+        let live = s.huddle.live.as_ref();
+        live.is_some_and(|live| {
+            live.link == Link::Good && live.muted && live.videos.camera.is_some()
+        })
+    });
+}

@@ -558,7 +558,7 @@ pub fn tick_preview(s: &mut State) -> bool {
     preview.problem = why.ok().or(preview.problem.take());
     let shows =
         |overlay: &Overlay| matches!(overlay, Overlay::Huddle(Panel::Camera | Panel::Scenery));
-    if !overlay::is_open(s, shows) && !settings::shows_devices(s) {
+    if !overlay::is_open(s, shows) && !settings::shows_devices(s) && s.huddle.lobby.is_none() {
         s.huddle.preview = None;
     }
     changed

@@ -222,7 +222,7 @@ fn open_invite(s: &mut State, tx: &mut Tx) {
 
 // ---- menus ----
 
-fn device_rows(s: &State, input: bool) -> Vec<Row> {
+pub fn device_rows(s: &State, input: bool) -> Vec<Row> {
     let known = s.huddle.devices.lock().unwrap_or_else(|p| p.into_inner());
     let (title, devices, used) = if input {
         ("Microphone", &known.inputs, &s.prefs.microphone)
@@ -419,7 +419,11 @@ pub fn choose_camera(s: &mut State, anchor: &'static str, tx: &mut Tx) {
     menus::beside(s, anchor, Side::Bottom, Align::Start);
 }
 
-fn camera_rows(s: &State, used: Option<&String>, run: fn(&mut State, String, &mut Tx)) -> Vec<Row> {
+pub fn camera_rows(
+    s: &State,
+    used: Option<&String>,
+    run: fn(&mut State, String, &mut Tx),
+) -> Vec<Row> {
     let known = s.huddle.devices.lock().unwrap_or_else(|p| p.into_inner());
     let rows = known.cameras.iter().enumerate().map(|(at, camera)| {
         let id = camera.id.clone();

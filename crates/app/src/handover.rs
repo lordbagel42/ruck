@@ -211,6 +211,7 @@ fn is_busy(s: &State) -> bool {
         || s.sign_in.waits()
         || s.prefs.links_borrowed.is_some()
         || s.huddle.live.is_some()
+        || s.huddle.window.is_some()
         || !s.split.is_empty()
         || !s.windows.is_empty()
         || matches!(s.page, Page::Compose | Page::Workflow(_))

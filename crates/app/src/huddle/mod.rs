@@ -3,10 +3,11 @@
 //! `taut-huddle` holds the call on a thread of its own. Its events land in [`tick`]. The huddle
 //! has a window of its own (`window.rs`); `parts.rs` draws what the main window shows of it.
 //! `video.rs` holds the cameras and screens, `stage.rs` draws a shared screen, and `scenery.rs`
-//! chooses what shows behind the user.
+//! chooses what shows behind the user. `lobby.rs` is the window before the user goes in.
 
 mod drawing;
 mod health;
+mod lobby;
 pub mod moods;
 pub mod panels;
 mod parts;
@@ -76,13 +77,14 @@ pub const RAISED_HAND: &str = "raised_hand";
 #[derive(Default)]
 pub struct Ui {
     pub live: Option<Live>,
+    lobby: Option<lobby::Lobby>,
     /// The time of the last [`tick`], in the main window and in the world.
     ticked: Option<(f64, Instant)>,
     /// Invitations that the user put away, by huddle.
     ignored: FxHashSet<String>,
     /// Who asked the user to come, by conversation.
     callers: FxHashMap<Id, Id>,
-    window: Option<WindowHandle>,
+    pub window: Option<WindowHandle>,
     devices: Arc<Mutex<Known>>,
     /// What the plugins do not know yet, and since when it waits.
     news: RefCell<VecDeque<(Instant, Value)>>,
@@ -164,7 +166,8 @@ pub struct Live {
     faulty: u32,
     /// How loud the microphone is while the connection panel shows it, from 0 to 1.
     voice: f32,
-    /// Whether the user turned all cameras off, and whether their own was on before.
+    /// Whether the user turned all cameras off, and whether their own was on before that or before
+    /// they went in.
     pub audio_only: bool,
     had_camera: bool,
     pub look: stage::Look,
@@ -298,7 +301,11 @@ pub fn enter_from(s: &mut State, channel: &Id, thread: Option<Ts>, tx: &mut Tx) 
         None
     };
     let Some((title, text, ok)) = ask else {
-        return go_in(s, channel, thread, tx);
+        return if s.store().pref_on(lobby::PREF, true) {
+            lobby::open(s, channel, thread, tx);
+        } else {
+            go_in(s, channel, thread, tx);
+        };
     };
     let channel = channel.clone();
     let confirm = Confirm {
@@ -309,6 +316,15 @@ pub fn enter_from(s: &mut State, channel: &Id, thread: Option<Ts>, tx: &mut Tx) 
         run: Rc::new(move |s, tx| go_in(s, &channel, thread, tx)),
     };
     overlay::confirm(s, confirm);
+}
+
+/// Says yes to an invitation, which asks nothing more, as in Slack.
+pub fn accept(s: &mut State, channel: &Id, tx: &mut Tx) {
+    if s.huddle.live.is_some() {
+        enter(s, channel, tx);
+    } else {
+        go_in(s, channel, None, tx);
+    }
 }
 
 /// Goes into a huddle with people, in the direct message with them.
@@ -326,6 +342,7 @@ fn go_in(s: &mut State, channel: &Id, thread: Option<Ts>, tx: &mut Tx) {
     if s.huddle.live.is_some() {
         leave(s, tx);
     }
+    lobby::clear(s);
     let me = s.store().me.clone();
     let muted = s.store().pref_on("huddles_mute_by_default", false);
     let team = s.link.account.clone();
@@ -415,10 +432,14 @@ fn came_in(s: &mut State, entry: Entry, tx: &mut Tx) {
     live.thread = entry.huddle.thread;
     live.call = Some(call);
     live.events = Some(events);
+    let films = std::mem::take(&mut live.had_camera);
     // Slack can leave out the room.
     let known = Some(entry.huddle).filter(|huddle| huddle.started > 0);
     *s.shared.huddle.borrow_mut() = known;
     emit(s, json!({"type": "enter"}));
+    if films {
+        video::use_camera(s, s.prefs.camera.clone(), tx);
+    }
 }
 
 /// Tells the plugins what changed in the huddle that the user is in.
@@ -733,7 +754,7 @@ pub fn clock(s: &State) -> f64 {
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.huddle.ticked = Some((now, Instant::now()));
     let open = s.link.account.clone();
-    let looked = video::tick_preview(s);
+    let looked = video::tick_preview(s) | lobby::tick(s);
     let Some(live) = &mut s.huddle.live else {
         return looked;
     };
@@ -1158,6 +1179,7 @@ fn use_device(s: &mut State, input: bool, id: Option<String>) {
 pub fn use_devices(s: &State) {
     let devices = devices(s);
     settings::use_devices(s, &devices);
+    lobby::follow(s, &devices);
     if let Some(live) = &s.huddle.live {
         live.send(Command::Devices(devices));
     }
@@ -1257,7 +1279,16 @@ pub fn people_count(count: usize) -> String {
 
 /// Opens the huddle's window, or brings it to the front.
 pub fn show_window(s: &mut State, tx: &mut Tx) {
-    let Some(live) = &s.huddle.live else { return };
+    let place = s
+        .huddle
+        .lobby
+        .as_ref()
+        .map(|lobby| (lobby.place(), lobby::SIZE));
+    let live = s.huddle.live.as_ref();
+    let live = live.map(|live| ((&live.team, &live.channel), SMALL));
+    let Some(((team, channel), size)) = place.or(live) else {
+        return;
+    };
     if s.huddle
         .window
         .as_ref()
@@ -1265,9 +1296,9 @@ pub fn show_window(s: &mut State, tx: &mut Tx) {
     {
         return tx.focus_window(WINDOW);
     }
-    let name = s.draw_at(&live.team, |s| s.channel_name(&live.channel));
+    let name = s.draw_at(team, |s| s.channel_name(channel));
     let title = format!("Huddle in {}", name.unwrap_or_default());
-    let spec = SharedWindowSpec::new(WINDOW, title, SMALL, crate::view::view)
+    let spec = SharedWindowSpec::new(WINDOW, title, size, crate::view::view)
         .min_size(LEAST)
         .on_key_capture(on_key)
         .on_mods(feedback::on_mods)
@@ -1279,6 +1310,7 @@ pub fn show_window(s: &mut State, tx: &mut Tx) {
         // The huddle goes on without its window, as in Slack.
         .on_close(|s: &mut State, _| {
             s.huddle.window = None;
+            lobby::clear(s);
             feedback::huddle_closed(s);
             overlay::moved(s, false);
         });
@@ -1332,6 +1364,10 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.overlay.is_some() {
         return false;
+    }
+    if s.huddle.lobby.is_some() && event.key == rune::Key::Escape {
+        lobby::cancel(s, tx);
+        return true;
     }
     let full = s.huddle.live.as_ref().is_some_and(|live| live.look.full);
     if full && event.key == rune::Key::Escape {

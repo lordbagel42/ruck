@@ -446,6 +446,10 @@ pub const SCENES: &[Scene] = &[
     ("list-select", |s| s.scene = Some(lists::scenes::select)),
     ("list-text", |s| s.scene = Some(lists::scenes::text)),
     ("list-todo", |s| s.scene = Some(lists::scenes::todo)),
+    ("huddle-lobby", |s| s.scene = Some(huddle::scenes::lobby)),
+    ("huddle-lobby-camera", |s| {
+        s.scene = Some(huddle::scenes::lobby_camera);
+    }),
     ("huddle", |s| s.scene = Some(huddle::scenes::plain)),
     ("huddle-thread", |s| s.scene = Some(huddle::scenes::thread)),
     ("huddle-window", |s| s.scene = Some(huddle::scenes::window)),

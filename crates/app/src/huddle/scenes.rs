@@ -26,6 +26,39 @@ fn pose(s: &mut State, tx: &mut Tx, run: fn(&mut State, &mut Tx)) {
     overlay::moved(s, true);
 }
 
+/// The window before the user goes into a huddle where others are.
+pub fn lobby(s: &mut State, tx: &mut Tx) {
+    s.huddle.poses = true;
+    s.huddle.stages = true;
+    drop(s.store_mut().set_pref(super::lobby::PREF, true));
+    let channel = general(s);
+    super::enter(s, &channel, tx);
+    overlay::moved(s, true);
+    if let Some(mock) = &s.mock {
+        mock.come("UADA", &channel, Voice::Silence, false);
+        mock.come("UWREN", &channel, Voice::Silence, true);
+        mock.come("USAM", &channel, Voice::Silence, true);
+    }
+    wait_for_people(s, channel);
+}
+
+fn wait_for_people(s: &mut State, channel: Id) {
+    s.ask("api.test", Vec::new(), |s, _, _| {
+        let count = s.store().huddle(&channel).map_or(0, |it| it.people.len());
+        if count < 3 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            wait_for_people(s, channel);
+        } else {
+            s.huddle.stages = false;
+        }
+    });
+}
+
+pub fn lobby_camera(s: &mut State, tx: &mut Tx) {
+    lobby(s, tx);
+    super::video::look_at(s, None);
+}
+
 fn general(s: &State) -> Id {
     let store = s.store();
     let mut channels = store.channels();

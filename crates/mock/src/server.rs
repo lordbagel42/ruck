@@ -431,6 +431,8 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 "jumbomoji": true,
                 // The page of saved items is only there for a user who saved something once.
                 "has_starred_item": true,
+                // Slack sends true to most people. It would stand before each huddle of a test.
+                "huddles_show_join_preview": false,
                 "user_customized_quick_reactions_display_feature": 1,
             });
             if me == world.me {

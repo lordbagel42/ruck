@@ -29,6 +29,10 @@ const SMALL_TILE: f32 = 150.0;
 const LEAST_TILE: f32 = 106.0;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if let Some(lobby) = &s.huddle.lobby {
+        let view = s.draw_at(lobby.place().0, |s| super::lobby::view(s, cx));
+        return view.unwrap_or_else(el);
+    }
     super::draw_at_home(s, |s| window(s, cx))
 }
 

@@ -5,7 +5,7 @@ use taut_slack::Id;
 use taut_slack::huddles::Huddle;
 use taut_slack::model::Message;
 
-use super::{enter, is_in, menu_rows, ringing, show_window};
+use super::{accept, enter, is_in, menu_rows, ringing, show_window};
 use crate::icons::Icon;
 use crate::messages::body;
 use crate::state::State;
@@ -431,7 +431,7 @@ pub fn invites(s: &State) -> Option<El> {
                     )
                     .child(
                         ui::small_button(format!("huddle-accept-{to}"), "Join", ui::Look::Primary)
-                            .on_press(move |s: &mut State, tx: &mut Tx| enter(s, &to, tx)),
+                            .on_press(move |s: &mut State, tx: &mut Tx| accept(s, &to, tx)),
                     ),
             )
     });

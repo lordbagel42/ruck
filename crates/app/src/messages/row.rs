@@ -619,7 +619,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
     if look.decoration.dim {
         line = line.opacity(0.4);
     }
-    let (labels, tint) = labels(s, spot, message);
+    let (labels, tint) = labels(s, spot, message, look.decoration.note.as_deref());
     let tint = card.and_then(|card| card.tint).or(tint);
     let target = menus::Target::Message {
         channel: spot.channel.clone(),
@@ -750,7 +750,12 @@ fn veil_link(spot: &Spot, ts: Ts, veiled: bool) -> El {
 }
 
 /// Lines above the name, such as who pinned the message, and the colour they give the row.
-fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::Color>) {
+fn labels(
+    s: &State,
+    spot: &Spot,
+    message: &Message,
+    note: Option<&str>,
+) -> (Vec<El>, Option<rune::Color>) {
     const TODOS: &str = "View to-dos";
     let mut out = Vec::new();
     let mut tint = None;
@@ -838,6 +843,11 @@ fn labels(s: &State, spot: &Spot, message: &Message) -> (Vec<El>, Option<rune::C
         };
         tint = Some(theme::pinned());
         add(Icon::Thread, theme::link(), label.to_owned(), 0);
+    }
+    // What a plugin says about the message, in the look of Slack's label for custom responses.
+    if let Some(note) = note {
+        tint = Some(theme::custom_wash());
+        add(Icon::Edit, theme::highlight(), note.to_owned(), 0);
     }
     (out, tint)
 }
@@ -994,15 +1004,6 @@ fn contents(s: &State, spot: &Spot, message: &Message, look: &Look, moves: &[Mov
     out.extend(attachments::view(s, spot, message, held));
     if s.plugins.draws(Hook::MessageFooter) {
         out.extend(s.plugins.message_footer::<State>(&spot.channel, message));
-    }
-    if let Some(note) = &look.decoration.note {
-        out.push(
-            text(note.clone())
-                .font(theme::LABEL)
-                .color(theme::muted())
-                .w_full()
-                .wrap(),
-        );
     }
     if message.delivery == Delivery::Failed {
         out.push(failed(spot, message.ts));

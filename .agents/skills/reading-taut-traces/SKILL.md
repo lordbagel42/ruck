@@ -1,6 +1,6 @@
 ---
 name: reading-taut-traces
-description: Reads the live traces and bug reports of Ruck from tn.raygen.dev with native/scripts/tn. Use for a bug report ID, or to find out what raygen's Ruck did, such as which requests it made, what Slack answered, or why a picture, video, message or notification is missing.
+description: Reads the live traces and bug reports of Ruck from ruck.raygen.dev with native/scripts/tn. Use for a bug report ID, or to find out what raygen's Ruck did, such as which requests it made, what Slack answered, or why a picture, video, message or notification is missing.
 ---
 
 # Reading Ruck's traces

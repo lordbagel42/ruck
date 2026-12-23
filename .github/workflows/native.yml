@@ -140,7 +140,7 @@ jobs:
   # Apart from the build, so that no dependency's build script runs beside the key of the updates.
   # It starts with the others and waits, because a job that starts after them costs 20 s more.
   publish:
-    name: Publish to tn.raygen.dev
+    name: Publish to ruck.raygen.dev
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: native-release

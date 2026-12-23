@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reads the traces and bug reports of Ruck from tn.raygen.dev.
+"""Reads the traces and bug reports of Ruck from ruck.raygen.dev.
 
 One action of the user, or one message of the socket, is one trace. It holds the command, each
 request to Slack with its answer, the events and the change that shows. Traces come only from
@@ -25,7 +25,7 @@ import time
 import urllib.error
 import urllib.request
 
-SERVER = os.environ.get("TAUT_SERVER", "https://tn.raygen.dev")
+SERVER = os.environ.get("TAUT_SERVER", "https://ruck.raygen.dev")
 # How long an app keeps what happened before it sends it.
 DELAY = 60
 KEPT = 30 * 86400

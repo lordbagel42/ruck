@@ -15,7 +15,7 @@ set -euo pipefail
 platform=$1 archive=$2
 here=$(cd "$(dirname "$0")" && pwd)
 export CLOUDFLARE_ACCOUNT_ID=2fa4104b17af8808577f12883fa657b1
-server=https://tn.raygen.dev
+server=https://ruck.raygen.dev
 name=$(basename "$archive")
 offer=$(mktemp)
 news=$(mktemp)

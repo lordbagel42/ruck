@@ -27,7 +27,7 @@ use crate::{otel, report};
 /// The version of the JSON. A change that an older server cannot read makes it larger.
 pub const VERSION: u32 = 1;
 /// Ruck's own server, for the log, bug reports and updates.
-pub const SERVER: &str = "https://tn.raygen.dev";
+pub const SERVER: &str = "https://ruck.raygen.dev";
 /// The largest screenshot that the server takes, in bytes.
 pub const LARGEST: usize = 10 << 20;
 /// How long the server may take for one request.

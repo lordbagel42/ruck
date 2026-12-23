@@ -38,7 +38,7 @@ use crate::{desktop, theme, times};
 const BUILD: Option<&str> = option_env!("TAUT_BUILD");
 const SERVER: &str = match option_env!("TAUT_UPDATE_SERVER") {
     Some(server) => server,
-    None => "https://tn.raygen.dev/update",
+    None => "https://ruck.raygen.dev/update",
 };
 /// `scripts/update` made it. The other half signs each build.
 const KEY: &str = include_str!("../../../update.pub");

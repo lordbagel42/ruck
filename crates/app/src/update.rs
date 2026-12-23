@@ -274,6 +274,23 @@ impl Place {
         None
     }
 
+    /// Has macOS read the app again. It keeps the icon of an app that changes in its place, so the
+    /// Dock would show the one of the first build.
+    fn show_icon(&self) {
+        const REGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let app = self.app.clone();
+        std::thread::spawn(move || {
+            let now = std::time::SystemTime::now();
+            File::open(&app)
+                .and_then(|folder| folder.set_modified(now))
+                .ok();
+            Command::new(REGISTER).arg("-f").arg(app).output().ok();
+        });
+    }
+
     /// Exchanges the app with the one in a folder.
     #[cfg(target_os = "macos")]
     fn swap(&self, from: &Path) -> io::Result<()> {
@@ -389,6 +406,7 @@ pub fn apply(launch: &Launch) {
     };
     if place.is_on_trial(now) {
         watch(place.old());
+        place.show_icon();
     }
     let changed = changed.and_then(|changed| {
         if changed {

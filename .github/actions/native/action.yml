@@ -46,11 +46,14 @@ runs:
         fi
         rustup toolchain install
         [ -z "$TARGET" ] || rustup target add "$TARGET"
-    # apt-get takes half a minute for this, most of it for the manual
+    # apt-get takes half a minute for this, most of it for the manual. The packages replace libraries
+    # that dpkg-deb and tar use, so nothing may start while they go into place.
     - shell: bash
       run: |
-        find ~/packages -name '*.deb' -print0 |
-          sudo xargs -0r -P 4 -I{} sh -c 'dpkg-deb --fsys-tarfile "$1" | tar -x -C / --keep-directory-symlink' - {}
+        new=$RUNNER_TEMP/packages
+        mkdir "$new"
+        find ~/packages -name '*.deb' -print0 | sudo xargs -0r -P 4 -I{} dpkg-deb -x {} "$new"
+        sudo tar -c -C "$new" . | sudo tar -x -C / --numeric-owner --keep-directory-symlink
         sudo ldconfig
     - id: build
       uses: actions/cache/restore@v6

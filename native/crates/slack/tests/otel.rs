@@ -3,7 +3,7 @@
 use std::io::Read as _;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use taut_mock::{ME, Mock, Options};
 use taut_slack::engine::Outgoing;
 use taut_slack::{Cmd, Engine, Event, Id, Session, otel, trace};
@@ -84,6 +84,12 @@ fn a_run_is_traced_from_the_command_to_its_result_without_credentials() {
         came |= matches!(event, Event::Message { .. });
         sent && came
     });
+    // The socket is done with one message, and has traced it, when the next one comes.
+    mock.say("C0004CODE", json!({"user": "UADA", "text": "next"}));
+    until(
+        "the next message is there",
+        &mut |event| matches!(event, Event::Message { channel, .. } if channel.as_str() == "C0004CODE"),
+    );
     // They go out with a bug report, and do not wait for their next turn.
     trace::Report::new().send(mock.url(), key.clone(), None, |_| {});
     let end = Instant::now() + LIMIT;

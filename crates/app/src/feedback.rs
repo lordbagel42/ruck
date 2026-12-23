@@ -41,8 +41,6 @@ pub struct Ui {
     words: TextEdit,
     /// Pictures that the user pasted. They stay as the words do.
     pasted: Vec<Attached>,
-    /// The user holds the keys of [`on_mods`], and pressed no other key with them.
-    held: bool,
 }
 
 struct Form {
@@ -69,6 +67,8 @@ struct Form {
     /// All parts as they were when the user pressed the keys of [`on_mods`]. The form shows the
     /// picture over the app then, so what closes when the pointer leaves it can still be picked.
     still: Option<Rc<[ElementInfo]>>,
+    /// The user holds these keys. When they let go, the choice is over.
+    held: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -109,6 +109,7 @@ pub fn open(s: &mut State, _: &mut Tx) {
         error: None,
         is_request: false,
         still: None,
+        held: false,
     });
 }
 
@@ -124,17 +125,32 @@ pub fn request(s: &mut State, tx: &mut Tx) {
     finish(s, tx.clock(), tx);
 }
 
-/// Cmd, Shift and Option together stop the picture of the app, and let the user pick in it. This
-/// waits until the user lets go of one of them, because longer shortcuts begin with them too.
+/// While the user holds Cmd, Shift and Option, the picture of the app stands still and they can
+/// pick in it. When they let go, they write about the parts that they chose. Without any, nothing
+/// happened.
 pub fn on_mods(s: &mut State, mods: Mods, tx: &mut Tx) {
-    if mods.cmd && mods.shift && mods.alt {
-        s.feedback.held = true;
+    if s.in_window() {
         return;
     }
-    if !std::mem::take(&mut s.feedback.held) || is_open(s) || s.in_window() {
+    if !(mods.cmd && mods.shift && mods.alt) {
+        let Some(form) = &mut s.feedback.form else {
+            return;
+        };
+        if std::mem::take(&mut form.held) && form.step != Step::Write {
+            match form.parts.is_empty() {
+                true => close(s, tx),
+                false => finish(s, tx.clock(), tx),
+            }
+        }
+        return;
+    }
+    if is_open(s) {
         return;
     }
     open(s, tx);
+    if let Some(form) = &mut s.feedback.form {
+        form.held = true;
+    }
     // There is no picture of the sign-in form.
     if s.engine.is_none() || s.sign_in.open {
         return;
@@ -154,7 +170,8 @@ pub fn on_mods(s: &mut State, mods: Mods, tx: &mut Tx) {
 
 /// Another key came, so the held ones belong to a longer shortcut.
 pub fn on_key(s: &mut State) {
-    s.feedback.held = false;
+    let form = &mut s.feedback.form;
+    form.take_if(|form| form.held && form.step != Step::Write && form.parts.is_empty());
 }
 
 /// Takes the picture of the window, without this form in it. `now` is the time of the click.
@@ -338,7 +355,13 @@ fn look(s: &mut State, at: PointerEvent, tx: &mut Tx) {
 /// Chooses the part under the pointer. With Shift or the primary shortcut key the user can go on
 /// and choose more.
 fn pick(s: &mut State, tx: &mut Tx) {
-    let Some(form) = &s.feedback.form else { return };
+    let Some(form) = &mut s.feedback.form else {
+        return;
+    };
+    // The pointer need not have moved since the form opened.
+    if let Some(at) = tx.press_point() {
+        form.at = [at.window_x, at.window_y];
+    }
     let [x, y] = form.at;
     // The clock of an answer such as the one below stands at zero.
     let (now, mods) = (tx.clock(), tx.mods());
@@ -696,6 +719,11 @@ fn guide(form: &Form) -> El {
         false => 24.0,
     };
     let words = match chosen {
+        0 if form.held => "Click what is wrong, or let go of the keys to stop".to_owned(),
+        _ if form.held => format!(
+            "{} chosen. Let go of the keys to go on",
+            ui::count(chosen, "part")
+        ),
         0 => {
             let key = if crate::keys::MAC { "⌘" } else { "Ctrl" };
             format!("Click what is wrong, or hold Shift or {key} to choose several parts")
@@ -1154,7 +1182,7 @@ mod tests {
     }
 
     #[test]
-    fn three_keys_stop_the_app_and_keep_what_closes() {
+    fn held_keys_stop_the_app_and_keep_what_closes() {
         let mut window = Window::new();
         let all = Mods {
             cmd: true,
@@ -1162,13 +1190,14 @@ mod tests {
             alt: true,
             ..Mods::NONE
         };
-        let tap = |window: &mut Window| {
-            window.rt.physical_input(PhysicalInput::Modifiers(all));
-            window.frame();
-            assert!(!is_open(&window.rt.state));
+        let let_go = |window: &mut Window| {
             window
                 .rt
                 .physical_input(PhysicalInput::Modifiers(Mods::SHIFT));
+            window.frame();
+        };
+        let hold = |window: &mut Window| {
+            window.rt.physical_input(PhysicalInput::Modifiers(all));
             window.frame();
             // No screen gives a picture here.
             window.run(|s, _| {
@@ -1180,9 +1209,6 @@ mod tests {
                 let form = s.feedback.form.as_ref();
                 form.is_some_and(|form| form.step == Step::Pick)
             });
-            window
-                .rt
-                .physical_input(PhysicalInput::Modifiers(Mods::NONE));
         };
         window.click("help");
         window.frame();
@@ -1191,12 +1217,19 @@ mod tests {
             all.find(|one| one.key.as_deref() == Some("help-query"))
         };
         let item = field(&window).expect("the help is open");
-        tap(&mut window);
+        // Without a click, nothing stays.
+        hold(&mut window);
+        let_go(&mut window);
+        assert!(!is_open(&window.rt.state));
+        assert!(field(&window).is_some());
+        hold(&mut window);
         // The app goes on under the picture.
         window.run(|s, tx| s.open_pane(None, tx));
         assert!(field(&window).is_none());
         let [x, y, width, height] = item.rect;
         window.click_at(x + width / 2.0, y + height / 2.0);
+        assert_eq!(picked(&window.rt.state), None);
+        let_go(&mut window);
         let part = picked(&window.rt.state).expect("one click is enough");
         assert_eq!(part, name(&item.path));
 

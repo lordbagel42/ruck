@@ -47,7 +47,10 @@ const GROUPS: &[(&str, &[Line])] = &[
             line("Dismiss dialogs", "Esc"),
             link("Set a status", "Shift Cmd Y", profile::open_status),
             link("Report a bug in Ruck", "Shift Cmd B", crate::feedback::open),
-            line("Report a bug in an open menu", "Shift Alt Cmd"),
+            line(
+                "Pick what a bug report is about (hold, then click)",
+                "Shift Alt Cmd",
+            ),
         ],
     ),
     ("Sidebar", &[line("Show / hide", "Shift Cmd D")]),

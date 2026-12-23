@@ -107,25 +107,17 @@ fn make(s: &mut State, tx: &mut Tx) {
     overlay::close(s, tx);
     let channel = match ui.to {
         To::Me => return clone(s, &ui.chosen, true),
-        To::Canvas(target) => return fill(s, &ui.chosen, target, false),
+        To::Canvas(target) => return fill(s, &ui.chosen, target),
         To::Channel(channel) => channel,
     };
-    let store = s.store();
-    let has_one = store
-        .channel(&channel)
-        .is_some_and(|channel| channel.canvas.is_some());
-    drop(store);
-    let own = (!has_one).then(|| channel.clone());
-    channel_tabs::make_canvas(s, own.as_ref(), move |s, target, _| {
-        fill(s, &ui.chosen, target.clone(), !has_one);
-        if has_one {
-            channel_tabs::add_file(s, channel, Tab::Canvas(target), Some("write"));
-        }
+    channel_tabs::make_canvas(s, move |s, target, _| {
+        fill(s, &ui.chosen, target.clone());
+        channel_tabs::add_file(s, channel, Tab::Canvas(target), Some("write"));
     });
 }
 
-/// Puts a template into a canvas that is there. `shows` opens it in its tab.
-fn fill(s: &mut State, template: &Id, target: Id, shows: bool) {
+/// Puts a template into a canvas that is there.
+fn fill(s: &mut State, template: &Id, target: Id) {
     let params = vec![
         ("file_id", template.to_string()),
         ("target_file_id", target.to_string()),
@@ -135,12 +127,7 @@ fn fill(s: &mut State, template: &Id, target: Id, shows: bool) {
         "quip.cloneCanvas",
         params,
         move |s, answer, tx| match answer {
-            Ok(_) => {
-                canvas::load(s, &target);
-                if shows {
-                    channel_tabs::show(s, Tab::Canvas(target), tx);
-                }
-            }
+            Ok(_) => canvas::load(s, &target),
             Err(error) => s.toast(format!("Could not use the template. {error}"), tx),
         },
     );

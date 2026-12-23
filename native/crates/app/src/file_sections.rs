@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use rune::{Align, Cursor, El, PayloadHoverPhase, PointerPress, Side, Tx, col, el, text};
 use rustc_hash::{FxHashMap, FxHashSet};
-use serde_json::{Value, json};
+use serde_json::Value;
 use taut_slack::Id;
 use taut_slack::model::File;
 
@@ -17,7 +17,7 @@ use crate::menus::{self, Item, Row};
 use crate::messages::{self, body};
 use crate::overlay;
 use crate::state::{Page, State, Tab};
-use crate::{canvas, documents, lists, sections, sidebar, theme, ui};
+use crate::{canvas, channel_tabs, documents, lists, sections, sidebar, theme, ui};
 
 #[derive(Clone)]
 struct Section {
@@ -420,23 +420,18 @@ fn shift(s: &mut State, id: &str, to: &str) {
 
 /// Makes a canvas or a list in a section, and opens it.
 fn new_file(s: &mut State, section: String, list: bool) {
-    let (method, params, open): (_, _, fn(&mut State, &Id, &mut Tx)) = if list {
-        let params = vec![("name", "Untitled list".to_owned())];
-        ("lists.create", params, lists::open_page)
-    } else {
-        let content = json!({"type": "markdown", "markdown": ""});
-        let params = vec![
-            ("title", String::new()),
-            ("document_content", content.to_string()),
-        ];
-        ("canvases.create", params, canvas::open_page)
-    };
-    s.ask(method, params, move |s, result, tx| match result {
-        Ok(made) => {
-            let id = made["canvas_id"].as_str().or(made["list"]["id"].as_str());
-            let id = Id::new(id.unwrap_or_default());
+    if !list {
+        return channel_tabs::make_canvas(s, move |s, id, tx| {
             put(s, &id, &section);
-            open(s, &id, tx);
+            canvas::open_page(s, &id, tx);
+        });
+    }
+    let params = vec![("name", "Untitled list".to_owned())];
+    s.ask("lists.create", params, move |s, result, tx| match result {
+        Ok(made) => {
+            let id = Id::new(made["list"]["id"].as_str().unwrap_or_default());
+            put(s, &id, &section);
+            lists::open_page(s, &id, tx);
         }
         Err(error) => s.toast(format!("Could not make the file. {error}"), tx),
     });

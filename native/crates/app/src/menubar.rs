@@ -2,7 +2,6 @@
 //! in Slack's own app.
 
 use rune::{Align, App, El, MenuItem, Side, Tx};
-use taut_slack::engine::Cmd;
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
@@ -96,10 +95,7 @@ const MENUS: &[(&str, &[Line])] = &[
 
 /// Makes a canvas that belongs to no channel yet.
 pub fn new_canvas(s: &mut State, _: &mut Tx) {
-    s.send(Cmd::NewCanvas {
-        channel: None,
-        title: String::new(),
-    });
+    crate::files::new_canvas(s);
 }
 
 /// The button that holds the menus.

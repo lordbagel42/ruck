@@ -4,7 +4,6 @@
 use rune::{Align, Cursor, Cx, El, PointerPress, Side, TextEdit, Tx, col, el, row, text};
 use serde_json::Value;
 use taut_slack::Id;
-use taut_slack::engine::Cmd;
 use taut_slack::model::File;
 
 use crate::cards::Load;
@@ -13,7 +12,9 @@ use crate::menus::{self, Item, Row};
 use crate::messages::{self, when};
 use crate::overlay;
 use crate::state::{Page, Pane, State};
-use crate::{canvas, documents, downloads, file_sections, lists, search, sidebar, theme, ui};
+use crate::{
+    canvas, channel_tabs, documents, downloads, file_sections, lists, search, sidebar, theme, ui,
+};
 
 /// How long the user must stop typing before Slack is asked.
 pub const PAUSE: f64 = 0.25;
@@ -431,10 +432,7 @@ pub fn sidebar(s: &State) -> El {
 }
 
 pub fn new_canvas(s: &mut State) {
-    s.send(Cmd::NewCanvas {
-        channel: None,
-        title: String::new(),
-    });
+    channel_tabs::make_canvas(s, |s, id, tx| canvas::open(s, &id, tx));
 }
 
 pub fn new_list(s: &mut State, tx: &mut Tx) {

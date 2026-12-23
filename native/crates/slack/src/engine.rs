@@ -333,11 +333,6 @@ pub enum Cmd {
     },
     /// Deletes a file or canvas for everybody.
     DeleteFile(Id),
-    NewCanvas {
-        /// The conversation it belongs to.
-        channel: Option<Id>,
-        title: String,
-    },
     /// Asks for the way into a conversation's huddle, which starts where none runs.
     JoinHuddle {
         channel: Id,
@@ -570,7 +565,6 @@ pub enum Event {
         canvas: Id,
         error: Error,
     },
-    CanvasMade(Id),
     /// Someone changed a file or canvas.
     FileChanged(Id),
     FileGone(Id),
@@ -1555,24 +1549,6 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
         Cmd::DeleteFile(id) => {
             if let Err(error) = client.call("files.delete", &[("file", &id)]).await {
                 out.send(failed("delete the file", error));
-            }
-        }
-        Cmd::NewCanvas { channel, title } => {
-            let content = json!({"type": "markdown", "markdown": ""}).to_string();
-            let mut params = vec![("title", title.as_str()), ("document_content", &content)];
-            let method = match &channel {
-                Some(channel) => {
-                    params.push(("channel_id", channel));
-                    "conversations.canvases.create"
-                }
-                None => "canvases.create",
-            };
-            match client.call(method, &params).await {
-                Ok(made) => {
-                    let id = made["canvas_id"].as_str().unwrap_or_default();
-                    out.send(Event::CanvasMade(Id::new(id)));
-                }
-                Err(error) => out.send(failed("make a canvas", error)),
             }
         }
         Cmd::Previews => {

@@ -576,6 +576,9 @@ impl State {
             }
             // This one repeats until it works, so the window shows it in place of the messages.
             Event::Failed { what, .. } if *what == "load the workspace" => {}
+            Event::Failed { what, error } if canvas::is_refused(what, error) => {
+                canvas::refused(self, tx);
+            }
             Event::Failed { what, error } => {
                 self.toast(format!("Could not {what}. {error}"), tx);
             }
@@ -609,7 +612,7 @@ impl State {
         self.connection_changed(&notice, tx);
         messages::landed(self, &notice, tx);
         self.tell_windows(&notice);
-        canvas::landed(self, &notice, tx);
+        canvas::landed(self, &notice);
         composer::sync::landed(self, &notice);
         lists::landed(self, &notice);
         huddle::landed(self, &notice, tx);

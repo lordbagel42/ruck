@@ -509,3 +509,42 @@ fn an_existing_canvas_becomes_a_tab() {
     window.click("canvas-pick-insert");
     assert!(channel_tabs::shows(&window.rt.state, &id));
 }
+
+#[test]
+fn a_new_canvas_becomes_a_tab() {
+    use crate::channel_tabs;
+    let mut window = Window::new();
+    let channel = window.rt.state.here().unwrap();
+    let count = |s: &crate::state::State| {
+        let store = s.store();
+        let tabs = &store.channel(&channel).unwrap().tabs;
+        tabs.iter().filter(|tab| tab.kind == "canvas").count()
+    };
+    let before = count(&window.rt.state);
+    window.run(|s, _| channel_tabs::begin_canvas(s, &channel));
+    window.until("Slack reports the tab", |s| count(s) == before + 1);
+    let store = window.rt.state.store();
+    let tabs = store.channel(&channel).unwrap().tabs.clone();
+    drop(store);
+    let made = tabs.iter().rev().find(|tab| tab.kind == "canvas").unwrap();
+    let id = made.file.clone().unwrap();
+    window.until("the tab shows it", |s| channel_tabs::shows(s, &id));
+    window.until("it loads", |s| s.canvas.title(&id) == Some("Untitled"));
+}
+
+#[test]
+fn a_refused_change_makes_canvases_read_only() {
+    let mut page = Page::new();
+    let error = taut_slack::client::Error::Slack("not_allowed_token_type".into());
+    assert!(super::is_refused("change the canvas", &error));
+    page.window.run(super::refused);
+    let id = page.id.clone();
+    assert!(!page.window.rt.state.canvas.docs[&id].editable);
+    page.window.run(|s, _| {
+        s.canvas.docs.remove(&id);
+        super::load(s, &id);
+    });
+    page.window
+        .until("it loads again", |s| s.canvas.docs.contains_key(&id));
+    assert!(!page.window.rt.state.canvas.docs[&id].editable);
+}

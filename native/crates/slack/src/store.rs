@@ -2265,7 +2265,6 @@ impl Store {
             | Event::DmOpened(_)
             | Event::Canvas(_)
             | Event::CanvasFailed { .. }
-            | Event::CanvasMade(_)
             | Event::FileChanged(_)
             | Event::FileGone(_)
             | Event::Failed { .. }

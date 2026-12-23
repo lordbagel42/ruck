@@ -22,6 +22,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use taut_slack::Id;
 use taut_slack::body::Inline;
 use taut_slack::canvas::{self, Frame, Kind};
+use taut_slack::client::Error;
 use taut_slack::engine::{Cmd, Event};
 
 use crate::composer::{self, complete, rules};
@@ -73,6 +74,8 @@ pub struct Ui {
     comments: comments::Ui,
     /// The canvas that files are over now.
     over: Option<Id>,
+    /// Slack takes no changes from here, so the canvases are only for reading.
+    refused: bool,
 }
 
 /// One text field of a canvas.
@@ -180,7 +183,7 @@ pub fn load(s: &mut State, canvas: &Id) {
 }
 
 /// Handles what the engine says about canvases.
-pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
+pub fn landed(s: &mut State, event: &Event) {
     match event {
         Event::Canvas(canvas) => {
             s.canvas.failed.remove(&canvas.id);
@@ -188,6 +191,7 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
             comments::want(s, &canvas.id);
             let mut doc = s.canvas.docs.remove(&canvas.id).unwrap_or_default();
             doc.merge(s, (**canvas).clone());
+            doc.editable &= !s.canvas.refused;
             s.canvas.docs.insert(canvas.id.clone(), doc);
         }
         Event::CanvasFailed { canvas, error } => {
@@ -196,7 +200,6 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
                 doc.saving = false;
             }
         }
-        Event::CanvasMade(canvas) => open(s, canvas, tx),
         Event::FileChanged(id) => {
             // Slack also reports the user's own changes, whose answer is on its way.
             let known = s.canvas.docs.get(id);
@@ -215,6 +218,32 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
         }
         _ => {}
     }
+}
+
+/// Whether Slack refused a change because it takes none with the token of a person.
+pub fn is_refused(what: &str, error: &Error) -> bool {
+    let code = Error::Slack("not_allowed_token_type".to_owned());
+    what == "change the canvas" && *error == code
+}
+
+pub fn refused(s: &mut State, tx: &mut Tx) {
+    s.canvas.refused = true;
+    let mut changed = None;
+    for (id, doc) in &mut s.canvas.docs {
+        doc.editable = false;
+        if doc.saving {
+            changed = Some(id.clone());
+        }
+    }
+    let button = changed.map(|id| {
+        let run: overlay::Run = Rc::new(move |s: &mut State, tx: &mut Tx| {
+            let url = documents::link(s, &id);
+            s.browse(&url, tx);
+        });
+        ("Open in Slack", run)
+    });
+    let words = "Slack lets only its own app change canvases. This change is not saved.";
+    overlay::toast_with(s, words.to_owned(), button, tx);
 }
 
 /// Loads what the views asked for and saves what rests.

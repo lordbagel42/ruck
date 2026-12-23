@@ -415,7 +415,7 @@ impl State {
                 notify::load(self);
                 composer::sync::resume(self, tx);
             }
-            Event::Canvas(_) | Event::CanvasFailed { .. } => canvas::landed(self, &notice, tx),
+            Event::Canvas(_) | Event::CanvasFailed { .. } => canvas::landed(self, &notice),
             Event::Message { channel, .. } => self.store_mut().limit(channel),
             Event::HuddleEntry { .. }
             | Event::Huddle { .. }

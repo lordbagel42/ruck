@@ -686,47 +686,31 @@ fn begin_here(s: &mut State) {
     begin_canvas(s, &channel);
 }
 
-/// Starts the canvas of a conversation, or one more where it has its own.
+/// Makes a canvas and puts it on a conversation as a tab.
 pub fn begin_canvas(s: &mut State, channel: &Id) {
-    let store = s.store();
-    let is_first = store
-        .channel(channel)
-        .is_none_or(|channel| wants_canvas(s, channel));
-    drop(store);
-    if is_first {
-        s.send(Cmd::NewCanvas {
-            channel: Some(channel.clone()),
-            title: String::new(),
-        });
-    } else {
-        let channel = channel.clone();
-        make_canvas(s, None, move |s, id, _| {
-            add_file(s, channel, Tab::Canvas(id), Some("write"));
-        });
-    }
+    let channel = channel.clone();
+    make_canvas(s, move |s, id, _| {
+        add_file(s, channel, Tab::Canvas(id), Some("write"));
+    });
 }
 
-/// Makes an empty canvas: the own one of a conversation, or one of the user.
-pub fn make_canvas(
-    s: &mut State,
-    of: Option<&Id>,
-    then: impl FnOnce(&mut State, Id, &mut Tx) + 'static,
-) {
-    let content = serde_json::json!({"type": "markdown", "markdown": ""}).to_string();
-    let mut params = vec![("document_content", content)];
-    let method = if let Some(channel) = of {
-        params.push(("channel_id", channel.to_string()));
-        "conversations.canvases.create"
-    } else {
-        "canvases.create"
-    };
-    s.ask(method, params, move |s, answer, tx| {
-        match answer.map(|answer| answer["canvas_id"].as_str().map(Id::new)) {
+/// Makes an empty canvas. Slack refuses `canvases.create` for the token of a person, so this asks
+/// as its own client does.
+pub fn make_canvas(s: &mut State, then: impl FnOnce(&mut State, Id, &mut Tx) + 'static) {
+    let params = vec![
+        ("title", "Untitled".to_owned()),
+        // Slack's own client also writes an empty line so.
+        ("markdown", "\u{a0}".to_owned()),
+    ];
+    s.ask(
+        "files.createCanvas",
+        params,
+        move |s, answer, tx| match answer.map(|answer| answer["file_id"].as_str().map(Id::new)) {
             Ok(Some(id)) => then(s, id, tx),
             Ok(None) => s.toast("Slack made no canvas".to_owned(), tx),
             Err(error) => s.toast(format!("Could not make the canvas. {error}"), tx),
-        }
-    });
+        },
+    );
 }
 
 /// Puts a canvas or a list on a conversation as a tab, and shows it. `access` is what the members

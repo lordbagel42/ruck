@@ -1457,19 +1457,12 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 Ok(json!({}))
             })
         }
-        "canvases.create" | "conversations.canvases.create" => {
-            let content: Value = serde_json::from_str(text("document_content")).unwrap_or_default();
-            let content = content["markdown"].as_str().unwrap_or_default();
-            let channel = params.get("channel_id").map(String::as_str);
+        "canvases.create" | "conversations.canvases.create" => Err("not_allowed_token_type"),
+        "files.createCanvas" => {
+            let content = need("markdown")?.trim();
             state.change(|world| {
-                if let Some(channel) = channel {
-                    visible(world, channel)?;
-                    if !world.channels[channel].info["properties"]["canvas"].is_null() {
-                        return Err("channel_canvas_already_exists");
-                    }
-                }
-                let id = world.add_canvas(me, channel, Canvas::new(text("title"), content));
-                Ok(json!({"canvas_id": id}))
+                let id = world.add_canvas(me, None, Canvas::new(text("title"), content));
+                Ok(json!({"file_id": id}))
             })
         }
         "canvases.edit" => {

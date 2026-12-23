@@ -30,6 +30,7 @@ pub fn name(key: &str) -> String {
 pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     log::key(s, event);
     // This comes first, because the bug can be in the sign-in form or in a dialog.
+    feedback::on_key(s);
     if feedback::is_open(s) {
         return false;
     }

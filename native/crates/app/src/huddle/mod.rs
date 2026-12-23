@@ -1263,6 +1263,7 @@ pub fn show_window(s: &mut State, tx: &mut Tx) {
     let spec = SharedWindowSpec::new(WINDOW, title, SMALL, crate::view::view)
         .min_size(LEAST)
         .on_key_capture(on_key)
+        .on_mods(feedback::on_mods)
         .on_focus(|s: &mut State, focused, _| {
             if focused {
                 overlay::moved(s, true);
@@ -1313,6 +1314,7 @@ fn resize(s: &State, large: bool, tx: &mut Tx) {
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    feedback::on_key(s);
     if feedback::is_open(s) {
         return false;
     }

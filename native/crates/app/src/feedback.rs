@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use rune::{
-    ClipboardContent, Cursor, Cx, El, ElementInfo, FramePixels, ImageLimits, Picked, Pixels,
+    ClipboardContent, Cursor, Cx, El, ElementInfo, FramePixels, ImageLimits, Mods, Picked, Pixels,
     PointerEvent, SurfaceFit, TextEdit, Tx, col, el, row, spacer, text, text_input,
 };
 use taut_slack::engine::Source;
@@ -41,6 +41,8 @@ pub struct Ui {
     words: TextEdit,
     /// Pictures that the user pasted. They stay as the words do.
     pasted: Vec<Attached>,
+    /// The user holds the keys of [`on_mods`], and pressed no other key with them.
+    held: bool,
 }
 
 struct Form {
@@ -62,6 +64,11 @@ struct Form {
     lists: bool,
     answer: Option<Receiver<Result<String, String>>>,
     error: Option<String>,
+    /// The user asks for something new, and nothing is wrong.
+    is_request: bool,
+    /// All parts as they were when the user pressed the keys of [`on_mods`]. The form shows the
+    /// picture over the app then, so what closes when the pointer leaves it can still be picked.
+    still: Option<Rc<[ElementInfo]>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -100,7 +107,54 @@ pub fn open(s: &mut State, _: &mut Tx) {
         lists: false,
         answer: None,
         error: None,
+        is_request: false,
+        still: None,
     });
+}
+
+/// Opens the form for a wish. It is about no part, so the user can write at once.
+pub fn request(s: &mut State, tx: &mut Tx) {
+    if is_open(s) {
+        return;
+    }
+    open(s, tx);
+    if let Some(form) = &mut s.feedback.form {
+        form.is_request = true;
+    }
+    finish(s, tx.clock(), tx);
+}
+
+/// Cmd, Shift and Option together stop the picture of the app, and let the user pick in it. This
+/// waits until the user lets go of one of them, because longer shortcuts begin with them too.
+pub fn on_mods(s: &mut State, mods: Mods, tx: &mut Tx) {
+    if mods.cmd && mods.shift && mods.alt {
+        s.feedback.held = true;
+        return;
+    }
+    if !std::mem::take(&mut s.feedback.held) || is_open(s) || s.in_window() {
+        return;
+    }
+    open(s, tx);
+    // There is no picture of the sign-in form.
+    if s.engine.is_none() || s.sign_in.open {
+        return;
+    }
+    if let Some(form) = &mut s.feedback.form {
+        form.still = Some(Rc::from([]));
+    }
+    tx.read_elements(|s: &mut State, all, _| {
+        let snapshot = snapshot(s, all);
+        if let Some(form) = &mut s.feedback.form {
+            form.report.snapshot = Some(snapshot);
+            form.still = Some(all.into());
+        }
+    });
+    shoot(s, tx.clock(), tx);
+}
+
+/// Another key came, so the held ones belong to a longer shortcut.
+pub fn on_key(s: &mut State) {
+    s.feedback.held = false;
 }
 
 /// Takes the picture of the window, without this form in it. `now` is the time of the click.
@@ -138,6 +192,12 @@ fn write(s: &mut State, tx: &mut Tx) {
     if let Some(form) = &mut s.feedback.form
         && form.step != Step::Write
     {
+        // This picture came before the choice. Without it the user picks in the app itself.
+        if form.still.is_some() && form.step != Step::Pick {
+            form.still.take_if(|_| form.picture.is_none());
+            form.step = Step::Pick;
+            return;
+        }
         form.step = Step::Write;
         tx.focus_when_shown("feedback-words", false);
     }
@@ -176,13 +236,17 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         Some(Err(TryRecvError::Disconnected)) => Err("The report did not go out".into()),
     };
     form.answer = None;
+    let what = match form.is_request {
+        true => "Feature request",
+        false => "Bug report",
+    };
     match answer {
         Ok(id) => {
             s.feedback = Ui::default();
             let short: String = id.chars().take(8).collect();
             let copy: overlay::Run = Rc::new(move |_, tx| tx.copy(id.clone()));
             let button = Some(("Copy ID", copy));
-            overlay::toast_with(s, format!("Bug report {short} sent"), button, tx);
+            overlay::toast_with(s, format!("{what} {short} sent"), button, tx);
         }
         Err(error) => form.error = Some(error),
     }
@@ -199,6 +263,22 @@ fn nearest(found: &[Picked]) -> Option<Part> {
     Some(Part {
         path: part.path().to_owned(),
         rect: part.rect(),
+    })
+}
+
+/// The same in a picture that stands still. Later parts lie over earlier ones.
+fn nearest_in(all: &[ElementInfo], [x, y]: [f32; 2]) -> Option<Part> {
+    let window = all.first()?.rect;
+    let mut found = all.iter().rev().filter(|one| {
+        let [left, top, width, height] = one.visible;
+        let within = (left..left + width).contains(&x) && (top..top + height).contains(&y);
+        within && one.key.is_some() && !one.inert && !one.exiting && one.opacity > 0.0
+    });
+    // What covers the whole window is a layer that holds others.
+    let part = found.find(|one| one.rect != window)?;
+    Some(Part {
+        path: part.path.clone(),
+        rect: part.rect,
     })
 }
 
@@ -239,6 +319,10 @@ fn settled(tx: &mut Tx, f: impl FnOnce(&mut State, &mut Tx) + 'static) {
 fn look(s: &mut State, at: PointerEvent, tx: &mut Tx) {
     if let Some(form) = &mut s.feedback.form {
         form.at = [at.window_x, at.window_y];
+        if let Some(all) = &form.still {
+            form.over = nearest_in(all, form.at);
+            return;
+        }
         settled(tx, move |_, tx| {
             tx.elements_at(at.window_x, at.window_y, |s: &mut State, found, _| {
                 if let Some(form) = &mut s.feedback.form
@@ -256,35 +340,44 @@ fn look(s: &mut State, at: PointerEvent, tx: &mut Tx) {
 fn pick(s: &mut State, tx: &mut Tx) {
     let Some(form) = &s.feedback.form else { return };
     let [x, y] = form.at;
-    // The clock of an answer such as this one stands at zero.
+    // The clock of an answer such as the one below stands at zero.
     let (now, mods) = (tx.clock(), tx.mods());
     let more = mods.shift || mods.cmd;
+    if let Some(all) = &form.still {
+        let part = nearest_in(all, form.at);
+        return choose(s, part, more, now, tx);
+    }
     settled(tx, move |_, tx| {
         tx.elements_at(x, y, move |s: &mut State, found, tx| {
-            let part = nearest(&found);
-            let Some(form) = &mut s.feedback.form else {
-                return;
-            };
-            let known = |one: &Part| part.as_ref().is_some_and(|part| part.path == one.path);
-            let known = form.parts.iter().position(known);
-            if form.parts.is_empty() {
-                form.report = Report::new();
-            }
-            match (known, part) {
-                (Some(at), _) if more => drop(form.parts.remove(at)),
-                (None, Some(part)) => form.parts.push(part),
-                _ => {}
-            }
-            if !more {
-                finish(s, now, tx);
-            }
+            choose(s, nearest(&found), more, now, tx);
         });
     });
 }
 
+fn choose(s: &mut State, part: Option<Part>, more: bool, now: f64, tx: &mut Tx) {
+    let Some(form) = &mut s.feedback.form else {
+        return;
+    };
+    let known = |one: &Part| part.as_ref().is_some_and(|part| part.path == one.path);
+    let known = form.parts.iter().position(known);
+    if form.parts.is_empty() && form.still.is_none() {
+        form.report = Report::new();
+    }
+    match (known, part) {
+        (Some(at), _) if more => drop(form.parts.remove(at)),
+        (None, Some(part)) => form.parts.push(part),
+        _ => {}
+    }
+    if !more {
+        finish(s, now, tx);
+    }
+}
+
 fn whole(s: &mut State, tx: &mut Tx) {
     if let Some(form) = &mut s.feedback.form {
-        form.report = Report::new();
+        if form.still.is_none() {
+            form.report = Report::new();
+        }
         form.parts.clear();
     }
     go_on(s, tx);
@@ -300,35 +393,43 @@ fn finish(s: &mut State, now: f64, tx: &mut Tx) {
     let Some(form) = &mut s.feedback.form else {
         return;
     };
-    form.picture = None;
     form.error = None;
     form.over = None;
+    if let Some(all) = form.still.clone() {
+        describe(form, &all);
+        return write(s, tx);
+    }
+    form.picture = None;
     tx.read_elements(move |s: &mut State, all, _| {
         let snapshot = snapshot(s, all);
-        let Some(form) = &mut s.feedback.form else {
-            return;
-        };
-        form.report.snapshot = Some(snapshot);
-        // Only this list knows the role and how large the window is.
-        let window = all
-            .first()
-            .map_or([0.0; 2], |root| [root.rect[2], root.rect[3]]);
-        let mut elements = form.parts.iter().map(|part| {
-            let role = all.iter().find(|one| one.path == part.path);
-            Element {
-                role: role.map_or("", |one| one.role).to_owned(),
-                name: name(&part.path),
-                bounds: part.rect,
-                window,
-                more: Vec::new(),
-            }
-        });
-        form.report.element = elements.next().map(|first| Element {
-            more: elements.collect(),
-            ..first
-        });
+        if let Some(form) = &mut s.feedback.form {
+            form.report.snapshot = Some(snapshot);
+            describe(form, all);
+        }
     });
     shoot(s, now, tx);
+}
+
+/// Puts the parts that the user chose into the report. Only `all` knows their roles and how large
+/// the window is.
+fn describe(form: &mut Form, all: &[ElementInfo]) {
+    let window = all
+        .first()
+        .map_or([0.0; 2], |root| [root.rect[2], root.rect[3]]);
+    let mut elements = form.parts.iter().map(|part| {
+        let role = all.iter().find(|one| one.path == part.path);
+        Element {
+            role: role.map_or("", |one| one.role).to_owned(),
+            name: name(&part.path),
+            bounds: part.rect,
+            window,
+            more: Vec::new(),
+        }
+    });
+    form.report.element = elements.next().map(|first| Element {
+        more: elements.collect(),
+        ..first
+    });
 }
 
 fn snapshot(s: &State, all: &[ElementInfo]) -> Snapshot {
@@ -458,7 +559,10 @@ fn send(s: &mut State, _: &mut Tx) {
         return;
     }
     form.error = None;
-    form.report.describe(&words);
+    match form.is_request {
+        true => form.report.describe(&format!("Feature request: {words}")),
+        false => form.report.describe(&words),
+    }
     if s.prefs.report_key.is_empty() {
         s.prefs.report_key = trace::key();
     }
@@ -495,6 +599,17 @@ pub fn button(s: &State) -> El {
         .on_press(open)
 }
 
+/// The button beside it.
+pub fn request_button(s: &State) -> El {
+    crate::chrome::small_button(
+        s,
+        "request-feature",
+        "Request a feature in Ruck",
+        Icon::Bulb,
+    )
+    .on_press(request)
+}
+
 /// Lies over everything else, also over an open dialog, because that can be what is wrong.
 pub fn view(s: &State, cx: &Cx<State>) -> Option<El> {
     let form = s.feedback.form.as_ref()?;
@@ -505,7 +620,7 @@ pub fn view(s: &State, cx: &Cx<State>) -> Option<El> {
         .key(LAYER)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .role("dialog")
-        .label("Report a bug")
+        .label(title(form))
         .modal_tx(false, close)
         .hit();
     let marks = form.parts.iter().chain(&form.over).enumerate();
@@ -519,6 +634,14 @@ pub fn view(s: &State, cx: &Cx<State>) -> Option<El> {
             .border(2.0, theme::link())
             .fill(theme::link().alpha(0.12))
     });
+    let still = form.picture.as_ref().filter(|_| form.still.is_some());
+    let still = still.map(|(_, shown)| {
+        el().key("feedback-still")
+            .inert()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .pixels_fit(shown, SurfaceFit::Fit)
+    });
+    let layer = layer.children(still);
     match form.step {
         Step::Picture(_) => None,
         Step::Pick => Some(
@@ -609,13 +732,24 @@ fn guide(form: &Form) -> El {
         .child(bar)
 }
 
+fn title(form: &Form) -> &'static str {
+    match form.is_request {
+        true => "Request a feature",
+        false => "Report a bug",
+    }
+}
+
 fn card(s: &State, form: &Form) -> El {
     let sending = form.answer.is_some();
     let words = &s.feedback.words;
+    let (ask, hint) = match form.is_request {
+        true => ("What do you want?", "What do you want Ruck to do?"),
+        false => ("What is wrong?", "What is wrong, and what did you expect?"),
+    };
     let input = text_input(words, theme::BODY)
         .key("feedback-words")
-        .label("What is wrong?")
-        .placeholder("What is wrong, and what did you expect?", theme::muted())
+        .label(ask)
+        .placeholder(hint, theme::muted())
         .color(theme::text())
         .return_inserts_newline(true)
         .on_submit(send)
@@ -752,7 +886,7 @@ fn card(s: &State, form: &Form) -> El {
                 .w_full()
                 .center_y()
                 .child(
-                    text("Report a bug")
+                    text(title(form))
                         .role("heading")
                         .font(theme::TITLE)
                         .color(theme::text()),
@@ -841,6 +975,13 @@ pub fn scene(s: &mut State, tx: &mut Tx) {
     scene_with(s, &[("top-search", [359.0, 6.0, 592.0, 28.0])], tx);
 }
 
+/// The form for a wish, for a snapshot.
+pub fn scene_request(s: &mut State, tx: &mut Tx) {
+    s.feedback.words = TextEdit::new("Let me sort the sidebar by color.");
+    request(s, tx);
+    write(s, tx);
+}
+
 /// The same with two parts and pictures of the user.
 pub fn scene_many(s: &mut State, tx: &mut Tx) {
     open(s, tx);
@@ -884,7 +1025,7 @@ pub fn picked(s: &State) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use rune::{Key, Mods, PhysicalInput};
+    use rune::{Key, PhysicalInput};
 
     use super::*;
     use crate::testing::Window;
@@ -1010,6 +1151,81 @@ mod tests {
             .physical_input(PhysicalInput::Modifiers(Mods::NONE));
         window.frame();
         window.frame();
+    }
+
+    #[test]
+    fn three_keys_stop_the_app_and_keep_what_closes() {
+        let mut window = Window::new();
+        let all = Mods {
+            cmd: true,
+            shift: true,
+            alt: true,
+            ..Mods::NONE
+        };
+        let tap = |window: &mut Window| {
+            window.rt.physical_input(PhysicalInput::Modifiers(all));
+            window.frame();
+            assert!(!is_open(&window.rt.state));
+            window
+                .rt
+                .physical_input(PhysicalInput::Modifiers(Mods::SHIFT));
+            window.frame();
+            // No screen gives a picture here.
+            window.run(|s, _| {
+                let shot = stack(&[(1, 1, vec![0; 4])]);
+                let shown = Pixels::from_shared(1, 1, shot.rgba.clone());
+                s.feedback.form.as_mut().expect("it is open").picture = Some((shot, shown));
+            });
+            window.until("the user can pick", |s| {
+                let form = s.feedback.form.as_ref();
+                form.is_some_and(|form| form.step == Step::Pick)
+            });
+            window
+                .rt
+                .physical_input(PhysicalInput::Modifiers(Mods::NONE));
+        };
+        window.click("help");
+        window.frame();
+        let field = |window: &Window| {
+            let mut all = window.rt.elements().into_iter();
+            all.find(|one| one.key.as_deref() == Some("help-query"))
+        };
+        let item = field(&window).expect("the help is open");
+        tap(&mut window);
+        // The app goes on under the picture.
+        window.run(|s, tx| s.open_pane(None, tx));
+        assert!(field(&window).is_none());
+        let [x, y, width, height] = item.rect;
+        window.click_at(x + width / 2.0, y + height / 2.0);
+        let part = picked(&window.rt.state).expect("one click is enough");
+        assert_eq!(part, name(&item.path));
+
+        // They can also be a part of a longer shortcut.
+        window.run(close);
+        window.rt.physical_input(PhysicalInput::Modifiers(all));
+        window.press_with(Key::Command('c'), all);
+        window
+            .rt
+            .physical_input(PhysicalInput::Modifiers(Mods::NONE));
+        window.frame();
+        assert!(!is_open(&window.rt.state));
+    }
+
+    #[test]
+    fn a_wish_says_so_and_needs_no_part() {
+        let mut window = Window::new();
+        window.click("request-feature");
+        window.until("the user can write", |s| {
+            let form = s.feedback.form.as_ref();
+            form.is_some_and(|form| form.step == Step::Write)
+        });
+        window.frame();
+        window.write("Sort by color");
+        window.click("feedback-send");
+        window.until("the wish is out", |s| !is_open(s));
+        let reports = window.rt.state.mock.as_ref().expect("a mock").reports();
+        let words = &reports[0].0["description"];
+        assert_eq!(words, "Feature request: Sort by color");
     }
 
     #[test]

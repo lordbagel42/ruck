@@ -72,6 +72,7 @@ pub fn top(s: &State, cx: &Cx<State>) -> El {
         .child(spacer())
         .children(update::button(s))
         .children(plugin_buttons(s))
+        .child(crate::feedback::request_button(s))
         .child(crate::feedback::button(s))
         .children(crate::whats_new::button(s))
         .child(

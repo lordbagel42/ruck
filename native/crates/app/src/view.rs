@@ -398,6 +398,9 @@ pub const SCENES: &[Scene] = &[
         s.scene = Some(feedback::scene);
     }),
     ("feedback-many", |s| s.scene = Some(feedback::scene_many)),
+    ("feedback-request", |s| {
+        s.scene = Some(feedback::scene_request);
+    }),
     ("feedback-pick", |s| s.scene = Some(feedback::open)),
     ("profile-edit", |s| s.scene = Some(profile::open_edit)),
     ("video-clip", |s| s.scene = Some(composer::film::open_here)),

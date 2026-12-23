@@ -161,6 +161,7 @@ pub fn app(launch: Launch) -> App<State> {
         .on_open_url(desktop::on_link)
         .on_placement(State::on_placement)
         .on_key_capture(keys::capture)
+        .on_modifiers(feedback::on_mods)
         .on_field_menu(spelling::open_menu)
         .on_focus(State::on_focus)
         .on_quit(|s, _| s.quit())

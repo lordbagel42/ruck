@@ -86,6 +86,7 @@ const MENUS: &[(&str, &[Line])] = &[
             Do("Keyboard Shortcuts", "/", shortcuts::toggle),
             Do("Help", "", help::toggle),
             Do("Report a Bug in Ruck", "Shift+B", crate::feedback::open),
+            Do("Request a Feature in Ruck", "", crate::feedback::request),
             Do("What’s New in Slack", "", |s, tx| {
                 s.browse(help::NEWS, tx);
             }),

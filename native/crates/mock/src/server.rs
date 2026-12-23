@@ -1590,7 +1590,7 @@ fn said(blocks: &Value) -> String {
                 let lines = said(&blocks["elements"]);
                 lines.lines().map(|line| format!("&gt; {line}\n")).collect()
             }
-            "rich_text_section" => said(&blocks["elements"]) + "\n",
+            "rich_text_section" | "rich_text_header" => said(&blocks["elements"]) + "\n",
             _ => said(&blocks["elements"]),
         },
         _ => String::new(),

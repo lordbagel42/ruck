@@ -1006,7 +1006,9 @@ impl Message {
     /// Whether the text has a part like this, outside of code.
     pub fn has(&self, part: impl Fn(&Inline) -> bool) -> bool {
         self.body.iter().any(|block| match block {
-            Block::Text(parts) | Block::Quote(parts) => parts.iter().any(&part),
+            Block::Text(parts) | Block::Quote(parts) | Block::Heading { items: parts, .. } => {
+                parts.iter().any(&part)
+            }
             Block::List { items, .. } => items.iter().flatten().any(&part),
             _ => false,
         })

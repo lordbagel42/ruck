@@ -1035,6 +1035,8 @@ fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
         json!({"user": "UPRIYA", "text": "Release plan", "blocks": [
             {"type": "rich_text", "elements": [
                 {"type": "rich_text_section", "elements": [{"type": "text", "text": "Release plan", "style": {"bold": true}}, {"type": "text", "text": ", "}, {"type": "text", "text": "not final", "style": {"italic": true, "strike": true}}, {"type": "text", "text": " agreed", "style": {"underline": true}}]},
+                {"type": "rich_text_header", "level": 2, "elements": [{"type": "text", "text": "What comes "}, {"type": "text", "text": "first", "style": {"italic": true}}],
+                    "fallback": {"type": "rich_text_section", "elements": [{"type": "text", "text": "What comes first", "style": {"bold": true}}]}},
                 {"type": "rich_text_list", "style": "ordered", "indent": 0, "elements": [
                     {"type": "rich_text_section", "elements": [{"type": "text", "text": "Freeze the branch"}]},
                     {"type": "rich_text_section", "elements": [{"type": "text", "text": "Build and test on every system that we support, also the slow one in the corner of the lab"}]}]},

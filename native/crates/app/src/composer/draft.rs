@@ -119,7 +119,7 @@ pub fn with_emoji(s: &State, mut content: Body) -> Body {
     };
     for block in &mut content {
         match block {
-            Block::Text(items) | Block::Quote(items) => split(items),
+            Block::Text(items) | Block::Quote(items) | Block::Heading { items, .. } => split(items),
             Block::List { items, .. } => items.iter_mut().for_each(split),
             _ => {}
         }
@@ -224,8 +224,13 @@ pub fn read(edit: &TextEdit) -> Body {
             }
             Line::Rule => out.push(Block::Divider),
             Line::Heading(level) => {
-                let title = edit.text[line.range].trim();
-                out.push(Block::Header(title.to_owned(), level.clamp(1, 3)));
+                let level = level.clamp(1, 3);
+                let is_plain = |item: &Inline| matches!(item, Inline::Text(_, style) if *style == Style::default());
+                out.push(if items.iter().all(is_plain) {
+                    Block::Header(edit.text[line.range].trim().to_owned(), level)
+                } else {
+                    Block::Heading { level, items }
+                });
             }
             Line::Quote => match out.last_mut() {
                 Some(Block::Quote(known)) => {
@@ -298,7 +303,7 @@ fn trim(content: &mut Body) {
         }
     }
     content.retain(|block| match block {
-        Block::Text(items) | Block::Quote(items) => !blank(items),
+        Block::Text(items) | Block::Quote(items) | Block::Heading { items, .. } => !blank(items),
         Block::Code(text) | Block::Header(text, _) => !text.trim().is_empty(),
         Block::List { items, .. } => !items.iter().all(blank),
         _ => true,
@@ -509,6 +514,10 @@ pub fn fill(s: &State, content: &[Block]) -> TextEdit {
             Block::Header(text, level) => {
                 parts.line(Line::Heading(*level));
                 parts.text.push_str(text);
+            }
+            Block::Heading { level, items } => {
+                parts.line(Line::Heading(*level));
+                parts.items(s, items, Line::Heading(*level));
             }
             _ => {}
         }

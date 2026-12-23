@@ -98,6 +98,15 @@ fn editing_keeps_the_content() {
         },
     ];
     assert_eq!(read(&fill(&s, &nested)), nested);
+    let mention = body::Inline::User("U1".into(), body::Style::default());
+    let heading = vec![
+        body::Block::Heading {
+            level: 2,
+            items: vec![text("For "), mention],
+        },
+        body::Block::Text(vec![text("b")]),
+    ];
+    assert_eq!(read(&fill(&s, &heading)), heading);
 }
 
 fn text(text: &str) -> body::Inline {
@@ -164,15 +173,6 @@ fn typed_formatting_and_mentions_reach_slack() {
 }
 
 #[test]
-fn signs_stay_signs_where_the_user_wants_markup() {
-    let mut window = window();
-    window.run(|s, _| {
-        s.store_mut().set_pref("plain_text_mode", true);
-    });
-    window.write("*bold* `a<b` :smile: ");
-    window.press_with(Key::Enter, rune::Mods::SHIFT);
-    window.write("- one");
-#[test]
 fn an_address_is_a_link_at_once() {
     let mut window = window();
     window.write("see https://a.b/c");
@@ -195,6 +195,15 @@ fn an_address_is_a_link_at_once() {
     assert_eq!(links(&window), ["https://d.e"]);
 }
 
+#[test]
+fn signs_stay_signs_where_the_user_wants_markup() {
+    let mut window = window();
+    window.run(|s, _| {
+        s.store_mut().set_pref("plain_text_mode", true);
+    });
+    window.write("*bold* `a<b` :smile: ");
+    window.press_with(Key::Enter, rune::Mods::SHIFT);
+    window.write("- one");
     assert_eq!(typed(&window), "*bold* `a<b` 😄 \n- one");
     sends(&mut window, "*bold* `a&lt;b` :smile: \n• one");
     window.press(Key::Up);

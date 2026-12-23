@@ -1030,7 +1030,7 @@ fn clean(s: &State, mut content: Body) -> Body {
     };
     for block in &mut content {
         match block {
-            Block::Text(items) | Block::Quote(items) => visit(items),
+            Block::Text(items) | Block::Quote(items) | Block::Heading { items, .. } => visit(items),
             Block::List { items, .. } => items.iter_mut().for_each(visit),
             _ => {}
         }

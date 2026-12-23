@@ -205,6 +205,7 @@ fn with_rules<'a>(s: &State, content: &'a Body) -> Cow<'a, Body> {
         match block {
             Block::Text(items)
             | Block::Quote(items)
+            | Block::Heading { items, .. }
             | Block::Context { text: items, .. }
             | Block::Thumb { text: items, .. }
             | Block::Aside { text: items, .. }
@@ -279,6 +280,21 @@ pub fn draw(s: &State, content: &Body, paint: Paint) -> Vec<El> {
                         .mt(if view || at == 0 { 4.0 } else { 15.0 })
                         .mb(below),
                 );
+            }
+            Block::Heading { level, items } => {
+                marked |= mark;
+                let style = match level {
+                    1 => theme::HEADER,
+                    2 => theme::NAME,
+                    _ => theme::BODY_BOLD,
+                };
+                let paint = Paint {
+                    style,
+                    edited: mark,
+                    ..inner(paint)
+                };
+                let above = if at == 0 { 0.0 } else { style.size };
+                out.push(run(s, items, paint).mt(above).mb(4.0));
             }
             Block::Quote(items) => {
                 marked |= mark;
@@ -953,7 +969,9 @@ pub fn preview(s: &State, lead: &str, content: &Body, paint: Paint) -> El {
     let mut items = vec![Inline::Text(lead.to_owned(), Style::default())];
     for block in content {
         match block {
-            Block::Text(own) | Block::Quote(own) => items.extend(own.iter().cloned()),
+            Block::Text(own) | Block::Quote(own) | Block::Heading { items: own, .. } => {
+                items.extend(own.iter().cloned())
+            }
             other => {
                 let words = plain(s, &vec![other.clone()]).replace('\n', " ");
                 items.push(Inline::Text(words, Style::default()));

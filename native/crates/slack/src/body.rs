@@ -13,7 +13,9 @@ use crate::id::{Id, Ts};
 /// The addresses that a message links to, in its order.
 pub fn links(content: &[Block]) -> Vec<&str> {
     let paragraphs = content.iter().flat_map(|block| match block {
-        Block::Text(items) | Block::Quote(items) => std::slice::from_ref(items),
+        Block::Text(items) | Block::Quote(items) | Block::Heading { items, .. } => {
+            std::slice::from_ref(items)
+        }
         Block::List { items, .. } => items,
         _ => &[],
     });
@@ -375,6 +377,12 @@ pub enum Block {
         emoji: String,
         channels: Vec<Id>,
     },
+    /// A title that a person wrote between their words, and its level from 1 to 3. Unlike
+    /// [`Block::Header`], it can hold all that a line of text can.
+    Heading {
+        level: u8,
+        items: Vec<Inline>,
+    },
 }
 
 pub type Body = Vec<Block>;
@@ -426,7 +434,9 @@ pub fn plain_text(body: &[Block], mut name: impl FnMut(&Inline) -> String) -> St
             out.push('\n');
         }
         match block {
-            Block::Text(items) | Block::Quote(items) => line(&mut out, items),
+            Block::Text(items) | Block::Quote(items) | Block::Heading { items, .. } => {
+                line(&mut out, items)
+            }
             Block::Context { text, .. } | Block::Thumb { text, .. } | Block::Aside { text, .. } => {
                 line(&mut out, text)
             }
@@ -542,7 +552,9 @@ pub(crate) fn flatten(body: Body) -> Vec<Inline> {
             out.push(Inline::Text("\n".into(), Style::default()));
         }
         match block {
-            Block::Text(items) | Block::Quote(items) => out.extend(items),
+            Block::Text(items) | Block::Quote(items) | Block::Heading { items, .. } => {
+                out.extend(items)
+            }
             Block::Code(text) => out.push(Inline::Text(text, Style::CODE)),
             _ => {}
         }
@@ -724,6 +736,10 @@ fn rich_element(element: &Value, out: &mut Body) {
             }
         }
         "rich_text_quote" => out.push(Block::Quote(items())),
+        "rich_text_header" => out.push(Block::Heading {
+            level: element["level"].as_u64().unwrap_or(1).clamp(1, 3) as u8,
+            items: items(),
+        }),
         "rich_text_preformatted" => {
             let code = items()
                 .into_iter()
@@ -1102,6 +1118,7 @@ pub fn link_addresses(items: Vec<Inline>) -> Vec<Inline> {
             if found.start > plain {
                 out.push(Inline::Text(text[plain..found.start].to_owned(), style));
             }
+            plain = found.end;
             out.push(Inline::Link {
                 url: text[found].to_owned(),
                 label: None,
@@ -1115,23 +1132,6 @@ pub fn link_addresses(items: Vec<Inline>) -> Vec<Inline> {
     out
 }
 
-/// The length of the web address at the start of `text`, without the punctuation after it.
-            plain = found.end;
-pub fn address_end(text: &str) -> Option<usize> {
-    let host = text
-        .strip_prefix("https://")
-        .or_else(|| text.strip_prefix("http://"))?;
-    if !host.starts_with(|c: char| c.is_alphanumeric() || c == '[') {
-        return None;
-    }
-    let mut end = text
-        .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | '|'))
-        .unwrap_or(text.len());
-    while let Some(last) = text[..end].chars().next_back() {
-        let url = &text[..end];
-        let closes = |open: char| url.matches(last).count() > url.matches(open).count();
-        let drop = match last {
-            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' | '_' | '~' => true,
 /// Where the web addresses in a text are.
 pub fn addresses(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
@@ -1148,6 +1148,22 @@ pub fn addresses(text: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// The length of the web address at the start of `text`, without the punctuation after it.
+pub fn address_end(text: &str) -> Option<usize> {
+    let host = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))?;
+    if !host.starts_with(|c: char| c.is_alphanumeric() || c == '[') {
+        return None;
+    }
+    let mut end = text
+        .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | '|'))
+        .unwrap_or(text.len());
+    while let Some(last) = text[..end].chars().next_back() {
+        let url = &text[..end];
+        let closes = |open: char| url.matches(last).count() > url.matches(open).count();
+        let drop = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' | '_' | '~' => true,
             ')' => closes('('),
             ']' => closes('['),
             '}' => closes('{'),
@@ -1318,6 +1334,7 @@ pub fn to_mrkdwn(content: &[Block]) -> String {
                 }
             }
             Block::Header(text, _) => to.put(&escape(text), Style::BOLD),
+            Block::Heading { items, .. } => to.items(&bold(items), ""),
             Block::Fields(fields) => {
                 for field in fields {
                     to.items(field, "");
@@ -1339,6 +1356,17 @@ pub fn to_mrkdwn(content: &[Block]) -> String {
         to.end_line();
     }
     to.out
+}
+
+/// The words of a heading, for where there are no headings.
+fn bold(items: &[Inline]) -> Vec<Inline> {
+    let mut items = items.to_vec();
+    for item in &mut items {
+        if let Inline::Text(_, style) | Inline::Link { style, .. } = item {
+            *style = style.with(Style::BOLD);
+        }
+    }
+    items
 }
 
 /// Writes content as the blocks that Slack's own message box makes.
@@ -1373,6 +1401,14 @@ pub fn to_blocks(content: &[Block]) -> Value {
                 let mut quote = section(items);
                 quote["type"] = json!("rich_text_quote");
                 quote
+            }
+            Block::Heading { level, items } => {
+                let mut heading = section(items);
+                heading["type"] = json!("rich_text_header");
+                heading["level"] = json!(level);
+                // For clients that do not know headings.
+                heading["fallback"] = section(&bold(items));
+                heading
             }
             Block::Code(code) => json!({
                 "type": "rich_text_preformatted", "border": 0,
@@ -1700,6 +1736,10 @@ mod tests {
                 items: vec![vec![text("x", plain)], vec![text("y", Style::CODE)]],
             },
             Block::Quote(vec![text("q\nr", plain)]),
+            Block::Heading {
+                level: 2,
+                items: vec![text("t ", plain), Inline::User("U1".into(), plain)],
+            },
             Block::Code("a\n\nb".into()),
         ];
         assert_eq!(parse(&to_blocks(&content), ""), content);

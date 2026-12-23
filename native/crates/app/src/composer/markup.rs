@@ -128,7 +128,9 @@ pub fn show(content: &[Block]) -> Body {
             push(&mut out, plain("\n"));
         }
         match block {
-            Block::Text(items) => signed(items).for_each(|item| push(&mut out, item)),
+            Block::Text(items) | Block::Heading { items, .. } => {
+                signed(items).for_each(|item| push(&mut out, item));
+            }
             Block::Quote(items) => {
                 for (at, line) in split(items.clone()).iter().enumerate() {
                     push(&mut out, plain(if at == 0 { "> " } else { "\n> " }));

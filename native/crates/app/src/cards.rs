@@ -168,7 +168,9 @@ pub fn first_lines(s: &State, content: &Body, lines: usize) -> Vec<Inline> {
     for block in content {
         let words;
         let items = match block {
-            Block::Text(items) | Block::Quote(items) => items.as_slice(),
+            Block::Text(items) | Block::Quote(items) | Block::Heading { items, .. } => {
+                items.as_slice()
+            }
             other => {
                 words = [plain(&body::plain(s, &vec![other.clone()]))];
                 &words

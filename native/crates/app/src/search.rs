@@ -1136,7 +1136,7 @@ fn lines(content: &Body) -> usize {
         text.split('\n').map(|line| 1 + line.len() / 140).sum()
     };
     let block = |block: &Block| match block {
-        Block::Text(items) | Block::Quote(items) => words(items),
+        Block::Text(items) | Block::Quote(items) | Block::Heading { items, .. } => words(items),
         Block::Code(code) => 1 + code.lines().count(),
         Block::List { items, .. } => items.iter().map(|item| words(item)).sum(),
         Block::Header(..) | Block::Divider | Block::Context { .. } => 1,

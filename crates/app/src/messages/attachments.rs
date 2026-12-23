@@ -151,7 +151,7 @@ fn one(s: &State, spot: &Spot, message: &Message, attachment: &Attachment) -> El
     if let Some(image) = attachment.image.as_ref().filter(|_| shown) {
         content = content.child(files::picture(s, image).mt(5.0));
     }
-    content = content.children(files::of_attachment(s, spot, message.ts, attachment));
+    content = content.children(files::of_attachment(s, spot, message, attachment));
     if !attachment.actions.is_empty() {
         let controls = attachment.actions.iter();
         let controls = controls.map(|control| blocks::control(s, paint.host, control, false));

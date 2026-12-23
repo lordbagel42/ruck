@@ -3,8 +3,8 @@
 
 use rune::{Align, Cursor, Cx, El, PointerPress, Side, TextEdit, Tx, col, el, row, text};
 use serde_json::Value;
-use taut_slack::Id;
 use taut_slack::model::File;
+use taut_slack::{Id, Ts};
 
 use crate::cards::Load;
 use crate::icons::Icon;
@@ -792,36 +792,74 @@ pub fn actions(file: &File) -> Vec<Row> {
     rows
 }
 
-/// Asks before the file goes.
 pub fn delete_item(file: &File) -> Item {
     let gone = file.clone();
-    Item::plain("Delete file", move |s, _| {
-        let id = gone.id.clone();
-        overlay::confirm(
-            s,
-            overlay::Confirm {
-                title: "Delete this file?".into(),
-                text: format!("{} goes away for everyone.", gone.label()),
-                ok: "Delete".into(),
-                danger: true,
-                run: std::rc::Rc::new(move |s, _| {
-                    let gone = id.clone();
-                    let params = vec![("file", id.to_string())];
-                    s.ask("files.delete", params, move |s, result, tx| match result {
-                        Ok(_) => s
-                            .files_page
-                            .list
-                            .entries
-                            .retain(|entry| entry.file.id != gone),
-                        Err(error) => {
-                            s.toast(format!("Could not delete the file. {error}"), tx);
+    Item::plain("Delete file", move |s, _| confirm_delete(s, &gone)).danger()
+}
+
+/// Asks before the file goes.
+pub fn confirm_delete(s: &mut State, file: &File) {
+    let id = file.id.clone();
+    overlay::confirm(
+        s,
+        overlay::Confirm {
+            title: "Delete file".into(),
+            text: "Are you sure you want to delete this file permanently?".into(),
+            ok: "Yes, Delete This File".into(),
+            danger: true,
+            run: std::rc::Rc::new(move |s, _| {
+                let gone = id.clone();
+                let params = vec![("file", id.to_string())];
+                s.ask("files.delete", params, move |s, result, tx| match result {
+                    Ok(_) => s
+                        .files_page
+                        .list
+                        .entries
+                        .retain(|entry| entry.file.id != gone),
+                    Err(error) => {
+                        s.toast(format!("Could not delete the file. {error}"), tx);
+                    }
+                });
+            }),
+        },
+    );
+}
+
+/// Asks before the file leaves a message. The file itself stays.
+pub fn confirm_remove(s: &mut State, channel: &Id, ts: Ts, file: &File) {
+    let (channel, file) = (channel.clone(), file.clone());
+    let what = match &file {
+        file if is_canvas(file) => "canvas",
+        file if is_list(file) => "list",
+        _ => "file",
+    };
+    overlay::confirm(
+        s,
+        overlay::Confirm {
+            title: format!("Remove {what}?"),
+            text: "It will be removed from the message, but it won’t be deleted.".into(),
+            ok: "Remove".into(),
+            danger: true,
+            run: std::rc::Rc::new(move |s, _| {
+                let (channel, id) = (channel.clone(), file.id.clone());
+                let params = vec![
+                    ("channel", channel.to_string()),
+                    ("ts", ts.to_string()),
+                    ("file", id.to_string()),
+                ];
+                s.ask(
+                    "chat.removeFile",
+                    params,
+                    move |s, result, tx| match result {
+                        Ok(_) => s.store_mut().remove_file(&channel, ts, &id),
+                        Err(_) => {
+                            s.toast("Can’t remove that from the message. Try again.".into(), tx)
                         }
-                    });
-                }),
-            },
-        );
-    })
-    .danger()
+                    },
+                );
+            }),
+        },
+    );
 }
 
 /// The page with the menu of kinds open, for a picture of it.

@@ -157,11 +157,17 @@ pub(super) fn removable(
     }
     let id = attachment.id;
     let remove = remover(spot, message, id);
-    let cross = el()
-        .key(format!("remove-preview-{id}"))
+    let cross = cross(format!("remove-preview-{id}"), "Remove preview");
+    let cross = cross.on_press(move |s: &mut State| remove(s));
+    preview.hover_group().child(cross)
+}
+
+/// The button on the corner of what a message holds, which shows under the pointer.
+pub(super) fn cross(key: String, label: &str) -> El {
+    el().key(key)
         .role("button")
-        .label("Remove preview")
-        .help("Remove preview")
+        .label(label.to_owned())
+        .help(label.to_owned())
         .cursor(Cursor::Pointer)
         .pin(None, Some(-9.0), Some(-9.0), None)
         .size(20.0, 20.0)
@@ -173,8 +179,6 @@ pub(super) fn removable(
         .hover_border(theme::edge())
         .group_opacity(0.0, 1.0)
         .child(Icon::Close.el(12.0, theme::time()))
-        .on_press(move |s: &mut State| remove(s));
-    preview.hover_group().child(cross)
 }
 
 pub(super) fn name(attachment: &Attachment) -> El {

@@ -317,6 +317,30 @@ impl World {
         Ok(())
     }
 
+    /// Takes a file out of a message. The file itself stays.
+    pub fn remove_file(
+        &mut self,
+        channel: &str,
+        at: u64,
+        user: &str,
+        id: &str,
+    ) -> Result<(), &'static str> {
+        let message = self.change(channel, at, |message| {
+            if message["user"] != user {
+                return Err("cant_update_message");
+            }
+            if let Some(files) = message["files"].as_array_mut() {
+                files.retain(|file| file["id"] != id);
+            }
+            Ok(())
+        })?;
+        self.emit(
+            Audience::Channel(channel.into()),
+            json!({"type": "message", "subtype": "message_changed", "hidden": true, "channel": channel, "message": message}),
+        );
+        Ok(())
+    }
+
     pub fn delete_attachment(
         &mut self,
         channel: &str,

@@ -4,7 +4,7 @@ use rune::{Cursor, El, Shape, SurfaceFit, Tx, canvas, col, el, rich, row, text};
 use taut_slack::model::{Attachment, File, Message};
 use taut_slack::{Id, Ts, body};
 
-use super::{Spot, code, email, media, source, viewer};
+use super::{Spot, code, email, links, media, source, viewer};
 use crate::icons::Icon;
 use crate::state::State;
 use crate::{downloads, theme, ui};
@@ -103,12 +103,18 @@ pub fn fitted(s: &State, picture: &body::Picture, max: [f32; 2], radius: f32) ->
 
 /// The files of a message. `under_words` tells whether its text stands above them.
 pub fn view(s: &State, spot: &Spot, message: &Message, under_words: bool) -> Vec<El> {
-    list(s, spot, message.ts, &message.files, under_words)
+    let own = message.user.as_ref() == Some(&s.store().me) && !message.ephemeral;
+    list(s, spot, message, &message.files, under_words, own)
 }
 
 /// The files of a quoted message.
-pub fn of_attachment(s: &State, spot: &Spot, ts: Ts, attachment: &Attachment) -> Vec<El> {
-    list(s, spot, ts, &attachment.files, true)
+pub fn of_attachment(
+    s: &State,
+    spot: &Spot,
+    message: &Message,
+    attachment: &Attachment,
+) -> Vec<El> {
+    list(s, spot, message, &attachment.files, true, false)
 }
 
 /// A file on its own, outside a message.
@@ -131,8 +137,21 @@ pub fn large(s: &State, file: &File, max: [f32; 2]) -> El {
     }
 }
 
-fn list(s: &State, spot: &Spot, ts: Ts, files: &[File], under_words: bool) -> Vec<El> {
-    let channel = &spot.channel;
+/// `own` puts a button on each file that takes it away.
+fn list(
+    s: &State,
+    spot: &Spot,
+    message: &Message,
+    files: &[File],
+    under_words: bool,
+    own: bool,
+) -> Vec<El> {
+    let (channel, ts) = (&spot.channel, message.ts);
+    let me = s.store().me.clone();
+    let removable = |file: &File, shown: El| match own && file.trouble().is_none() {
+        true => shown.hover_group().child(remover(spot, message, file, &me)),
+        false => shown,
+    };
     let Some(first) = files.first() else {
         return Vec::new();
     };
@@ -148,14 +167,15 @@ fn list(s: &State, spot: &Spot, ts: Ts, files: &[File], under_words: bool) -> Ve
         [file] => {
             let size = [file.original_w, file.original_h];
             let picture = image(s, file.picture_url(), size, MAX, 8.0);
-            out.push(row().w_full().child(thumbnail(channel, ts, file, picture)));
+            let picture = removable(file, thumbnail(channel, ts, file, picture));
+            out.push(row().w_full().child(picture));
         }
         images => {
             for line in lines(images) {
                 if let [file] = line.as_slice() {
                     let size = [file.original_w, file.original_h];
                     let picture = image(s, file.picture_url(), size, MAX, 8.0);
-                    let picture = thumbnail(channel, ts, file, picture);
+                    let picture = removable(file, thumbnail(channel, ts, file, picture));
                     out.push(row().w_full().mb(8.0).child(picture));
                     continue;
                 }
@@ -170,7 +190,7 @@ fn list(s: &State, spot: &Spot, ts: Ts, files: &[File], under_words: bool) -> Ve
                 for file in line {
                     let place = el().w(0.0).grow(shape(file));
                     let picture = paint(s, file.picture_url(), place, 8.0);
-                    group = group.child(thumbnail(channel, ts, file, picture));
+                    group = group.child(removable(file, thumbnail(channel, ts, file, picture)));
                 }
                 out.push(group);
             }
@@ -181,15 +201,15 @@ fn list(s: &State, spot: &Spot, ts: Ts, files: &[File], under_words: bool) -> Ve
     let width = if files.len() == 1 { CARD } else { GROUP_CARD };
     for file in files.iter().filter(|file| !file.is_image()) {
         if file.is_snippet() {
-            out.push(snippet(s, file));
+            out.push(removable(file, snippet(s, file)));
             continue;
         }
         if file.is_email() && file.trouble().is_none() {
-            out.push(email::view(s, file));
+            out.push(removable(file, email::view(s, file)));
             continue;
         }
         if file.is_audio() && file.trouble().is_none() {
-            out.push(media::audio(s, spot, ts, file, CARD));
+            out.push(removable(file, media::audio(s, spot, ts, file, CARD)));
             continue;
         }
         if file.is_video() && file.trouble().is_none() {
@@ -197,7 +217,7 @@ fn list(s: &State, spot: &Spot, ts: Ts, files: &[File], under_words: bool) -> Ve
             out.push(
                 row()
                     .w_full()
-                    .child(media::video(s, spot, ts, file, picture)),
+                    .child(removable(file, media::video(s, spot, ts, file, picture))),
             );
             out.extend(media::transcript(file, &spot.key(ts)));
             continue;
@@ -211,7 +231,7 @@ fn list(s: &State, spot: &Spot, ts: Ts, files: &[File], under_words: bool) -> Ve
                 "list" => GROUP_CARD,
                 _ => width,
             };
-            card(s, file, width)
+            removable(file, card(s, file, width))
         });
     }
     if count > 0 {
@@ -220,6 +240,31 @@ fn list(s: &State, spot: &Spot, ts: Ts, files: &[File], under_words: bool) -> Ve
     let last = out.pop();
     out.extend(last.map(|last| last.mb(4.0)));
     out
+}
+
+/// The button that deletes a file of the user, or takes another one out of their message.
+fn remover(spot: &Spot, message: &Message, file: &File, me: &Id) -> El {
+    // Canvases and lists live on their own. A message only shows them.
+    let shared = crate::files::is_canvas(file) || crate::files::is_list(file);
+    let delete = file.user == *me && !shared;
+    let label = match delete {
+        true => format!("Delete {}", file.label()),
+        false => format!("Remove {} from message", file.label()),
+    };
+    // Slack has no message without content.
+    let last = message.files.len() == 1
+        && message.text.trim().is_empty()
+        && message.attachments.is_empty();
+    let (channel, ts, gone) = (spot.channel.clone(), message.ts, file.clone());
+    links::cross(format!("remove-file-{}", file.id), &label).on_press(move |s: &mut State| {
+        if delete {
+            crate::files::confirm_delete(s, &gone);
+        } else if last {
+            crate::menus::confirm_delete(s, &channel, ts);
+        } else {
+            crate::files::confirm_remove(s, &channel, ts, &gone);
+        }
+    })
 }
 
 /// How wide a picture of a group is for its height. Panoramas are cropped.

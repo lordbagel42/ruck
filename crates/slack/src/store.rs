@@ -2014,6 +2014,31 @@ impl Store {
         }
     }
 
+    /// Says in the messages with a file that somebody deleted it.
+    fn lose_file(&mut self, id: &Id) {
+        let revision = self.next_revision();
+        let timelines = self.timelines.values_mut().chain(self.replies.values_mut());
+        for timeline in timelines {
+            for message in &mut timeline.messages {
+                if message.files.iter().all(|file| file.id != *id) {
+                    continue;
+                }
+                let message = Arc::make_mut(message);
+                let gone = message.files.iter_mut().filter(|file| file.id == *id);
+                gone.for_each(|file| file.mode = "tombstone".into());
+                message.revision = revision;
+                timeline.version += 1;
+            }
+        }
+    }
+
+    /// Takes a file out of a message. The file itself stays.
+    pub fn remove_file(&mut self, channel: &Id, ts: Ts, id: &Id) {
+        self.edit(channel, ts, |message| {
+            message.files.retain(|file| file.id != *id)
+        });
+    }
+
     /// Follows or leaves a thread.
     pub fn follow(&mut self, channel: &Id, root: Ts, on: bool) -> Cmd {
         self.edit(channel, root, |message| message.subscribed = on);
@@ -2468,10 +2493,10 @@ impl Store {
             | Event::Canvas(_)
             | Event::CanvasFailed { .. }
             | Event::FileChanged(_)
-            | Event::FileGone(_)
             | Event::Failed { .. }
             | Event::Called { .. }
             | Event::Fetched { .. } => {}
+            Event::FileGone(id) => self.lose_file(&id),
             Event::Other { kind, value } => {
                 if kind == "manual_presence_change" {
                     self.is_away = value["presence"] == "away";

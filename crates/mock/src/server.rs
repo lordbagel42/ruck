@@ -1334,6 +1334,12 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
             state.change(|world| world.delete_attachment(channel, at, me, id))?;
             Ok(json!({}))
         }
+        "chat.removeFile" => {
+            let (channel, at) = (need("channel")?, at("ts")?);
+            let file = need("file")?;
+            state.change(|world| world.remove_file(channel, at, me, file))?;
+            Ok(json!({}))
+        }
         "chat.getPermalink" => {
             let (channel, at) = (need("channel")?, at("message_ts")?);
             Ok(json!({"permalink": format!("{}/archives/{channel}/p{at}", state.base)}))

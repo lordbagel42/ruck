@@ -1380,3 +1380,37 @@ fn only_the_author_can_remove_the_preview_of_a_link() {
         }
     }
 }
+
+/// Says something with a file of `owner`, and returns when it was.
+fn say_file(reader: &mut Reader, owner: &str) -> Ts {
+    let file = json!({"id": format!("F{owner}"), "name": "a.pdf", "title": "a.pdf",
+        "filetype": "pdf", "mode": "hosted", "user": owner, "url_private": "https://files.slack.com/a"});
+    let channel = reader.spot.channel.clone();
+    let ts = {
+        let mock = reader.window.rt.state.mock.as_ref().unwrap();
+        let said = json!({"user": "U0ME", "text": "look", "files": [file]});
+        Ts::parse(&mock.say(&channel, said)).unwrap()
+    };
+    reader.window.until("the message shows", |s| {
+        s.store().message(&channel, ts).is_some()
+    });
+    reader.rest();
+    ts
+}
+
+#[test]
+fn authors_take_a_file_out_of_their_message_or_delete_it() {
+    let mut reader = Reader::new("general");
+    let channel = reader.spot.channel.clone();
+    let ts = say_file(&mut reader, "UADA");
+    reader.window.click("remove-file-FUADA");
+    assert!(texts(&reader.window).iter().any(|it| it == "Remove file?"));
+    reader.window.click("confirm-ok");
+    reader.window.until("the file leaves the message", |s| {
+        s.store().message(&channel, ts).unwrap().files.is_empty()
+    });
+    say_file(&mut reader, "U0ME");
+    reader.window.click("remove-file-FU0ME");
+    let words = texts(&reader.window);
+    assert!(words.iter().any(|it| it == "Yes, Delete This File"));
+}

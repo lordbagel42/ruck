@@ -54,6 +54,7 @@ runs:
         find ~/packages -name '*.deb' -print0 | sudo xargs -0r -P 4 -I{} dpkg-deb -x {} "$new"
         sudo tar -c -C "$new" . | sudo tar -x -C / --numeric-owner --keep-directory-symlink
         sudo ldconfig
+    # What is built holds the path of the checkout, which has the name of the repository
     - id: build
       uses: actions/cache/restore@v6
       with:
@@ -62,10 +63,10 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/git
           target
-        key: build-${{ inputs.name }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}-${{ github.sha }}
+        key: build-${{ github.repository }}-${{ inputs.name }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}-${{ github.sha }}
         restore-keys: |
-          build-${{ inputs.name }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}-
-          build-${{ inputs.name }}-
+          build-${{ github.repository }}-${{ inputs.name }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}-
+          build-${{ github.repository }}-${{ inputs.name }}-
     # Cargo builds again what is newer than its last build, and a checkout makes every file new
     - shell: bash
       run: |

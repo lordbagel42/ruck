@@ -33,6 +33,9 @@ const MAX_TIMELINES: usize = 100;
 const MAX_IDLE_MESSAGES: usize = 200;
 /// An open conversation keeps this many while it only follows the newest one.
 const MAX_FOLLOWED_MESSAGES: usize = 1_000;
+/// A thread that is open loads this many replies without a scroll. They take 5 requests, and Slack
+/// asks for a pause after about 15.
+const FULL_THREAD: usize = 1_000;
 /// Gives each store its own range of versions.
 static STORES: AtomicU64 = AtomicU64::new(1);
 /// The filter of the sidebar where each section has its own.
@@ -1531,6 +1534,16 @@ impl Store {
             root,
             part,
         })
+    }
+
+    /// The next pages of an open thread at both ends, until it has [`FULL_THREAD`] replies.
+    pub fn fill_replies(&mut self, channel: &Id, root: Ts) -> [Option<Cmd>; 2] {
+        let timeline = self.replies.get(&(channel.clone(), root));
+        // The first message is no reply.
+        if timeline.is_none_or(|timeline| timeline.messages.len() > FULL_THREAD) {
+            return [None, None];
+        }
+        [false, true].map(|newer| self.load_replies(channel, root, newer))
     }
 
     /// Drops what the user has not looked at for longest.

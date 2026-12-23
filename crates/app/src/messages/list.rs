@@ -161,11 +161,20 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
         .child(list)
 }
 
-/// Loads the page that the reader is near. Rows tell that only when they move, so a page that
-/// failed is asked for again from here once the network is back.
+/// Loads the page that the reader is near, and the rest of a thread. Rows tell where the reader is
+/// only when they move, so a page that failed is asked for again from here once the network is back.
 pub fn load_more(s: &mut State, spot: &Spot) {
-    let near = s.messages.reading(spot).map(|reading| reading.near);
-    let [older, newer] = near.unwrap_or_default();
+    let Some(reading) = s.messages.reading(spot) else {
+        return;
+    };
+    let [older, newer] = reading.near;
+    // What the reader opened the thread for comes first.
+    if let Some(root) = spot.thread.filter(|_| reading.goal.is_none()) {
+        let pages = s.store_mut().fill_replies(&spot.channel, root);
+        for page in pages {
+            s.send(page);
+        }
+    }
     if older {
         let cmd = load_older(s, spot);
         s.send(cmd);

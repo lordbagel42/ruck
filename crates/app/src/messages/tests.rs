@@ -480,9 +480,35 @@ fn a_search_result_opens_its_long_thread_at_the_reply() {
 }
 
 #[test]
-fn a_long_thread_loads_where_the_reader_is() {
+fn a_thread_of_a_thousand_replies_loads_without_a_scroll() {
     let mut reader = Reader::new("general");
-    let replies = long_thread(&mut reader, 900);
+    let replies = long_thread(&mut reader, 1000);
+    let (channel, root) = (reader.spot.channel.clone(), reader.spot.thread.unwrap());
+    let middle = replies[300];
+    reader
+        .window
+        .run(|s, tx| s.open_reply(&channel, root, middle, tx));
+    reader.window.until("the reply loads", |s| {
+        s.store().message(&channel, middle).is_some()
+    });
+    reader.window.frame();
+    let y = reader.top_of(middle).expect("the reply shows");
+    let spot = reader.spot.clone();
+    reader.window.until("all replies load", |s| {
+        let store = s.store();
+        let timeline = super::timeline(&store, &spot).unwrap();
+        let all = std::iter::once(root).chain(replies.iter().copied());
+        timeline.messages.iter().map(|m| m.ts).eq(all)
+    });
+    reader.rest();
+    let now = reader.top_of(middle).expect("the reply still shows");
+    assert!((now - y).abs() < 2.0, "it moved from {y} to {now}");
+}
+
+#[test]
+fn a_longer_thread_loads_the_rest_where_the_reader_is() {
+    let mut reader = Reader::new("general");
+    let replies = long_thread(&mut reader, 1500);
     let (channel, root) = (reader.spot.channel.clone(), reader.spot.thread.unwrap());
     let loaded = |reader: &Reader| {
         let store = reader.window.rt.state.store();
@@ -490,12 +516,13 @@ fn a_long_thread_loads_where_the_reader_is() {
     };
     reader
         .window
-        .run(|s, tx| s.open_reply(&channel, root, replies[450], tx));
+        .run(|s, tx| s.open_reply(&channel, root, replies[750], tx));
     reader.window.until("the reply loads", |s| {
-        s.store().message(&channel, replies[450]).is_some()
+        s.store().message(&channel, replies[750]).is_some()
     });
     reader.rest();
-    assert!(loaded(&reader) < 500, "{} are loaded", loaded(&reader));
+    let count = loaded(&reader);
+    assert!((1000..1500).contains(&count), "{count} are loaded");
     // The reader goes up to the start, and each reply is there once.
     for _ in 0..400 {
         if reader.top_of(root).is_some() && reader.top_of(replies[0]).is_some() {
@@ -508,7 +535,7 @@ fn a_long_thread_loads_where_the_reader_is() {
     assert!(reader.top_of(replies[0]).is_some(), "at the start");
     // The thread says how many replies it has, as the message in the channel does.
     let words = texts(&reader.window);
-    let counts = words.iter().filter(|text| *text == "900 replies").count();
+    let counts = words.iter().filter(|text| *text == "1500 replies").count();
     assert_eq!(counts, 2, "{words:?}");
 
     reader.window.click("jump-end");
@@ -518,7 +545,7 @@ fn a_long_thread_loads_where_the_reader_is() {
         !super::timeline(&store, &spot).unwrap().detached
     });
     reader.rest();
-    assert!(reader.top_of(replies[899]).is_some(), "at the end");
+    assert!(reader.top_of(replies[1499]).is_some(), "at the end");
 }
 
 #[test]

@@ -736,12 +736,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             face().min_w(198.0).max_w(360.0)
         };
         // Near the end of the window, it goes up as far as it needs, as Slack's does.
-        let room = cx.window_size().1 - height(rows) - 8.0;
+        let high = height(rows);
+        let room = cx.window_size().1 - high - 8.0;
         let edge = cx.layout(&edge_key(above, from));
         let menu = match edge.filter(|[_, y, ..]| *y > room) {
-            Some([x, _, w, h]) => {
-                let place = [x, room.max(8.0), w, h];
-                menu.anchored_rect_fit(place, Side::Right, Align::Start, 0.0)
+            Some([x, _, w, _]) => {
+                // As high as the menu. If the menu is a little higher than it should be, it then
+                // moves by that, and not by all of its height.
+                let place = [x, room.max(8.0), w, high];
+                menu.anchored_rect_fit(place, Side::Right, Align::End, 0.0)
             }
             None => menu.anchored_fit(edge_key(above, from), Side::Right, Align::Start, 0.0),
         };

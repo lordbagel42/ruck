@@ -1625,3 +1625,54 @@ fn a_dragged_channel_goes_to_the_section_under_it() {
     assert_eq!(window.rt.state.page, page);
     assert!(window.rt.state.sidebar.over.is_none());
 }
+
+/// A menu that opens from a row near the end of the window moves up only as far as it needs.
+#[test]
+fn a_menu_beside_a_menu_stays_at_its_row() {
+    use crate::menus::{self, Item, Row};
+    let mut window = Window::sized(1200.0, 800.0);
+    // Zoom rounds the heights, so that nobody knows them exactly.
+    window.run(|s, _| s.prefs.zoom = 1);
+    for (rows, detail) in [(4, false), (15, false), (18, false), (9, true), (60, true)] {
+        let more = move |_: &State| {
+            let item = move |at: usize| {
+                let item = Item::plain(format!("Row {at}"), |_, _| {});
+                let item = if detail { item.detail("An app") } else { item };
+                item.into()
+            };
+            let mut all: Vec<Row> = (0..rows).map(item).collect();
+            all.push(Row::Line);
+            all.push(item(rows));
+            all
+        };
+        window.run(move |s, tx| {
+            let first = vec![
+                Item::plain("One", |_, _| {}).into(),
+                Item::more("Two", more).into(),
+            ];
+            menus::show(s, first, [300.0, 650.0], tx);
+            menus::pick(s, "Two", tx);
+        });
+        window.frame();
+        window.frame();
+        let place = |key: &str| {
+            let mut elements = window.rt.elements().into_iter();
+            elements
+                .find(|it| it.key.as_deref() == Some(key))
+                .unwrap()
+                .rect
+        };
+        let ([_, row, ..], [_, top, _, high]) = (place("menu-0-1"), place("menu-1"));
+        assert!(top < row + 28.0, "{rows} rows: from {top}, for {row}");
+        assert!(
+            top + high > row,
+            "{rows} rows: to {}, for {row}",
+            top + high
+        );
+        assert!(
+            top >= 0.0 && top + high <= 800.0,
+            "{rows} rows: {top} {high}"
+        );
+        window.run(crate::overlay::close);
+    }
+}

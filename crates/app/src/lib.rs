@@ -135,7 +135,7 @@ pub fn app(launch: Launch) -> App<State> {
         state.kept.first_copy = first_copy;
         state.kept.frame_wanted = frame;
         state.desktop.app = given;
-        state.arrival = handover::arrive();
+        state.arrival = handover::arrive(simple::zoom(&state));
         state
     });
     if let Some(frame) = frame {

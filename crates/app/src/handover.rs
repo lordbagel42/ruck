@@ -69,7 +69,7 @@ struct Light {
 
 /// What lies over a new window until its page is complete.
 pub struct Arrival {
-    /// The old window, and its size in points.
+    /// The old window, and its size in points at the zoom of the page.
     picture: Pixels,
     size: (f32, f32),
     light: Light,
@@ -252,14 +252,14 @@ fn keep(path: &Path, began: i64, shot: &FramePixels) -> io::Result<()> {
 }
 
 /// The picture that the build before this one left, for the first frame.
-pub fn arrive() -> Option<Arrival> {
+pub fn arrive(zoom: f32) -> Option<Arrival> {
     let ready = PathBuf::from(std::env::var_os(READY)?);
     let bytes = fs::read(ready.with_file_name(PICTURE)).ok()?;
     let now = std::time::UNIX_EPOCH.elapsed().ok()?.as_millis();
-    read(&bytes, i64::try_from(now).ok()?)
+    read(&bytes, i64::try_from(now).ok()?, zoom)
 }
 
-fn read(bytes: &[u8], now: i64) -> Option<Arrival> {
+fn read(bytes: &[u8], now: i64, zoom: f32) -> Option<Arrival> {
     let (began, rest) = bytes.split_first_chunk()?;
     let (width, rest) = rest.split_first_chunk()?;
     let (height, rest) = rest.split_first_chunk()?;
@@ -270,6 +270,7 @@ fn read(bytes: &[u8], now: i64) -> Option<Arrival> {
     if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
         return None;
     }
+    let scale = scale * zoom;
     let size = (width as f32 / scale, height as f32 / scale);
     Some(Arrival {
         picture: Pixels::from_shared(width, height, rgba.into()),
@@ -475,8 +476,10 @@ mod tests {
         super::keep(&path, 1_000, &shot).expect("a file");
         let bytes = std::fs::read(&path).expect("the picture");
         std::fs::remove_file(&path).ok();
-        assert!(super::read(&bytes[..bytes.len() - 1], 1_000).is_none());
-        let arrival = super::read(&bytes, 1_500).expect("a picture");
+        assert!(super::read(&bytes[..bytes.len() - 1], 1_000, 1.0).is_none());
+        let zoomed = super::read(&bytes, 1_500, 2.0).expect("a picture");
+        assert_eq!(zoomed.size, (1.0, 0.5), "it has the size of the window");
+        let arrival = super::read(&bytes, 1_500, 1.0).expect("a picture");
         assert_eq!(arrival.size, (2.0, 1.0));
         window.run(|s, _| s.arrival = Some(arrival));
         let covered = |window: &Window| {

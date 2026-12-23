@@ -170,6 +170,11 @@ impl Ui {
         matches!(&self.hovered, Some((place, at)) if *at == ts && place == spot)
     }
 
+    /// Whether the arrow keys went to this message.
+    fn is_stepped(&self, spot: &Spot, ts: Ts) -> bool {
+        self.stepped.is_some() && self.is_hovered(spot, ts)
+    }
+
     fn is_marked(&self, spot: &Spot, ts: Ts) -> bool {
         matches!(&self.marked, Some((place, at, _)) if *at == ts && place == spot)
     }

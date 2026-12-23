@@ -26,6 +26,7 @@ pub const SCENES: &[Scene] = &[
     ("hidden-person", |s| {
         s.scene = Some(messages::scenes::hidden);
     }),
+    ("picked", |s| s.scene = Some(messages::scenes::picked)),
     ("light", |s| s.prefs.mode = Mode::Light),
     ("switcher", |s| s.scene = Some(switcher::open)),
     ("switcher-search", |s| {

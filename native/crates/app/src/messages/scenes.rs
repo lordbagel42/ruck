@@ -26,6 +26,13 @@ pub fn thread(s: &mut State, tx: &mut Tx) {
     }
 }
 
+/// The Up key went to the newest message.
+pub fn picked(s: &mut State, tx: &mut Tx) {
+    if let Some(channel) = s.here() {
+        super::pick_last(s, &channel, None, tx);
+    }
+}
+
 /// The newest thread of a private channel, beside the message that began it.
 pub fn private_thread(s: &mut State, tx: &mut Tx) {
     let id = {

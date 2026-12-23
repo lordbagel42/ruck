@@ -132,6 +132,7 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
     (above.new, &above.moves).hash(&mut hash);
     let hovered = ui.is_hovered(spot, message.ts);
     (hovered, hovered && crate::overlay::covers_messages(s)).hash(&mut hash);
+    ui.is_stepped(spot, message.ts).hash(&mut hash);
     ui.is_marked(spot, message.ts).hash(&mut hash);
     spot.shows_thread(s, message.ts).hash(&mut hash);
     ui.folds().hash(&mut hash);
@@ -494,6 +495,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
     let compact = s.store().prefs.compact;
     let joined = above.joined && !compact;
     let hovered = s.messages.is_hovered(spot, message.ts);
+    let stepped = s.messages.is_stepped(spot, message.ts);
     let veiled = is_veiled(s, spot, message, look);
     let mut card = crate::huddle::card(s, &spot.channel, message, GUTTER);
     if veiled {
@@ -648,9 +650,12 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
             .hover_fill(theme::yellow_wash());
     } else if let Some(tint) = tint {
         out = out.fill(tint);
-    } else if hovered && crate::overlay::covers_messages(s) {
-        // The menu on its buttons covers the page, so nothing is under the pointer.
+    } else if stepped || hovered && crate::overlay::covers_messages(s) {
+        // The pointer is elsewhere, or the menu on the buttons covers the page.
         out = out.fill(theme::surface());
+    }
+    if stepped {
+        out = out.child(focus_frame(spot));
     }
     let menu_only = s.prefs.simple && !s.prefs.simple_hover;
     if menu_only && !message.is_deleted() && message.delivery == Delivery::Sent {
@@ -664,6 +669,18 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         out = out.child(toolbar(s, spot, message));
     }
     out
+}
+
+/// The line and the soft light around the message that the arrow keys went to, while the list has
+/// the keyboard.
+fn focus_frame(spot: &Spot) -> El {
+    let ring = |inset: f32, width, offset, color| {
+        el().pin(Some(inset), Some(inset), Some(inset), Some(inset))
+            .radius(8.0)
+            .focus_ring_for(super::list::viewport_key(spot), width, offset, color)
+            .focus_ring_always()
+    };
+    ring(4.0, 4.0, 1.0, theme::alpha(theme::link(), 0.3)).child(ring(0.0, 1.0, 0.0, theme::link()))
 }
 
 /// Whether the row only says that the reader hides the author.

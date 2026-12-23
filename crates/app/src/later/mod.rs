@@ -62,6 +62,8 @@ pub struct Ui {
     counted: f64,
     /// The items whose change is on its way to Slack, once for each change.
     sent: Vec<String>,
+    /// The items that changed while a list was on its way. The list can be older than that.
+    news: Vec<String>,
 }
 
 /// The two lists that Slack has.
@@ -97,6 +99,13 @@ impl Ui {
 
     fn item_mut(&mut self, key: &str) -> Option<&mut Item> {
         self.items.iter_mut().find(|item| item.key() == key)
+    }
+
+    /// Slack told about a change that a list on its way may not have.
+    fn note_news(&mut self, item: &Item) {
+        if self.feeds.iter().any(|feed| feed.busy) {
+            self.news.push(item.key());
+        }
     }
 
     /// Counts an item as another one, until Slack says its own numbers.
@@ -209,6 +218,12 @@ fn ask(s: &mut State, of: Of, more: bool) {
     s.ask("saved.list", params, move |s, result, _| {
         let feed = &mut s.later.feeds[of as usize];
         feed.busy = false;
+        let news = if s.later.feeds.iter().any(|feed| feed.busy) {
+            s.later.news.clone()
+        } else {
+            std::mem::take(&mut s.later.news)
+        };
+        let feed = &mut s.later.feeds[of as usize];
         let found = match result {
             Ok(found) => found,
             Err(error) => {
@@ -221,13 +236,18 @@ fn ask(s: &mut State, of: Of, more: bool) {
         feed.load = Load::Done;
         let next = found["response_metadata"]["next_cursor"].as_str();
         feed.next = next.filter(|next| !next.is_empty()).map(str::to_owned);
-        s.later.count(&found["counts"]);
+        if news.is_empty() {
+            s.later.count(&found["counts"]);
+        }
+        let is_old = |item: &Item| news.contains(&item.key());
         let items = found["saved_items"].as_array().into_iter().flatten();
-        let items: Vec<Item> = items.filter_map(Item::from_json).collect();
+        let items = items.filter_map(Item::from_json);
+        let items: Vec<Item> = items.filter(|item| !is_old(item)).collect();
         let old = if more {
             Vec::new()
         } else {
-            let here = |item: &mut Item| (item.kept == Kept::Saved) == (of == Of::Saved);
+            let here =
+                |item: &mut Item| !is_old(item) && (item.kept == Kept::Saved) == (of == Of::Saved);
             s.later.items.extract_if(.., here).collect()
         };
         for item in items {
@@ -334,6 +354,7 @@ pub fn landed(s: &mut State, event: &Event) {
         Event::Other { kind, value } => match kind.as_str() {
             "saved_added" | "saved_updated" | "saved_due" => {
                 if let Some(item) = Item::from_json(&value["saved"]) {
+                    s.later.note_news(&item);
                     // This can be the news of a change before the last one of the user.
                     if s.later.sent.contains(&item.key()) {
                         return;
@@ -350,6 +371,7 @@ pub fn landed(s: &mut State, event: &Event) {
             }
             "saved_deleted" => {
                 if let Some(item) = Item::from_json(&value["saved"]) {
+                    s.later.note_news(&item);
                     tell_message(s, &item, false);
                     let key = item.key();
                     let old = s.later.item(&key).cloned();

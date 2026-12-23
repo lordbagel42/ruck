@@ -243,3 +243,36 @@ fn news_of_another_device_shows() {
     tell(&mut window, "saved_deleted", &saved);
     assert_eq!(kept(&window), None);
 }
+
+#[test]
+fn a_list_that_was_on_its_way_does_not_undo_news() {
+    let mut window = window();
+    let items = part(&window.rt.state, Kept::Todo);
+    let [gone, done] = [0, 1].map(|at| items[at].clone());
+    let new = "1999999999.000100";
+    let news = [
+        ("saved_deleted", &gone, &*gone.ts, "to_do"),
+        ("saved_updated", &done, &*done.ts, "completed"),
+        ("saved_added", &gone, new, "to_do"),
+    ];
+    let news = news.map(|(kind, item, ts, state)| {
+        let value = serde_json::json!({"type": kind, "saved": {
+            "item_type": item.kind, "item_id": item.id, "ts": ts, "date_created": item.created,
+            "date_due": item.due, "date_completed": 0, "todo_state": state,
+        }});
+        let kind = kind.to_owned();
+        taut_slack::Event::Other { kind, value }
+    });
+    // Between two frames, so that the answer cannot come before the news.
+    window.run(|s, _| {
+        super::open(s);
+        for event in &news {
+            super::landed(s, event);
+        }
+    });
+    window.until("the list is here", |s| !s.later.feeds[0].busy);
+    let later = &window.rt.state.later;
+    assert!(later.item(&gone.key()).is_none());
+    assert_eq!(later.item(&done.key()).unwrap().kept, Kept::Done);
+    assert!(later.items.iter().any(|item| item.ts == new));
+}

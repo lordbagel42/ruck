@@ -70,6 +70,7 @@ pub fn start(launch: &Launch, folder: Option<PathBuf>, prefs: &mut Prefs) {
         TRACES.set(traces).ok();
     }
     allow(prefs);
+    crate::huddle::trace_steps();
     if sends {
         trace::upload(trace::server(None), folder);
     }

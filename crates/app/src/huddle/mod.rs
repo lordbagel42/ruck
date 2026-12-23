@@ -32,7 +32,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rune::{El, KeyEvent, SharedWindowSpec, TextEdit, Tx, WindowHandle};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
-use taut_huddle::{Call, Command, Credentials, Device, Devices, End, Fake, Voice};
+use taut_huddle::{Call, Command, Credentials, Device, Devices, End, Fake, Voice, Way};
 use taut_plugins::huddle_json;
 use taut_slack::engine::{Cmd, Event};
 use taut_slack::huddles::{self, Entry, Huddle, Peer, ReactionKind, Transcript};
@@ -836,13 +836,34 @@ fn tick_at_home(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Traces each step of every call, with all frames of its signaling socket. It happens on the
+/// thread of the call, so the times are exact, and the window does not wake for it.
+pub fn trace_steps() {
+    taut_huddle::observe(|step| {
+        let name = match step.way {
+            Way::Sent => "huddle sent",
+            Way::Received => "huddle received",
+            Way::Inside => "huddle step",
+        };
+        otel::event(name, |span| {
+            span.known("what", &step.what)
+                .set("attendee", &step.attendee)
+                .set("connection", step.connection);
+            for (key, value) in &step.details {
+                span.set(key, value);
+            }
+        });
+    });
+}
+
 fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> bool {
     use taut_huddle::Event as Heard;
     let me = s.store().me.clone();
     let Some(live) = &mut s.huddle.live else {
         return false;
     };
-    if !matches!(event, Heard::Levels(_) | Heard::Heard(_)) {
+    // The call itself traces its health, with more numbers.
+    if !matches!(event, Heard::Levels(_) | Heard::Heard(_) | Heard::Health(_)) {
         otel::event("huddle", |span| {
             span.set("room", &live.room).debug("event", &event);
         });

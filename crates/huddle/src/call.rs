@@ -31,6 +31,7 @@ use crate::{
     audio::Audio,
     film::{News, Sent, Studio},
     signal::{self, CONTENT, Duplex, Frame, Kind, Media, PingKind},
+    steps::{Steps, Way},
     turn::{self, News as Relayed, Relay},
     view::{self, Coded, Job},
 };
@@ -60,6 +61,15 @@ enum Stop {
     Lost(String),
 }
 
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::End(end) => write!(f, "{end:?}"),
+            Self::Lost(why) => write!(f, "lost: {why}"),
+        }
+    }
+}
+
 fn lost(error: impl std::fmt::Display) -> Stop {
     Stop::Lost(error.to_string())
 }
@@ -77,6 +87,10 @@ pub async fn run(
     };
     let (inside, news) = mpsc::unbounded_channel();
     let mut shared = Shared {
+        steps: Steps {
+            attendee: credentials.attendee.clone(),
+            connection: 0,
+        },
         credentials,
         audio,
         event,
@@ -94,7 +108,12 @@ pub async fn run(
     let mut wait = Duration::from_millis(500);
     loop {
         let mut connected = false;
-        let why = match connect(&mut shared, &mut inbox, &mut connected).await {
+        shared.steps.connection += 1;
+        let stop = connect(&mut shared, &mut inbox, &mut connected).await;
+        shared
+            .steps
+            .step("stop", &[("why", &stop), ("connected", &connected)]);
+        let why = match stop {
             Stop::End(why) => return end(shared.event, why),
             Stop::Lost(why) => why,
         };
@@ -123,6 +142,7 @@ fn end(mut event: Box<dyn FnMut(Event) + Send>, why: End) {
 /// What stays when the connection changes.
 struct Shared {
     credentials: Credentials,
+    steps: Steps,
     audio: Audio,
     event: Box<dyn FnMut(Event) + Send>,
     /// What we last said about the microphone.
@@ -161,6 +181,7 @@ enum Inside {
 impl Shared {
     /// Follows the commands that need no connection.
     fn settings(&mut self, command: Command) {
+        self.steps.step("command", &[("command", &command)]);
         match command {
             Command::Mute(muted) => self.audio.muted = muted,
             Command::Devices(devices) => self.audio.set_devices(devices),
@@ -216,10 +237,15 @@ impl Shared {
         match news {
             News::Frame(sent) => return Some(sent),
             News::Runs(width, height) => {
+                self.steps
+                    .step("camera runs", &[("width", &width), ("height", &height)]);
                 take.size = Some((width, height));
                 (self.event)(Event::Film(Filming::Runs(width, height)));
             }
             News::Ended(end) => {
+                let why = end.as_ref().err().map(ToString::to_string);
+                let why = why.unwrap_or_default();
+                self.steps.step("camera ended", &[("error", &why)]);
                 self.film = None;
                 (self.event)(Event::Film(match end {
                     Ok(()) => Filming::Ended,
@@ -234,6 +260,7 @@ impl Shared {
     async fn until_leave(&mut self, inbox: &mut Inbox) {
         while let Some(command) = inbox.recv().await {
             if matches!(command, Command::Leave) {
+                self.steps.step("command", &[("command", &command)]);
                 return;
             }
             self.settings(command);
@@ -244,6 +271,14 @@ impl Shared {
 /// Holds one connection until it stops.
 async fn connect(shared: &mut Shared, inbox: &mut Inbox, connected: &mut bool) -> Stop {
     let credentials = shared.credentials.clone();
+    let url = credentials.signaling_url.split('?').next();
+    shared.steps.step(
+        "open",
+        &[
+            ("server", &url.unwrap_or_default()),
+            ("audio_host", &credentials.audio_host),
+        ],
+    );
     let opened = tokio::select! {
         opened = timeout(CONNECT, open(&credentials)) => opened,
         () = shared.until_leave(inbox) => return Stop::End(End::Left),
@@ -253,6 +288,18 @@ async fn connect(shared: &mut Shared, inbox: &mut Inbox, connected: &mut bool) -
         Ok(Err(stop)) => return stop,
         Err(_) => return lost("the server did not answer"),
     };
+    let place = |address: std::io::Result<SocketAddr>| {
+        address.map_or_else(|error| error.to_string(), |at| at.to_string())
+    };
+    let server = match socket.get_ref() {
+        MaybeTlsStream::Plain(stream) => place(stream.peer_addr()),
+        MaybeTlsStream::Rustls(stream) => place(stream.get_ref().0.peer_addr()),
+        _ => String::new(),
+    };
+    shared.steps.step(
+        "socket opened",
+        &[("server", &server), ("local", &place(udp.local_addr()))],
+    );
     let mut link = match Link::new(shared, socket, udp) {
         Ok(link) => link,
         Err(stop) => return stop,
@@ -318,8 +365,14 @@ struct Link<'a> {
     patience: Option<Instant>,
     /// The way to the server is known, so the first offer can go out.
     ready: bool,
-    /// The packets that came from the server.
+    /// The packets that came from the server, and that went to it.
     packets: u32,
+    sent: u32,
+    /// The frames that came from the server, and those of them that only tell who is loud.
+    frames: u32,
+    levels: u32,
+    /// The last numbers of each line, for the log.
+    lines: BTreeMap<String, String>,
     /// When the WebRTC state wants to run again.
     wake: Instant,
     audio: Mid,
@@ -390,6 +443,10 @@ impl<'a> Link<'a> {
             patience: None,
             ready: false,
             packets: 0,
+            sent: 0,
+            frames: 0,
+            levels: 0,
+            lines: BTreeMap::new(),
             wake: now,
             audio: Mid::from("0"),
             pending: None,
@@ -453,11 +510,23 @@ impl<'a> Link<'a> {
                 message = self.socket.next() => match message {
                     Some(Ok(tungstenite::Message::Binary(bytes))) => {
                         self.heard = Instant::now();
-                        if let Some(frame) = Frame::decode_frame(&bytes) {
-                            self.frame(frame).await?;
+                        self.frames += 1;
+                        let Some(frame) = Frame::decode_frame(&bytes) else {
+                            self.shared.steps.unreadable(&bytes);
+                            continue;
+                        };
+                        if frame.kind == Kind::AudioMetadata as i32 {
+                            // Several come each second, so the log only gets their count.
+                            self.levels += 1;
+                        } else {
+                            self.shared.steps.frame(Way::Received, &frame, &bytes);
                         }
+                        self.frame(frame).await?;
                     }
                     Some(Ok(tungstenite::Message::Close(close))) => {
+                        let reason = close.as_ref().map(|close| close.to_string());
+                        let reason = reason.unwrap_or_default();
+                        self.shared.steps.step("socket closed", &[("reason", &reason)]);
                         let code = close.map_or(1000, |close| u16::from(close.code));
                         return Err(match code {
                             4410 => Stop::End(End::Over),
@@ -476,7 +545,10 @@ impl<'a> Link<'a> {
                     self.ping().await?;
                 }
                 command = inbox.recv() => match command {
-                    None | Some(Command::Leave) => return Err(Stop::End(End::Left)),
+                    None | Some(Command::Leave) => {
+                        self.shared.steps.step("leave", &[]);
+                        return Err(Stop::End(End::Left));
+                    }
                     Some(command) => self.command(command).await?,
                 },
                 Some(news) = self.shared.news.recv() => self.inside(news).await?,
@@ -488,7 +560,9 @@ impl<'a> Link<'a> {
     }
 
     async fn send(&mut self, frame: Frame) -> Result<(), Stop> {
-        let message = tungstenite::Message::Binary(frame.encode_frame().into());
+        let bytes = frame.encode_frame();
+        self.shared.steps.frame(Way::Sent, &frame, &bytes);
+        let message = tungstenite::Message::Binary(bytes.into());
         self.socket.send(message).await.map_err(lost)
     }
 
@@ -534,6 +608,9 @@ impl<'a> Link<'a> {
     async fn inside(&mut self, news: Inside) -> Result<(), Stop> {
         match news {
             Inside::Ask(stream) => {
+                self.shared
+                    .steps
+                    .step("ask for whole picture", &[("stream", &stream)]);
                 let view = self.views.iter().find(|view| view.stream == stream);
                 if let Some(view) = view
                     && let Some(mut writer) = self.rtc.writer(view.mid)
@@ -597,6 +674,9 @@ impl<'a> Link<'a> {
             let (user, password) = (user.unwrap_or_default(), password.unwrap_or_default());
             let now = Instant::now();
             self.relay = Some(Relay::new(server, user, password, now).map_err(lost)?);
+            self.shared
+                .steps
+                .step("ask relay for a place", &[("relay", &server)]);
             self.patience = Some(now + RELAY);
             self.pass_on();
             return Ok(());
@@ -606,6 +686,9 @@ impl<'a> Link<'a> {
 
     /// Takes the way without a relay.
     fn go_direct(&mut self) -> Result<(), Stop> {
+        self.shared
+            .steps
+            .step("go without relay", &[("local", &self.local)]);
         self.relay = None;
         self.patience = None;
         let own = Candidate::host(self.local, "udp").map_err(lost)?;
@@ -931,6 +1014,9 @@ impl<'a> Link<'a> {
         self.pass_on();
         match news {
             Ok(Some(Relayed::Ready(address))) if self.patience.take().is_some() => {
+                self.shared
+                    .steps
+                    .step("relay is ready", &[("address", &address)]);
                 let own = Candidate::relayed(address, self.local, "udp").map_err(lost)?;
                 self.rtc.add_local_candidate(own);
                 self.ready = true;
@@ -941,7 +1027,10 @@ impl<'a> Link<'a> {
                 None => Ok(()),
             },
             Ok(_) => Ok(()),
-            Err(_) if self.patience.is_some() => self.go_direct(),
+            Err(error) if self.patience.is_some() => {
+                self.shared.steps.step("relay failed", &[("error", &error)]);
+                self.go_direct()
+            }
             Err(error) => Err(lost(error)),
         }
     }
@@ -1024,6 +1113,7 @@ impl<'a> Link<'a> {
                     return Ok(());
                 }
                 Output::Transmit(send) => {
+                    self.sent += 1;
                     let relay = self.relay.as_mut();
                     if let Some(relay) = relay.filter(|it| it.address == Some(send.source)) {
                         let sent = relay.send(send.destination, &send.contents, Instant::now());
@@ -1036,12 +1126,17 @@ impl<'a> Link<'a> {
                 }
                 Output::Event(str0m::Event::Connected) => {
                     self.connected = true;
+                    self.shared.steps.step("sound flows", &[]);
                     (self.shared.event)(Event::Connected);
                     self.roll();
                 }
-                Output::Event(str0m::Event::IceConnectionStateChange(
-                    IceConnectionState::Disconnected,
-                )) => {
+                Output::Event(str0m::Event::IceConnectionStateChange(state)) => {
+                    self.shared
+                        .steps
+                        .step("ice", &[("state", &format_args!("{state:?}"))]);
+                    if state != IceConnectionState::Disconnected {
+                        continue;
+                    }
                     let refused = self.relay.as_ref().and_then(|relay| relay.refused.as_ref());
                     let why = refused.map(|refused| format!(": {refused}"));
                     let why = why.unwrap_or_default();
@@ -1071,6 +1166,10 @@ impl<'a> Link<'a> {
                     }
                 }
                 Output::Event(str0m::Event::KeyframeRequest(request)) => {
+                    let kind = format!("{:?}", request.kind);
+                    self.shared
+                        .steps
+                        .step("server asks for whole picture", &[("kind", &kind)]);
                     if let Some(take) = &self.shared.film
                         && Some(request.mid) == self.camera
                     {
@@ -1087,21 +1186,43 @@ impl<'a> Link<'a> {
                         take.studio.limit((estimate.as_f64() * 0.0009) as u32);
                     }
                 }
-                Output::Event(str0m::Event::MediaIngressStats(stats))
-                    if stats.mid == self.audio =>
-                {
-                    self.jitter = Duration::from_micros(u64::from(stats.jitter) * 1000 / 48);
-                    self.lost[0] = stats.loss.unwrap_or(0.0);
+                Output::Event(str0m::Event::MediaIngressStats(stats)) => {
+                    if stats.mid == self.audio {
+                        self.jitter = Duration::from_micros(u64::from(stats.jitter) * 1000 / 48);
+                        self.lost[0] = stats.loss.unwrap_or(0.0);
+                    }
+                    self.lines.insert(
+                        format!("from {}", self.line(stats.mid)),
+                        format!(
+                            "{} packets, {} bytes, loss {:?}, asked for {} whole pictures and {} \
+                             packets again",
+                            stats.packets, stats.bytes, stats.loss, stats.plis, stats.nacks
+                        ),
+                    );
                 }
-                Output::Event(str0m::Event::MediaEgressStats(stats)) if stats.mid == self.audio => {
-                    self.lost[1] = stats.loss.unwrap_or(0.0);
+                Output::Event(str0m::Event::MediaEgressStats(stats)) => {
+                    if stats.mid == self.audio {
+                        self.lost[1] = stats.loss.unwrap_or(0.0);
+                    }
+                    if Some(stats.mid) == self.camera {
+                        self.seen = stats.packets > 0 && stats.remote.is_some();
+                    }
+                    self.lines.insert(
+                        format!("to {}", self.line(stats.mid)),
+                        format!(
+                            "{} packets, {} bytes, loss {:?}, reported {}",
+                            stats.packets,
+                            stats.bytes,
+                            stats.loss,
+                            stats.remote.is_some()
+                        ),
+                    );
                 }
-                Output::Event(str0m::Event::MediaEgressStats(stats))
-                    if Some(stats.mid) == self.camera =>
-                {
-                    self.seen = stats.packets > 0 && stats.remote.is_some();
-                }
-                Output::Event(str0m::Event::PeerStats(stats)) if self.connected => {
+                Output::Event(str0m::Event::PeerStats(stats)) => {
+                    self.tell_health(&stats);
+                    if !self.connected {
+                        continue;
+                    }
                     let pair = stats.selected_candidate_pair;
                     (self.shared.event)(Event::Health(Health {
                         latency: pair
@@ -1120,6 +1241,44 @@ impl<'a> Link<'a> {
         }
     }
 
+    /// What a line of the connection carries, for the log.
+    fn line(&self, mid: Mid) -> String {
+        if mid == self.audio {
+            return "sound".to_owned();
+        }
+        if Some(mid) == self.camera {
+            return "camera".to_owned();
+        }
+        let view = self.views.iter().find(|view| view.mid == mid);
+        view.map_or_else(|| mid.to_string(), |view| format!("stream {}", view.stream))
+    }
+
+    /// Tells the log once a second what flowed until now, also while nothing does.
+    fn tell_health(&mut self, stats: &str0m::stats::PeerStats) {
+        let lines = std::mem::take(&mut self.lines);
+        let lines: Vec<_> = lines
+            .iter()
+            .map(|(at, what)| format!("{at}: {what}"))
+            .collect();
+        let rate = stats.bwe_tx.map(|rate| rate.to_string());
+        let latency = stats.selected_candidate_pair.as_ref();
+        let latency = latency.and_then(|pair| pair.current_round_trip_time);
+        self.shared.steps.step(
+            "health",
+            &[
+                ("packets_received", &self.packets),
+                ("packets_sent", &self.sent),
+                ("frames_received", &self.frames),
+                ("of_them_levels", &self.levels),
+                ("ms_since_last_frame", &self.heard.elapsed().as_millis()),
+                ("latency", &format_args!("{latency:?}")),
+                ("jitter", &format_args!("{:?}", self.jitter)),
+                ("room_to_send", &rate.unwrap_or_default()),
+                ("lines", &lines.join("\n")),
+            ],
+        );
+    }
+
     /// Tells the server that we go, and gives it a moment to answer.
     async fn leave(&mut self) {
         let frame = Frame {
@@ -1132,8 +1291,10 @@ impl<'a> Link<'a> {
         let answer = async {
             while let Some(Ok(message)) = self.socket.next().await {
                 if let tungstenite::Message::Binary(bytes) = message
-                    && Frame::decode_frame(&bytes).is_some_and(|f| f.leave_ack.is_some())
+                    && let Some(frame) = Frame::decode_frame(&bytes)
+                    && frame.leave_ack.is_some()
                 {
+                    self.shared.steps.frame(Way::Received, &frame, &bytes);
                     return;
                 }
             }

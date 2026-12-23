@@ -94,7 +94,7 @@ fn topic(name: &str) -> Option<Topic> {
         "key" => Topic::Keys,
         "notification" => Topic::Notifications,
         "download" => Topic::Downloads,
-        "huddle" => Topic::Huddles,
+        "huddle" | "huddle step" | "huddle sent" | "huddle received" => Topic::Huddles,
         "play" | "player" => Topic::Media,
         "file" | "upload" | "fetch" | "picture" => Topic::Requests,
         // A method of Slack.

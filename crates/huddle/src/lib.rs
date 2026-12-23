@@ -26,6 +26,7 @@ mod playout;
 pub mod signal;
 #[cfg(test)]
 mod speed;
+mod steps;
 pub mod turn;
 mod view;
 
@@ -36,6 +37,7 @@ pub use film::{Film, Input, cameras, screens};
 pub use mix::Mixer;
 pub use picture::{Picture, Pool, Show};
 use std::time::Duration;
+pub use steps::{Step, Way, observe};
 use tokio::sync::mpsc;
 pub use view::Watch;
 
@@ -173,6 +175,34 @@ pub enum Command {
     /// Plays a short sound that only the user hears.
     TestSpeaker,
     Leave,
+}
+
+impl std::fmt::Display for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Mute(on) => write!(f, "mute {on}"),
+            Self::Devices(it) => write!(f, "devices {:?} and {:?}", it.input, it.output),
+            // The frame that carries it is a step of its own.
+            Self::Send { topic, data, .. } => write!(f, "send {} bytes to {topic}", data.len()),
+            Self::Watch(watches) => {
+                let streams = watches.iter().map(|watch| watch.stream);
+                write!(f, "watch {:?}", streams.collect::<Vec<_>>())
+            }
+            Self::Film(None) => f.write_str("stop own video"),
+            Self::Film(Some(film)) => {
+                let (width, height) = film.most;
+                let (fps, kbps) = (film.fps, film.kbps);
+                write!(
+                    f,
+                    "send {:?} with up to {width}x{height}, {fps} a second, {kbps} kbit/s",
+                    film.input
+                )
+            }
+            Self::Listen(on) => write!(f, "listen {on}"),
+            Self::TestSpeaker => f.write_str("test speaker"),
+            Self::Leave => f.write_str("leave"),
+        }
+    }
 }
 
 /// A running call. The call ends when this is dropped.

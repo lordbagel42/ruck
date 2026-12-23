@@ -43,16 +43,16 @@ create index if not exists spans_at on spans (at);
 def ask(path, method="GET"):
     key = os.environ.get("TAUT_ADMIN_KEY")
     if not key:
-        sys.exit("tn: set TAUT_ADMIN_KEY. In an orb, it is a secret of raygen's.")
-    headers = {"Authorization": f"Bearer {key}", "User-Agent": "tn"}
+        sys.exit("ruck: set TAUT_ADMIN_KEY. In an orb, it is a secret of raygen's.")
+    headers = {"Authorization": f"Bearer {key}", "User-Agent": "ruck"}
     request = urllib.request.Request(f"{SERVER}/v1/{path}", method=method, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=60) as answer:
             return answer.read()
     except urllib.error.HTTPError as error:
-        sys.exit(f"tn: {method} {path}: {error.code} {error.read().decode(errors='replace')}")
+        sys.exit(f"ruck: {method} {path}: {error.code} {error.read().decode(errors='replace')}")
     except urllib.error.URLError as error:
-        sys.exit(f"tn: no answer from {SERVER}: {error.reason}")
+        sys.exit(f"ruck: no answer from {SERVER}: {error.reason}")
 
 
 # ---- the copy on this computer ----
@@ -110,7 +110,7 @@ def keep(db, name, batch):
         try:
             line = json.loads(line)
         except ValueError:
-            print(f"tn: {name} has a line that is not JSON", file=sys.stderr)
+            print(f"ruck: {name} has a line that is not JSON", file=sys.stderr)
             continue
         if line["kind"] == "source":
             source = line
@@ -280,7 +280,7 @@ def find(args, db):
         if count > len(rows):
             print(f"The newest {len(rows)} of {count}. --limit shows more.", file=sys.stderr)
         if not rows:
-            print("Nothing. Is --range long enough? `tn sessions` says what there is.",
+            print("Nothing. Is --range long enough? `ruck sessions` says what there is.",
                   file=sys.stderr)
 
     out(args, rows, lines)
@@ -326,7 +326,7 @@ def stats(args, db):
 def look_up(args, db):
     """A span or a trace by the start of its ID."""
     if not re.fullmatch(r"[0-9a-f]{4,32}", args.id):
-        sys.exit("tn: that is not the ID of a span or a trace")
+        sys.exit("ruck: that is not the ID of a span or a trace")
     # A span can be here while the rest of its trace is not.
     for since in (3600, args.range):
         until = args.until or time.time()
@@ -337,10 +337,10 @@ def look_up(args, db):
         if found:
             break
     else:
-        sys.exit("tn: no such span. A longer --range looks further back.")
+        sys.exit("ruck: no such span. A longer --range looks further back.")
     one = next((row for row in found if row["span"].startswith(args.id)), found[0])
     if len({row["trace"] for row in found}) > 1:
-        sys.exit("tn: more than one trace starts like this, so write more of the ID")
+        sys.exit("ruck: more than one trace starts like this, so write more of the ID")
     return one
 
 
@@ -409,7 +409,7 @@ def full_report(id_):
         return id_
     found = [row["id"] for row in json.loads(ask("reports")) if row["id"].startswith(id_)]
     if len(found) != 1:
-        sys.exit(f"tn: {len(found)} of the newest reports start with {id_}")
+        sys.exit(f"ruck: {len(found)} of the newest reports start with {id_}")
     return found[0]
 
 
@@ -460,7 +460,7 @@ def sql(args, db):
     try:
         rows = db.execute(args.query).fetchall()
     except sqlite3.Error as error:
-        sys.exit(f"tn: {error}")
+        sys.exit(f"ruck: {error}")
     if rows:
         out(args, rows, lambda: table(
             [rows[0].keys()] + [[short(cell, 120) if isinstance(cell, str) else cell
@@ -490,7 +490,7 @@ def main():
     which.add_argument("--min-ms", type=int, help="only what took this long")
     which.add_argument("--session", help="the start of its ID")
 
-    parser = argparse.ArgumentParser(prog="tn", description=__doc__,
+    parser = argparse.ArgumentParser(prog="ruck", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
 

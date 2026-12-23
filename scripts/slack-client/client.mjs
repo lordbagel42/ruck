@@ -71,8 +71,8 @@ const enterprise = process.env.ENTERPRISE && {
   name: 'Test Organization',
   url: 'https://test-organization.enterprise.slack.com/',
   domain: 'test-organization',
-  token: 'xoxc-mock-org-' + ME,
-  enterprise_api_token: 'xoxc-mock-org-' + ME,
+  token: `xoxc-mock-org-${ME}`,
+  enterprise_api_token: `xoxc-mock-org-${ME}`,
   user_id: 'W0ME',
 }
 // Answers name the mock's address, which the page must see as Slack's.
@@ -114,7 +114,7 @@ await context.addCookies([
   { name: 'lc', value: String(LC), domain: '.slack.com', path: '/' },
   {
     name: 'd',
-    value: 'xoxd-mock-' + ME,
+    value: `xoxd-mock-${ME}`,
     domain: '.slack.com',
     path: '/',
     httpOnly: true,
@@ -152,7 +152,7 @@ await context.addInitScript(
             name: 'Test Workspace',
             url: 'https://test-workspace.slack.com/',
             domain: 'test-workspace',
-            token: 'xoxc-mock-' + ME,
+            token: `xoxc-mock-${ME}`,
             user_id: ME,
             user_locale: 'en-US',
             icon,
@@ -177,8 +177,8 @@ await context.route('**/*', async (route) => {
   const asset = async (path) => {
     const r = await fetch(new URL(path, MOCK), {
       headers: {
-        cookie: 'd=xoxd-mock-' + ME,
-        authorization: 'Bearer xoxc-mock-' + ME,
+        cookie: `d=xoxd-mock-${ME}`,
+        authorization: `Bearer xoxc-mock-${ME}`,
       },
     })
     return route.fulfill({
@@ -218,7 +218,7 @@ await context.route('**/*', async (route) => {
       }
     if (opt.calls && new RegExp(opt.calls).test(method))
       console.log('CALL', method, JSON.stringify({ ...form, token: undefined }))
-    const token = (enterprise && form.token) || 'xoxc-mock-' + ME
+    const token = (enterprise && form.token) || `xoxc-mock-${ME}`
     form.token = token
     // A form with files goes on as it is.
     const kind = req.headers()['content-type'] ?? ''
@@ -226,8 +226,8 @@ await context.route('**/*', async (route) => {
     const real = await fetch(`${MOCK}/api/${method}${url.search}`, {
       method: 'POST',
       headers: {
-        cookie: 'd=xoxd-mock-' + ME,
-        authorization: 'Bearer ' + token,
+        cookie: `d=xoxd-mock-${ME}`,
+        authorization: `Bearer ${token}`,
         'content-type': files ? kind : 'application/x-www-form-urlencoded',
       },
       body: files
@@ -271,29 +271,29 @@ await context.route('**/*', async (route) => {
     try {
       body = JSON.parse(req.postData() ?? '{}')
     } catch {}
-    if (opt.calls && new RegExp(opt.calls).test('~' + what))
+    if (opt.calls && new RegExp(opt.calls).test(`~${what}`))
       console.log(
         'CALL',
-        '~' + what,
+        `~${what}`,
         JSON.stringify({ ...body, token: undefined })
       )
-    body.token = (enterprise && body.token) || 'xoxc-mock-' + ME
+    body.token = (enterprise && body.token) || `xoxc-mock-${ME}`
     const place = enterprise ? url.pathname.split('/')[2] : TEAM
     if (enterprise)
       tokens.add(`~${what} ${body.token.includes('-org-')} ${place}`)
     let json = await fetch(`${MOCK}/cache/${place}/${what}`, {
       method: 'POST',
-      headers: { cookie: 'd=xoxd-mock-' + ME },
+      headers: { cookie: `d=xoxd-mock-${ME}` },
       body: JSON.stringify(body),
     }).then((r) => r.json())
     const known = json.ok
     if (!known) json = stubs.edge(what, body)
-    seen['~' + what] ??= {
+    seen[`~${what}`] ??= {
       n: 0,
       known: known ? 'mock' : json.empty ? 'EMPTY' : 'stub',
       form: JSON.stringify(body).slice(0, 300),
     }
-    seen['~' + what].n++
+    seen[`~${what}`].n++
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -327,9 +327,9 @@ await context.route('**/*', async (route) => {
 })
 await context.routeWebSocket(/slack\.com/, (ws) => {
   const params = new URL(ws.url()).searchParams
-  if (!enterprise) params.set('token', 'xoxc-mock-' + ME)
+  if (!enterprise) params.set('token', `xoxc-mock-${ME}`)
   const real = new WebSocket(`${MOCK.replace('http', 'ws')}/rtm?${params}`, {
-    headers: { cookie: 'd=xoxd-mock-' + ME },
+    headers: { cookie: `d=xoxd-mock-${ME}` },
   })
   const queue = []
   real.onopen = () => {
@@ -350,7 +350,7 @@ async function open() {
     'console',
     (m) => ['error', 'warning'].includes(m.type()) && err(m.text())
   )
-  page.on('pageerror', (e) => err('PAGE ' + (e.stack ?? e.message)))
+  page.on('pageerror', (e) => err(`PAGE ${e.stack ?? e.message}`))
   page.setDefaultTimeout(8000)
   await page.goto(`https://app.slack.com/client/${TEAM}/C0001GENERAL`, {
     waitUntil: 'domcontentloaded',
@@ -417,7 +417,7 @@ async function perform(file) {
     // One line for each request, which reads well in a diff.
     const lines = done.map(
       ({ act, requests }) =>
-        `{"act": "${act}", "requests": [\n${requests.map((one) => '  ' + JSON.stringify(one)).join(',\n')}\n]}`
+        `{"act": "${act}", "requests": [\n${requests.map((one) => `  ${JSON.stringify(one)}`).join(',\n')}\n]}`
     )
     fs.writeFileSync(file, `[\n${lines.join(',\n')}\n]\n`)
     await page.screenshot({ path: `${outDir}/${name}.png` })
@@ -451,7 +451,7 @@ function css(selector) {
       r = e.getBoundingClientRect(),
       out = {
         element: e.className,
-        text: e.innerText?.slice(0, 40),
+        text: e.textContent?.slice(0, 40),
         box: [r.x, r.y, r.width, r.height].join(' '),
       }
     for (const key of style)

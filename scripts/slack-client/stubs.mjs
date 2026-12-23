@@ -3,21 +3,21 @@ import fs from 'node:fs'
 const MOCK = process.env.MOCK ?? 'http://127.0.0.1:4040',
   ME = 'U0ME',
   TEAM = 'T0MOCK0001'
-const plain = 'xoxc-mock-' + ME
+const plain = `xoxc-mock-${ME}`
 const ask = (method, args, token) =>
   fetch(`${MOCK}/api/${method}`, {
     method: 'POST',
     headers: {
-      cookie: 'd=xoxd-mock-' + ME,
+      cookie: `d=xoxd-mock-${ME}`,
       // The client did not ask this.
       'x-mock-unseen': '1',
-      authorization: 'Bearer ' + token,
+      authorization: `Bearer ${token}`,
       'content-type': 'application/x-www-form-urlencoded',
     },
     body: new URLSearchParams({ token, ...args }),
   }).then((r) => r.json())
 async function call(method, args = {}) {
-  const whole = process.env.ENTERPRISE && 'xoxc-mock-org-' + ME
+  const whole = process.env.ENTERPRISE && `xoxc-mock-org-${ME}`
   const answer = await ask(method, args, whole || plain)
   return whole && !answer.ok ? ask(method, args, plain) : answer
 }
@@ -297,7 +297,7 @@ export default {
     results: users,
     response_metadata: {},
   }),
-  'users.info': (_, form) => ({
+  'users.info': () => ({
     ok: true,
     results: users,
     users,

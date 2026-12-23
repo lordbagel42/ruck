@@ -46,9 +46,15 @@ if [ -f "$dmg" ]; then
 	echo "$server/$image"
 fi
 put "latest/$platform.json" "$offer" application/json
-# What's new in the app shows the commits that a user notices.
+# What's new in the app shows the commits that a user notices, and the first version that has each.
+old=$(curl -fsS "$server/update/whats-new")
+version=$(jq -r '"\(.version) (build \(.build))"' "$offer")
 git -C "$here" log -300 --format='%ct %s' -- .. |
-	jq -Rn '[inputs | capture("^(?<at>[0-9]+) (?<kind>feat|fix|perf)(\\([^)]*\\))?: (?<text>.+)$")
-		| .at |= tonumber | .text |= (.[:1] | ascii_upcase) + .[1:]] | .[:100]' >"$news"
+	jq -Rn --argjson old "$old" --arg version "$version" '
+		($old | map({"\(.at) \(.text)": (.version // "")}) | add) as $known
+		| [inputs | capture("^(?<at>[0-9]+) (?<kind>feat|fix|perf)(\\([^)]*\\))?: (?<text>.+)$")
+		| .at |= tonumber | .text |= (.[:1] | ascii_upcase) + .[1:]
+		| .version = ($known["\(.at) \(.text)"] // $version)
+		| if .version == "" then del(.version) else . end] | .[:100]' >"$news"
 put latest/whats-new.json "$news" application/json
 curl -fsS "$server/update/$platform"

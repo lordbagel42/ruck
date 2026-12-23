@@ -18,6 +18,9 @@ pub struct Change {
     /// `feat`, `fix` or `perf`.
     pub kind: String,
     pub text: String,
+    /// The first version that has it.
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 #[derive(Default)]
@@ -157,7 +160,11 @@ fn line(change: &Change, is_new: bool) -> El {
             .color(theme::link())
             .pt(1.0)
     });
-    row()
+    let line = match &change.version {
+        Some(version) => row().help(format!("Ruck {version}")),
+        None => row(),
+    };
+    line.key(format!("news-{}-{}", change.at, change.text))
         .w_full()
         .py(3.0)
         .gap(8.0)
@@ -181,6 +188,7 @@ pub fn sample(s: &mut State) {
         at: now - hours * 3600,
         kind: kind.into(),
         text: text.into(),
+        version: Some("0.1.0 (build 202612230039)".into()),
     };
     let changes = vec![
         change(-1, "feat", "A later build has this"),

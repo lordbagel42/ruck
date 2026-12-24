@@ -604,7 +604,12 @@ fn members(s: &State, channel: &Channel) -> El {
                     people.len(),
                     PERSON,
                     move |_: &State, at| keys[at].to_string().into(),
-                    move |s: &State, at| person(s, &people[at]),
+                    move |s: &State, at| {
+                        let id = &people[at];
+                        person(s, id)
+                            .hover_group()
+                            .children(channel_admin::member_button(s, &s.details.channel, id))
+                    },
                 )
                 .virtual_row_heights(|_: &State, _| PERSON),
         )

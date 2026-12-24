@@ -935,6 +935,58 @@ fn a_channel_can_keep_broadcasts_quiet() {
 }
 
 #[test]
+fn member_actions_confirm_before_changing_roles_or_membership() {
+    use crate::details;
+    let mut window = Window::new();
+    let code = Id::new("C0004CODE");
+    window.run(|s, tx| details::open(s, &code, details::Tab::Members, tx));
+    window.until("members and managers", |s| {
+        s.admin.knows().0 == 1 && s.store().members(&code).is_some()
+    });
+    assert!(window.rt.find("member-menu-U0ME").is_none());
+    let key = window
+        .rt
+        .elements()
+        .into_iter()
+        .find_map(|e| {
+            let key = e.key?;
+            key.starts_with("member-menu-").then_some(key)
+        })
+        .unwrap();
+    let id = Id::new(key.trim_start_matches("member-menu-"));
+    for count in [2, 1] {
+        window.click(&key);
+        window.click("menu-0-0");
+        assert!(matches!(window.rt.state.overlay, Some(Overlay::Confirm(_))));
+        window.click("confirm-ok");
+        window.until("manager change", |s| s.admin.knows().0 == count);
+    }
+    window.click(&key);
+    window.click("menu-0-1");
+    window.click("confirm-cancel");
+    assert!(
+        window
+            .rt
+            .state
+            .mock
+            .as_ref()
+            .unwrap()
+            .members(&code)
+            .contains(&id.to_string())
+    );
+    window.click(&key);
+    window.click("menu-0-1");
+    window.click("confirm-ok");
+    window.until("member removed", |s| {
+        s.store()
+            .members(&code)
+            .is_some_and(|ids| !ids.contains(&id))
+    });
+    window.click(ME);
+    assert!(matches!(window.rt.state.pane, Some(Pane::Profile(..))));
+}
+
+#[test]
 fn a_channels_rules_change_from_its_details() {
     use crate::channel_admin::{self, Window as Rules};
     use crate::details;

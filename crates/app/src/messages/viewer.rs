@@ -4,8 +4,8 @@
 use std::cell::Cell;
 
 use rune::{
-    AnimExt, Cursor, Curve, Cx, Drag, Easing, El, Key, KeyEvent, MagnifyEvent, Phase, SurfaceFit,
-    Tx, WheelEvent, col, el, row, spacer, text,
+    AnimExt, Cursor, Curve, Cx, Drag, Easing, El, Key, KeyEvent, MagnifyEvent, Phase, PointerPress,
+    SurfaceFit, Tx, WheelEvent, col, el, row, spacer, text,
 };
 use taut_slack::body::{Block, Picture};
 use taut_slack::model::{ChannelKind, File, Message};
@@ -613,6 +613,74 @@ fn view_details(s: &mut State, tx: &mut Tx) {
     super::opened(s, tx);
 }
 
+fn picture_menu(s: &mut State, press: PointerPress, tx: &mut Tx) {
+    let at = [press.x, press.y];
+    let ui = &s.messages.viewer;
+    let Some(shot) = &ui.now else { return };
+    let link = shot
+        .file()
+        .map(|file| file.permalink.as_str())
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| shot.url())
+        .to_owned();
+    let mut rows = Vec::new();
+    if shot.file().is_some() && !link.is_empty() {
+        let title = shot.title().to_owned();
+        let share = link.clone();
+        rows.push(
+            Item::plain("Share file…", move |s, tx| {
+                crate::composer::forward::open_link(s, &title, share.clone(), tx);
+            })
+            .into(),
+        );
+    }
+    let image = s
+        .pictures
+        .get_full(shot.url())
+        .filter(|p| p.size().is_some());
+    let loading = image.is_none();
+    rows.push(
+        Item::plain("Copy image", move |_s, tx| {
+            let Some(image) = &image else { return };
+            let pixels = image.pixels().clone();
+            let offer =
+                rune::ClipboardOffer::new().mime_lazy("image/png", move || pixels.to_png().ok());
+            tx.copy_formats_then(offer, |s: &mut State, result, tx| {
+                if result.is_err() {
+                    s.toast("Could not copy the image".into(), tx);
+                }
+            });
+        })
+        .off(loading)
+        .into(),
+    );
+    rows.push(
+        Item::plain("Copy link to file", move |s, tx| {
+            menus::copy(s, link.clone(), "the link", tx)
+        })
+        .into(),
+    );
+    rows.push(Item::plain("Download", save).into());
+    if let Some((channel, _)) = &ui.place
+        && let Some(message) = message_of(s, &s.store())
+    {
+        let (channel, ts, saved) = (channel.clone(), message.ts, message.saved);
+        let label = if saved {
+            "Remove from Later"
+        } else {
+            "Save for later"
+        };
+        rows.push(
+            Item::plain(label, move |s, _| {
+                let cmd = s.store_mut().save_for_later(&channel, ts, !saved);
+                s.send(cmd);
+            })
+            .into(),
+        );
+    }
+    menus::show(s, rows, at, tx);
+}
+
 fn more(s: &mut State, tx: &mut Tx) {
     let ui = &s.messages.viewer;
     let mut rows: Vec<Row> = Vec::new();
@@ -775,6 +843,7 @@ fn picture(s: &State, shot: &Shot) -> El {
     let motion = || Curve::tween(0.2, Easing::EASE_OUT).blend(rune::Blend::Auto);
     let mut picture = el()
         .key(format!("viewer-{}", shot.name()))
+        .on_secondary_press(picture_menu)
         .size(size[0] * least, size[1] * least)
         .role("img")
         .label(match shot.file() {

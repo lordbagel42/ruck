@@ -79,6 +79,9 @@ pub const SCENES: &[Scene] = &[
     ("details-members", |s| {
         s.scene = Some(|s, tx| details::open_here(s, details::Tab::Members, tx));
     }),
+    ("member-actions", |s| {
+        s.scene = Some(|s, tx| details::open(s, &"C0004CODE".into(), details::Tab::Members, tx));
+    }),
     ("details-tabs", |s| {
         s.scene = Some(|s, tx| details::open_here(s, details::Tab::Tabs, tx));
     }),

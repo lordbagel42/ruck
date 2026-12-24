@@ -528,11 +528,11 @@ pub fn alert(error: &str) -> El {
 
 /// A [`button`] for tight places, such as the footer of the message box.
 pub fn small_button(key: impl IntoMemoKey, label: &str, look: Look) -> El {
-    face(key, label, look)
-        .h(28.0)
-        .min_w(56.0)
-        .radius(4.0)
-        .child(text(label).font(theme::LABEL_BOLD).color(look.text()))
+    small_face(key, label, look).child(text(label).font(theme::LABEL_BOLD).color(look.text()))
+}
+
+pub fn small_face(key: impl IntoMemoKey, label: &str, look: Look) -> El {
+    face(key, label, look).h(28.0).min_w(56.0).radius(4.0)
 }
 
 /// A one-line text field in a dialog, with its label above.

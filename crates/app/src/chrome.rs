@@ -628,13 +628,19 @@ pub fn open_workspace_menu(s: &mut State, tx: &mut Tx) {
                 };
                 vec![
                     Row::Heading("Tools".into()),
-                    link("Customize workspace", "customize"),
-                    link("Workspace analytics", "stats"),
+                    link("Analytics", "stats"),
+                    link("Workflow Builder", "workflows"),
                     Row::Line,
                     Row::Heading("Settings".into()),
-                    link("Workspace settings", "admin/settings"),
+                    link("Organization", "admin/settings"),
+                    link("Workspace", "admin/settings"),
+                    Row::Line,
+                    Row::Heading("Administration".into()),
+                    link("Manage installed apps", "apps/manage"),
+                    link("Manage workflows", "workflows"),
+                    link("Manage channels", "admin/channels"),
                     link("Manage members", "admin"),
-                    link("Manage apps", "apps/manage"),
+                    link("Audit logs", "admin/audit_logs"),
                 ]
             })
             .into(),

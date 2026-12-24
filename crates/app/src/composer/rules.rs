@@ -179,7 +179,7 @@ pub fn divider(edit: &mut TextEdit) {
 /// Makes links of the web addresses in the text, as they are now. This is no step of its own for
 /// an undo.
 pub fn addresses(edit: &mut TextEdit) {
-    if !edit.text.contains("://") {
+    if !edit.text.contains('.') && !edit.text.contains("://") {
         return;
     }
     let caret = edit.focus;
@@ -198,7 +198,10 @@ pub fn addresses(edit: &mut TextEdit) {
         let shown = &edit.text[mark.start..mark.end];
         let touches = mark.start < caret && caret <= mark.end;
         let near = touches || word.start <= mark.start && mark.end <= word.end;
-        !(near && shown.contains("://") && (touches || shown == url))
+        let bare = url.strip_prefix("http://").is_some_and(|host| {
+            host == shown || touches && (shown.starts_with(host) || host.starts_with(shown))
+        });
+        !(near && (bare || shown.contains("://") && (touches || shown == url)))
     });
     let mut code = Vec::new();
     let mut at = 0;
@@ -214,7 +217,7 @@ pub fn addresses(edit: &mut TextEdit) {
             blocks && mark.start < found.end && found.start < mark.end
         });
         if !taken && !code.iter().any(|code| code.contains(&found.start)) {
-            let url = edit.text[found.clone()].to_owned();
+            let url = body::address_url(&edit.text[found.clone()]);
             marks.push(MarkRange::new(found, Mark::Link(url)));
         }
     }

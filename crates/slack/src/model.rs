@@ -76,6 +76,7 @@ pub struct User {
     pub display_name: String,
     #[serde(deserialize_with = "calm")]
     pub title: String,
+    #[serde(deserialize_with = "calm")]
     pub pronouns: String,
     pub phone: String,
     pub email: String,
@@ -198,7 +199,7 @@ impl User {
             real_name: body::calm(or(text(profile, "real_name"), text(value, "real_name"))),
             display_name: body::calm(text(profile, "display_name")),
             title: body::calm(text(profile, "title")),
-            pronouns: text(profile, "pronouns"),
+            pronouns: body::calm(text(profile, "pronouns")),
             phone: text(profile, "phone"),
             email: text(profile, "email"),
             status_text: body::calm(body::unescape(&text(profile, "status_text"))),
@@ -1606,13 +1607,17 @@ mod tests {
     #[test]
     fn marks_on_a_name_stay_near_its_line() {
         let wild = format!("Z{}oe\u{301}", "\u{35a}".repeat(200));
-        let profile = json!({"display_name": wild, "real_name": "Zoé Ngọc", "title": wild});
+        let profile =
+            json!({"display_name": wild, "real_name": "Zoé Ngọc", "title": wild, "pronouns": wild});
         let user = User::from_json(&json!({"id": "U1", "profile": profile})).unwrap();
         let calm = "Z\u{35a}\u{35a}\u{35a}oe\u{301}";
         assert_eq!((user.name(), &*user.title), (calm, calm));
+        assert_eq!(user.pronouns, calm);
         assert_eq!(user.real_name, "Zoé Ngọc");
-        let kept = json!({"id": "U1", "display_name": wild});
-        assert_eq!(serde_json::from_value::<User>(kept).unwrap().name(), calm);
+        let kept = json!({"id": "U1", "display_name": wild, "pronouns": wild});
+        let cached = serde_json::from_value::<User>(kept).unwrap();
+        assert_eq!(cached.name(), calm);
+        assert_eq!(cached.pronouns, calm);
     }
 
     #[test]

@@ -1229,7 +1229,7 @@ pub fn link_addresses(items: Vec<Inline>) -> Vec<Inline> {
             out.push(item);
             continue;
         };
-        if style.has(Style::CODE) || !text.contains("://") {
+        if style.has(Style::CODE) || !text.contains(['.', ':']) {
             out.push(Inline::Text(text, style));
             continue;
         }
@@ -1239,9 +1239,11 @@ pub fn link_addresses(items: Vec<Inline>) -> Vec<Inline> {
                 out.push(Inline::Text(text[plain..found.start].to_owned(), style));
             }
             plain = found.end;
+            let shown = &text[found];
+            let url = address_url(shown);
             out.push(Inline::Link {
-                url: text[found].to_owned(),
-                label: None,
+                label: (shown != url).then(|| shown.to_owned()),
+                url,
                 style,
             });
         }
@@ -1256,11 +1258,16 @@ pub fn link_addresses(items: Vec<Inline>) -> Vec<Inline> {
 pub fn addresses(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut at = 0;
-    while let Some(found) = text[at..].find("http").map(|found| at + found) {
-        at = found + 4;
+    for (found, c) in text.char_indices() {
+        if found < at || !c.is_ascii_alphanumeric() {
+            continue;
+        }
         let before = text[..found].chars().next_back();
-        let inside_word = before.is_some_and(char::is_alphanumeric);
-        if let Some(end) = address_end(&text[found..]).filter(|_| !inside_word) {
+        let starts_word = before.is_none_or(|c| c.is_whitespace() || "([<{\"'“‘`".contains(c));
+        let rest = &text[found..];
+        if (starts_word || rest.starts_with("http") && !before.is_some_and(char::is_alphanumeric))
+            && let Some(end) = address_end(rest)
+        {
             at = found + end;
             out.push(found..at);
         }
@@ -1268,12 +1275,41 @@ pub fn addresses(text: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// Slack keeps a bare domain as the label and supplies HTTP for its target.
+pub fn address_url(shown: &str) -> String {
+    if shown.starts_with("https://") || shown.starts_with("http://") {
+        shown.to_owned()
+    } else {
+        format!("http://{shown}")
+    }
+}
+
+// Be conservative about filenames, version numbers and dotted names in prose.
+fn domain(host: &str) -> bool {
+    let Some((_, suffix)) = host.rsplit_once('.') else {
+        return false;
+    };
+    let common = [
+        "com", "net", "org", "edu", "gov", "io", "co", "dev", "app", "ai", "me", "info", "xyz",
+        "uk", "de", "ca", "au", "us", "fm",
+    ];
+    common.iter().any(|name| suffix.eq_ignore_ascii_case(name))
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+}
+
 /// The length of the web address at the start of `text`, without the punctuation after it.
 pub fn address_end(text: &str) -> Option<usize> {
     let host = text
         .strip_prefix("https://")
-        .or_else(|| text.strip_prefix("http://"))?;
-    if !host.starts_with(|c: char| c.is_alphanumeric() || c == '[') {
+        .or_else(|| text.strip_prefix("http://"));
+    if host.is_some_and(|h| !h.starts_with(|c: char| c.is_alphanumeric() || c == '[')) {
         return None;
     }
     let mut end = text
@@ -1293,6 +1329,9 @@ pub fn address_end(text: &str) -> Option<usize> {
             break;
         }
         end -= last.len_utf8();
+    }
+    if host.is_none() && !domain(text[..end].split(['/', '?', '#']).next()?) {
+        return None;
     }
     Some(end)
 }

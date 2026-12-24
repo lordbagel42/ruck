@@ -32,6 +32,9 @@ impl World {
     pub fn seed_admin(&mut self) {
         let managers = vec!["UADA".to_owned(), "UESME".to_owned()];
         self.admin.managers.insert("C0003SHIP".into(), managers);
+        self.admin
+            .managers
+            .insert("C0004CODE".into(), vec![ME.into()]);
     }
 
     pub fn admin_call(&mut self, method: &str, params: &Params) -> Result<Value, &'static str> {

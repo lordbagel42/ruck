@@ -29,12 +29,6 @@ impl Banner {
     }
 }
 
-/// Keeps the windows on the screen when the app gives up its place in the Dock, which hides them
-/// otherwise. Call it on the main thread.
-pub fn keep_windows() {
-    system::keep_windows();
-}
-
 /// Whether macOS shows a window of this app, also behind other programs. Elsewhere nobody knows.
 /// Call it on the main thread.
 pub fn is_seen() -> bool {
@@ -50,8 +44,6 @@ pub fn odd_videos(on: bool) {
 #[cfg(not(target_os = "macos"))]
 mod system {
     use rune_notify::Notification;
-
-    pub fn keep_windows() {}
 
     pub fn is_seen() -> bool {
         false
@@ -79,7 +71,7 @@ mod system {
 
     use rune_objc::cf::NSString;
     use rune_objc::{
-        AnyObject, BOOL, Block, Class, NO, RcBlock, Retained, Sel, autoreleasepool, class,
+        AnyObject, BOOL, Block, Class, RcBlock, Retained, Sel, autoreleasepool, class,
         from_objc_bool, lookup_class, msg_send, sel,
     };
 
@@ -173,24 +165,10 @@ mod system {
         });
     }
 
-    pub fn keep_windows() {
-        // SAFETY: each message has the arguments of its method in Apple's headers, and `at` is
-        // under the count of an array that does not change.
-        autoreleasepool(|| unsafe {
-            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-            let windows: *mut AnyObject = msg_send![app, windows];
-            let count: usize = msg_send![windows, count];
-            for at in 0..count {
-                let window: *mut AnyObject = msg_send![windows, objectAtIndex: at];
-                let _: () = msg_send![window, setCanHide: NO];
-            }
-        });
-    }
-
     pub fn is_seen() -> bool {
         /// `NSWindowOcclusionStateVisible`
         const VISIBLE: usize = 1 << 1;
-        // SAFETY: as in `keep_windows`.
+        // SAFETY: the caller runs on the main thread and only reads the windows within bounds.
         autoreleasepool(|| unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
             let windows: *mut AnyObject = msg_send![app, windows];

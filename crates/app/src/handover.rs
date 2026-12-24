@@ -140,7 +140,7 @@ pub fn begin(s: &mut State, tx: &mut Tx) -> bool {
     // The new build reads these files at once.
     s.quit();
     rune::release_instance();
-    s.desktop.leave_dock();
+    s.desktop.release_tray();
     match start(&exe, READY, ready.into(), s.window_focused) {
         Ok(child) => {
             let until = tx.clock() + LIMIT;

@@ -2832,6 +2832,8 @@ fn drawn(kind: &str, name: &str) -> Vec<u8> {
         "avatar" => art::avatar(stem),
         // The emoji of the crowd are as large as people make them.
         "emoji" if name.ends_with(".gif") && stem.contains('-') => art::spinner(128, 24),
+        // Slack gives some emoji that move an address that does not say so.
+        "emoji" if name.starts_with("moving-") => art::spinner(64, 16),
         "emoji" if name.ends_with(".gif") => art::spinner(64, 16),
         "emoji" => art::emoji(stem),
         "gif" => art::jump(stem, sides.unwrap_or([220, 140]), 12),

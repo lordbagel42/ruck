@@ -84,13 +84,15 @@ struct Progress {
     end: OnceLock<Result<[u32; 2], Option<Instant>>>,
     /// A view needs to know the size to lay the picture out.
     awaited: AtomicBool,
-    /// The decoder of a picture that moves.
+    /// The decoder of a picture that moves. The pixels are then in it.
     moving: OnceLock<Image>,
 }
 
 impl Picture {
+    /// They change when a picture turns out to move. `Pictures::changes` grows then.
     pub fn pixels(&self) -> &Pixels {
-        &self.pixels
+        let moving = self.state.moving.get();
+        moving.map_or(&self.pixels, |image| image.pixels())
     }
 
     /// Its size in pixels. `Pictures::changes` grows once an unknown size is known.
@@ -329,15 +331,7 @@ impl Pictures {
                         .map(Arc::from)
                         .map_err(|error| ImageError(error.to_string()))
                 };
-                let limits = ImageLimits::new();
-                let image = if detail == Detail::Emoji {
-                    let limits = limits.with_stream_animations_over(MAX_MOVING_EMOJI);
-                    cache.fetch_keyed_scaled_with_limits(key(url), EMOJI, 2.0, limits, wait)
-                } else {
-                    let limits = limits.with_stream_animations_over(MAX_FILM);
-                    cache.fetch_keyed_with_limits(key(url), limits, wait)
-                };
-                (image, sender)
+                (play(cache, url, detail, wait), sender)
             };
             let (mut image, mut sender) = ask();
             // A view can still hold a picture that this cache let go. Rune then gives the same one.
@@ -386,10 +380,12 @@ impl Pictures {
             let next = lock(&network.jobs).pop();
             if let Some(job) = next {
                 let state = job.picture.state.clone();
+                let known = state.moving.get().is_some();
                 let end = run(&network.client, &cache, job).await;
                 let failed = end.is_err();
+                let new = !known && state.moving.get().is_some();
                 state.end.set(end.map_err(Some)).ok();
-                if failed || state.awaited.load(Ordering::Relaxed) {
+                if failed || new || state.awaited.load(Ordering::Relaxed) {
                     changes.fetch_add(1, Ordering::Relaxed);
                 }
             }
@@ -448,6 +444,23 @@ async fn run(client: &Client, cache: &ImageCache, mut job: Job) -> Result<[u32; 
     end.map_err(|_| Instant::now())
 }
 
+/// Decodes a picture with Rune's own cache, which also plays it.
+fn play(
+    cache: &ImageCache,
+    url: &str,
+    detail: Detail,
+    bytes: impl FnOnce(usize) -> Result<Arc<[u8]>, ImageError> + Send + 'static,
+) -> Image {
+    let limits = ImageLimits::new();
+    if detail == Detail::Emoji {
+        let limits = limits.with_stream_animations_over(MAX_MOVING_EMOJI);
+        cache.fetch_keyed_scaled_with_limits(key(url), EMOJI, 2.0, limits, bytes)
+    } else {
+        let limits = limits.with_stream_animations_over(MAX_FILM);
+        cache.fetch_keyed_with_limits(key(url), limits, bytes)
+    }
+}
+
 async fn draw(client: &Client, cache: &ImageCache, job: Job) -> Result<[u32; 2], String> {
     let failed = |error: ImageError| error.0;
     let bytes = client
@@ -458,6 +471,13 @@ async fn draw(client: &Client, cache: &ImageCache, job: Job) -> Result<[u32; 2],
         let size = rune::probe_raster(&bytes, ImageLimits::new()).map_err(failed)?;
         let gone = "nobody waits for it any more";
         decoder.send(bytes).map_err(|_| gone.to_owned())?;
+        return Ok(size.encoded_size);
+    }
+    if job.detail != Detail::Haze && moves(&bytes) {
+        let size = rune::probe_raster(&bytes, ImageLimits::new()).map_err(failed)?;
+        let bytes: Arc<[u8]> = bytes.into();
+        let image = play(cache, &job.url, job.detail, move |_| Ok(bytes));
+        job.picture.state.moving.set(image).ok();
         return Ok(size.encoded_size);
     }
     let limits = ImageLimits::new();
@@ -502,6 +522,28 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
+/// Whether a file can have more than one frame. Slack gives an emoji an address that ends in `.png`
+/// when it is a WebP that moves.
+fn moves(bytes: &[u8]) -> bool {
+    let has = |at: usize, name: &[u8]| bytes.get(at..).is_some_and(|rest| rest.starts_with(name));
+    if has(0, b"RIFF") && has(8, b"WEBPVP8X") {
+        return bytes.get(20).is_some_and(|flags| flags & 0x02 != 0);
+    }
+    if !has(0, b"\x89PNG\r\n\x1a\n") {
+        return has(0, b"GIF8");
+    }
+    // The chunk that tells the count of the frames comes before the first picture.
+    let mut at = 8;
+    while let Some(size) = bytes.get(at..).and_then(|rest| rest.first_chunk::<4>()) {
+        if has(at + 4, b"acTL") || has(at + 4, b"IDAT") {
+            return has(at + 4, b"acTL");
+        }
+        at = at.saturating_add(u32::from_be_bytes(*size) as usize + 12);
+    }
+    false
+}
+
+/// Such a picture needs a decoder before its bytes are here.
 fn is_gif(url: &str) -> bool {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     path.len() > 4 && path[path.len() - 4..].eq_ignore_ascii_case(".gif")
@@ -524,6 +566,34 @@ mod tests {
 
     fn is_drawn(pictures: &Pictures, url: &str) -> bool {
         pictures.get(url).is_some_and(|picture| picture.bytes() > 0)
+    }
+
+    #[test]
+    fn an_emoji_moves_whatever_its_address_says() {
+        let mut window = Window::new();
+        let engine = window.rt.state.engine.as_ref().unwrap();
+        let base = engine.client().session().base_url.clone();
+        let moves = |s: &crate::state::State, name: &str| {
+            let picture = s.pictures.emoji(&format!("{base}/public/emoji/{name}"));
+            let picture = picture.filter(|it| it.bytes() > 0)?;
+            Some(
+                picture
+                    .state
+                    .moving
+                    .get()
+                    .is_some_and(|it| it.is_animated()),
+            )
+        };
+        window.until("both are here", |s| {
+            moves(s, "moving-ring.png").is_some() && moves(s, "blob-yay.png").is_some()
+        });
+        let s = &window.rt.state;
+        assert_eq!(moves(s, "moving-ring.png"), Some(true));
+        assert_eq!(moves(s, "blob-yay.png"), Some(false));
+        // A WebP says it in its header.
+        let webp = |flags: u8| [b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0", &[flags][..]].concat();
+        assert!(super::moves(&webp(0x12)));
+        assert!(!super::moves(&webp(0x10)));
     }
 
     /// The film takes 55 MB with all of its frames, and people post longer ones.

@@ -80,6 +80,8 @@ pub struct Prefs {
     pub windows: Vec<crate::windows::Saved>,
     /// Ruck goes on behind its icon in the notification area when the main window closes.
     pub stays: bool,
+    /// Restart for a downloaded update after a quiet spell.
+    pub restart_when_idle: bool,
     /// What opened Slack's links before Ruck did, as the system wrote it.
     pub links_before: Option<String>,
     /// Where files from Slack go, if the user chose a folder.
@@ -137,6 +139,7 @@ impl Default for Prefs {
             scenery_file: None,
             windows: Vec::new(),
             stays: true,
+            restart_when_idle: true,
             links_before: None,
             download_folder: None,
             download_asks: false,

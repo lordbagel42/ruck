@@ -1,4 +1,5 @@
 import { type NeonQueryFunction, neon } from '@neondatabase/serverless'
+import home from './home.html'
 
 /**
  * Ruck's own server: the log of the app, traces, bug reports and updates. The shapes of the JSON
@@ -379,10 +380,29 @@ async function answer(
   env: Env,
   ctx: ExecutionContext
 ): Promise<Response> {
-  const [, first, second, third, fourth, ...more] = new URL(
-    request.url
-  ).pathname.split('/')
+  const url = new URL(request.url)
+  const [, first, second, third, fourth, ...more] = url.pathname.split('/')
   const reads = request.method === 'GET'
+  if (reads && url.pathname === '/')
+    return new Response(home, {
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    })
+  if (reads && url.pathname === '/download') {
+    const latest = await env.FILES.get('latest/macos-aarch64.json')
+    const offer = await latest?.json<{ build: number }>()
+    if (!offer || !Number.isSafeInteger(offer.build) || offer.build <= 0)
+      return new Response('Download unavailable. Please try again later.', {
+        status: 503,
+      })
+    // scripts/publish uploads the disk image before it advertises this build.
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: `/builds/Ruck-${offer.build}.dmg`,
+        'Cache-Control': 'no-store',
+      },
+    })
+  }
   if (more.length === 0 && reads && !fourth) {
     // `latest/{platform}.json` in the bucket names the newest build.
     if (first === 'update' && second && PLATFORM.test(second) && !third)

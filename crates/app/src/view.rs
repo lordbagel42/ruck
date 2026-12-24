@@ -779,7 +779,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let start = std::time::Instant::now();
     let view = draw(s, cx);
     log::drew(s, start.elapsed());
-    let view = match s.update_ready {
+    let view = match handover::watches_idle(s) {
         true => handover::notice(view),
         false => view,
     };

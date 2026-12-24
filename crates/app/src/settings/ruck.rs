@@ -150,6 +150,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
     let text = |content: &str| words(content, theme::body(), false).pb(8.0);
     let head = |title: &str| words(title, theme::body(), true).role("heading").pb(4.0);
     let mut out = vec![
+        heading("Updates", theme::PREFS_TITLE).pb(6.0),
+        option(
+            "restart-when-idle",
+            "Restart to update after 10 seconds of inactivity",
+            "Updates are required. If you turn this off, Ruck still downloads updates and installs them the next time you start it. You can also restart from the update button.",
+            s.prefs.restart_when_idle,
+            false,
+        )
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            s.prefs.restart_when_idle = !s.prefs.restart_when_idle;
+            s.touched = tx.clock();
+        }),
+        line(),
         heading("Privacy", theme::PREFS_TITLE).pb(6.0),
         text(
             "Ruck keeps a log of what it does, so that the people who make it can find faults. ~The log never has messages, names, what you type, tokens or cookies.~",

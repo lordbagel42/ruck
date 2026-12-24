@@ -505,6 +505,25 @@ fn the_plugins_of_the_older_taut_come_over() {
 }
 
 #[test]
+fn idle_restart_is_optional_even_with_an_update_ready() {
+    let mut window = Window::new();
+    window.run(|s, _| {
+        s.update_ready = true;
+        open(s, "Ruck");
+    });
+    assert!(crate::handover::watches_idle(&window.rt.state));
+    window.click("restart-when-idle");
+    let state = &window.rt.state;
+    assert!(!crate::handover::watches_idle(state));
+    assert!(crate::update::button(state).is_some());
+    let saved = serde_json::to_vec(&state.prefs).unwrap();
+    let prefs: crate::persist::Prefs = serde_json::from_slice(&saved).unwrap();
+    assert!(!prefs.restart_when_idle);
+    window.click("restart-when-idle");
+    assert!(crate::handover::watches_idle(&window.rt.state));
+}
+
+#[test]
 fn the_user_chooses_what_ruck_notes() {
     use taut_slack::privacy::{Level, Share, Topic};
     let mut window = Window::new();

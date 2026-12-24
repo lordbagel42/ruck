@@ -183,10 +183,14 @@ pub fn notice(view: El) -> El {
     })
 }
 
+pub fn watches_idle(s: &State) -> bool {
+    s.update_ready && s.prefs.restart_when_idle
+}
+
 /// Opens an update when the user rests, unless they would lose something or notice more than the
 /// light.
 pub fn watch(s: &mut State, now: f64, tx: &mut Tx) {
-    if !s.update_ready || s.handover.is_some() || s.arrival.is_some() {
+    if !watches_idle(s) || s.handover.is_some() || s.arrival.is_some() {
         return;
     }
     let rested = now - s.touched;

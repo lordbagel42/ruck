@@ -46,14 +46,10 @@ struct Look {
 }
 
 impl Ui {
-    /// Gives up the icons, so that the next process gets them. Two processes with an icon in the
-    /// Dock would leave a second one there.
-    pub fn leave_dock(&mut self) {
+    /// Release the tray, but stay a regular Mac app until the replacement draws. Becoming an
+    /// accessory gives up focus and can send the user to another Space before the new window opens.
+    pub fn release_tray(&mut self) {
         self.tray = None;
-        if let Some(app) = self.app.get() {
-            taut_banner::keep_windows();
-            app.set_dock_icon(false);
-        }
     }
 }
 

@@ -36,6 +36,7 @@ const PAGES: &[(&str, &[&str])] = &[
     (
         "Make Ruck yours",
         &[
+            "Request a *feature* for missing Slack behavior or improvements many people could use, like better keyboard navigation. For a team rule like tagging messages that mention deadlines, try *Preferences → Plugins → New Plugin*.",
             PREFS,
             "Updates download automatically. If you turn idle restarts off, click the update button when you’re ready or quit and reopen Ruck to install a ready update.",
             "Under *Privacy*, choose *Nothing* to stop logging, *Only bug reports* to keep the log local until you send feedback, *Basic* for automatic diagnostics or *Everything* to send the entire log. You can adjust each topic separately.",

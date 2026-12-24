@@ -940,6 +940,11 @@ fn card(s: &State, form: &Form) -> El {
                 .min_h(0.0)
                 .gap(12.0)
                 .child(about)
+                .children(form.is_request.then(|| {
+                    small("Request missing Slack features or improvements for everyone. For a team rule like tagging deadlines, try Preferences → Plugins → New Plugin.".into())
+                        .w_full()
+                        .wrap()
+                }))
                 .child(pasted)
                 .children(picture)
                 .child(sent)

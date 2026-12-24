@@ -196,6 +196,40 @@ fn an_address_is_a_link_at_once() {
 }
 
 #[test]
+fn a_bare_domain_in_a_sentence_is_sent_as_a_link() {
+    let mut window = window();
+    window.write("Try docs.example.com, please.");
+    let spot = super::current(&window.rt.state).unwrap();
+    let edit = window.rt.state.composer.text(&spot).unwrap();
+    assert_eq!(
+        edit.marks(),
+        &[MarkRange::new(
+            4..20,
+            Mark::Link("http://docs.example.com".into())
+        )]
+    );
+    sends(
+        &mut window,
+        "Try <http://docs.example.com|docs.example.com>, please.",
+    );
+}
+
+#[test]
+fn pasting_an_address_links_the_selected_words() {
+    let mut window = window();
+    window.write("Read the docs");
+    window.run(|s, _| {
+        let spot = super::current(s).unwrap();
+        s.composer.text_mut(&spot).set_selection(5, 13);
+    });
+    window.rt.paste("https://example.com/guide");
+    window.frame();
+    assert_eq!(typed(&window), "Read the docs");
+    window.write(" now");
+    sends(&mut window, "Read <https://example.com/guide|the docs> now");
+}
+
+#[test]
 fn signs_stay_signs_where_the_user_wants_markup() {
     let mut window = window();
     window.run(|s, _| {

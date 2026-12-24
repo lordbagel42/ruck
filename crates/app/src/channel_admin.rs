@@ -457,6 +457,146 @@ fn managers_view(s: &State) -> El {
     )
 }
 
+pub fn member_button(s: &State, id: &Id, user: &Id) -> Option<El> {
+    let store = s.store();
+    let channel = store.channel(id)?;
+    let me = store.user(&store.me)?;
+    let target = store.user(user)?;
+    if channel.is_dm()
+        || channel.is_archived
+        || !channel.is_member
+        || me.is_guest
+        || user == &store.me
+        || target.is_bot
+        || id != &s.admin.channel
+    {
+        return None;
+    }
+    let managers = s.admin.managers.as_ref()?;
+    let manage = me.is_admin || managers.contains(&store.me);
+    let kick = !channel.is_general && (manage || channel.creator.as_ref() == Some(&store.me));
+    let role = manage && !target.is_guest;
+    if !role && !kick {
+        return None;
+    }
+    let manager = managers.contains(user);
+    let user = user.clone();
+    let key = format!("member-menu-{user}");
+    Some(
+        ui::icon_button(key.clone(), "Member actions", Icon::More)
+            .border(1.0, theme::border())
+            .fill(theme::bg())
+            .group_opacity(0.0, 1.0)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                let mut rows = Vec::new();
+                if role {
+                    let action = if manager {
+                        MemberAction::Demote
+                    } else {
+                        MemberAction::Promote
+                    };
+                    rows.push(action.item(&user).into());
+                }
+                if kick {
+                    rows.push(MemberAction::Remove.item(&user).danger().into());
+                }
+                menus::show(s, rows, [0.0; 2], tx);
+                menus::beside(s, key.clone(), Side::Bottom, Align::End);
+            }),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum MemberAction {
+    Promote,
+    Demote,
+    Remove,
+}
+
+impl MemberAction {
+    fn item(self, user: &Id) -> Item {
+        let user = user.clone();
+        let label = match self {
+            Self::Promote => "Make Channel Manager",
+            Self::Demote => "Remove from Channel Managers",
+            Self::Remove => "Remove from channel",
+        };
+        Item::plain(label, move |s, _| {
+            let channel = s.admin.channel.clone();
+            let place = ui::place_name(s, &channel);
+            let name = s.user_name(&user);
+            let (title, text) = match self {
+                Self::Promote => (
+                    format!("Make {name} a Channel Manager of {place}?"),
+                    "This person will be able to manage all aspects of the channel.",
+                ),
+                Self::Demote => (
+                    format!("Remove {name} as a Channel Manager of {place}?"),
+                    "This person will remain a member of the channel.",
+                ),
+                Self::Remove => (
+                    format!("Remove {name} from {place}?"),
+                    "This person will no longer be a member of the channel. Their messages will stay in the channel.",
+                ),
+            };
+            let user = user.clone();
+            overlay::confirm(
+                s,
+                overlay::Confirm {
+                    title,
+                    text: text.into(),
+                    ok: label.into(),
+                    danger: !matches!(self, Self::Promote),
+                    run: std::rc::Rc::new(move |s, _| {
+                        let channel = channel.clone();
+                        let user = user.clone();
+                        let (method, params) = match self {
+                            Self::Remove => (
+                                "conversations.kick",
+                                vec![("channel", channel.to_string()), ("user", user.to_string())],
+                            ),
+                            _ => (
+                                if matches!(self, Self::Promote) {
+                                    "admin.roles.addMembers"
+                                } else {
+                                    "admin.roles.removeMembers"
+                                },
+                                manager_params(&channel, user.to_string()),
+                            ),
+                        };
+                        s.ask(method, params, move |s, result, tx| {
+                            if let Err(error) = result {
+                                s.toast(failed(&error), tx);
+                                return;
+                            }
+                            if matches!(self, Self::Remove) {
+                                s.send(Cmd::Members(channel.clone()));
+                                s.send(Cmd::CountMembers(channel.clone()));
+                            }
+                            if s.admin.channel == channel
+                                && let Some(people) = &mut s.admin.managers
+                            {
+                                people.retain(|id| id != &user);
+                                if matches!(self, Self::Promote) {
+                                    people.push(user);
+                                }
+                            }
+                        });
+                    }),
+                },
+            );
+        })
+    }
+}
+
+fn manager_params(channel: &Id, users: String) -> Vec<(&'static str, String)> {
+    vec![
+        ("role_id", MANAGER.to_owned()),
+        ("role_scopes", channel.to_string()),
+        ("user_ids", users),
+    ]
+}
+
 fn save_managers(s: &mut State, _: &mut Tx) {
     let before = s.admin.managers.clone().unwrap_or_default();
     let after = s.admin.people.people();
@@ -475,11 +615,7 @@ fn save_managers(s: &mut State, _: &mut Tx) {
         .collect();
     let count = changes.len();
     for (at, (method, users)) in changes.into_iter().enumerate() {
-        let params = vec![
-            ("role_id", MANAGER.to_owned()),
-            ("role_scopes", s.admin.channel.to_string()),
-            ("user_ids", users.join(",")),
-        ];
+        let params = manager_params(&s.admin.channel, users.join(","));
         let after = after.clone();
         s.ask(method, params, move |s, result, tx| {
             if let Err(error) = result {

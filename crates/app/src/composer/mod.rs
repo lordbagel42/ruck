@@ -975,8 +975,13 @@ fn on_paste(s: &mut State, spot: &Spot, content: &rune::ClipboardContent, tx: &m
         && !in_code(edit)
         && !edit.selected().contains('\n')
     {
+        let url = body::address_url(address);
+        let (_, end) = edit.range();
         edit.break_history_group();
-        edit.set_link(Some(address));
+        edit.set_link(Some(&url));
+        edit.set_caret(end);
+        edit.remove_mark(&Mark::Link(url));
+        edited(s, spot, tx);
         return true;
     }
     if !in_code(edit) && !markup::is_on(s) {

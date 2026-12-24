@@ -637,6 +637,7 @@ impl State {
         huddle::landed(self, &notice, tx);
         notify::landed(self, &notice);
         activity::landed(self, &notice, tx);
+        crate::dms::landed(self, &notice, tx);
         later::landed(self, &notice);
         crate::side_threads::landed(self, &notice);
         self.plugins.notice(&notice);

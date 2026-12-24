@@ -6,7 +6,7 @@ use rune::{
     Align, Color, Cursor, El, Key, KeyEvent, PointerPress, ScrollSpec, Side, TextEdit, Tx, col,
     memo, row, text,
 };
-use taut_slack::{Id, Store};
+use taut_slack::{Event, Id, Store};
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row, Target};
@@ -73,6 +73,35 @@ pub fn has(s: &State, id: &Id) -> bool {
 
 pub fn reveal(id: &Id, tx: &mut Tx) {
     tx.scroll_into_view_in("dm-viewport", id.to_string());
+}
+
+/// Follow a new DM unless the user is reading further down, as in Activity.
+pub fn landed(s: &State, event: &Event, tx: &mut Tx) {
+    let Event::Message { channel, message } = event else {
+        return;
+    };
+    if s.tab != Tab::Dms || message.ephemeral || message.is_system() {
+        return;
+    }
+    let store = s.store();
+    if message.user.as_ref() == Some(&store.me)
+        || !store
+            .channel(channel)
+            .is_some_and(|dm| dm.is_dm() && dm.latest == message.ts)
+    {
+        return;
+    }
+    drop(store);
+    if list(s).first() != Some(channel) {
+        return;
+    }
+    tx.read_scroll_offset("dm-viewport", |s: &mut State, at, tx| {
+        let Some(at) = at else { return };
+        let reads = s.dms.hovered.is_some() || s.dms.active.is_some();
+        if at.offset[1] > 0.0 && (at.offset[1] < 40.0 || !reads) {
+            tx.scroll_to("dm-viewport", 0.0, 0.0);
+        }
+    });
 }
 
 fn list(s: &State) -> Rc<[Id]> {
@@ -554,6 +583,61 @@ fn actions(s: &State, id: &Id) -> Vec<Row> {
 mod tests {
     use super::*;
     use crate::testing::Window;
+
+    #[test]
+    fn only_an_incoming_dm_scrolls_the_list_to_the_top() {
+        use taut_slack::Ts;
+        use taut_slack::model::Message;
+
+        let mut window = Window::sized(1100.0, 450.0);
+        window.run(|s, tx| s.open_tab(Tab::Dms, tx));
+        window.until("the DM previews load", |s| {
+            let ids = list(s);
+            ids.len() > 5 && ids.iter().all(|id| s.store().newest(id).is_some())
+        });
+        let offset = |window: &mut Window| {
+            let result = Rc::new(std::cell::Cell::new(None));
+            let read = result.clone();
+            window.run(|_, tx| {
+                tx.read_scroll_offset("dm-viewport", move |_: &mut State, at, _| {
+                    read.set(at.map(|at| at.offset[1]));
+                });
+            });
+            result.get().unwrap()
+        };
+        let arrive = |window: &mut Window, event: Event| {
+            window.run(|s, tx| {
+                s.store_mut()
+                    .apply(event.clone(), std::time::Instant::now());
+                landed(s, &event, tx);
+            });
+            for _ in 0..90 {
+                window.frame();
+            }
+        };
+        let channel = list(&window.rt.state).last().unwrap().clone();
+        let message = std::sync::Arc::new(Message {
+            ts: Ts(2_000_000_000_000_000),
+            user: Some("UADA".into()),
+            ..Message::default()
+        });
+        window.run(|_, tx| tx.scroll_to_instant("dm-viewport", 0.0, 120.0));
+        assert!(offset(&mut window) > 40.0);
+        arrive(
+            &mut window,
+            Event::History {
+                channel: channel.clone(),
+                messages: vec![message.clone()],
+                has_more: false,
+                before: None,
+                after: None,
+                around: None,
+            },
+        );
+        assert!(offset(&mut window) > 40.0);
+        arrive(&mut window, Event::Message { channel, message });
+        assert_eq!(offset(&mut window), 0.0);
+    }
 
     #[test]
     fn a_row_acts_on_its_last_message() {

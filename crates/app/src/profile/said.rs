@@ -55,8 +55,9 @@ impl Said {
             title: id(find("title")),
             words_id: id(words.filter(|element| element["permissions"]["ui"] == true)),
             words: words
-                .map_or("", |words| words["text"].as_str().unwrap_or_default())
-                .to_owned(),
+                .and_then(|element| element["text"].as_str())
+                .map(|text| taut_slack::body::calm(text.to_owned()))
+                .unwrap_or_default(),
             sound_id: id(find("Name Recording")),
             file: elements()
                 .find_map(|element| element["fileId"].as_str())
@@ -451,4 +452,13 @@ fn recorder_view(recorder: &Recorder) -> El {
 pub fn add_link() -> El {
     ui::link("name-add", "+ Add name pronunciation")
         .on_press(|s: &mut State, tx: &mut Tx| super::edit::open_at(s, "name_pronunciation", tx))
+}
+
+#[test]
+fn marks_in_name_pronunciation_stay_near_the_line() {
+    let said = Said::from_json(&json!({"profileElements": [{
+        "elementKey": "Name Pronunciation",
+        "text": format!("A{}be\u{301}", "\u{302}".repeat(200))
+    }]}));
+    assert_eq!(said.words, "A\u{302}\u{302}\u{302}be\u{301}");
 }

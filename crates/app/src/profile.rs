@@ -12,6 +12,7 @@ use rune::{Align, Cx, El, LocalTime, ScrollSpec, Side, Tx, col, el, row, spacer,
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 use taut_slack::Id;
+use taut_slack::body::calm;
 use taut_slack::engine::Cmd;
 use taut_slack::model::User;
 
@@ -76,8 +77,8 @@ impl Field {
         }
         Some(Self {
             id: value["id"].as_str()?.to_owned(),
-            label: text("label"),
-            hint: text("hint"),
+            label: calm(text("label")),
+            hint: calm(text("hint")),
             kind: text("type"),
             choices: choices
                 .into_iter()
@@ -624,7 +625,7 @@ fn contact(user: &User) -> Option<El> {
                     .shrink()
                     .child(text(label).font(theme::LABEL_BOLD).color(theme::body()))
                     .child(
-                        ui::link(format!("contact-{label}"), value)
+                        ui::link(format!("contact-{label}"), &calm(value.to_owned()))
                             .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&link, tx)),
                     ),
             )
@@ -655,7 +656,7 @@ fn about(s: &State, user: &User) -> Option<El> {
         }
         let key = format!("about-{}", field.id);
         let words = |words: String| {
-            text(words)
+            text(calm(words))
                 .font(theme::BODY)
                 .color(theme::body())
                 .selectable(true)
@@ -666,7 +667,8 @@ fn about(s: &State, user: &User) -> Option<El> {
             "link" => {
                 let alt = values[&field.id]["alt"].as_str().unwrap_or_default();
                 let link = value.to_owned();
-                ui::link(key, if alt.is_empty() { value } else { alt })
+                let label = if alt.is_empty() { value } else { alt };
+                ui::link(key, &calm(label.to_owned()))
                     .on_press(move |s: &mut State, tx: &mut Tx| s.open_url(&link, tx))
             }
             "user" => col().children(value.split(',').map(|id| {

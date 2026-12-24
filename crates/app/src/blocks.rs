@@ -773,9 +773,17 @@ fn button(s: &State, owner: Option<&Rc<Owner>>, control: &Control) -> El {
         |owner| owner.key(control),
     );
     let busy = s.blocks.busy.contains(&key);
-    let out = ui::small_button(key, &control.label(), look)
-        .px(8.0)
-        .radius(4.0);
+    let label = control.label();
+    let ink = match look {
+        Look::Plain => theme::text(),
+        Look::Primary | Look::Danger => theme::on_color(),
+    };
+    let out = ui::small_face(key, &label, look).px(8.0).child(body::line(
+        s,
+        &label,
+        theme::LABEL_BOLD,
+        ink,
+    ));
     let out = match control.url() {
         Some(url) => out.help(url.to_owned()),
         None => out,

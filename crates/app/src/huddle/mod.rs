@@ -983,6 +983,7 @@ fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> boo
             return told(s, &from, &message.attendee, &peer, now);
         }
         Heard::Microphone(works) => live.microphone = works,
+        Heard::Unheard => video::unheard(s, tx),
         Heard::Videos(videos) => video::came(s, videos),
         Heard::Film(news) => video::filmed(s, news, tx),
         Heard::Ended(end) => ended(s, &end, tx),

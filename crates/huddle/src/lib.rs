@@ -5,6 +5,7 @@
 //! commands until the call ends. Videos have threads of their own: one decodes the videos of the
 //! others, and each video that we send has one to take pictures and one to encode them.
 
+mod allow;
 pub mod audio;
 mod call;
 pub mod check;
@@ -31,6 +32,7 @@ mod steps;
 pub mod turn;
 mod view;
 
+pub use allow::renew_access;
 pub use audio::{Device, Devices, Fake, Voice};
 pub use effect::{Backdrop, Scenery};
 pub use fake::Scene;
@@ -120,6 +122,8 @@ pub enum Event {
     Message(Message),
     /// Whether there is a microphone to speak into.
     Microphone(bool),
+    /// The system does not let Ruck use the microphone.
+    Unheard,
     /// Every video of the others, after each change.
     Videos(Vec<Video>),
     Film(Filming),

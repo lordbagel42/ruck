@@ -21,6 +21,7 @@ use sonora::{
     config::{EchoCanceller, GainController2, NoiseSuppression},
 };
 
+use crate::allow::{self, Access};
 use crate::playout::Playout;
 
 pub const RATE: u32 = 48_000;
@@ -145,6 +146,8 @@ pub struct Packet {
 pub struct Audio {
     devices: Devices,
     mic: Option<Mic>,
+    /// Whether the system lets Ruck use a microphone.
+    pub access: Access,
     speaker: Option<Speaker>,
     /// When to look for a missing device again.
     retry: Instant,
@@ -213,6 +216,7 @@ impl Audio {
         let mut audio = Self {
             devices,
             mic: None,
+            access: Access::Allowed,
             speaker: None,
             retry: now,
             muted,
@@ -301,7 +305,12 @@ impl Audio {
             return;
         }
         if self.mic.is_none() {
-            self.mic = Mic::open(self.devices.input.as_deref());
+            self.access = allow::microphone();
+            match self.access {
+                Access::Allowed => self.mic = Mic::open(self.devices.input.as_deref()),
+                Access::Asks => self.retry = now + Duration::from_millis(300),
+                Access::Forbidden => {}
+            }
         }
         if self.speaker.is_none() && !self.devices.only_records {
             self.speaker = Speaker::open(self.devices.output.as_deref());

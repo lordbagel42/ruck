@@ -365,7 +365,7 @@ fn preview(s: &State, lobby: &Lobby, scale: f32, (width, height): (f32, f32)) ->
     });
     let hears = lobby.microphone && !lobby.muted;
     let mic = match (lobby.microphone, lobby.muted) {
-        (false, _) => "No microphone found",
+        (false, _) => "Can’t access microphone",
         (_, true) => "Unmute microphone",
         _ => "Mute microphone",
     };

@@ -28,6 +28,7 @@ use tokio_tungstenite::{
 use crate::{
     Command, Credentials, Devices, End, Event, Film, Filming, Health, Message, Person, Video,
     Watch,
+    allow::Access,
     audio::Audio,
     film::{News, Sent, Studio},
     sdp::{self, Places},
@@ -104,6 +105,7 @@ pub async fn run(
         audio,
         event,
         microphone: None,
+        access: Access::Allowed,
         film: None,
         takes: 0,
         watches: Vec::new(),
@@ -171,6 +173,7 @@ struct Shared {
     event: Box<dyn FnMut(Event) + Send>,
     /// What we last said about the microphone.
     microphone: Option<bool>,
+    access: Access,
     film: Option<Take>,
     takes: u64,
     /// The videos to receive.
@@ -1166,6 +1169,12 @@ impl<'a> Link<'a> {
         if self.shared.microphone != microphone {
             self.shared.microphone = microphone;
             (self.shared.event)(Event::Microphone(microphone == Some(true)));
+        }
+        if self.shared.audio.access != self.shared.access {
+            self.shared.access = self.shared.audio.access;
+            if self.shared.access == Access::Forbidden {
+                (self.shared.event)(Event::Unheard);
+            }
         }
         self.poll()
     }

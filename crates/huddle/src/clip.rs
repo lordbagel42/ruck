@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::Filming;
+use crate::allow::Access;
 use crate::audio::{Audio, Devices};
 use crate::film::{Film, News, Studio};
 use crate::mp4::{self, STEP, Shot};
@@ -173,6 +174,10 @@ pub(crate) fn loudness(level: i8) -> f32 {
 
 fn record(shared: &Shared, studio: Option<&Studio>, devices: Devices) -> Result<(), String> {
     let mut audio = Audio::new(devices, false).map_err(|error| error.to_string())?;
+    while audio.access == Access::Asks && !shared.ended.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(50));
+        audio.tick(Instant::now(), |_| {});
+    }
     if !audio.has_mic() {
         return Err("There is no microphone.".to_owned());
     }

@@ -128,6 +128,9 @@ pub fn app(launch: Launch) -> App<State> {
     let first_copy = launch.first_copy();
     let (hidden, frame) = (launch.hidden, launch.frame());
     let updates = launch.is_own() && !rune::is_headless();
+    if let Some(folder) = launch.folder().filter(|_| updates) {
+        taut_huddle::renew_access(folder);
+    }
     let reach = Arc::new(OnceLock::new());
     let given = reach.clone();
     let mut app = App::new_with(spec, move || {

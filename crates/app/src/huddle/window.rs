@@ -167,7 +167,7 @@ fn title(s: &State, live: &Live, large: bool) -> El {
     let detail = match live.link {
         Link::Connecting => "Connecting…".to_owned(),
         Link::Broken => "Reconnecting…".to_owned(),
-        Link::Good if !live.microphone && !live.muted => "No microphone found".to_owned(),
+        Link::Good if !live.microphone && !live.muted => "Can’t access microphone".to_owned(),
         Link::Good if large => super::people_count(live.people.len()),
         Link::Good => String::new(),
     };

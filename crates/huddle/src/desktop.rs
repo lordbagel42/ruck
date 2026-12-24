@@ -1,7 +1,5 @@
 //! Cameras and screens on macOS and Windows.
 
-#[cfg(target_os = "macos")]
-use std::sync::mpsc::channel;
 use std::{
     sync::{Arc, mpsc::RecvTimeoutError},
     time::{Duration, Instant},
@@ -23,7 +21,7 @@ use crate::{
 };
 
 #[cfg(target_os = "macos")]
-use crate::film::Forbidden;
+use crate::{allow, film::Forbidden};
 
 /// How long a screen may take until its first picture.
 const FIRST: Duration = Duration::from_secs(10);
@@ -95,16 +93,12 @@ pub fn screens() -> Vec<Device> {
 /// macOS asks, and only once.
 #[cfg(target_os = "macos")]
 fn ask(feed: &Feed) -> Result<bool, Error> {
-    use rune_media_av::recorder::MediaPermission;
-
-    let (tell, told) = channel();
-    System::request_permission(move |answer| {
-        let _ = tell.send(answer);
-    });
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tell.send(allow::ask(allow::Kind::Camera)));
     while feed.wanted() {
         match told.recv_timeout(LOOK) {
-            Ok(MediaPermission::Granted) => return Ok(true),
-            Ok(answer) => return Err(Forbidden(format!("{answer:?}")).into()),
+            Ok(Ok(())) => return Ok(true),
+            Ok(Err(why)) => return Err(Forbidden(why).into()),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(Forbidden("no answer".to_owned()).into());

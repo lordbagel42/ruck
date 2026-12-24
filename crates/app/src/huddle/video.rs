@@ -311,8 +311,29 @@ pub const NO_CAMERA: &str = "No cameras found. Make sure your camera is connecte
 
 pub const FORBIDDEN: &str = "macOS does not let Ruck use your camera. Turn on Ruck in System Settings, \
     under Privacy & Security, Camera.";
-/// That page of the settings.
-const PRIVACY: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera";
+const UNHEARD: &str = "macOS does not let Ruck use your microphone. Turn on Ruck in System Settings, \
+    under Privacy & Security, Microphone.";
+
+/// Says what macOS does not allow, with a button to that page of its settings.
+fn forbidden(s: &mut State, text: &str, page: &'static str, tx: &mut Tx) {
+    let open: overlay::Run = Rc::new(move |s, tx| {
+        let url = format!("x-apple.systempreferences:com.apple.preference.security?{page}");
+        // Rune opens no links of this kind.
+        if std::process::Command::new("/usr/bin/open")
+            .arg(url)
+            .spawn()
+            .is_err()
+        {
+            s.toast("The settings cannot be opened".to_owned(), tx);
+        }
+    });
+    overlay::toast_with(s, text.to_owned(), Some(("Open settings", open)), tx);
+}
+
+/// Nobody hears the user, because macOS does not allow the microphone.
+pub fn unheard(s: &mut State, tx: &mut Tx) {
+    forbidden(s, UNHEARD, "Privacy_Microphone", tx);
+}
 
 /// What to do about a camera that does not start.
 fn busy(why: &str) -> String {
@@ -550,9 +571,7 @@ pub fn filmed(s: &mut State, news: Filming, tx: &mut Tx) {
         }
         Filming::Forbidden => {
             live.videos.camera = None;
-            let open: overlay::Run = Rc::new(|s, tx| s.browse(PRIVACY, tx));
-            let button = Some(("Open settings", open));
-            overlay::toast_with(s, FORBIDDEN.to_owned(), button, tx);
+            forbidden(s, FORBIDDEN, "Privacy_Camera", tx);
         }
         Filming::Failed(why) => {
             live.videos.camera = None;

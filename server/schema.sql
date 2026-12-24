@@ -1,3 +1,4 @@
+-- Apply triage.sql after this file. The Worker also applies it on first admin list or edit.
 -- One run of the app.
 create table if not exists sessions (
   id uuid primary key,

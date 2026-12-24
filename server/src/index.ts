@@ -1,5 +1,10 @@
-import { type NeonQueryFunction, neon } from '@neondatabase/serverless'
-import home from './home.html'
+import {
+  NeonDbError,
+  type NeonQueryFunction,
+  neon,
+} from '@neondatabase/serverless'
+
+import migration from '../triage.sql'
 
 /**
  * Ruck's own server: the log of the app, traces, bug reports and updates. The shapes of the JSON
@@ -325,24 +330,111 @@ async function screenshot(id: string, request: Request, env: Env) {
   return new Response(null, { status: 204 })
 }
 
-async function isAdmin(request: Request, env: Env): Promise<boolean> {
+async function authorized(request: Request, key?: string): Promise<boolean> {
+  if (!key) return false
   const given = request.headers.get('Authorization') ?? ''
-  const [a, b] = await Promise.all([
-    sha256(given),
-    sha256(`Bearer ${env.ADMIN_KEY}`),
-  ])
+  const [a, b] = await Promise.all([sha256(given), sha256(`Bearer ${key}`)])
   return crypto.subtle.timingSafeEqual(a, b)
 }
 
-/** The newest reports, without what happened before them. */
-async function listReports(env: Env): Promise<Response> {
+const priorities = ['P0', 'P1', 'P2', 'P3', 'P4']
+const statuses = ['open', 'in_progress', 'resolved', 'closed']
+type Database = NeonQueryFunction<false, false>
+
+/** Only an authenticated report operation can run the additive migration.
+ * Public submissions keep working with either schema during rollout. */
+async function withTriage(env: Env, run: (sql: Database) => Promise<Response>) {
   const sql = neon(env.DATABASE_URL)
-  return Response.json(
-    await sql`select r.id, r.session, r.received, r.description, r.until, r.called,
-        s.version, s.platform, r.reporter in (select reporter from reporters) as trusted
-      from reports r join sessions s on s.id = r.session
-      order by r.received desc limit 100`
+  try {
+    return await run(sql)
+  } catch (error) {
+    if (!(error instanceof NeonDbError && error.code === '42703')) throw error
+    await sql.transaction([
+      sql`set local lock_timeout = '2s'`,
+      sql.query(migration),
+    ])
+    return run(sql)
+  }
+}
+
+/** A stable cursor, even if a previous page has already been triaged. */
+async function listReports(url: URL, sql: Database): Promise<Response> {
+  const params = url.searchParams
+  const priority = params.get('priority')
+  const status = params.get('status')
+  const after = params.get('after')
+  const kind = params.get('kind')
+  const limit = Number(params.get('limit') ?? 100)
+  check(
+    priority === null ||
+      priority === 'unrated' ||
+      priorities.includes(priority),
+    'priority'
   )
+  check(status === null || statuses.includes(status), 'status')
+  check(after === null || UUID.test(after), 'cursor')
+  check(kind === null || kind === 'bug' || kind === 'feature', 'kind')
+  check(Number.isInteger(limit) && limit > 0 && limit <= 100, 'limit')
+  const oldest = params.get('order') === 'oldest'
+  const direction = oldest ? sql`asc` : sql`desc`
+  const compare = oldest ? sql`>` : sql`<`
+  const rows = await sql`
+    select r.id, r.session, r.received, r.description, r.until, r.called,
+      r.priority, r.status, r.assignee, r.revision, r.screenshot,
+      case when r.description like 'Feature request: %' then 'feature' else 'bug' end as kind,
+      s.version, s.platform, r.reporter in (select reporter from reporters) as trusted
+    from reports r join sessions s on s.id = r.session
+    where (${priority}::text is null or coalesce(r.priority, 'unrated') = ${priority})
+      and (${status}::text is null or r.status = ${status})
+      and (${kind}::text is null or (r.description like 'Feature request: %') = (${kind} = 'feature'))
+      and (${after}::uuid is null or (r.received, r.id) ${compare}
+        (select received, id from reports where id = ${after}::uuid))
+    order by r.received ${direction}, r.id ${direction} limit ${limit}`
+  return Response.json(rows)
+}
+
+async function triage(body: Json, id: string, sql: Database) {
+  const { revision, priority, status, assignee, note } = body
+  check(
+    typeof revision === 'number' &&
+      Number.isSafeInteger(revision) &&
+      revision >= 0,
+    'revision'
+  )
+  check(
+    priority === undefined ||
+      priority === null ||
+      priorities.includes(priority as string),
+    'priority'
+  )
+  check(status === undefined || statuses.includes(status as string), 'status')
+  check(
+    assignee === undefined ||
+      assignee === null ||
+      (typeof assignee === 'string' && /^[\w.@-]{1,80}$/.test(assignee)),
+    'assignee'
+  )
+  check(
+    note === undefined ||
+      (typeof note === 'string' && note.trim() && note.length <= 2000),
+    'note'
+  )
+  const change = JSON.stringify({ priority, status, assignee, note })
+  check(change !== '{}', 'empty change')
+  const [updated] = await sql`
+    update reports set
+      priority = case when ${priority !== undefined} then ${priority ?? null} else priority end,
+      status = coalesce(${status ?? null}, status),
+      assignee = case when ${assignee !== undefined} then ${assignee ?? null} else assignee end,
+      revision = revision + 1,
+      history = history || jsonb_build_array(${change}::jsonb ||
+        jsonb_build_object('at', now(), 'revision', revision + 1))
+    where id = ${id} and revision = ${revision}
+    returning id, priority, status, assignee, revision, history -> -1 as change`
+  if (updated) return Response.json(updated)
+  const [exists] = await sql`select id from reports where id = ${id}`
+  if (!exists) throw new Refused(404, 'not found')
+  throw new Refused(409, 'report changed, read it again before updating')
 }
 
 /** A report with what happened before it, for the person or the agent that looks into it. */
@@ -383,10 +475,6 @@ async function answer(
   const url = new URL(request.url)
   const [, first, second, third, fourth, ...more] = url.pathname.split('/')
   const reads = request.method === 'GET'
-  if (reads && url.pathname === '/')
-    return new Response(home, {
-      headers: { 'Content-Type': 'text/html; charset=utf-8' },
-    })
   if (reads && url.pathname === '/download') {
     const latest = await env.FILES.get('latest/macos-aarch64.json')
     const offer = await latest?.json<{ build: number }>()
@@ -421,8 +509,24 @@ async function answer(
     return Response.json({
       traces: await isTrusted(await sender(request), env),
     })
+  if (second === 'reports' && !fourth && more.length === 0) {
+    const list = reads && !third
+    const edit = request.method === 'PATCH' && third && UUID.test(third)
+    if (list || edit) {
+      const key = (env as Env & { TRIAGE_KEY?: string }).TRIAGE_KEY
+      const admin = await authorized(request, env.ADMIN_KEY)
+      if (!admin && !(await authorized(request, key)))
+        throw new Refused(401, 'not allowed')
+      if (!third) return withTriage(env, (sql) => listReports(url, sql))
+      const body = await readJson(request)
+      if (!admin && ('status' in body || 'assignee' in body))
+        throw new Refused(403, 'only priority and notes are allowed')
+      return withTriage(env, (sql) => triage(body, third, sql))
+    }
+  }
   if (reads) {
-    if (!(await isAdmin(request, env))) throw new Refused(401, 'not allowed')
+    if (!(await authorized(request, env.ADMIN_KEY)))
+      throw new Refused(401, 'not allowed')
     if (second === 'traces' && !third) return listTraces(request, env)
     if (second === 'traces' && third && fourth) {
       if (!HOUR.test(third) || !BATCH.test(fourth))
@@ -434,7 +538,6 @@ async function answer(
         new Response(null, { status: 404 })
       )
     }
-    if (second === 'reports' && !third) return listReports(env)
     if (second !== 'reports' || !third || !UUID.test(third))
       throw new Refused(404, 'not found')
     if (!fourth) return readReport(third, env)
@@ -446,7 +549,8 @@ async function answer(
     throw new Refused(404, 'not found')
   }
   if (second === 'reports' && third && UUID.test(third) && fourth === 'trust') {
-    if (!(await isAdmin(request, env))) throw new Refused(401, 'not allowed')
+    if (!(await authorized(request, env.ADMIN_KEY)))
+      throw new Refused(401, 'not allowed')
     if (request.method === 'PUT' || request.method === 'DELETE')
       return trust(third, request.method === 'PUT', env)
   }

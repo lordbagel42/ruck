@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Ruck — A fast, native Slack client for Mac</title>
+    <meta name="description" content="Ruck is an independent Slack client built in Rust with Rune. See it in action and download it for Apple silicon Macs.">
+    <meta name="theme-color" content="#100e0c">
+    <meta property="og:image" content="https://ruck.raygen.dev/lookout.webp">
+    <link rel="icon" href="/ruck.png">
+    <link rel="preload" href="/fonts/instrument-serif.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/site.css">
+  </head>
+  <body>
+    <header class="wrap">
+      <a href="/" class="brand"><img src="/ruck.png" alt="" width="40" height="40">Ruck</a>
+      <nav aria-label="Main">
+        <a href="#demo">Demo</a>
+        <a href="#inside">Under the hood</a>
+        <a href="#faq">FAQ</a>
+        <a class="source" href="https://github.com/lordbagel42/ruck">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </header>
+    <main>
+      <section class="hero wrap">
+        <h1>Slack, at<br><em>native speed.</em></h1>
+        <p>A fast, independent Slack client for Mac. Built from scratch in Rust with Rune.</p>
+        <div class="actions">
+          <a class="download" href="/download">
+            <span class="arrow" aria-hidden="true">↓</span> Download for Mac
+          </a>
+          <a href="#demo" id="watch"><span class="play" aria-hidden="true"></span>Watch demo</a>
+        </div>
+        <small>Apple silicon · macOS 13+ · <a href="#updates">Required updates</a></small>
+      </section>
+      <div id="demo" class="wrap">
+        <video width="1440" height="900" playsinline controls preload="none" poster="/workspace.webp"
+          aria-label="Ruck demo showing a channel, search, threads and split view in a mock workspace"
+          src="/ruck.mp4">
+          <a href="/ruck.mp4">Download the Ruck demo</a>
+        </video>
+      </div>
+      <section class="wrap below" id="inside">
+        <h2>Under the <em>hood.</em></h2>
+        <div class="features">
+          <article>
+            <h3>Rust at the core</h3>
+            <p>Ruck syncs your workspace on background threads so you can keep typing while new messages arrive.</p>
+          </article>
+          <article>
+            <h3>Drawn with Rune</h3>
+            <p>Rune renders the messages in view as you scroll. When nothing changes, the window stops drawing.</p>
+          </article>
+          <article>
+            <h3>Plugins in TypeScript</h3>
+            <p>Make Ruck your own. Load a <a href="https://github.com/lordbagel42/ruck/blob/main/plugins/README.md">custom plugin</a> without rebuilding the app.</p>
+          </article>
+        </div>
+      </section>
+      <section class="wrap below" id="faq">
+        <h2>Questions<em>?</em></h2>
+        <div>
+          <details>
+            <summary>How do I install Ruck?</summary>
+            <p>On an Apple silicon Mac running macOS 13 or later, <a href="/download">download the disk image</a>, open it and drag Ruck into Applications. Launch it there and sign in to your Slack workspace.</p>
+            <p>Ruck uses its own signing certificate. If macOS blocks it, review the prompt in System Settings → Privacy &amp; Security.</p>
+          </details>
+          <details id="updates">
+            <summary>Are updates required?</summary>
+            <p>Yes. Ruck automatically downloads signed fixes and features. By default, it restarts when safe after 10 seconds of inactivity.</p>
+            <p>Turn off idle restarts in <strong>Preferences → Ruck</strong> to choose when to restart. Click the update button or quit and reopen Ruck. Ready updates install on launch.</p>
+          </details>
+          <details>
+            <summary>How do I send feedback?</summary>
+            <p>Click the bug in the top bar to report a problem or the lightbulb to request a feature. Review the screenshot before sending it. It may show private messages.</p>
+          </details>
+          <details>
+            <summary>What does Ruck share?</summary>
+            <p>Ruck stores submitted reports and attachments for review. By default, it also sends basic diagnostics such as errors, request status and performance data. Review what’s collected or turn off logging in <strong>Preferences → Ruck</strong>.</p>
+          </details>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a href="/" class="brand"><img src="/ruck.png" width="32" height="32" alt="">Ruck</a>
+      <small>An independent project, unaffiliated with Slack.</small>
+      <a href="https://github.com/lordbagel42/ruck">GitHub ↗</a>
+    </footer>
+    <script>
+      const video = document.querySelector('video')
+      document.querySelector('#watch').addEventListener('click', () => {
+        video.play().catch(() => video.focus())
+      })
+      const updates = document.querySelector('#updates')
+      function revealUpdates() {
+        if (location.hash === '#updates') updates.open = true
+      }
+      revealUpdates()
+      window.addEventListener('hashchange', revealUpdates)
+      document.querySelector('a[href="#updates"]').addEventListener('click', () => {
+        updates.open = true
+      })
+    </script>
+  </body>
+</html>

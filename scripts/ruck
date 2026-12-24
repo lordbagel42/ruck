@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reads the traces and bug reports of Ruck from ruck.raygen.dev.
+"""Triages reports and reads the traces of Ruck from ruck.raygen.dev.
 
 One action of the user, or one message of the socket, is one trace. It holds the command, each
 request to Slack with its answer, the events and the change that shows. Traces come only from
@@ -23,6 +23,7 @@ import statistics
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 SERVER = os.environ.get("TAUT_SERVER", "https://ruck.raygen.dev")
@@ -40,12 +41,18 @@ create index if not exists spans_at on spans (at);
 """
 
 
-def ask(path, method="GET"):
+def ask(path, method="GET", body=None):
     key = os.environ.get("TAUT_ADMIN_KEY")
+    if path.split("?")[0] == "reports" or method == "PATCH":
+        key = key or os.environ.get("TAUT_TRIAGE_KEY")
     if not key:
-        sys.exit("ruck: set TAUT_ADMIN_KEY. In an orb, it is a secret of raygen's.")
+        sys.exit("ruck: set TAUT_ADMIN_KEY (or TAUT_TRIAGE_KEY for listing and rating reports).")
     headers = {"Authorization": f"Bearer {key}", "User-Agent": "ruck"}
-    request = urllib.request.Request(f"{SERVER}/v1/{path}", method=method, headers=headers)
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(f"{SERVER}/v1/{path}", data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=60) as answer:
             return answer.read()
@@ -71,7 +78,7 @@ def database():
 
 
 def hour(seconds):
-    return datetime.datetime.fromtimestamp(seconds, datetime.UTC).strftime("%Y-%m-%dT%H")
+    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H")
 
 
 def names(since, until, kept):
@@ -140,10 +147,10 @@ def moment(text):
     if re.fullmatch(r"\d\d?:\d\d(:\d\d)?", text):
         text = f"{hour(time.time())[:10]}T{text.zfill(5)}"
     try:
-        at = datetime.datetime.fromisoformat(text)
+        at = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         raise argparse.ArgumentTypeError("write 2026-12-22T17:30, or 17:30 for today") from None
-    return (at if at.tzinfo else at.replace(tzinfo=datetime.UTC)).timestamp()
+    return (at if at.tzinfo else at.replace(tzinfo=datetime.timezone.utc)).timestamp()
 
 
 def span_of(args):
@@ -185,7 +192,7 @@ def paint(code, text):
 
 
 def clock(us, day=False):
-    at = datetime.datetime.fromtimestamp(us / 1e6, datetime.UTC)
+    at = datetime.datetime.fromtimestamp(us / 1e6, datetime.timezone.utc)
     return at.strftime("%Y-%m-%d %H:%M:%S" if day else "%H:%M:%S.%f")[: None if day else -3]
 
 
@@ -392,19 +399,50 @@ def span(args, db):
         print(f"{paint('36', key)}: {text}")
 
 
+PRIORITIES = ["P0", "P1", "P2", "P3", "P4", "unrated"]
+STATUSES = ["open", "in_progress", "resolved", "closed"]
+
+
 def reports(args, _):
-    rows = json.loads(ask("reports"))
+    params = {name: value for name in ("priority", "status", "kind", "after", "limit", "order")
+              if (value := getattr(args, name)) is not None}
+    rows = json.loads(ask("reports?" + urllib.parse.urlencode(params)))
+    if rows and "revision" not in rows[0]:
+        sys.exit("ruck: deploy the triage Worker before using report filters")
     if args.json:
         print(json.dumps(rows, ensure_ascii=False))
         return
     table(
-        [["report", "received", "trusted", "agent", "session", "platform", "description"]]
-        + [[r["id"][:8], r["received"][:19].replace("T", " "), "yes" if r["trusted"] else "",
+        [["report", "rev", "priority", "status", "assignee", "kind", "received",
+          "trusted", "agent", "session", "platform", "description"]]
+        + [[r["id"], r["revision"], r["priority"] or "unrated", r["status"], r["assignee"],
+            r["kind"], r["received"][:19].replace("T", " "), "yes" if r["trusted"] else "",
             "yes" if r["called"] else "", r["session"][:8], r["platform"],
             short(r["description"], 70)] for r in rows])
 
 
+def triage(args, _):
+    changes = {name: value for name in ("priority", "status", "assignee", "note")
+               if (value := getattr(args, name)) is not None}
+    if args.priority == "unrated":
+        changes["priority"] = None
+    if args.unassign:
+        changes["assignee"] = None
+    if not changes:
+        sys.exit("ruck: specify a change or --note")
+    id_ = full_report(args.id)
+    body = {"v": 1, "revision": args.revision, **changes}
+    row = json.loads(ask(f"reports/{id_}", "PATCH", body))
+    if args.json:
+        print(json.dumps(row, ensure_ascii=False))
+    else:
+        print(f"{id_}  rev {row['revision']}  {row['priority'] or 'unrated'}  "
+              f"{row['status']}  {row['assignee'] or 'unassigned'}")
+
+
 def full_report(id_):
+    if not re.fullmatch(r"[0-9a-f-]{1,36}", id_):
+        sys.exit("ruck: expected a report UUID or prefix")
     if len(id_) == 36:
         return id_
     found = [row["id"] for row in json.loads(ask("reports")) if row["id"].startswith(id_)]
@@ -430,6 +468,11 @@ def report(args, db):
         print(json.dumps({**one, "spans": [plain(row) for row in rows]}, ensure_ascii=False))
         return
     print(f"report {id_}\n{one['description']}\n")
+    if "revision" in one:
+        print(f"rev {one['revision']}  {one['priority'] or 'unrated'}  "
+              f"{one['status']}  {one['assignee'] or 'unassigned'}")
+        for change in one['history']:
+            print(json.dumps(change, ensure_ascii=False))
     more = (one["element"] or {}).pop("more", [])
     for key in ("received", "until", "session", "version", "platform", "page", "element"):
         print(f"{key:9} {short(one[key], 300)}")
@@ -472,7 +515,7 @@ def main():
     # It ends quietly when `head` has enough.
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     json_ = argparse.ArgumentParser(add_help=False)
-    json_.add_argument("--json", action="store_true", help="all fields, one JSON object a line")
+    json_.add_argument("--json", action="store_true", help="machine-readable JSON")
 
     def when(default):
         parser = argparse.ArgumentParser(add_help=False, parents=[json_])
@@ -511,7 +554,26 @@ def main():
     one = command(span, "one span with its parameters and its whole answer", when("7d"))
     one.add_argument("id")
     one.add_argument("--full", action="store_true", help="also long values")
-    command(reports, "the newest bug reports", json_)
+    for name, help_ in [("reports", "list reports, newest first"),
+                        ("queue", "open, unrated reports, oldest first")]:
+        listing = command(reports, help_, json_, name=name)
+        listing.add_argument("--priority", choices=PRIORITIES)
+        listing.add_argument("--status", choices=STATUSES)
+        listing.add_argument("--kind", choices=["bug", "feature"])
+        listing.add_argument("--limit", type=int, default=100, help="page size, 1 to 100")
+        listing.add_argument("--after", metavar="UUID", help="continue after the last full ID")
+        listing.set_defaults(order="newest")
+        if name == "queue":
+            listing.set_defaults(priority="unrated", status="open", order="oldest")
+    edit = command(triage, "rate a report or record progress using its current revision", json_)
+    edit.add_argument("id", help="full report UUID")
+    edit.add_argument("--revision", type=int, required=True, help="revision returned by queue or reports")
+    edit.add_argument("--priority", choices=PRIORITIES, help="P0 critical through P4 low")
+    edit.add_argument("--status", choices=STATUSES)
+    owner = edit.add_mutually_exclusive_group()
+    owner.add_argument("--assignee", help="name of the person or agent working on this")
+    owner.add_argument("--unassign", action="store_true")
+    edit.add_argument("--note", help="reason or progress note, up to 2000 characters")
     one = command(report, "a bug report with the traces from before it", json_)
     one.add_argument("id")
     one.add_argument("--range", type=duration,
@@ -524,6 +586,8 @@ def main():
             ).add_argument("query")
 
     args = parser.parse_args()
+    if args.run in (reports, triage, trust):
+        return args.run(args, None)
     with contextlib.closing(database()) as db, contextlib.suppress(KeyboardInterrupt):
         old = time.time() - KEPT
         db.execute("delete from spans where at < ?", [int(old * 1e6)])

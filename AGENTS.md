@@ -62,6 +62,8 @@ On somebody's real workspace, which only its owner can offer you, always set `TA
 `scripts/ruck` reads the traces that the apps of trusted devices send to `ruck.raygen.dev`, at most 10 seconds after something happened. It needs only Python and `TAUT_ADMIN_KEY`, which raygen's orbs have. One press, key or socket message is one trace: the command, each request to Slack with its parameters and answer, each event, and the time until it shows. Start here for a bug report or a question about what the app did.
 
 ```sh
+scripts/ruck queue --json                  # open, unrated reports, oldest first
+scripts/ruck triage ID --revision REV --priority P2 --note "Reason"
 scripts/ruck report ID                     # a bug report and what happened before it
 scripts/ruck sessions                      # the runs of the app
 scripts/ruck find TEXT --range 2h          # spans with this text, such as an ID or a word of a message

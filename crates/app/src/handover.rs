@@ -193,9 +193,15 @@ pub fn watch(s: &mut State, now: f64, tx: &mut Tx) {
     if rested < REST {
         return tx.wake_at(s.touched + REST);
     }
-    // A window that nobody sees would come to the front.
+    // A window that nobody sees would come to the front. One in full screen has a virtual desktop of
+    // its own on a Mac, so the user would see that one go and another one come.
     let seen = s.window_focused || taut_banner::is_seen();
-    if seen && !is_busy(s) && (keeps_place(s) || rested >= AWAY) && begin(s, tx) {
+    if seen
+        && !s.full_screen.get()
+        && !is_busy(s)
+        && (keeps_place(s) || rested >= AWAY)
+        && begin(s, tx)
+    {
         return;
     }
     // Each poll must ask for the same moment.

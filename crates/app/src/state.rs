@@ -140,6 +140,8 @@ pub struct State {
     pub card_width: [Cell<f32>; 3],
     /// The size of the window that shows this state.
     pub window: Cell<(f32, f32)>,
+    /// Whether the main window is in full screen.
+    pub full_screen: Cell<bool>,
     /// The side pane takes all the room of the main card.
     pub pane_alone: Cell<bool>,
     /// What the side pane showed before it closed.
@@ -297,6 +299,7 @@ impl State {
             drawn: Cell::default(),
             card_width: Default::default(),
             window: Cell::default(),
+            full_screen: Cell::default(),
             pane_alone: Cell::default(),
             closed_pane: None,
             overlay: None,

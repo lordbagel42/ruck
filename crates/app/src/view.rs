@@ -803,6 +803,7 @@ fn draw(s: &State, cx: &mut Cx<State>) -> El {
     if windows::is_here(s, cx) {
         return windows::draw(s, cx);
     }
+    s.full_screen.set(cx.is_full_screen());
     set_mode(s, cx);
     s.started.viewed(s, cx);
     plugin_ui::sync(s, cx.window_size());

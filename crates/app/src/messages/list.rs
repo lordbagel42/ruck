@@ -158,6 +158,8 @@ pub fn scroller(s: &State, spot: &Spot) -> El {
                 reading.far = on;
             }
         })
+        // A few messages stand above the message box, not at the top.
+        .children(spot.thread.is_none().then(|| el().key("room").grow(1.0)))
         .child(list)
 }
 

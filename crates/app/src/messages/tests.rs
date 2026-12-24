@@ -467,6 +467,29 @@ fn a_search_result_shows_its_message_in_the_channel_that_was_open() {
     }
 }
 
+#[test]
+fn a_few_messages_stand_at_the_bottom() {
+    let mut window = Window::sized(1300.0, 1700.0);
+    window.loaded();
+    let channel: Id = "D0008DIRECT".into();
+    window.run(|s, tx| s.open_channel(&channel, tx));
+    window.until("the messages are here", |s| s.messages.is_at_end());
+    window.frame();
+    let spot = super::Spot::new(&window.rt.state, &channel, None);
+    let place = |key: String| {
+        let elements = window.rt.elements().into_iter();
+        let mut found = elements.filter(|it| it.key.as_deref() == Some(&key));
+        found.next().map(|it| it.rect).unwrap()
+    };
+    let list = place(super::list::viewport_key(&spot));
+    let rows = place(super::list::rows_key(&spot));
+    assert!(rows[3] < list[3] / 2.0, "{rows:?} in {list:?}");
+    assert!(
+        (rows[1] + rows[3] - list[1] - list[3]).abs() < 1.0,
+        "{rows:?} in {list:?}"
+    );
+}
+
 /// Says many short things in a thread of #general and gives the time of each.
 fn long_thread(reader: &mut Reader, count: usize) -> Vec<Ts> {
     let mock = reader.window.rt.state.mock.as_ref().unwrap();

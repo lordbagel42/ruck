@@ -921,8 +921,9 @@ fn a_reaction_from_the_menu_opens_at_the_pointer() {
     let key = reader.spot.key(ts);
     let all = reader.window.rt.elements();
     let row = all.iter().find(|one| one.key.as_deref() == Some(&*key));
-    let [left, top, ..] = row.expect("the message shows").rect;
-    let (x, y) = (left + 300.0, top + 10.0);
+    let [left, top, _, height] = row.expect("the message shows").rect;
+    // The first message of a day has a line above it.
+    let (x, y) = (left + 300.0, top + height - 10.0);
     reader.window.rt.pointer_move(x, y);
     reader.window.rt.secondary_down(x, y);
     reader.window.rt.secondary_up(x, y);

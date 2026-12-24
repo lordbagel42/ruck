@@ -205,6 +205,9 @@ fn news_scrolls_up_unless_the_user_is_in_the_list() {
         rows.next().map(|row| row.rect[1])
     };
     let key = |s: &State, at: usize| s.activity.list().items[at].key.clone();
+    // Just after midnight all else is from yesterday, which has a heading.
+    say(&window, "C0002RANDOM", "zero for <@U0ME>");
+    window.until("it is the first row", |s| first(s) == "zero for <@U0ME>");
     window.run(|_, tx| tx.scroll_to_instant(super::LIST, 0.0, 0.0));
     rest(&mut window);
     let start = top(&window, &key(&window.rt.state, 0)).unwrap();

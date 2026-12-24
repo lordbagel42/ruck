@@ -882,7 +882,9 @@ fn card(s: &State, form: &Form) -> El {
     });
     let pasted = &s.feedback.pasted;
     let pasted = match pasted.is_empty() {
-        true => small("Paste here to add pictures of your own.".into()),
+        true => small(
+            "Missing a feature or comparing behavior? Please paste a screenshot from Slack’s desktop or web app into the description. Hide private details first.".into(),
+        ).w_full().wrap(),
         false => row()
             .key("feedback-pasted")
             .w_full()

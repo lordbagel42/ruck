@@ -396,6 +396,7 @@ pub const SCENES: &[Scene] = &[
         });
     }),
     ("help", |s| s.scene = Some(crate::help::toggle)),
+    ("welcome", |s| s.scene = Some(settings::welcome::open)),
     ("feedback", |s| s.scene = Some(feedback::scene)),
     ("feedback-light", |s| {
         s.prefs.mode = Mode::Light;

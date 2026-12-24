@@ -150,6 +150,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
     let text = |content: &str| words(content, theme::body(), false).pb(8.0);
     let head = |title: &str| words(title, theme::body(), true).role("heading").pb(4.0);
     let mut out = vec![
+        crate::ui::small_button("welcome-replay", "Show the Ruck guide", crate::ui::Look::Plain)
+            .on_press(super::welcome::open),
         heading("Updates", theme::PREFS_TITLE).pb(6.0),
         option(
             "restart-when-idle",

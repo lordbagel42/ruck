@@ -777,6 +777,31 @@ mod tests {
     }
 
     #[test]
+    fn welcome_after_sign_in_can_be_replayed_from_preferences() {
+        let mock = mock(false);
+        let mut window = window(&mock);
+        window.click("sign-in-browser");
+        arrive(&mut window, mock.sign_in_link());
+        window.loaded();
+        assert!(window.rt.state.prefs.seen_welcome);
+        window.click("welcome-next");
+        window.click("welcome-back");
+        for _ in 0..3 {
+            window.click("welcome-next");
+        }
+        window.click("welcome-settings");
+        window.click("welcome-replay");
+        window.click("welcome-close");
+        assert!(window.rt.state.overlay.is_none());
+        window.run(|s, _| {
+            let id = s.link.account.clone();
+            s.open_saved(&id);
+        });
+        window.loaded();
+        assert!(window.rt.state.overlay.is_none());
+    }
+
+    #[test]
     fn a_browser_signs_in_and_taut_has_the_links_only_until_then() {
         for enterprise in [false, true] {
             let mock = mock(enterprise);

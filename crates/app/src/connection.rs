@@ -306,6 +306,9 @@ impl State {
                 // Only now, so that the open workspace has the network for itself.
                 self.start_sides();
                 self.restore_windows(tx);
+                if self.link.keep && !self.prefs.seen_welcome && self.overlay.is_none() {
+                    crate::settings::welcome::open(self, tx);
+                }
             }
             Event::BootAgain(_) => {
                 self.first_page(tx);

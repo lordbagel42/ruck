@@ -23,6 +23,7 @@ pub type Run = Rc<dyn Fn(&mut State, &mut Tx)>;
 pub enum Overlay {
     Switcher,
     Settings,
+    Welcome(usize),
     EmojiPicker,
     Menu,
     /// The workspaces, from the rail.
@@ -159,6 +160,7 @@ impl Overlay {
         match self {
             Self::Switcher => "switcher",
             Self::Settings => "settings",
+            Self::Welcome(_) => "welcome",
             Self::EmojiPicker => "emoji_picker",
             Self::Menu => "menu",
             Self::Switch => "switch",
@@ -443,6 +445,7 @@ fn window(s: &State, overlay: &Overlay, cx: &mut Cx<State>) -> El {
     match overlay {
         Overlay::Switcher => switcher::view(s, cx),
         Overlay::Settings => settings::view(s, cx),
+        Overlay::Welcome(step) => settings::welcome::view(s, *step),
         Overlay::EmojiPicker => emoji_picker::view(s, cx),
         Overlay::Menu => menus::view(s, cx),
         Overlay::Switch => chrome::switch_menu(s),

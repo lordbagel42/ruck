@@ -82,6 +82,7 @@ pub struct Prefs {
     pub stays: bool,
     /// Restart for a downloaded update after a quiet spell.
     pub restart_when_idle: bool,
+    pub seen_welcome: bool,
     /// What opened Slack's links before Ruck did, as the system wrote it.
     pub links_before: Option<String>,
     /// Where files from Slack go, if the user chose a folder.
@@ -140,6 +141,7 @@ impl Default for Prefs {
             windows: Vec::new(),
             stays: true,
             restart_when_idle: true,
+            seen_welcome: false,
             links_before: None,
             download_folder: None,
             download_asks: false,

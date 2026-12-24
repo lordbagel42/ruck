@@ -16,6 +16,7 @@ mod plugins;
 pub mod report;
 mod ruck;
 mod verbosity;
+pub mod welcome;
 
 use std::borrow::Cow;
 

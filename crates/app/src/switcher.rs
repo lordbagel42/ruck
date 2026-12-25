@@ -53,7 +53,7 @@ enum Mode {
 /// Names in lower case. Folding thousands of names on every key would be slow.
 #[derive(Default)]
 struct Index {
-    version: Option<(u64, u64)>,
+    version: Option<((u64, u64), u64)>,
     entries: Rc<[Entry]>,
     found_for: Option<(String, Mode, bool)>,
     found: Rc<[Row]>,
@@ -427,14 +427,14 @@ fn needle(text: &str) -> String {
 
 fn entries(s: &State) -> Rc<[Entry]> {
     let store = s.store();
-    let version = Some((store.names_version, store.channels_version()));
+    let version = Some((s.look(), store.channels_version()));
     let mut index = s.switcher.index.borrow_mut();
     if index.version != version {
         index.version = version;
         index.found_for = None;
         let names = |user: &User| {
-            let mut names = vec![user.name().to_lowercase()];
-            for name in [&user.real_name, &user.handle] {
+            let mut names = vec![s.user_name(&user.id).to_lowercase()];
+            for name in [&user.real_name, &user.display_name, &user.handle] {
                 let name = name.to_lowercase();
                 if !name.is_empty() && !names.contains(&name) {
                     names.push(name);
@@ -453,7 +453,9 @@ fn entries(s: &State) -> Rc<[Entry]> {
                 (None, ChannelKind::Mpim) => {
                     let people = channel.people.iter().filter(|id| **id != store.me);
                     let people = people.filter_map(|id| store.user(id));
-                    let people: Vec<_> = people.map(|user| user.name().to_lowercase()).collect();
+                    let people: Vec<_> = people
+                        .map(|user| s.user_name(&user.id).to_lowercase())
+                        .collect();
                     let name = channel.is_named.then(|| channel.name.to_lowercase());
                     name.into_iter().chain([people.join(", ")]).collect()
                 }

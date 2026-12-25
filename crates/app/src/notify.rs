@@ -247,18 +247,7 @@ fn is_quiet(store: &Store, now: i64) -> bool {
 
 /// Whether the text has one of the user's keywords, as whole words.
 fn has_keyword(store: &Store, text: &str) -> bool {
-    let words = store.pref_text("global_keywords").split(',');
-    let mut words = words.map(str::trim).filter(|word| !word.is_empty());
-    let text = text.to_lowercase();
-    words.any(|word| {
-        let word = word.to_lowercase();
-        text.match_indices(&word).any(|(at, found)| {
-            let before = text[..at].chars().next_back();
-            let after = text[at + found.len()..].chars().next();
-            let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
-            edge(before) && edge(after)
-        })
-    })
+    !body::keyword_matches(&store.pref_text("global_keywords"), text).is_empty()
 }
 
 /// Shows what a notification looks like.

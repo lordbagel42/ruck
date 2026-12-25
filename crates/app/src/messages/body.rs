@@ -984,6 +984,12 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
     for item in items {
         run.item(item);
     }
+    let mark = SpanBox::new().bg(theme::mention_wash()).radius(2.0);
+    run.boxes.extend(
+        keyword_matches(&s.store().pref_text("global_keywords"), &run.text)
+            .into_iter()
+            .map(|range| (range, mark)),
+    );
     if paint.found {
         let marks = search::matches(s.search.query(), &run.text);
         let mark = SpanBox::new().bg(theme::mention_wash()).radius(2.0);
@@ -1007,6 +1013,28 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
         uncopied = Some(range);
     }
     finish(run, uncopied)
+}
+
+/// Finds the user's notification keywords as whole words.
+pub fn keyword_matches(keywords: &str, text: &str) -> Vec<Range<usize>> {
+    let text = text.to_lowercase();
+    let mut matches = Vec::new();
+    for word in keywords
+        .split(',')
+        .map(str::trim)
+        .filter(|word| !word.is_empty())
+    {
+        let word = word.to_lowercase();
+        for (at, found) in text.match_indices(&word) {
+            let before = text[..at].chars().next_back();
+            let after = text[at + found.len()..].chars().next();
+            let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+            if edge(before) && edge(after) {
+                matches.push(at..at + found.len());
+            }
+        }
+    }
+    matches
 }
 
 /// A part of a line that Slack itself writes in a conversation.
@@ -1262,6 +1290,19 @@ mod tests {
         assert_eq!(
             [1, 4, 9, 14, 40, 1994].map(roman).join(" "),
             "i iv ix xiv xl mcmxciv"
+        );
+    }
+
+    #[test]
+    fn notification_keywords_match_whole_words_case_insensitively() {
+        let found = keyword_matches(
+            "intern,3D printer",
+            "An INTERN uses a 3D printer, not interns.",
+        );
+        assert_eq!(
+            found,
+            vec![3..9, 17..27],
+            "keywords should match words, not parts of words"
         );
     }
 }

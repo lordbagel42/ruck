@@ -611,20 +611,21 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         content = content.child(veil_link(spot, message.ts, veiled));
     }
 
-    let mut line = row()
-        .w_full()
-        .items_start()
-        .child(gutter)
-        .child(super::text_menu::on(content));
+    let target = menus::Target::Message {
+        channel: spot.channel.clone(),
+        ts: message.ts,
+    };
+    let row_target = target.clone();
+    let mut line = row().w_full().items_start().child(gutter).child(
+        super::text_menu::on(content).on_secondary_press(move |s: &mut State, at, tx| {
+            menus::open(s, target.clone(), [at.x, at.y], tx);
+        }),
+    );
     if look.decoration.dim {
         line = line.opacity(0.4);
     }
     let (labels, tint) = labels(s, spot, message, look.decoration.note.as_deref());
     let tint = card.and_then(|card| card.tint).or(tint);
-    let target = menus::Target::Message {
-        channel: spot.channel.clone(),
-        ts: message.ts,
-    };
     let (place, ts) = (spot.clone(), message.ts);
     let channel = spot.channel.clone();
     // It lies over the colour that the row has, which can be yellow, too.
@@ -647,7 +648,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
             super::hover(s, &place, ts, on, tx.clock());
         })
         .on_secondary_press(move |s: &mut State, at, tx| {
-            menus::open(s, target.clone(), [at.x, at.y], tx);
+            menus::open(s, row_target.clone(), [at.x, at.y], tx);
         })
         .on_press_with(rune::Mods::ALT, move |s: &mut State, tx: &mut Tx| {
             menus::message_key(s, &channel, ts, "U", tx);

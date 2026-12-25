@@ -895,6 +895,78 @@ fn a_link_in_a_message_has_its_own_menu() {
     }
 }
 
+/// Where the words of a message are drawn, and the path of their element.
+fn drawn_words(window: &Window, words: &str) -> (String, [f32; 4]) {
+    window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|element| element.text.as_deref() == Some(words))
+        .map(|element| (element.path, element.rect))
+        .expect("the words show")
+}
+
+#[test]
+fn a_press_beside_the_words_opens_the_menu_of_the_message_on_a_mac() {
+    let _mac = super::text_menu::as_a_mac();
+    let mut reader = Reader::new("general");
+    let words = "some words, and then the side of the message";
+    reader.say(words);
+    let (path, [left, top, width, height]) = drawn_words(&reader.window, words);
+    // Rune on a Mac picks the nearest word for such a press. It is picked here first.
+    let last = words.rfind(' ').map_or(0, |at| at + 1);
+    reader
+        .window
+        .run(move |_, tx| tx.select_text(path, last..words.len()));
+    let (x, y) = (left + width - 6.0, top + height - 5.0);
+    reader.window.rt.pointer_move(x, y);
+    reader.window.rt.secondary_down(x, y);
+    reader.window.rt.secondary_up(x, y);
+    reader.window.frame();
+    let shown = texts(&reader.window);
+    assert!(
+        shown.iter().any(|text| text == "Forward message…"),
+        "{shown:?}"
+    );
+    assert!(reader.window.rt.text_selection().is_none());
+}
+
+#[test]
+fn a_press_on_a_word_opens_the_menu_of_the_system_on_a_mac() {
+    let _mac = super::text_menu::as_a_mac();
+    let mut reader = Reader::new("general");
+    let words = "some words, and one more";
+    reader.say(words);
+    let (path, [left, top, _, height]) = drawn_words(&reader.window, words);
+    let last = words.len() - "more".len();
+    reader
+        .window
+        .run(move |_, tx| tx.select_text(path, last..words.len()));
+    let wide = |text: &str| rune::text::measure(text, &[], crate::theme::BODY, None).0;
+    let (x, y) = (
+        left + wide(&words[..last]) + wide("more") / 2.0,
+        top + height / 2.0,
+    );
+    reader.window.rt.pointer_move(x, y);
+    reader.window.rt.secondary_down(x, y);
+    reader.window.rt.secondary_up(x, y);
+    let menu = reader.window.rt.popup_menu().expect("the menu of the word");
+    let titles: Vec<&str> = menu
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            rune::PopupEntry::Item(item) => Some(item.title()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(titles.first(), Some(&"Look Up “more”"));
+    assert!(
+        !texts(&reader.window)
+            .iter()
+            .any(|text| text == "Forward message…")
+    );
+}
+
 #[test]
 fn a_plain_message_has_its_own_menu() {
     let mut reader = Reader::new("general");

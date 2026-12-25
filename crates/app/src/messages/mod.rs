@@ -63,6 +63,10 @@ type Place = Option<(String, f32)>;
 pub struct Ui {
     /// What reads words of a message aloud.
     voice: Option<std::process::Child>,
+    /// A right-click beside the words of a message on a Mac, where Slack shows the menu of the
+    /// message. The menu of words is built with the state as it is, so it can only leave it here
+    /// for the next poll.
+    beside_words: RefCell<Option<(crate::menus::Target, [f32; 2])>>,
     /// The message at which the channel (`None`) or the thread that opens now begins. Rune scrolls
     /// to an end after all else in a frame, so a list that begins there does not jump any more.
     pub jump: Option<(Option<Ts>, Ts)>,
@@ -795,6 +799,13 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.messages.minute.replace(minute) != Some(minute);
     // Each poll must ask for the same moment. Those that differ all wake the app, each minute anew.
     tx.wake_at_unix((minute + 1) * 60_000);
+    // Rune gives the nearest word to a press beside the words. Slack shows the menu of the message
+    // there, and no word of its own.
+    if let Some((target, at)) = s.messages.beside_words.take() {
+        tx.clear_text_selection();
+        crate::menus::open(s, target, at, tx);
+        changed = true;
+    }
     if let Some(marked) = s.messages.marked.take_if(|marked| now >= marked.until) {
         changed = true;
         if !marked.fades {

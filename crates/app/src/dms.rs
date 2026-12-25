@@ -34,6 +34,12 @@ pub struct Ui {
     who: Who,
     hovered: Option<Id>,
     active: Option<Id>,
+    /// Keys put the keyboard in a row, so the reader may be reading there. A click may give a row
+    /// the keyboard too, and that says nothing about reading.
+    reading: bool,
+    /// When the pointer last moved, scrolled or pressed in the list. A pointer that rests on the
+    /// list says nothing, while its person types elsewhere.
+    touched: Option<f64>,
 }
 
 /// Opens the menu of the list's title.
@@ -75,7 +81,7 @@ pub fn reveal(id: &Id, tx: &mut Tx) {
     tx.scroll_into_view_in("dm-viewport", id.to_string());
 }
 
-/// Follow a new DM unless the user is reading further down, as in Activity.
+/// Follow a new DM unless the reader is further down in the list, as in Activity.
 pub fn landed(s: &State, event: &Event, tx: &mut Tx) {
     let Event::Message { channel, message } = event else {
         return;
@@ -97,7 +103,8 @@ pub fn landed(s: &State, event: &Event, tx: &mut Tx) {
     }
     tx.read_scroll_offset("dm-viewport", |s: &mut State, at, tx| {
         let Some(at) = at else { return };
-        let reads = s.dms.hovered.is_some() || s.dms.active.is_some();
+        let last_input = s.dms.touched.is_some_and(|at| at >= s.touched);
+        let reads = s.window_focused && (s.dms.reading || s.dms.hovered.is_some() && last_input);
         if at.offset[1] > 0.0 && (at.offset[1] < 40.0 || !reads) {
             tx.scroll_to("dm-viewport", 0.0, 0.0);
         }
@@ -217,6 +224,21 @@ fn rows(s: &State, list: Rc<[Id]>, peek: bool) -> El {
     col()
         .key("dm-viewport")
         .on_key(on_key)
+        .on_pointer_move_local(|s: &mut State, _, tx: &mut Tx| {
+            s.dms.touched = Some(tx.clock());
+            tx.live_only();
+        })
+        .on_wheel(|s: &mut State, _, tx: &mut Tx| {
+            s.dms.touched = Some(tx.clock());
+            tx.live_only();
+            false
+        })
+        // A press is in the list when the pointer is on a row.
+        .on_any_press(|s: &mut State, _, _, tx: &mut Tx| {
+            if s.dms.hovered.is_some() {
+                s.dms.touched = Some(tx.clock());
+            }
+        })
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -373,8 +395,15 @@ fn draw(s: &State, id: &Id, peek: bool) -> El {
             .on_hover_change(move |s: &mut State, on, _: &mut Tx| {
                 note(&mut s.dms.hovered, &hover, on);
             })
-            .on_focus_within_change(move |s: &mut State, on, _: &mut Tx| {
-                note(&mut s.dms.active, &focus, on);
+            .on_focus_within_change(move |s: &mut State, on, tx: &mut Tx| {
+                let now = &mut s.dms.active;
+                if on {
+                    *now = Some(focus.clone());
+                    s.dms.reading = tx.focus_visible();
+                } else if now.as_ref() == Some(&focus) {
+                    *now = None;
+                    s.dms.reading = false;
+                }
             });
         let line = if selected {
             line.fill(wash)
@@ -644,6 +673,20 @@ mod tests {
             },
         );
         assert!(offset(&mut window) > 40.0);
+        // The pointer rests on the list, and its person presses a key somewhere else.
+        let [left, top, width, height] = window
+            .rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("dm-viewport"))
+            .expect("the list shows")
+            .rect;
+        window
+            .rt
+            .pointer_move(left + width / 2.0, top + height / 2.0);
+        window.frame();
+        assert!(window.rt.state.dms.hovered.is_some());
+        window.press(rune::Key::Function(15));
         arrive(&mut window, Event::Message { channel, message });
         assert_eq!(offset(&mut window), 0.0);
     }

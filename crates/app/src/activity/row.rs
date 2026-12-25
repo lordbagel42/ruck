@@ -94,6 +94,21 @@ pub fn list(s: &State) -> El {
     col()
         .key(super::LIST)
         .on_hover_change(|s: &mut State, on, _: &mut Tx| s.activity.over = on)
+        .on_pointer_move_local(|s: &mut State, _, tx: &mut Tx| {
+            s.activity.touched = Some(tx.clock());
+            tx.live_only();
+        })
+        .on_wheel(|s: &mut State, _, tx: &mut Tx| {
+            s.activity.touched = Some(tx.clock());
+            tx.live_only();
+            false
+        })
+        // A press is in the list when the pointer is on it.
+        .on_any_press(|s: &mut State, _, _, tx: &mut Tx| {
+            if s.activity.over {
+                s.activity.touched = Some(tx.clock());
+            }
+        })
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -291,12 +306,14 @@ fn line(s: &State, item: &Item, look: Look) -> El {
                 *now = None;
             }
         })
-        .on_focus_within_change(move |s: &mut State, on, _: &mut Tx| {
+        .on_focus_within_change(move |s: &mut State, on, tx: &mut Tx| {
             let now = &mut s.activity.active;
             if on {
                 *now = Some(focus.clone());
+                s.activity.reading = tx.focus_visible();
             } else if now.as_ref() == Some(&focus) {
                 *now = None;
+                s.activity.reading = false;
             }
         })
         .on_secondary_press(move |s: &mut State, at: PointerPress, tx: &mut Tx| {

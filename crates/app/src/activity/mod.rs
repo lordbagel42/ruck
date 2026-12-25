@@ -55,6 +55,12 @@ pub struct Ui {
     hovered: Option<String>,
     /// The pointer is on the list.
     over: bool,
+    /// Keys put the keyboard in a row, so the reader may be reading there. A click may give a row
+    /// the keyboard too, and that says nothing about reading.
+    reading: bool,
+    /// When the pointer last moved, scrolled or pressed in the list. A pointer that rests on the
+    /// list says nothing, while its person types elsewhere.
+    touched: Option<f64>,
     /// The page that opens now belongs beside the list.
     pub opens: bool,
     /// The choices under "Mentions" show in the menu with the filters.
@@ -104,6 +110,8 @@ impl Default for Ui {
             active: None,
             hovered: None,
             over: false,
+            reading: false,
+            touched: None,
             opens: false,
             unfolded: false,
             recent: VecDeque::new(),
@@ -424,11 +432,13 @@ fn arrive(s: &mut State, item: Item, tx: &mut Tx) {
     });
 }
 
-/// Shows the newest row, unless the user is in the list further down.
+/// Shows the newest row, unless the reader is in the list further down. That is so while the
+/// window has the focus, and the keyboard is in a row or the last input was in the list.
 fn show_newest(tx: &mut Tx) {
     tx.read_scroll_offset(LIST, |s: &mut State, at, tx| {
         let Some(at) = at else { return };
-        let reads = s.activity.over || s.activity.active.is_some();
+        let last_input = s.activity.touched.is_some_and(|at| at >= s.touched);
+        let reads = s.window_focused && (s.activity.reading || s.activity.over && last_input);
         if at.offset[1] > 0.0 && (at.offset[1] < NEAR_TOP || !reads) {
             tx.scroll_to(LIST, 0.0, 0.0);
         }

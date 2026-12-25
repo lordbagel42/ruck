@@ -191,6 +191,69 @@ fn a_mention_in_a_followed_thread_is_one_row() {
 }
 
 #[test]
+fn a_resting_pointer_does_not_keep_the_list_from_the_news() {
+    let mut window = window();
+    window.run(|s, tx| s.open_tab(Tab::Activity, tx));
+    window.until("the invitations over the list load", |s| {
+        crate::connect::to_review(s).is_some()
+    });
+    let rest = |window: &mut Window| (0..90).for_each(|_| window.frame());
+    let offset = |window: &mut Window| {
+        let result = std::rc::Rc::new(std::cell::Cell::new(None));
+        let read = result.clone();
+        window.run(|_, tx| {
+            tx.read_scroll_offset(super::LIST, move |_: &mut State, at, _| {
+                read.set(at.map(|at| at.offset[1]));
+            });
+        });
+        result.get().unwrap()
+    };
+    let top = |window: &Window, key: &str| {
+        let key = format!("activity-row-{key}");
+        let elements = window.rt.elements().into_iter();
+        let mut rows = elements.filter(|one| one.key.as_deref() == Some(&*key));
+        rows.next().map(|row| row.rect[1])
+    };
+    let key = |s: &State, at: usize| s.activity.list().items[at].key.clone();
+    let news = |window: &mut Window, words: &str| {
+        say(window, "C0002RANDOM", words);
+        window.until("it is the first row", |s| first(s) == words);
+        rest(window);
+    };
+    // The reader goes down with the pointer. Then they press a key somewhere else.
+    window.rt.pointer_move(700.0, 500.0);
+    window.rt.wheel(700.0, 500.0, -500.0);
+    rest(&mut window);
+    assert!(offset(&mut window) > 40.0);
+    window.press(rune::Key::Function(15));
+    news(&mut window, "one for <@U0ME>");
+    assert_eq!(offset(&mut window), 0.0);
+
+    // Keys in the list keep the place of the reader.
+    let held = key(&window.rt.state, 1);
+    window.run(move |_, tx| tx.focus(format!("activity-row-{held}"), true));
+    rest(&mut window);
+    window.rt.wheel(700.0, 500.0, -500.0);
+    rest(&mut window);
+    window.rt.pointer_move(700.0, 5.0);
+    window.frame();
+    let before = offset(&mut window);
+    assert!(before > 40.0);
+    let seen = key(&window.rt.state, 2);
+    let place = top(&window, &seen);
+    assert!(place.is_some());
+    news(&mut window, "two for <@U0ME>");
+    assert!(offset(&mut window) + 0.5 >= before);
+    assert_eq!(top(&window, &seen), place);
+
+    // In a window that has not the focus, nobody reads the list.
+    window.run(|s, tx| s.on_focus(false, tx));
+    news(&mut window, "three for <@U0ME>");
+    window.run(|s, tx| s.on_focus(true, tx));
+    assert_eq!(offset(&mut window), 0.0);
+}
+
+#[test]
 fn news_scrolls_up_unless_the_user_is_in_the_list() {
     let mut window = window();
     window.run(|s, tx| s.open_tab(Tab::Activity, tx));

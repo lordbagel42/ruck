@@ -247,7 +247,7 @@ fn is_quiet(store: &Store, now: i64) -> bool {
 
 /// Whether the text has one of the user's keywords, as whole words.
 fn has_keyword(store: &Store, text: &str) -> bool {
-    !body::keyword_matches(&store.pref_text("global_keywords"), text).is_empty()
+    !body::keyword_matches(store.pref_text("global_keywords"), text).is_empty()
 }
 
 /// Shows what a notification looks like.

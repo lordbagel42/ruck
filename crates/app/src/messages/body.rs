@@ -986,7 +986,7 @@ pub fn run(s: &State, items: &[Inline], paint: Paint) -> El {
     }
     let mark = SpanBox::new().bg(theme::mention_wash()).radius(2.0);
     run.boxes.extend(
-        keyword_matches(&s.store().pref_text("global_keywords"), &run.text)
+        keyword_matches(s.store().pref_text("global_keywords"), &run.text)
             .into_iter()
             .map(|range| (range, mark)),
     );

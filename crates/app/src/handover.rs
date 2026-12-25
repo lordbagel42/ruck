@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use rune::{Cx, El, FramePixels, Pixels, SurfaceFit, Tween, Tx, el};
+use rune::{Cx, El, FramePixels, Pixels, SurfaceFit, Tween, Tx, WindowEvent, el};
 use taut_slack::otel;
 
 use crate::state::{Page, Pane, State};
@@ -169,18 +169,22 @@ pub fn begin(s: &mut State, tx: &mut Tx) -> bool {
     }
 }
 
-/// Notices when the user moves the pointer or scrolls. Only a window with an update needs this,
-/// because Rune scrolls faster without it.
-pub fn notice(view: El) -> El {
-    view.on_pointer_move_local(|s: &mut State, _, tx: &mut Tx| {
-        s.touched = tx.clock();
-        tx.live_only();
-    })
-    .on_wheel(|s: &mut State, _, tx: &mut Tx| {
-        s.touched = tx.clock();
-        tx.live_only();
-        false
-    })
+/// Notes that the user is here, from each raw event of the window. Rune gives no input to what
+/// lies beside a dialog, so the handlers of the page hear nothing while one is open.
+pub fn touch(s: &mut State, event: &WindowEvent, tx: &mut Tx) -> bool {
+    match event {
+        WindowEvent::Key(_)
+        | WindowEvent::Ime(_)
+        | WindowEvent::PointerMoved { .. }
+        | WindowEvent::PointerButton { .. }
+        | WindowEvent::Wheel { .. }
+        | WindowEvent::Touch { .. }
+        | WindowEvent::PinchGesture { .. }
+        | WindowEvent::RotationGesture { .. }
+        | WindowEvent::DoubleTapGesture { .. } => s.touched = tx.clock(),
+        _ => {}
+    }
+    false
 }
 
 pub fn watches_idle(s: &State) -> bool {
@@ -446,6 +450,7 @@ pub fn view(s: &State, cx: &Cx<State>) -> Option<El> {
 
 #[cfg(test)]
 mod tests {
+    use super::WindowEvent;
     use crate::testing::Window;
 
     #[test]
@@ -504,6 +509,42 @@ mod tests {
         window.until("the picture goes", |s| s.arrival.is_none());
         window.frame();
         assert!(!covered(&window));
+    }
+
+    #[test]
+    fn input_inside_a_dialog_counts_as_activity() {
+        let mut window = Window::new();
+        window.loaded();
+        window.run(|s, tx| {
+            crate::settings::open(s, "Ruck");
+            assert!(super::is_busy(s));
+            s.touched = 0.0;
+            let click = WindowEvent::PointerButton {
+                button: rune::PointerButton::Primary,
+                pressed: true,
+                position: Some((300.0, 200.0)),
+                mods: rune::Mods::NONE,
+            };
+            assert!(!super::touch(s, &click, tx));
+            assert_eq!(s.touched, tx.clock());
+            let moved = WindowEvent::PointerMoved {
+                x: 310.0,
+                y: 210.0,
+                physical_x: 620.0,
+                physical_y: 420.0,
+                mods: rune::Mods::NONE,
+            };
+            assert!(!super::touch(s, &moved, tx));
+            assert_eq!(s.touched, tx.clock());
+            // What the system does is not the user.
+            s.touched = 0.0;
+            assert!(!super::touch(
+                s,
+                &WindowEvent::ModifiersChanged(rune::Mods::NONE),
+                tx
+            ));
+            assert_eq!(s.touched, 0.0);
+        });
     }
 
     #[test]

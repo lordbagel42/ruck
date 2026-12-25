@@ -783,15 +783,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let start = std::time::Instant::now();
     let view = draw(s, cx);
     log::drew(s, start.elapsed());
-    let view = match handover::watches_idle(s) {
-        true => handover::notice(view),
-        false => view,
-    };
     view.children(handover::view(s, cx))
-        .on_any_press(|s: &mut State, button, at, tx: &mut Tx| {
-            s.touched = tx.clock();
-            log::press(button, at, tx);
-        })
+        .on_any_press(|_: &mut State, button, at, tx: &mut Tx| log::press(button, at, tx))
         .on_button(crate::keys::on_button)
         .motion(Spring::NONE)
         .hover_motion_within(Spring::NONE, Spring::NONE)

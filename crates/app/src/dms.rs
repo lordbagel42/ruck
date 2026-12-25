@@ -591,9 +591,18 @@ mod tests {
 
         let mut window = Window::sized(1100.0, 450.0);
         window.run(|s, tx| s.open_tab(Tab::Dms, tx));
-        window.until("the DM previews load", |s| {
+        window.until("the DM previews and bot identities load", |s| {
             let ids = list(s);
-            ids.len() > 5 && ids.iter().all(|id| s.store().newest(id).is_some())
+            let store = s.store();
+            ids.len() > 5
+                && ids.iter().all(|id| {
+                    store.newest(id).is_some()
+                        && store.channel(id).is_some_and(|dm| {
+                            dm.user
+                                .as_ref()
+                                .is_none_or(|user| store.user(user).is_some())
+                        })
+                })
         });
         let offset = |window: &mut Window| {
             let result = Rc::new(std::cell::Cell::new(None));

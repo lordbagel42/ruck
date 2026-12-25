@@ -141,7 +141,7 @@ pub fn begin(s: &mut State, tx: &mut Tx) -> bool {
     s.quit();
     rune::release_instance();
     s.desktop.release_tray();
-    match start(&exe, READY, ready.into(), s.window_focused) {
+    match start(&exe, READY, ready.into()) {
         Ok(child) => {
             let until = tx.clock() + LIMIT;
             let began = tx.unix_ms();
@@ -343,8 +343,8 @@ pub fn scene(s: &mut State, tx: &mut Tx) {
     freeze(s, None, tx);
 }
 
-/// Without `focused`, the program that the user works in keeps the keys.
-fn start(exe: &Path, name: &str, value: OsString, focused: bool) -> io::Result<Child> {
+/// Starts the replacement without activating it, so macOS keeps the current Space.
+fn start(exe: &Path, name: &str, value: OsString) -> io::Result<Child> {
     let args = std::env::args_os().skip(1);
     let args = args.filter(|arg| !update::is_for_one_start(arg));
     let bundle = exe.ancestors().nth(3).filter(|_| cfg!(target_os = "macos"));
@@ -355,9 +355,9 @@ fn start(exe: &Path, name: &str, value: OsString, focused: bool) -> io::Result<C
             let mut set = OsString::from(format!("{name}="));
             set.push(&value);
             open.args(["-n", "--env"]).arg(set);
-            if !focused {
-                open.args(["-g", "--env", INACTIVE]);
-            }
+            // Never activate the replacement while the old window still owns the current Space.
+            // macOS can otherwise switch to the Space where it last saw this application.
+            open.args(["-g", "--env", INACTIVE]);
             open.arg(bundle);
             open.arg("--args").args(args);
             open
@@ -407,7 +407,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) {
     if cfg!(target_os = "macos") {
         return tx.relaunch();
     }
-    if let Err(error) = start(&exe, AFTER, std::process::id().to_string().into(), true) {
+    if let Err(error) = start(&exe, AFTER, std::process::id().to_string().into()) {
         eprintln!("ruck: cannot start again: {error}");
     }
     tx.quit();

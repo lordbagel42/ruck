@@ -896,6 +896,31 @@ fn a_link_in_a_message_has_its_own_menu() {
 }
 
 #[test]
+fn a_plain_message_has_its_own_menu() {
+    let mut reader = Reader::new("general");
+    let ts = reader.say("ordinary message text");
+    let key = reader.spot.key(ts);
+    let [left, top, width, height] = reader
+        .window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some(&key))
+        .expect("the message shows")
+        .rect;
+    let (x, y) = (left + width / 2.0, top + height / 2.0);
+    reader.window.rt.pointer_move(x, y);
+    reader.window.rt.secondary_down(x, y);
+    reader.window.rt.secondary_up(x, y);
+    reader.window.frame();
+    assert!(
+        texts(&reader.window)
+            .iter()
+            .any(|text| text == "Forward message…")
+    );
+}
+
+#[test]
 fn a_link_shows_its_address_in_a_card() {
     let mut reader = Reader::new("general");
     let url = "https://example.com/a/Long/address";

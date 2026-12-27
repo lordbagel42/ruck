@@ -2890,6 +2890,15 @@ impl Store {
     fn change(&mut self, channel: &Id, changed: Arc<Message>) {
         self.edit(channel, changed.ts, |message| {
             let mut next = (*changed).clone();
+            // A reply can replace full file records with ID-only placeholders.
+            for file in &mut next.files {
+                if file.file_access == "check_file_info"
+                    && !file.id.is_empty()
+                    && let Some(known) = message.files.iter().find(|old| old.id == file.id)
+                {
+                    file.clone_from(known);
+                }
+            }
             // Slack leaves these out of some change events.
             next.subscribed |= message.subscribed;
             if !next.saved && message.saved {

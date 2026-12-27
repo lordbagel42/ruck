@@ -1,8 +1,7 @@
 #!/bin/bash
 # Builds the release app and packs it into target/package. It publishes nothing.
 #
-# On Linux: a .deb for Debian, Ubuntu and their relatives, and a .tar.gz for every other Linux.
-# Needs dpkg-deb.
+# On Linux: a .tar.gz, a .deb with dpkg-deb, and an x86-64 Arch package with makepkg.
 #
 #   sudo apt install ./ruck_VERSION_ARCH.deb
 #   tar -xzf ruck_VERSION_ARCH.tar.gz -C ~/.local      # bin and share, when ~/.local/bin is in PATH
@@ -20,7 +19,7 @@
 # them itself. On a Mac satellite, give both as files to `mac_sidecar signing`.
 #
 # STAMP sets the build number, which is the UTC time of the build. An app from this script looks for
-# a newer one on its own (update.rs), except the .deb. The .tar.gz of each system is what
+# a newer one on its own (update.rs), except installs under /usr. The .tar.gz of each system is what
 # `scripts/publish` offers to it.
 #
 # slack:// links stay with Slack's own app until the user gives them to Ruck. On macOS, Info.plist
@@ -34,7 +33,7 @@ export MACOSX_DEPLOYMENT_TARGET=13.0
 # A later build replaces an earlier one.
 stamp=${STAMP:-$(date -u +%Y%m%d%H%M)}
 export TAUT_BUILD=$stamp
-cargo build --release -p taut
+cargo build --locked --release -p taut
 
 id=app.taut.native # As in crates/app/src/main.rs, so that the desktop finds the icon of the window.
 number=$(cargo pkgid -p taut | sed 's/.*[#@]//')
@@ -120,7 +119,11 @@ if [ "$(uname)" = Darwin ] || [ -n "${TAUT_CROSS:-}" ]; then
 	exit
 fi
 
-arch=$(dpkg --print-architecture)
+case $(uname -m) in
+	x86_64) arch=amd64 ;;
+	aarch64) arch=arm64 ;;
+	*) arch=$(uname -m) ;;
+esac
 name=ruck_${version}_$arch
 root=$out/$name
 
@@ -144,6 +147,21 @@ install -Dm644 /dev/stdin "$root/usr/share/applications/$id.desktop" <<-END
 END
 tar -czf "$out/$name.tar.gz" --owner=0 --group=0 -C "$root/usr" bin share
 
+if [ "$arch" = amd64 ]; then
+	# CI runs makepkg in an Arch container against this same archive.
+	sum=$(sha256sum "$out/$name.tar.gz" | cut -d' ' -f1)
+	sed -e "s/@VERSION@/$version/" -e "s/@SHA256@/$sum/" scripts/PKGBUILD.in >"$out/PKGBUILD"
+	if command -v makepkg >/dev/null; then
+		(cd "$out" && makepkg --clean --nodeps)
+	fi
+fi
+
+if ! command -v dpkg-deb >/dev/null; then
+	rm -r "$root"
+	ls -lh "$out"
+	exit
+fi
+arch=$(dpkg --print-architecture)
 # The first line of Depends is what the program links to. It opens the rest while it runs.
 install -Dm644 /dev/stdin "$root/DEBIAN/control" <<-END
 	Package: ruck

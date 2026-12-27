@@ -6,6 +6,7 @@
 # PLATFORM is linux-x86_64, macos-aarch64 or macos-x86_64, and ARCHIVE is the .tar.gz for it. On
 # macOS, scripts/package must have found Ruck's certificate, else users lose their permissions.
 # A .dmg of the same name beside ARCHIVE goes to builds/Ruck-BUILD.dmg, for new users.
+# Linux ships the .deb and Arch package beside the archive.
 #
 # .github/workflows/native.yml runs this for each push to main. Needs what scripts/update needs, and
 # access to Cloudflare: pnpm with CLOUDFLARE_API_KEY and CLOUDFLARE_EMAIL, or TAUT_R2_KEY=ID:SECRET,
@@ -17,6 +18,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 export CLOUDFLARE_ACCOUNT_ID=2fa4104b17af8808577f12883fa657b1
 server=https://ruck.raygen.dev
 name=$(basename "$archive")
+if [ "$platform" = linux-x86_64 ]; then
+	[[ $name =~ ^ruck_([^+]+)\+([0-9]+)_amd64\.tar\.gz$ ]] || exit 1
+	version=${BASH_REMATCH[1]}+${BASH_REMATCH[2]}
+	base=Ruck-${BASH_REMATCH[2]}-linux-x86_64
+	name=$base.tar.gz
+	deb=${archive%.tar.gz}.deb
+	arch=$(dirname "$archive")/ruck-$version-1-x86_64.pkg.tar.zst
+	[ -f "$deb" ] && [ -f "$arch" ] || { echo "missing Linux packages" >&2; exit 1; }
+fi
 offer=$(mktemp)
 news=$(mktemp)
 trap 'rm -f "$offer" "$news"' EXIT
@@ -44,6 +54,13 @@ if [ -f "$dmg" ]; then
 	image=builds/Ruck-$(jq .build "$offer").dmg
 	put "$image" "$dmg" application/x-apple-diskimage
 	echo "$server/$image"
+fi
+if [ "$platform" = linux-x86_64 ]; then
+	put "builds/$base.deb" "$deb" application/vnd.debian.binary-package
+	put "builds/$base.pkg.tar.zst" "$arch" application/zstd
+	put "latest/$platform.json" "$offer" application/json
+	curl -fsS "$server/update/$platform"
+	exit
 fi
 put "latest/$platform.json" "$offer" application/json
 # What's new in the app shows the commits that a user notices, and the first version that has each.

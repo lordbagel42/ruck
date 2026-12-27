@@ -15,6 +15,18 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const HOUR = /^\d{4}-\d\d-\d\dT\d\d$/
 const BATCH = /^\d{13}-[0-9a-f-]{36}-\d{1,9}\.gz$/
 const PLATFORM = /^[a-z0-9]+-[a-z0-9_]+$/
+const DOWNLOADS = new Map([
+  ['/download', { platform: 'macos-aarch64', suffix: '.dmg' }],
+  [
+    '/download/linux',
+    { platform: 'linux-x86_64', suffix: '-linux-x86_64.tar.gz' },
+  ],
+  [
+    '/download/arch',
+    { platform: 'linux-x86_64', suffix: '-linux-x86_64.pkg.tar.zst' },
+  ],
+  ['/download/deb', { platform: 'linux-x86_64', suffix: '-linux-x86_64.deb' }],
+])
 const KINDS = [
   'request',
   'problem',
@@ -475,18 +487,19 @@ async function answer(
   const url = new URL(request.url)
   const [, first, second, third, fourth, ...more] = url.pathname.split('/')
   const reads = request.method === 'GET'
-  if (reads && url.pathname === '/download') {
-    const latest = await env.FILES.get('latest/macos-aarch64.json')
+  const download = DOWNLOADS.get(url.pathname)
+  if (reads && download) {
+    const latest = await env.FILES.get(`latest/${download.platform}.json`)
     const offer = await latest?.json<{ build: number }>()
     if (!offer || !Number.isSafeInteger(offer.build) || offer.build <= 0)
       return new Response('Download unavailable. Please try again later.', {
         status: 503,
       })
-    // scripts/publish uploads the disk image before it advertises this build.
+    // scripts/publish uploads all installers before it advertises this build.
     return new Response(null, {
       status: 302,
       headers: {
-        Location: `/builds/Ruck-${offer.build}.dmg`,
+        Location: `/builds/Ruck-${offer.build}${download.suffix}`,
         'Cache-Control': 'no-store',
       },
     })

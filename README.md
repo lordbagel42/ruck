@@ -4,7 +4,21 @@ A fast native Slack client in Rust, with plugins that load at runtime.
 
 [Download Ruck for Apple silicon Macs](https://ruck.raygen.dev/download) (macOS 13 or later). Open the disk image and drag Ruck into Applications before launching it. Ruck uses its own signing certificate, so macOS may ask you to review it in System Settings → Privacy & Security.
 
-**Updates are required.** Ruck downloads fixes and features automatically and restarts when safe after 10 seconds of inactivity. Turn off idle restarts in **Preferences → Ruck** to restart manually. Ready updates install on the next launch.
+## Linux
+
+Choose one install method for x86-64. For system packages, run the command in the download folder with the filename of the build you just downloaded.
+
+- [Arch Linux package](https://ruck.raygen.dev/download/arch) — `sudo pacman -U ./Ruck-*.pkg.tar.zst`
+- [Debian / Ubuntu package](https://ruck.raygen.dev/download/deb) — `sudo apt install ./Ruck-*.deb`
+- [Per-user archive](https://ruck.raygen.dev/download/linux) — extract with `mkdir -p ~/.local && tar -xzf Ruck-*-linux-x86_64.tar.gz -C ~/.local`. Include `~/.local/bin` in your desktop session's PATH.
+
+Launch Ruck from the desktop menu or run `ruck --mock` to try a local workspace. The archive uses the system's glibc, OpenSSL 3, ALSA, PipeWire, PulseAudio libraries, Fontconfig, X11 and Wayland libraries, Vulkan loader and GStreamer (base, good, bad and libav). For screen sharing, install xdg-desktop-portal and your desktop's portal backend.
+
+To build on Arch, run `.agents/setup` and then `scripts/package` as a regular user. Install the result with `sudo pacman -U target/package/ruck-*.pkg.tar.zst`.
+
+## Updates
+
+For Arch and Debian packages, repeat the package installation with the new download to upgrade. On macOS and with the per-user Linux archive, Ruck downloads signed updates automatically and restarts when safe after 10 seconds of inactivity. Turn off idle restarts in **Preferences → Ruck** to restart manually. Ready updates install on the next launch.
 
 Use the bug or lightbulb button in the top bar to report a bug or request a feature. Check the screenshot for private messages before sending. Ruck stores reports for review. You can adjust diagnostic sharing in **Preferences → Ruck**.
 

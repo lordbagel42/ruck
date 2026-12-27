@@ -139,6 +139,37 @@ jobs:
       - *passed
       - *save
 
+  linux:
+    name: Package for Linux x86-64
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - id: setup
+        uses: ./.github/actions/native
+        with:
+          name: linux
+          packages: cmake nasm clang pkg-config libasound2-dev libpipewire-0.3-dev libssl-dev
+      - run: scripts/package
+      - name: Pack the same binary for Arch Linux
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$PWD/target/package:/package" -w /package \
+            archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36 \
+            makepkg --clean --nodeps
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-x86_64
+          path: |
+            target/package/*.tar.gz
+            target/package/*.deb
+            target/package/*.pkg.tar.zst
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+      - *passed
+      - *save
+
   # Apart from the build, so that no dependency's build script runs beside the key of the updates.
   # It starts with the others and waits, because a job that starts after them costs 20 s more.
   publish:
@@ -160,7 +191,7 @@ jobs:
           RUN: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           passed=0
-          until [ "$passed" = 10 ]; do # 8 parts of the tests, and 2 more jobs
+          until [ "$passed" = 11 ]; do # 8 test shards, lint and both packages
             sleep 5
             jobs=$(gh api "$RUN/jobs") || continue
             if jq -e 'any(.jobs[]; .conclusion | IN("failure", "cancelled", "timed_out"))' <<<"$jobs"; then exit 1; fi
@@ -170,7 +201,13 @@ jobs:
         with:
           name: macos-aarch64
           path: target/package
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-x86_64
+          path: target/linux
       - env:
           TAUT_UPDATE_KEY: ${{ secrets.TAUT_UPDATE_KEY }}
           TAUT_R2_KEY: ${{ secrets.TAUT_R2_KEY }}
-        run: scripts/publish macos-aarch64 target/package/*.tar.gz | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          scripts/publish macos-aarch64 target/package/*.tar.gz | tee -a "$GITHUB_STEP_SUMMARY"
+          scripts/publish linux-x86_64 target/linux/*.tar.gz | tee -a "$GITHUB_STEP_SUMMARY"

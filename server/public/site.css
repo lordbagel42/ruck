@@ -71,7 +71,7 @@ em {
   color: #f1e7db;
   text-wrap: balance;
 }
-.actions { gap: 26px; font-weight: 650 }
+.actions { gap: 12px 20px; flex-wrap: wrap; font-weight: 650 }
 .actions a { gap: 10px; min-height: 54px }
 .download {
   color: var(--ink);
@@ -123,6 +123,7 @@ summary { display: flex; justify-content: space-between; align-items: center; cu
 summary::-webkit-details-marker { display: none }
 summary::after { content: "+"; color: var(--rust); font-size: 28px; font-weight: 400 }
 details[open] summary::after { content: "−" }
+#linux { margin-bottom: 32px; overflow-wrap: anywhere }
 details { padding-bottom: 20px }
 details + details { padding-top: 20px; border-top: 1px solid var(--edge) }
 @media (max-width: 960px) {
@@ -147,7 +148,7 @@ details + details { padding-top: 20px; border-top: 1px solid var(--edge) }
   .hero { padding-block: 254px 42px }
   h1 { font-size: clamp(58px, 15vw, 82px); text-shadow: 0 2px 18px #000a }
   .hero p { margin-block: 20px 24px; font-size: 17px }
-  .actions { gap: 18px; flex-wrap: wrap; font-size: 14px; row-gap: 6px }
+  .actions { gap: 10px; font-size: 14px }
   .actions a { gap: 7px; min-height: 48px }
   .download { padding-inline: 14px }
   .play { width: 24px; height: 24px }

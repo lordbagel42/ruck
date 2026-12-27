@@ -1,0 +1,21 @@
+pkgname=ruck
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Native Slack client with TypeScript plugins'
+arch=('x86_64')
+url='https://github.com/lordbagel42/ruck'
+license=('GPL-3.0-or-later')
+depends=(glibc gcc-libs openssl alsa-lib libpipewire libpulse fontconfig wayland
+         libx11 libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader xdg-utils
+         gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav)
+optdepends=('xdg-desktop-portal: screen sharing'
+            'hunspell-en_us: English spell checking'
+            'noto-fonts-emoji: color emoji')
+options=('!strip' '!debug')
+source=("ruck_${pkgver}_amd64.tar.gz")
+sha256sums=('@SHA256@')
+
+package() {
+    install -d "$pkgdir/usr"
+    cp -r bin share "$pkgdir/usr/"
+}

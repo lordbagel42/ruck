@@ -3,8 +3,8 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Ruck — A fast, native Slack client for Mac</title>
-    <meta name="description" content="Ruck is an independent Slack client built in Rust with Rune. See it in action and download it for Apple silicon Macs.">
+    <title>Ruck — A fast, native Slack client for Mac and Linux</title>
+    <meta name="description" content="Ruck is an independent Slack client built in Rust with Rune. Download it for Apple silicon Macs or x86-64 Linux, including Arch and Ubuntu.">
     <meta name="theme-color" content="#100e0c">
     <meta property="og:image" content="https://ruck.raygen.dev/lookout.webp">
     <link rel="icon" href="/ruck.png">
@@ -24,14 +24,17 @@
     <main>
       <section class="hero wrap">
         <h1>Slack, at<br><em>native speed.</em></h1>
-        <p>A fast, independent Slack client for Mac. Built from scratch in Rust with Rune.</p>
+        <p>A fast, independent Slack client for Mac and Linux. Built from scratch in Rust with Rune.</p>
         <div class="actions">
           <a class="download" href="/download">
             <span class="arrow" aria-hidden="true">↓</span> Download for Mac
           </a>
+          <a class="download" href="#linux">
+            <span class="arrow" aria-hidden="true">↓</span> Download for Linux
+          </a>
           <a href="#demo" id="watch"><span class="play" aria-hidden="true"></span>Watch demo</a>
         </div>
-        <small>Apple silicon · macOS 13+ · <a href="#updates">Required updates</a></small>
+        <small>Apple silicon (macOS 13+) · Linux x86-64 · <a href="#updates">Updates</a></small>
       </section>
       <div id="demo" class="wrap">
         <video width="1440" height="900" playsinline controls preload="none" poster="/workspace.webp"
@@ -60,14 +63,20 @@
       <section class="wrap below" id="faq">
         <h2>Questions<em>?</em></h2>
         <div>
+          <article id="linux">
+            <h3>Linux downloads (x86-64)</h3>
+            <p><a href="/download/arch">Arch Linux</a> · Install with <code>sudo pacman -U ./Ruck-*.pkg.tar.zst</code> in the download folder.</p>
+            <p><a href="/download/deb">Debian and Ubuntu</a> · Install with <code>sudo apt install ./Ruck-*.deb</code>.</p>
+            <p><a href="/download/linux">Linux archive</a> · Extract into <code>~/.local</code> and run <code>~/.local/bin/ruck</code>. See the <a href="https://github.com/lordbagel42/ruck#linux">Linux setup instructions</a> for dependencies.</p>
+          </article>
           <details>
-            <summary>How do I install Ruck?</summary>
+            <summary>How do I install Ruck on Mac?</summary>
             <p>On an Apple silicon Mac running macOS 13 or later, <a href="/download">download the disk image</a>, open it and drag Ruck into Applications. Launch it there and sign in to your Slack workspace.</p>
             <p>Ruck uses its own signing certificate. If macOS blocks it, review the prompt in System Settings → Privacy &amp; Security.</p>
           </details>
           <details id="updates">
             <summary>Are updates required?</summary>
-            <p>Yes. Ruck automatically downloads signed fixes and features. By default, it restarts when safe after 10 seconds of inactivity.</p>
+            <p>For Arch and Debian packages, download and install each new package to update. On Mac and with the per-user Linux archive, Ruck automatically downloads signed fixes and features. By default, it restarts when safe after 10 seconds of inactivity.</p>
             <p>Turn off idle restarts in <strong>Preferences → Ruck</strong> to choose when to restart. Click the update button or quit and reopen Ruck. Ready updates install on launch.</p>
           </details>
           <details>

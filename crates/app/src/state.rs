@@ -578,6 +578,27 @@ impl State {
         changed
     }
 
+    /// The store owns the bulk data. Views read those lists from the store after the
+    /// event lands, and plugins only need the team ID from Boot. Copying a whole
+    /// directory here would allocate once per name on the UI thread.
+    pub(crate) fn record_event(&self, event: Event) -> Event {
+        let notice = match &event {
+            Event::Boot(boot) => Event::Boot(Box::new(taut_slack::model::Boot {
+                team: boot.team.clone(),
+                ..Default::default()
+            })),
+            Event::BootAgain(_) => Event::BootAgain(Default::default()),
+            Event::Users(_) => Event::Users(Vec::new()),
+            Event::Channels(_) => Event::Channels(Vec::new()),
+            Event::Counts(_) => Event::Counts(Vec::new()),
+            Event::Emoji(_) => Event::Emoji(Default::default()),
+            Event::Previews(_) => Event::Previews(Vec::new()),
+            _ => event.clone(),
+        };
+        self.store_mut().apply(event, Instant::now());
+        notice
+    }
+
     fn apply(&mut self, event: Event, tx: &mut Tx) {
         // Data that arrives must not slide into place.
         tx.instant();
@@ -624,8 +645,7 @@ impl State {
             }
             _ => {}
         }
-        let notice = event.clone();
-        self.store_mut().apply(event, Instant::now());
+        let notice = self.record_event(event);
         settings::landed(self, &notice, tx);
         self.link.changed |= !matches!(notice, Event::Typing { .. } | Event::Presence { .. });
         self.connection_changed(&notice, tx);

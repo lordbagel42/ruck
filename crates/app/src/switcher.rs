@@ -1,6 +1,8 @@
 //! The search window at the top. It jumps to a conversation or person, and starts a search.
 
 use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -493,96 +495,92 @@ fn entries(s: &State) -> Rc<[Entry]> {
     index.entries.clone()
 }
 
-/// How well a name fits. `None` means not at all. Both are in lower case.
-fn fit(query: &str, name: &str) -> Option<i32> {
-    if name == query {
-        return Some(1000);
-    }
-    // Shorter names are closer to what the user typed.
-    let length = (name.len() as i32 - query.len() as i32).clamp(0, 60);
-    if name.starts_with(query) {
-        return Some(800 - length);
-    }
+/// Split the query once for the entire workspace. Both the query and names are lower case.
+fn matcher(query: &str) -> impl Fn(&str) -> Option<i32> + '_ {
     let separator = |c: char| matches!(c, ' ' | '-' | '_' | '.' | ',' | '/');
-    let inside = name.match_indices(query).map(|(at, _)| at).next();
-    if let Some(at) = inside {
-        let begins = name
-            .match_indices(query)
-            .any(|(at, _)| name[..at].ends_with(separator));
-        return Some(if begins {
-            600 - length
-        } else {
-            380 - length - (at as i32).min(40)
-        });
-    }
-    // Every word somewhere, as in "team rust" for "rust-team".
-    let words: Vec<&str> = query
+    let words: Vec<_> = query
         .split(separator)
         .filter(|word| !word.is_empty())
         .collect();
-    if words.len() > 1 && words.iter().all(|word| name.contains(word)) {
-        return Some(320 - length);
+    let letters: Vec<_> = query.chars().filter(|c| !separator(*c)).collect();
+    move |name| {
+        if name == query {
+            return Some(1000);
+        }
+        // Shorter names are closer to what the user typed.
+        let length = (name.len() as i32 - query.len() as i32).clamp(0, 60);
+        if name.starts_with(query) {
+            return Some(800 - length);
+        }
+        let mut matches = name.match_indices(query);
+        if let Some((at, _)) = matches.next() {
+            let begins = name[..at].ends_with(separator)
+                || matches.any(|(at, _)| name[..at].ends_with(separator));
+            return Some(if begins {
+                600 - length
+            } else {
+                380 - length - (at as i32).min(40)
+            });
+        }
+        // Every word somewhere, as in "team rust" for "rust-team".
+        if words.len() > 1 && words.iter().all(|word| name.contains(word)) {
+            return Some(320 - length);
+        }
+        // The letters in order, as in "gnrl" for "general". Gaps cost.
+        let mut rest = name.char_indices();
+        let mut last = None;
+        let mut gaps = 0;
+        for &letter in &letters {
+            let (at, _) = rest.find(|(_, c)| *c == letter)?;
+            gaps += last.map_or(at as i32 * 2, |last| at as i32 - last as i32 - 1);
+            if gaps >= 24 {
+                return None;
+            }
+            last = Some(at);
+        }
+        Some(200 - gaps * 6 - length)
     }
-    // The letters in order, as in "gnrl" for "general". Gaps cost.
-    let mut rest = name.char_indices();
-    let mut last = None;
-    let mut gaps = 0;
-    for letter in query.chars().filter(|c| !separator(*c)) {
-        let (at, _) = rest.find(|(_, c)| *c == letter)?;
-        gaps += last.map_or(at as i32 * 2, |last| at as i32 - last as i32 - 1);
-        last = Some(at);
-    }
-    (gaps < 24).then_some(200 - gaps * 6 - length)
 }
 
 pub fn matching(s: &State, query: &str, allow: impl Fn(&Target) -> bool) -> Vec<Target> {
     let entries = entries(s);
-    let place = |target: &Target| match target {
-        Target::Channel(id) => s.recent.iter().position(|known| known == id),
-        Target::User(_) => None,
-    };
-    if query.is_empty() {
-        let mut list: Vec<(i32, &Entry)> = entries
-            .iter()
-            .filter(|entry| allow(&entry.target))
-            .map(|entry| {
-                let recent = place(&entry.target).map_or(0, |at| 1000 - at as i32);
-                (recent + entry.bonus, entry)
-            })
-            .collect();
-        list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.names.cmp(&b.1.names)));
-        // The first recent one is open now, so the return key goes to the one before it.
-        if list.len() > 1 && list[0].0 >= 1000 && s.recent.len() > 1 {
-            list.swap(0, 1);
+    let fit = matcher(query);
+    // The worst of the visible results is at the top. The original position breaks ties
+    // between people with identical names, as a stable sort would.
+    let mut best = BinaryHeap::with_capacity(SHOWN);
+    for (index, entry) in entries.iter().enumerate() {
+        if !allow(&entry.target) {
+            continue;
         }
-        return list
-            .iter()
-            .take(SHOWN)
-            .map(|(_, entry)| entry.target.clone())
-            .collect();
+        let place = || match &entry.target {
+            Target::Channel(id) => s.recent.iter().position(|known| known == id),
+            Target::User(_) => None,
+        };
+        let (score, length) = if query.is_empty() {
+            (place().map_or(0, |at| 1000 - at as i32), 0)
+        } else {
+            let Some(score) = entry.names.iter().filter_map(|name| fit(name)).max() else {
+                continue;
+            };
+            let recent = place().map_or(0, |at| 150 - (at as i32 * 3).min(140));
+            (score + recent, entry.names[0].len())
+        };
+        let rank = (Reverse(score + entry.bonus), length, &entry.names, index);
+        if best.len() < SHOWN {
+            best.push(rank);
+        } else if let Some(mut worst) = best.peek_mut()
+            && rank < *worst
+        {
+            *worst = rank;
+        }
     }
-    let mut list: Vec<(i32, &Entry)> = entries
-        .iter()
-        .filter(|entry| allow(&entry.target))
-        .filter_map(|entry| {
-            let best = entry
-                .names
-                .iter()
-                .filter_map(|name| fit(query, name))
-                .max()?;
-            let recent = place(&entry.target).map_or(0, |at| 150 - (at as i32 * 3).min(140));
-            Some((best + entry.bonus + recent, entry))
-        })
-        .collect();
-    list.sort_by(|a, b| {
-        let size = |entry: &Entry| entry.names[0].len();
-        b.0.cmp(&a.0)
-            .then_with(|| size(a.1).cmp(&size(b.1)))
-            .then_with(|| a.1.names.cmp(&b.1.names))
-    });
-    list.iter()
-        .take(SHOWN)
-        .map(|(_, entry)| entry.target.clone())
+    let mut list = best.into_sorted_vec();
+    // The first recent one is open now, so the return key goes to the one before it.
+    if query.is_empty() && list.len() > 1 && list[0].0 <= Reverse(1000) && s.recent.len() > 1 {
+        list.swap(0, 1);
+    }
+    list.into_iter()
+        .map(|(.., index)| entries[index].target.clone())
         .collect()
 }
 
@@ -1534,12 +1532,11 @@ fn badge(s: &State, target: &Target) -> Option<El> {
 
 #[cfg(test)]
 mod tests {
-    use super::fit;
+    use super::matcher;
 
     fn first<'a>(query: &str, names: &[&'a str]) -> &'a str {
-        let best = names
-            .iter()
-            .filter_map(|name| Some((fit(query, name)?, *name)));
+        let fit = matcher(query);
+        let best = names.iter().filter_map(|name| Some((fit(name)?, *name)));
         best.max_by_key(|(score, _)| *score).unwrap().1
     }
 
@@ -1555,7 +1552,7 @@ mod tests {
         );
         assert_eq!(first("gnrl", &["great-narrow-rail", "general"]), "general");
         assert_eq!(first("team rust", &["rust-team", "teamwork"]), "rust-team");
-        assert_eq!(fit("xyz", "general"), None);
-        assert!(fit("ß", "straße").is_some());
+        assert_eq!(matcher("xyz")("general"), None);
+        assert!(matcher("ß")("straße").is_some());
     }
 }

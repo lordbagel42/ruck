@@ -400,8 +400,7 @@ impl State {
             }
             _ => {}
         }
-        let notice = event.clone();
-        self.store_mut().apply(event, Instant::now());
+        let notice = self.record_event(event);
         self.link.follow(&notice, tx);
         self.tell_windows(&notice);
         match &notice {

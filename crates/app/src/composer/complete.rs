@@ -390,8 +390,11 @@ fn find(
                     Some((rank, !channel.is_member, muted, &*channel.name, &channel.id))
                 })
                 .collect();
+            if found.len() > LIMIT {
+                found.select_nth_unstable(LIMIT);
+                found.truncate(LIMIT);
+            }
             found.sort_unstable();
-            found.truncate(LIMIT);
             let item =
                 |id: Id, name: Option<String>| Choice::Item(Inline::Channel { id, name, style });
             let mut out: Vec<Choice> = found

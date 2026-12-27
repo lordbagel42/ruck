@@ -162,7 +162,12 @@ pub fn frequent(store: &Store, limit: usize) -> Vec<String> {
         .map(|(name, count)| (*count, name.as_str()))
         .filter(|(_, name)| exists(store, name))
         .collect();
-    used.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+    let order = |a: &(u32, &str), b: &(u32, &str)| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1));
+    if used.len() > limit {
+        used.select_nth_unstable_by(limit, order);
+        used.truncate(limit);
+    }
+    used.sort_unstable_by(order);
     let mut names: Vec<String> = used.into_iter().map(|(_, name)| name.to_owned()).collect();
     for usual in [
         "+1",
@@ -180,7 +185,6 @@ pub fn frequent(store: &Store, limit: usize) -> Vec<String> {
             names.push(usual.to_owned());
         }
     }
-    names.truncate(limit);
     names
 }
 

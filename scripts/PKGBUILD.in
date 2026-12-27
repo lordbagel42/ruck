@@ -7,10 +7,9 @@ url='https://github.com/lordbagel42/ruck'
 license=('GPL-3.0-or-later')
 depends=(glibc gcc-libs openssl alsa-lib libpipewire libpulse fontconfig wayland
          libx11 libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader xdg-utils
-         gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav)
+         gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav noto-fonts-emoji)
 optdepends=('xdg-desktop-portal: screen sharing'
-            'hunspell-en_us: English spell checking'
-            'noto-fonts-emoji: color emoji')
+            'hunspell-en_us: English spell checking')
 options=('!strip' '!debug')
 source=("ruck_${pkgver}_amd64.tar.gz")
 sha256sums=('@SHA256@')

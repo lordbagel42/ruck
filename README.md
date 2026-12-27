@@ -6,7 +6,13 @@ A fast native Slack client in Rust, with plugins that load at runtime.
 
 ## Linux
 
-Choose one install method for x86-64. For system packages, run the command in the download folder with the filename of the build you just downloaded.
+Install for your user on x86-64 Linux with automatic updates. The installer uses OpenSSL 3 to verify the release and installs the desktop launcher and `~/.local/bin/ruck`.
+
+```sh
+curl -fsSL https://ruck.raygen.dev/install.sh | sh
+```
+
+Alternatively, choose one of these downloads. For system packages, run the command in the download folder with the filename of the build you just downloaded.
 
 - [Arch Linux package](https://ruck.raygen.dev/download/arch) — `sudo pacman -U ./Ruck-*.pkg.tar.zst`
 - [Debian / Ubuntu package](https://ruck.raygen.dev/download/deb) — `sudo apt install ./Ruck-*.deb`

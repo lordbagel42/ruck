@@ -58,6 +58,25 @@ fn texts(store: &Store) -> Vec<&str> {
 }
 
 #[test]
+fn a_reply_preserves_known_files_only_for_matching_placeholders() {
+    let mut store = store();
+    store.open(&"C1".into());
+    let mut root = message("1.000001", "U2", "Pictures");
+    root["files"] = json!([{"id":"F1","name":"one.png"},{"id":"F2","name":"two.png"},{"id":"F3","name":"three.png"}]);
+    store.apply(history(&[root.clone()], false), Instant::now());
+    root["reply_count"] = json!(1);
+    root["files"] = json!([{"id":"F2","file_access":"check_file_info"},{"id":"F1","file_access":"access_denied"}]);
+    live(
+        &mut store,
+        &json!({"type":"message","subtype":"message_changed","channel":"C1","message":root}),
+    );
+    let files = &store.timeline("C1").unwrap().messages[0].files;
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].name, "two.png");
+    assert_eq!(files[1].file_access, "access_denied");
+}
+
+#[test]
 fn a_sent_message_is_never_shown_twice() {
     // Slack's reply and its live event can arrive in either order.
     for live_first in [true, false] {

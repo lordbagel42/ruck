@@ -869,6 +869,21 @@ fn a_part_of_an_answer_keeps_the_rest() {
 }
 
 #[test]
+fn an_open_direct_message_appears_without_a_channel_object() {
+    let mut store = store();
+    // Slack opens a direct message with `im_open` alone when no channel
+    // object has ever reached the client.
+    live(
+        &mut store,
+        &json!({"type": "im_open", "channel": "D9", "user": "U3"}),
+    );
+    let channel = store.channel("D9").expect("the direct message");
+    assert!(channel.is_dm());
+    assert_eq!(channel.user.as_deref(), Some("U3".into()));
+    assert!(channel.is_open && channel.is_member);
+}
+
+#[test]
 fn a_changed_message_keeps_what_the_news_leaves_out() {
     let mut store = store();
     let mut first = message("5.0", "U2", "hello");

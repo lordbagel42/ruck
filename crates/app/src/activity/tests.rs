@@ -4,9 +4,11 @@ use serde_json::json;
 use taut_slack::Id;
 
 use super::filter::{Filter, Kind};
+use super::item::{Item, Place, What};
 use crate::cards::Load;
 use crate::state::{Page, State, Tab};
 use crate::testing::Window;
+use taut_slack::Ts;
 
 fn window() -> Window {
     let mut window = Window::new();
@@ -298,4 +300,26 @@ fn news_scrolls_up_unless_the_user_is_in_the_list() {
     window.until("it is the first row", |s| first(s) == "three for <@U0ME>");
     rest(&mut window);
     assert_eq!(top(&window, &key(&window.rt.state, 0)), Some(start));
+}
+
+#[test]
+fn a_direct_message_without_a_channel_keeps_its_place() {
+    let window = Window::new();
+    let item = Item {
+        key: "dm".into(),
+        kind: "dm".into(),
+        at: Ts::ZERO,
+        what: What::Direct,
+        channel: "D9".into(),
+        ts: Ts::ZERO,
+        thread: None,
+        unread: false,
+        cleared: false,
+        by_app: false,
+        message: None,
+        root: None,
+    };
+    assert!(window.rt.state.store().channel("D9").is_none());
+    let place = item.place(&window.rt.state);
+    assert!(matches!(place, Place::Words(words) if words == "Direct message"));
 }

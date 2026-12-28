@@ -2477,6 +2477,14 @@ fn find(client: &Client, mut wanted: Vec<Id>, socket: &UnboundedSender<Signal>, 
     let is_channel = |id: &Id| id.starts_with(['C', 'G']);
     wanted.sort_by_key(is_channel);
     let (people, channels) = wanted.split_at(wanted.partition_point(|id| !is_channel(id)));
+    let direct: Vec<Id> = wanted
+        .iter()
+        .filter(|id| id.starts_with('D'))
+        .cloned()
+        .collect();
+    for id in direct {
+        otel::spawn(channel_info(client.clone(), id, out.clone()));
+    }
     // Records of lists have IDs too, and nobody can look them up here.
     let is_person = |id: &&Id| id.starts_with(['U', 'W']);
     let people: Vec<Id> = people.iter().filter(is_person).cloned().collect();
@@ -3234,7 +3242,22 @@ pub fn live_event(value: &Value) -> Option<Event> {
         "channel_unarchive" | "group_unarchive" => {
             Event::ChannelNews(id("channel")?, ChannelNews::Unarchived { by: id("user") })
         }
-        "im_open" | "mpim_open" => Event::ChannelNews(id("channel")?, ChannelNews::Opened),
+        "im_open" => {
+            let channel = id("channel")?;
+            match id("user") {
+                Some(user) if channel.starts_with('D') => {
+                    let channel = Channel::from_json(&json!({
+                        "id": channel.as_str(),
+                        "user": user.as_str(),
+                        "is_im": true,
+                        "is_open": true,
+                    }))?;
+                    Event::Channel(Box::new(channel))
+                }
+                _ => Event::ChannelNews(channel, ChannelNews::Opened),
+            }
+        }
+        "mpim_open" => Event::ChannelNews(id("channel")?, ChannelNews::Opened),
         "channel_rename" | "group_rename" => {
             let channel = &value["channel"];
             let name = channel["name"].as_str()?.to_owned();

@@ -361,7 +361,8 @@ impl Item {
 
     pub fn place(&self, s: &State) -> Place {
         let id = self.channel.clone();
-        let direct = s.store().channel(&id).is_some_and(|one| one.is_dm());
+        let direct = matches!(self.what, What::Direct)
+            || s.store().channel(&id).is_some_and(|one| one.is_dm());
         let replied = self.thread.is_some_and(|root| root != self.ts);
         let after = if replied { "thread" } else { "" };
         let with = |s: &State, user: &str| {
@@ -392,7 +393,7 @@ impl Item {
                     }
                     What::Thread { .. } => return Place::Words("Thread in direct message".into()),
                     _ if with(s, "USLACKBOT") => "Slackbot".into(),
-                    _ if one => "Direct message".into(),
+                    _ if one || s.store().channel(&id).is_none() => "Direct message".into(),
                     _ => s.channel_name(&id).to_string(),
                 };
                 Place::Words(words)

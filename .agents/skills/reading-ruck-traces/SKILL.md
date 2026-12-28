@@ -1,5 +1,5 @@
 ---
-name: reading-taut-traces
+name: reading-ruck-traces
 description: Reads the live traces and bug reports of Ruck from ruck.raygen.dev with scripts/ruck. Use for a bug report ID, or to find out what raygen's Ruck did, such as which requests it made, what Slack answered, or why a picture, video, message or notification is missing.
 ---
 

@@ -1,11 +1,11 @@
 //! The tabs under a conversation's name: its messages, files, pins, links and folders.
 
+use ruck_slack::Id;
+use ruck_slack::engine::Cmd;
+use ruck_slack::model::{Channel, ChannelTab, File};
 use rune::{Align, Cursor, Cx, El, Side, TextEdit, Tx, col, el, row, spacer, text};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use taut_slack::Id;
-use taut_slack::engine::Cmd;
-use taut_slack::model::{Channel, ChannelTab, File};
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};

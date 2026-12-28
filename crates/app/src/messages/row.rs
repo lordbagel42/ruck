@@ -4,12 +4,12 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use ruck_plugins::{Hook, Place, Tag};
+use ruck_slack::body::{Block, Inline, MOST_MARKS, is_mark};
+use ruck_slack::model::{ChannelKind, Delivery, Message};
+use ruck_slack::{Id, Ts};
 use rune::{Cursor, El, Link, LinkPaint, Span, Tx, col, el, memo, rich, row, text};
 use rustc_hash::FxHasher;
-use taut_plugins::{Hook, Place, Tag};
-use taut_slack::body::{Block, Inline, MOST_MARKS, is_mark};
-use taut_slack::model::{ChannelKind, Delivery, Message};
-use taut_slack::{Id, Ts};
 
 use super::body::{self, Paint, Word};
 use super::look::{self, Look};
@@ -1298,7 +1298,7 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
                     }),
             );
     }
-    let target = taut_plugins::Target::Message(&spot.channel, message);
+    let target = ruck_plugins::Target::Message(&spot.channel, message);
     for entry in s.plugins.entries(Place::MessageAction, target) {
         // An entry without an icon is only in the menu.
         let Some(icon) = &entry.icon else { continue };
@@ -1311,7 +1311,7 @@ fn toolbar(s: &State, spot: &Spot, message: &Arc<Message>) -> El {
         let key = format!("plugin-{}-{}", entry.plugin, entry.label);
         bar = bar.child(tool(key.clone(), &entry.label).child(face).on_press(
             move |s: &mut State, tx: &mut Tx| {
-                let target = taut_plugins::Target::Message(&channel, &message);
+                let target = ruck_plugins::Target::Message(&channel, &message);
                 crate::plugin_ui::press(s, &key, &entry, target, tx);
             },
         ));

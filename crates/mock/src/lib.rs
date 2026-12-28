@@ -87,7 +87,7 @@ impl Mock {
     pub fn start(options: &Options) -> std::io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
-            .thread_name("taut-mock")
+            .thread_name("ruck-mock")
             .enable_all()
             .build()?;
         let listener =
@@ -157,7 +157,7 @@ impl Mock {
     }
 
     /// Lets a made-up person come into the huddle of a channel.
-    pub fn come(&self, user: &str, channel: &str, voice: taut_huddle::Voice, muted: bool) {
+    pub fn come(&self, user: &str, channel: &str, voice: ruck_huddle::Voice, muted: bool) {
         let _ = self.state.join_as(user, channel, None, voice, muted);
     }
 

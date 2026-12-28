@@ -1,7 +1,7 @@
 //! The menu on a day line that jumps to another day.
 
+use ruck_slack::Ts;
 use rune::{Align, Cursor, El, Side, Tx, col, el, text};
-use taut_slack::Ts;
 
 use super::{list, when};
 use crate::overlay::Overlay;

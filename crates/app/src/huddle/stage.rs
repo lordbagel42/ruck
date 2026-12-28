@@ -1,7 +1,7 @@
 //! A shared screen, large, with the people beside it.
 
+use ruck_slack::Id;
 use rune::{Cursor, Drag, El, Phase, SurfaceFit, Tx, WheelEvent, col, el, row, spacer, text};
-use taut_slack::Id;
 
 use super::video::Share;
 use super::window::{self, Face};

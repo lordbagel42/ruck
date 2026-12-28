@@ -8,10 +8,10 @@ use std::rc::Rc;
 
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use ruck_plugins::{OptKind, Plugin};
+use ruck_slack::model::Limit;
 use rune::Tx;
 use serde_json::{Map, Value, json};
-use taut_plugins::{OptKind, Plugin};
-use taut_slack::model::Limit;
 
 use crate::overlay::{self, Confirm, Overlay};
 use crate::state::State;
@@ -133,7 +133,7 @@ fn take_plugins(s: &mut State, folder: &Path, old: &Map<String, Value>) -> Taken
         let is_on = wanted.unwrap_or(plugin.enabled);
         let switched = is_on != plugin.enabled;
         let options = block.map_or_else(Vec::new, |block| new_options(s, plugin, block));
-        let secret = |opt: &&taut_plugins::Opt| {
+        let secret = |opt: &&ruck_plugins::Opt| {
             opt.kind == OptKind::Secret && s.plugins.option(plugin, opt) == opt.default
         };
         if encrypted

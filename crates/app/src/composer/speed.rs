@@ -1,9 +1,9 @@
 //! Measures what a key costs. Run it with
-//! `cargo test --profile fast -p taut speed_of_typing -- --ignored --nocapture`.
+//! `cargo test --profile fast -p ruck speed_of_typing -- --ignored --nocapture`.
 
+use ruck_slack::engine::Event;
+use ruck_slack::model::User;
 use rune::{Ime, TextEdit};
-use taut_slack::engine::Event;
-use taut_slack::model::User;
 
 use super::{Spot, draft};
 use crate::messages::speed::Times;
@@ -54,7 +54,7 @@ fn speed_of_typing() {
     let spot = Spot::new(&window.rt.state, &channel, None);
     let fill = |window: &mut Window, text: &str, caret: usize| {
         window.run(|s, tx| {
-            let mut edit = draft::fill(s, &taut_slack::body::mrkdwn(text));
+            let mut edit = draft::fill(s, &ruck_slack::body::mrkdwn(text));
             edit.set_caret(caret.min(edit.text.len()));
             *s.composer.text_mut(&spot) = edit;
             tx.focus("composer", false);

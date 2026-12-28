@@ -1,12 +1,12 @@
 //! Small parts that every view uses.
 
+use ruck_plugins::Tag;
+use ruck_slack::model::{Message, User};
+use ruck_slack::{Id, Ts};
 use rune::{
     Align, Color, Cursor, Cx, El, IntoMemoKey, LineCap, LocalTime, ScrollSpec, Shape, Side,
     SurfaceFit, TextEdit, Tx, canvas, col, el, row, spacer, text, text_input,
 };
-use taut_plugins::Tag;
-use taut_slack::model::{Message, User};
-use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::images::Pictures;
@@ -986,7 +986,7 @@ pub fn chip(key: impl IntoMemoKey, icon: Option<Icon>, label: &str, on: bool, dr
 /// A ring that turns while something starts.
 pub fn spinner(size: f32, color: Color) -> El {
     static RING: rune::Icon = rune::Icon {
-        name: "taut-spinner",
+        name: "ruck-spinner",
         view: 24.0,
         body: r#"<path d="M12 2.5a9.5 9.5 0 0 1 9.5 9.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="1s" repeatCount="indefinite"/></path>"#,
     };

@@ -1,9 +1,9 @@
 //! What the main window shows of huddles.
 
+use ruck_slack::Id;
+use ruck_slack::huddles::Huddle;
+use ruck_slack::model::Message;
 use rune::{Align, El, Side, Tx, col, el, row, spacer, text};
-use taut_slack::Id;
-use taut_slack::huddles::Huddle;
-use taut_slack::model::Message;
 
 use super::{accept, enter, is_in, menu_rows, ringing, show_window};
 use crate::icons::Icon;

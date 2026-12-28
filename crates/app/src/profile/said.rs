@@ -3,14 +3,14 @@
 use std::path::PathBuf;
 use std::sync::mpsc;
 
+use ruck_huddle::audio::Voice;
+use ruck_huddle::clip::{Clip, Recorder};
+use ruck_huddle::listen;
+use ruck_slack::engine::Source;
+use ruck_slack::model::File;
+use ruck_slack::{Id, Ts};
 use rune::{Cursor, El, FileDialogOptions, Key, KeyEvent, Tx, el, row, text};
 use serde_json::{Value, json};
-use taut_huddle::audio::Voice;
-use taut_huddle::clip::{Clip, Recorder};
-use taut_huddle::listen;
-use taut_slack::engine::Source;
-use taut_slack::model::File;
-use taut_slack::{Id, Ts};
 
 use super::people::People;
 use crate::composer::{clip, upload};
@@ -56,7 +56,7 @@ impl Said {
             words_id: id(words.filter(|element| element["permissions"]["ui"] == true)),
             words: words
                 .and_then(|element| element["text"].as_str())
-                .map(|text| taut_slack::body::calm(text.to_owned()))
+                .map(|text| ruck_slack::body::calm(text.to_owned()))
                 .unwrap_or_default(),
             sound_id: id(find("Name Recording")),
             file: elements()

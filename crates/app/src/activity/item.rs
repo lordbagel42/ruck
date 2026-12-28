@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
+use ruck_slack::body::{Inline, Style};
+use ruck_slack::lists::number;
+use ruck_slack::model::Message;
+use ruck_slack::{Id, Ts};
 use serde_json::Value;
-use taut_slack::body::{Inline, Style};
-use taut_slack::lists::number;
-use taut_slack::model::Message;
-use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::state::State;

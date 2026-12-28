@@ -6,11 +6,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use ruck_slack::client::Client;
+use ruck_slack::model::File;
+use ruck_slack::{Id, engine::Waker, otel, trace};
 use rune::{Cursor, El, FileDialogOptions, Tx, col, el, row, text};
 use serde::{Deserialize, Serialize};
-use taut_slack::client::Client;
-use taut_slack::model::File;
-use taut_slack::{Id, engine::Waker, otel, trace};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
 
@@ -288,7 +288,7 @@ async fn fetch(
 pub fn save(s: &mut State, url: &str, name: &str, open: bool, tx: &mut Tx) {
     let item = new_item(s, url, name);
     if open {
-        let place = Place::Folder(std::env::temp_dir().join("taut"));
+        let place = Place::Folder(std::env::temp_dir().join("ruck"));
         s.downloads.opening.push(item.clone());
         return start(s, &item, None, place, tx);
     }
@@ -535,7 +535,7 @@ fn retry(s: &mut State, id: u64, tx: &mut Tx) {
     let item = item.clone();
     let opens = s.downloads.opening.iter().any(|item| item.id == id);
     let folder = match opens {
-        true => std::env::temp_dir().join("taut"),
+        true => std::env::temp_dir().join("ruck"),
         false => folder(s),
     };
     start(s, &item, None, Place::Folder(folder), tx);
@@ -920,7 +920,7 @@ mod tests {
     }
 
     fn folder_of(window: &mut Window, name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("taut-{name}-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("ruck-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         window.rt.state.prefs.download_folder = Some(folder.clone());
         folder

@@ -5,9 +5,9 @@
 use std::cell::RefCell;
 use std::time::Instant;
 
+use ruck_slack::engine::{Cmd, Event};
+use ruck_slack::{Engine, Id, Store};
 use rune::Tx;
-use taut_slack::engine::{Cmd, Event};
-use taut_slack::{Engine, Id, Store};
 
 use crate::connection::Link;
 use crate::persist::{Workspace, team_of};
@@ -20,7 +20,7 @@ pub struct Side {
     pub engine: Option<Engine>,
     pub store: RefCell<Store>,
     pub link: Link,
-    pub mock: Option<taut_mock::Mock>,
+    pub mock: Option<ruck_mock::Mock>,
     pub origin: String,
     page: Page,
     pane: Option<Pane>,
@@ -219,8 +219,8 @@ impl State {
     }
 
     /// Starts a test workspace that is not open.
-    pub fn start_test_side(&mut self, options: &taut_mock::Options) {
-        let Ok(mock) = taut_mock::Mock::start(options) else {
+    pub fn start_test_side(&mut self, options: &ruck_mock::Options) {
+        let Ok(mock) = ruck_mock::Mock::start(options) else {
             return;
         };
         let session = crate::connection::test_session(&mock);

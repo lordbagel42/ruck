@@ -150,7 +150,7 @@ pub async fn check(Shared(state): Shared<State>, mut request: Request, next: Nex
         });
         if let Some(problem) = problem {
             let what = format!("{problem} at {} {}", request.method(), request.uri().path());
-            eprintln!("taut-mock: a bound session ended: {what}");
+            eprintln!("ruck-mock: a bound session ended: {what}");
             bound.ended.push(what);
             bound.open.remove(&cookie);
         }

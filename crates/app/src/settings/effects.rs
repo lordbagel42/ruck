@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
+use ruck_slack::engine::{Cmd, Event};
 use rune::{LiveRegion, Tx};
-use taut_slack::engine::{Cmd, Event};
 
 use super::set;
 use crate::messages::spoken;

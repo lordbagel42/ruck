@@ -143,7 +143,7 @@ fn the_simplified_layout_shows_one_part_at_a_time() {
 
 #[test]
 fn a_new_plugin_loads_and_shows_its_mistakes() {
-    let data = std::env::temp_dir().join(format!("taut-new-plugin-{}", std::process::id()));
+    let data = std::env::temp_dir().join(format!("ruck-new-plugin-{}", std::process::id()));
     std::fs::remove_dir_all(&data).ok();
     let mut s = State::new(Launch {
         data: Some(data.clone()),
@@ -188,11 +188,11 @@ fn serve(file: std::sync::Arc<std::sync::Mutex<String>>) -> String {
 
 #[test]
 fn a_plugin_from_the_web_runs_only_after_a_look_at_it() {
-    let data = std::env::temp_dir().join(format!("taut-web-plugin-{}", std::process::id()));
+    let data = std::env::temp_dir().join(format!("ruck-web-plugin-{}", std::process::id()));
     std::fs::remove_dir_all(&data).ok();
-    let mock = taut_mock::Options {
+    let mock = ruck_mock::Options {
         chatter: false,
-        ..taut_mock::Options::default()
+        ..ruck_mock::Options::default()
     };
     let mut window = Window::open((1280.0, 800.0), Some(mock), Some(data.clone()));
     window.loaded();
@@ -394,7 +394,7 @@ fn an_account_of_a_workflow_goes_away() {
 fn the_plugins_of_the_older_taut_come_over() {
     use base64::Engine as _;
     use base64::prelude::BASE64_URL_SAFE_NO_PAD as BASE64;
-    let folder = std::env::temp_dir().join(format!("taut-older-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("ruck-older-{}", std::process::id()));
     std::fs::remove_dir_all(&folder).ok();
     let config = r##"{
       // What the user chose
@@ -428,7 +428,7 @@ fn the_plugins_of_the_older_taut_come_over() {
     std::fs::write(folder.join("secrets.dat"), "encrypted").unwrap();
 
     let start = || {
-        let mock = taut_mock::Options::default();
+        let mock = ruck_mock::Options::default();
         let mut window = Window::open((1280.0, 800.0), Some(mock), Some(folder.clone()));
         window.loaded();
         window
@@ -525,7 +525,7 @@ fn idle_restart_is_optional_even_with_an_update_ready() {
 
 #[test]
 fn the_user_chooses_what_ruck_notes() {
-    use taut_slack::privacy::{Level, Share, Topic};
+    use ruck_slack::privacy::{Level, Share, Topic};
     let mut window = Window::new();
     window.run(|s, _| open(s, "Ruck"));
     let now = |window: &Window| window.rt.state.prefs.privacy();

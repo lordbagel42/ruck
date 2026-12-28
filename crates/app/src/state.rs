@@ -7,13 +7,13 @@ use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use ruck_mock::Mock;
+use ruck_plugins::{Action, Open, Plugins, Shared};
+use ruck_slack::engine::{Cmd, Event, Outgoing, Source};
+use ruck_slack::{Engine, Id, Part, Store, Ts, otel, store};
 use rune::{KeyEvent, Tx, Waker};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use taut_mock::Mock;
-use taut_plugins::{Action, Open, Plugins, Shared};
-use taut_slack::engine::{Cmd, Event, Outgoing, Source};
-use taut_slack::{Engine, Id, Part, Store, Ts, otel, store};
 
 use crate::connection::{Kept, Link};
 use crate::images::Pictures;
@@ -583,7 +583,7 @@ impl State {
     /// directory here would allocate once per name on the UI thread.
     pub(crate) fn record_event(&self, event: Event) -> Event {
         let notice = match &event {
-            Event::Boot(boot) => Event::Boot(Box::new(taut_slack::model::Boot {
+            Event::Boot(boot) => Event::Boot(Box::new(ruck_slack::model::Boot {
                 team: boot.team.clone(),
                 ..Default::default()
             })),
@@ -1360,7 +1360,7 @@ impl State {
     }
 
     /// The other people of a group direct message, in the order of their names.
-    pub fn people_names(&self, channel: &taut_slack::model::Channel) -> Vec<Rc<str>> {
+    pub fn people_names(&self, channel: &ruck_slack::model::Channel) -> Vec<Rc<str>> {
         let me = self.store().me.clone();
         let others = channel.people.iter().filter(|user| **user != me);
         let mut names: Vec<_> = others.map(|user| self.user_name(user)).collect();

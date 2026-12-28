@@ -1,8 +1,8 @@
 //! What Slack will show under a message for its links, before the user sends it.
 
+use ruck_slack::body;
+use ruck_slack::model::Attachment;
 use rune::{El, Span, Tx, col, el, rich, row, text};
-use taut_slack::body;
-use taut_slack::model::Attachment;
 
 use super::{Spot, draft};
 use crate::icons::Icon;
@@ -59,7 +59,7 @@ pub fn tick(s: &mut State, now: f64) -> bool {
         let params = vec![
             ("url", url.clone()),
             ("channel", spot.channel.to_string()),
-            ("client_msg_id", taut_slack::store::client_msg_id()),
+            ("client_msg_id", ruck_slack::store::client_msg_id()),
         ];
         let url = url.clone();
         s.ask("chat.unfurlLink", params, move |s, result, _| {

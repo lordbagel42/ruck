@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Ts;
 use rune::{Align, Cursor, Cx, El, LocalTime, Side, Tx, col, el, row, text};
-use taut_slack::Ts;
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row, Target};

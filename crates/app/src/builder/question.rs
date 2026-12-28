@@ -2,9 +2,9 @@
 
 use std::rc::Rc;
 
+use ruck_slack::model::View;
 use rune::{Align, El, Side, TextEdit, Tx, col, el, row, spacer, text, text_input};
 use serde_json::{Value, json};
-use taut_slack::model::View;
 
 use super::flow::{Param, TYPES, is_token, read_words, short, write_words};
 use super::form::{items, set_items};
@@ -826,7 +826,7 @@ fn block(question: &Value) -> Value {
 
 pub fn preview(s: &State) -> El {
     let blocks: Value = s.builder.step.step.questions().map(block).collect();
-    let content = taut_slack::body::parse(&blocks, "");
+    let content = ruck_slack::body::parse(&blocks, "");
     let title = super::form::as_words(&super::form::now(s)["title"]["value"]);
     // No app has this window, and its fields tell nobody what the user chooses.
     let view = View {
@@ -835,7 +835,7 @@ pub fn preview(s: &State) -> El {
     };
     let host = || Some(blocks::Host::View(&view));
     let fields = content.iter().filter_map(|block| match block {
-        taut_slack::body::Block::Input {
+        ruck_slack::body::Block::Input {
             label,
             hint,
             optional,

@@ -3,13 +3,13 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use ruck_slack::client::Client;
+use ruck_slack::model::File;
+use ruck_slack::{Id, Ts, otel, trace};
 use rune::{
     Align, Cursor, Drag, El, MediaStream, Phase, Player, PlayerState, Side, SurfaceFit, Tx, col,
     el, row, text,
 };
-use taut_slack::client::Client;
-use taut_slack::model::File;
-use taut_slack::{Id, Ts, otel, trace};
 
 use super::film::Film;
 use super::{Spot, files, when};
@@ -61,7 +61,7 @@ struct Playing {
     others: Vec<(String, String)>,
     /// `None` until enough of the copy is here.
     player: Option<Player>,
-    /// Whether macOS gives the pictures in the form for odd sizes, see `taut_banner::odd_videos`.
+    /// Whether macOS gives the pictures in the form for odd sizes, see `ruck_banner::odd_videos`.
     odd: bool,
     /// Whether the player stands still until more of the copy is here.
     waits: bool,
@@ -346,7 +346,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             }
             _ => {
                 let path = playing.film.path().to_owned();
-                taut_banner::odd_videos(playing.odd);
+                ruck_banner::odd_videos(playing.odd);
                 let player = match &end {
                     Some(_) if audio => Player::audio(path),
                     Some(_) => Player::file(path),
@@ -880,7 +880,7 @@ fn captions(source: &str) -> Lines {
             words.replace_range(start..=start + end, "");
         }
         if let Some(from) = from {
-            out.push((from, taut_slack::body::unescape(words.trim())));
+            out.push((from, ruck_slack::body::unescape(words.trim())));
         }
     }
     out

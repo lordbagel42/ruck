@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
+use ruck_slack::Id;
+use ruck_slack::engine::Cmd;
+use ruck_slack::model::Message;
 use rune::{Cursor, Cx, El, Tx, col, el, row, text};
-use taut_slack::Id;
-use taut_slack::engine::Cmd;
-use taut_slack::model::Message;
 
 use crate::icons::Icon;
 use crate::messages::row::{self as messages_row, Spot};

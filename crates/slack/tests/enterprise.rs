@@ -3,9 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use taut_mock::{ME, Mock, Options};
-use taut_slack::client::{Session, sign_in};
-use taut_slack::{Client, Cmd, Engine, Error, Id, Store, report};
+use ruck_mock::{ME, Mock, Options};
+use ruck_slack::client::{Session, sign_in};
+use ruck_slack::{Client, Cmd, Engine, Error, Id, Store, report};
 
 const LIMIT: Duration = Duration::from_secs(10);
 /// The user, whose ID starts with `W` in the organization.

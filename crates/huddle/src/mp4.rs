@@ -227,7 +227,7 @@ impl Track<'_> {
         let own = self.samples.iter().map(|sample| sample.length).sum::<u32>();
         // The language is not known.
         let clock = full(b"mdhd", 0, &[&words(&[0, 0, self.rate, own, 0x55c4_0000])]);
-        let handler = full(b"hdlr", 0, &[&[0; 4], self.kind, &[0; 12], b"taut\0"]);
+        let handler = full(b"hdlr", 0, &[&[0; 4], self.kind, &[0; 12], b"ruck\0"]);
         let look = if films {
             full(b"vmhd", 1, &[&[0; 8]])
         } else {

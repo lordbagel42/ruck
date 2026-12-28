@@ -2,10 +2,10 @@
 
 use std::ops::Range;
 
+use ruck_slack::model::ChannelKind;
+use ruck_slack::store::{Load, Timeline};
+use ruck_slack::{Cmd, Id, Ts};
 use rune::{Cursor, Cx, El, GrowthSpec, ScrollSpec, Tx, VisibleRows, col, el, row, text};
-use taut_slack::model::ChannelKind;
-use taut_slack::store::{Load, Timeline};
-use taut_slack::{Cmd, Id, Ts};
 
 use super::row::{Spot, is_empty_tombstone};
 use super::thread::count_line;

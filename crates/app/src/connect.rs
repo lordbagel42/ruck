@@ -2,11 +2,11 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Id;
+use ruck_slack::model::User;
+use ruck_slack::store::natural;
 use rune::{Align, Cursor, El, Tx, col, el, row, text};
 use serde_json::Value;
-use taut_slack::Id;
-use taut_slack::model::User;
-use taut_slack::store::natural;
 
 use crate::cards::Load;
 use crate::icons::Icon;

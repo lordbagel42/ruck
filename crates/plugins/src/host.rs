@@ -4,17 +4,17 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
+use ruck_slack::body::{self, Block, Inline};
+use ruck_slack::client::Fetch;
+use ruck_slack::huddles::Huddle;
+use ruck_slack::model::{Channel, ChannelKind, Message, User};
+use ruck_slack::{Id, Store, Ts};
 use rune::TextEdit;
 use rune_psychoscript::psychoscript::CompiledModule;
 use rune_psychoscript::{
     Completer, Data, DirectArgs, Host, HostCtx, JsError, JsFn, JsResult, JsVal, Record, Val,
 };
 use rustc_hash::FxHashMap;
-use taut_slack::body::{self, Block, Inline};
-use taut_slack::client::Fetch;
-use taut_slack::huddles::Huddle;
-use taut_slack::model::{Channel, ChannelKind, Message, User};
-use taut_slack::{Id, Store, Ts};
 
 use crate::manager::Meta;
 use crate::rules::{self, LinkRule, TextRule};
@@ -996,7 +996,7 @@ pub fn message_val_as(
     })
 }
 
-pub fn reaction_val(ctx: &mut HostCtx<'_>, reaction: &taut_slack::model::Reaction) -> Val {
+pub fn reaction_val(ctx: &mut HostCtx<'_>, reaction: &ruck_slack::model::Reaction) -> Val {
     let users: Vec<Val> = reaction
         .users
         .iter()

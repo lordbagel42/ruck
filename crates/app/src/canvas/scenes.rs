@@ -1,7 +1,7 @@
 //! States of canvases for snapshots.
 
+use ruck_slack::Id;
 use rune::Tx;
-use taut_slack::Id;
 
 use super::{Spot, comments, open_page, range};
 use crate::documents;

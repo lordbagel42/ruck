@@ -2,8 +2,8 @@
 
 use std::sync::{Arc, OnceLock};
 
+use ruck_slack::model::File;
 use rune::{Align, El, Key, KeyEvent, ScrollSpec, Span, Tx, col, el, rich, row, text};
-use taut_slack::model::File;
 
 use super::{code, media};
 use crate::icons::Icon;

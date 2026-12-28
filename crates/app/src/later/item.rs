@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
+use ruck_slack::body::{self, Body, Inline, Style};
+use ruck_slack::model::{File, Message};
+use ruck_slack::{Id, Ts};
 use serde_json::Value;
-use taut_slack::body::{self, Body, Inline, Style};
-use taut_slack::model::{File, Message};
-use taut_slack::{Id, Ts};
 
 use crate::state::State;
 use crate::{cards, lists, times};

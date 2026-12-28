@@ -6,13 +6,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
+use ruck_slack::engine::Source;
+use ruck_slack::trace::{self, Element, Entry, Report, Snapshot, What};
+use ruck_slack::{otel, privacy};
 use rune::{
     ClipboardContent, Cursor, Cx, El, ElementInfo, FramePixels, ImageLimits, Mods, Picked, Pixels,
     PointerEvent, SurfaceFit, TextEdit, Tx, col, el, row, spacer, text, text_input,
 };
-use taut_slack::engine::Source;
-use taut_slack::trace::{self, Element, Entry, Report, Snapshot, What};
-use taut_slack::{otel, privacy};
 
 use crate::composer::upload::{self, Attached};
 use crate::state::State;

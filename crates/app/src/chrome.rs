@@ -3,8 +3,8 @@
 
 use std::rc::Rc;
 
+use ruck_slack::engine::Cmd;
 use rune::{Align, Cursor, Cx, El, Side, SurfaceFit, Tx, col, el, row, spacer, text};
-use taut_slack::engine::Cmd;
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
@@ -15,7 +15,7 @@ use crate::{
     builder, focus, invite, keys, menubar, notify, settings, sidebar, sign_in, switcher, theme, ui,
     update,
 };
-use taut_plugins::{Entry, Place, Target};
+use ruck_plugins::{Entry, Place, Target};
 
 pub const TOP: f32 = 40.0;
 pub const RAIL: f32 = 71.0;

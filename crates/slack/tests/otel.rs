@@ -3,11 +3,11 @@
 use std::io::Read as _;
 use std::time::{Duration, Instant};
 
+use ruck_mock::{ME, Mock, Options};
+use ruck_slack::engine::Outgoing;
+use ruck_slack::privacy::{self, Level, Privacy, Share, Topic};
+use ruck_slack::{Cmd, Engine, Event, Id, Session, otel, trace};
 use serde_json::{Value, json};
-use taut_mock::{ME, Mock, Options};
-use taut_slack::engine::Outgoing;
-use taut_slack::privacy::{self, Level, Privacy, Share, Topic};
-use taut_slack::{Cmd, Engine, Event, Id, Session, otel, trace};
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -30,7 +30,7 @@ fn a_run_is_traced_from_the_command_to_its_result_without_credentials() {
         ..Options::default()
     })
     .unwrap();
-    let folder = std::env::temp_dir().join(format!("taut-traces-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("ruck-traces-{}", std::process::id()));
     let key = trace::key();
     otel::start(mock.url(), key.clone(), Some(folder.clone()), "1".into());
     let session = Session {

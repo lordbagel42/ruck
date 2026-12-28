@@ -2,9 +2,9 @@
 
 use std::rc::Rc;
 
+use ruck_slack::body::{self, Body};
+use ruck_slack::store;
 use rune::{Align, El, Side, Tx, col, row, spacer, text};
-use taut_slack::body::{self, Body};
-use taut_slack::store;
 
 use super::item::{Item, What};
 use super::{Of, ask, row};

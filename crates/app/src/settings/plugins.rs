@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use ruck_plugins::{Opt, OptKind, Origin, Plugin};
 use rune::{Cursor, Cx, El, TextEdit, Tx, col, row, spacer, text};
 use serde_json::Value;
-use taut_plugins::{Opt, OptKind, Origin, Plugin};
 
 use super::{add_plugin, field, heading, line, old_taut, option, select, small, words};
 use crate::icons::Icon;
@@ -65,7 +65,7 @@ pub(super) fn tick(s: &mut State, tx: &mut Tx) -> bool {
     if s.settings.plugins.older.is_none() {
         let folder = old_taut::find(s);
         // Who chose plugins here already can ask for it on this page.
-        s.prefs.older_taken |= s.plugins.settings != taut_plugins::Settings::default();
+        s.prefs.older_taken |= s.plugins.settings != ruck_plugins::Settings::default();
         s.settings.plugins.older = Some(folder);
     }
     if s.prefs.older_taken || s.overlay.is_some() || !s.store().booted {

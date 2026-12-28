@@ -1,9 +1,9 @@
 //! The reactions under a message.
 
+use ruck_plugins::{Hook, Place};
+use ruck_slack::Id;
+use ruck_slack::model::{Message, Reaction};
 use rune::{Align, Cursor, El, Side, Span, Tx, col, el, rich, row, text};
-use taut_plugins::{Hook, Place};
-use taut_slack::Id;
-use taut_slack::model::{Message, Reaction};
 
 use super::body;
 use crate::icons::Icon;
@@ -97,7 +97,7 @@ pub fn bar(s: &State, place: &str, channel: &Id, message: &Message) -> El {
 
 pub fn view(s: &State, place: &str, channel: &Id, message: &Message) -> El {
     let bar = bar(s, place, channel, message).mt(4.0).mb(4.0);
-    let target = taut_plugins::Target::Message(channel, message);
+    let target = ruck_plugins::Target::Message(channel, message);
     let added = s.plugins.entries(Place::ReactionButton, target);
     let added = added.into_iter().map(|entry| {
         let key = format!("{place}{}-{}-{}", entry.plugin, entry.label, message.ts);
@@ -109,7 +109,7 @@ pub fn view(s: &State, place: &str, channel: &Id, message: &Message) -> El {
             .hover_group()
             .child(glowing(icon.unwrap_or(Icon::Puzzle)))
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                let target = taut_plugins::Target::Message(&channel, &message);
+                let target = ruck_plugins::Target::Message(&channel, &message);
                 plugin_ui::press(s, &key, &entry, target, tx);
             })
     });

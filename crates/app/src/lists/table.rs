@@ -1,11 +1,11 @@
 //! The table of a list.
 
+use ruck_slack::Id;
+use ruck_slack::lists::{Cell, Column, Kind, Section, View};
 use rune::{
     Color, Cursor, El, GrowthSpec, Key, KeyEvent, PayloadHoverPhase, PointerPress, Tx, col, el,
     row, text,
 };
-use taut_slack::Id;
-use taut_slack::lists::{Cell, Column, Kind, Section, View};
 
 use super::cells::{self, Place, Spot};
 use super::{LEFT, Open, What, add, fields, finish, item, put, section_key, set_cell, views};
@@ -741,13 +741,13 @@ fn name_cell(open: &Open, at: usize, depth: u8, name: El, is_editing: bool) -> E
 }
 
 /// Whether a task is done. Other lists have no such mark.
-pub fn done(list: &taut_slack::lists::List, record: &taut_slack::lists::Record) -> Option<bool> {
+pub fn done(list: &ruck_slack::lists::List, record: &ruck_slack::lists::Record) -> Option<bool> {
     let column = list.done_column()?;
     Some(record.cell(column) == Some(Cell::Check(true)))
 }
 
 /// The round button that says that a task is done.
-pub fn mark(list: &taut_slack::lists::List, record: &taut_slack::lists::Record, on: bool) -> El {
+pub fn mark(list: &ruck_slack::lists::List, record: &ruck_slack::lists::Record, on: bool) -> El {
     let column = list.done_column().map(|column| column.id.clone());
     let (id, row, column) = (
         list.id.clone(),

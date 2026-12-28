@@ -1,9 +1,9 @@
 //! What keys, typed marks and buttons do to the parts of a canvas.
 
+use ruck_slack::Id;
+use ruck_slack::body::Inline;
+use ruck_slack::canvas::Kind;
 use rune::{Block as Line, Key, KeyEvent, Mark, TextEdit, Tx};
-use taut_slack::Id;
-use taut_slack::body::Inline;
-use taut_slack::canvas::Kind;
 
 use super::doc::{Doc, Item};
 use super::{Menu, Spot, files, found, range, touched};

@@ -4,12 +4,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use ruck_slack::engine::Event;
+use ruck_slack::lists::{self as model, Kind, List, Record};
+use ruck_slack::model::{Channel, Message};
+use ruck_slack::{Id, Ts};
 use rune::{Align, Cursor, Cx, El, Side, Tx, col, el, row, spacer, text};
 use serde_json::{Value, json};
-use taut_slack::engine::Event;
-use taut_slack::lists::{self as model, Kind, List, Record};
-use taut_slack::model::{Channel, Message};
-use taut_slack::{Id, Ts};
 
 use super::cells::{self, Place, Spot};
 use super::{

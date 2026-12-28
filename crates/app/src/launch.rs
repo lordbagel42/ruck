@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use rune::Cx;
 
-use taut_mock::{ME, Mock};
-use taut_slack::client::Session;
+use ruck_mock::{ME, Mock};
+use ruck_slack::client::Session;
 
 use crate::persist::{self, Frame, Saved};
 use crate::state::{Page, State};
@@ -21,7 +21,7 @@ usage: ruck [--mock [--enterprise] | --connect URL [--user ID]] [--quiet] [--mes
   --quiet         with --mock: nobody else talks
   --messages N    with --mock: messages in #general
   --enterprise    with --mock: the workspace belongs to an Enterprise organization
-  --connect URL   use a taut-mock server that already runs
+  --connect URL   use a ruck-mock server that already runs
   --user ID       with --connect: who to sign in as (default U0ME)
   --data DIR      keep settings, workspaces and plugins in this folder
   --hidden        start behind the icon in the notification area
@@ -32,7 +32,7 @@ usage: ruck [--mock [--enterprise] | --connect URL [--user ID]] [--quiet] [--mes
 #[derive(Clone, Debug, Default)]
 pub struct Launch {
     /// Start a test workspace in this process.
-    pub mock: Option<taut_mock::Options>,
+    pub mock: Option<ruck_mock::Options>,
     /// Start a second test workspace beside it.
     pub second: bool,
     /// Use this session instead of the saved one.
@@ -52,7 +52,7 @@ impl Launch {
         let folder = persist::default_folder()?;
         let test = self.mock.is_some() || self.session.is_some();
         Some(if test {
-            folder.with_file_name("taut-test")
+            folder.with_file_name("ruck-test")
         } else {
             folder
         })
@@ -83,7 +83,7 @@ impl Launch {
             let mut value = || args.next().ok_or_else(|| HELP.to_owned());
             match arg.as_str() {
                 "--mock" => {
-                    launch.mock = Some(taut_mock::Options::default());
+                    launch.mock = Some(ruck_mock::Options::default());
                     launch.second = true;
                 }
                 "--quiet" => quiet = true,

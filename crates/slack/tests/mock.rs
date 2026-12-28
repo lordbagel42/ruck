@@ -2,10 +2,10 @@
 
 use std::time::{Duration, Instant};
 
-use taut_mock::{ME, Mock, Options};
-use taut_slack::engine::{Outgoing, Source};
-use taut_slack::model::Delivery;
-use taut_slack::{Client, Cmd, Engine, Error, Event, Id, Part, Session, Store, Ts};
+use ruck_mock::{ME, Mock, Options};
+use ruck_slack::engine::{Outgoing, Source};
+use ruck_slack::model::Delivery;
+use ruck_slack::{Client, Cmd, Engine, Error, Event, Id, Part, Session, Store, Ts};
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -81,7 +81,7 @@ impl App {
         self.engine.send(cmd);
     }
 
-    fn last(&self, channel: &Id) -> &taut_slack::model::Message {
+    fn last(&self, channel: &Id) -> &ruck_slack::model::Message {
         self.store
             .timeline(channel)
             .unwrap()
@@ -93,7 +93,7 @@ impl App {
 
 /// Calls a control endpoint with the plugin fetch, which carries no credentials.
 fn control(app: &App, mock: &Mock, action: &str, body: serde_json::Value) {
-    let fetch = taut_slack::client::Fetch {
+    let fetch = ruck_slack::client::Fetch {
         url: format!("{}/mock/{action}", mock.url()),
         method: "POST".into(),
         headers: Vec::new(),
@@ -112,8 +112,8 @@ fn control(app: &App, mock: &Mock, action: &str, body: serde_json::Value) {
 /// Waits for something that a plugin asked for.
 fn wait<T: Send + 'static>(
     app: &App,
-    work: impl Future<Output = Result<T, taut_slack::client::Error>> + Send + 'static,
-) -> Result<T, taut_slack::client::Error> {
+    work: impl Future<Output = Result<T, ruck_slack::client::Error>> + Send + 'static,
+) -> Result<T, ruck_slack::client::Error> {
     let (tx, rx) = std::sync::mpsc::channel();
     app.engine.spawner().unwrap().spawn(async move {
         tx.send(work.await).ok();
@@ -169,7 +169,7 @@ fn a_plugin_fetch_reaches_only_its_hosts() {
     let app = App::new(&mock, ME);
     let fetch = |hosts: &[&str]| {
         let client = app.engine.client().clone();
-        let request = taut_slack::client::Fetch {
+        let request = ruck_slack::client::Fetch {
             url: format!("{}/mock/state", mock.url()),
             method: "POST".into(),
             headers: Vec::new(),
@@ -427,7 +427,7 @@ fn a_restored_user_without_a_picture_is_loaded_again() {
     user["avatar_large"] = serde_json::Value::Null;
 
     let mut store = Store::default();
-    store.restore(taut_slack::store::Snapshot::rescue(snapshot));
+    store.restore(ruck_slack::store::Snapshot::rescue(snapshot));
     assert!(store.take_wanted().is_none(), "unseen people do not load");
     assert!(store.user("ULEO").unwrap().avatar.is_none());
     let cmd = store.take_wanted().expect("restored picture is requested");
@@ -514,7 +514,7 @@ fn sign_in_reads_the_token_from_the_page() {
     let mock = mock();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
-        let session = taut_slack::client::sign_in(&mock.url(), &Mock::cookie(ME))
+        let session = ruck_slack::client::sign_in(&mock.url(), &Mock::cookie(ME))
             .await
             .unwrap();
         assert_eq!(session.token, Mock::token(ME));
@@ -536,7 +536,7 @@ fn sign_in_reads_the_token_from_the_page() {
 
 #[test]
 fn a_canvas_is_read_and_changed() {
-    use taut_slack::canvas::{Canvas, Change, Kind};
+    use ruck_slack::canvas::{Canvas, Change, Kind};
     let mock = mock();
     let app = App::new(&mock, ME);
     let channel = Id::from("C0004CODE");
@@ -712,7 +712,7 @@ fn new_files_are_shared_once_slack_has_made_them() {
         id: 1,
         channel: general.clone(),
         thread: None,
-        comment: taut_slack::body::parse(&serde_json::Value::Null, "two files"),
+        comment: ruck_slack::body::parse(&serde_json::Value::Null, "two files"),
         broadcast: false,
         files: vec![file("one.txt"), file("two.txt")],
         extras: Default::default(),
@@ -722,7 +722,7 @@ fn new_files_are_shared_once_slack_has_made_them() {
     });
 }
 
-fn with_text<'a>(app: &'a App, channel: &Id, text: &str) -> Vec<&'a taut_slack::model::Message> {
+fn with_text<'a>(app: &'a App, channel: &Id, text: &str) -> Vec<&'a ruck_slack::model::Message> {
     let messages = app.store.timeline(channel).unwrap().messages.iter();
     let all = messages.filter(|message| message.text == text);
     all.map(|message| &**message).collect()

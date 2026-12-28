@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn a_file_becomes_a_recording_that_can_be_read_again() {
-        let folder = std::env::temp_dir().join(format!("taut-listen-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("ruck-listen-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let file = |name: &str, data: &[u8]| {
             let path = folder.join(name);

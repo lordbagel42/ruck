@@ -9,6 +9,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use ruck_slack::engine::Event;
+use ruck_slack::model::{Channel, Message, Reaction, User};
+use ruck_slack::{Id, otel, trace};
 use rune::{El, Tx, Waker};
 use rune_psychoscript::{
     Data, ErrorKind, HostCtx, JsError, JsFn, Record, Script, ScriptError, ScriptOptions, Sources,
@@ -16,9 +19,6 @@ use rune_psychoscript::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use taut_slack::engine::Event;
-use taut_slack::model::{Channel, Message, Reaction, User};
-use taut_slack::{Id, otel, trace};
 
 use crate::host::{
     self, Action, Choice, Hook, Item, Open, Outgoing, Owner, Place, Registry, Shared, Shortcut,

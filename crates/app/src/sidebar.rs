@@ -4,14 +4,14 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
+use ruck_slack::model::{Channel, ChannelKind};
+use ruck_slack::store::{SidebarSection, Store};
+use ruck_slack::{Id, Ts};
 use rune::{
     Cursor, Cx, El, GrowthSpec, Key, KeyEvent, PointerPress, ScrollSpec, TextEdit, Tx, col, el,
     memo, row, text, text_input,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use taut_slack::model::{Channel, ChannelKind};
-use taut_slack::store::{SidebarSection, Store};
-use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::messages::body;

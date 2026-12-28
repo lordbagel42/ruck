@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Ts;
 use rune::{Align, Color, Cursor, El, PointerPress, ScrollSpec, Side, Tx, col, el, row, text};
-use taut_slack::Ts;
 
 use super::item::{Item, Kept, What};
 use super::{Change, Of, ask, change, open_item, pane_of, part, press};
@@ -250,7 +250,7 @@ fn words(title: &str, detail: &str, button: Option<El>) -> El {
 
 /// The picture of who wrote it, or the icon of what it is.
 fn face(s: &State, item: &Item) -> El {
-    let user = |id: Option<&taut_slack::Id>| id.and_then(|id| s.store().user(id).cloned());
+    let user = |id: Option<&ruck_slack::Id>| id.and_then(|id| s.store().user(id).cloned());
     match &item.what {
         What::Message(message) => {
             let message = message.as_deref();

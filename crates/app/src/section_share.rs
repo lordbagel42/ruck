@@ -2,11 +2,11 @@
 
 use std::rc::Rc;
 
+use ruck_slack::store::SidebarSection;
+use ruck_slack::{Id, body};
 use rune::{El, Tx, text};
 use rustc_hash::FxHashSet;
 use serde_json::{Value, json};
-use taut_slack::store::SidebarSection;
-use taut_slack::{Id, body};
 
 use crate::checklist::Checklist;
 use crate::overlay::{self, Overlay};
@@ -107,7 +107,7 @@ fn save(s: &mut State, tx: &mut Tx) {
         let store = s.store();
         let is_private = |id: &&Id| {
             let channel = store.channel(id);
-            channel.is_some_and(|one| one.kind == taut_slack::model::ChannelKind::Private)
+            channel.is_some_and(|one| one.kind == ruck_slack::model::ChannelKind::Private)
         };
         picked(s).iter().filter(is_private).count()
     };

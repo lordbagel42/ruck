@@ -1,6 +1,6 @@
 //! First successful sign-in on this installation, also available from Preferences.
+use ruck_slack::otel;
 use rune::{El, Tx, col, row, spacer, text};
-use taut_slack::otel;
 
 use crate::overlay::{self, Overlay};
 use crate::state::State;

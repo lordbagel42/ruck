@@ -3,13 +3,13 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use ruck_slack::engine::Cmd;
+use ruck_slack::store::rank_inside;
+use ruck_slack::{Id, Store, Ts, emoji};
 use rune::{
     Align, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, row, spacer,
     text, text_input,
 };
-use taut_slack::engine::Cmd;
-use taut_slack::store::rank_inside;
-use taut_slack::{Id, Store, Ts, emoji};
 
 use crate::icons::Icon;
 use crate::messages::body;

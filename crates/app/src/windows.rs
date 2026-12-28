@@ -5,12 +5,12 @@
 //! puts the views of that window in the place of those of the main one until the turn ends. So the
 //! rest of the app reads `s.page` or `s.overlay` and does not notice which window it is in.
 
+use ruck_plugins::Open;
+use ruck_slack::engine::Event;
+use ruck_slack::{Id, Ts};
 use rune::{Cx, El, KeyEvent, SharedWindowSpec, Tx, WindowHandle, col, el, row};
 use rune::{Key, WindowPlacement, spacer};
 use serde::{Deserialize, Serialize};
-use taut_plugins::Open;
-use taut_slack::engine::Event;
-use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::persist::Frame;

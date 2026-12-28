@@ -3,13 +3,13 @@
 
 use std::{collections::HashSet, net::SocketAddr};
 
-use taut_huddle::{
+use ruck_huddle::{
     signal::Turn,
     turn::{self, Read, kind, part},
 };
 use tokio::{net::UdpSocket, task::JoinHandle};
 
-const USER: &str = "taut";
+const USER: &str = "ruck";
 const PASSWORD: &str = "relay";
 const REALM: &str = "chime.test";
 

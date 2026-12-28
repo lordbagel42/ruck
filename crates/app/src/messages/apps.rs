@@ -1,8 +1,8 @@
 //! The parts of messages that apps make: cards, alerts, calls and videos on other sites.
 
+use ruck_slack::Id;
+use ruck_slack::body::{Call, Card, Control, Inline, Picture, Video};
 use rune::{Align, Color, Cursor, El, Side, SurfaceFit, Tx, col, el, row, text};
-use taut_slack::Id;
-use taut_slack::body::{Call, Card, Control, Inline, Picture, Video};
 
 use super::body::{self, Paint, run};
 use super::{files, viewer, when};
@@ -422,7 +422,7 @@ pub fn video(s: &State, video: &Video, paint: Paint) -> El {
     let title = [Inline::Link {
         url: video.url.clone(),
         label: Some(video.title.clone()),
-        style: taut_slack::body::Style::default(),
+        style: ruck_slack::body::Style::default(),
     }];
     out = out.child(
         row()

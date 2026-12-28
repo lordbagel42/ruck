@@ -6,13 +6,13 @@ use std::collections::BinaryHeap;
 use std::ops::Range;
 use std::rc::Rc;
 
+use ruck_slack::Id;
+use ruck_slack::engine::Cmd;
+use ruck_slack::model::{Channel, ChannelKind, User};
 use rune::{
     Align, Cursor, Cx, El, Key, KeyEvent, Mark, MarkRange, PillStyle, Side, Span, TextEdit, Tx,
     col, el, rich, row, text, text_input,
 };
-use taut_slack::Id;
-use taut_slack::engine::Cmd;
-use taut_slack::model::{Channel, ChannelKind, User};
 
 use crate::icons::Icon;
 use crate::menus::{self, Item};

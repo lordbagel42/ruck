@@ -1,9 +1,9 @@
 //! Who may do what in a channel: its managers, who posts, and its email address.
 
+use ruck_slack::Id;
+use ruck_slack::engine::Cmd;
 use rune::{Align, El, Side, Tx, col, el, row, text};
 use serde_json::{Value, json};
-use taut_slack::Id;
-use taut_slack::engine::Cmd;
 
 use crate::icons::Icon;
 use crate::menus::{self, Item};
@@ -265,7 +265,7 @@ pub fn posting(s: &State) -> El {
 }
 
 /// Lets the user choose who changes the tabs of a channel.
-pub fn tabs(channel: &taut_slack::model::Channel) -> El {
+pub fn tabs(channel: &ruck_slack::model::Channel) -> El {
     let label = |managers: bool| {
         if managers {
             "Channel managers"

@@ -1,9 +1,9 @@
 //! The windows that invite people: to the workspace by email, and to a channel.
 
+use ruck_slack::Id;
+use ruck_slack::engine::Cmd;
 use rune::{Align, El, Side, TextEdit, Tx, row, text, text_input};
 use serde_json::Value;
-use taut_slack::Id;
-use taut_slack::engine::Cmd;
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};

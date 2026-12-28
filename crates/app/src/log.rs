@@ -5,12 +5,12 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use ruck_slack::Id;
+use ruck_slack::model::ChannelKind;
+use ruck_slack::otel::{self, Context, Span};
+use ruck_slack::privacy::{self, Topic};
+use ruck_slack::trace::{self, What};
 use rune::{Key, KeyEvent, Mods, PointerButton, PointerEvent, Tx};
-use taut_slack::Id;
-use taut_slack::model::ChannelKind;
-use taut_slack::otel::{self, Context, Span};
-use taut_slack::privacy::{self, Topic};
-use taut_slack::trace::{self, What};
 
 use crate::launch::Launch;
 use crate::persist::Prefs;

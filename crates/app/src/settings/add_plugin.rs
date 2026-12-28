@@ -6,9 +6,9 @@ use std::rc::Rc;
 use std::sync::mpsc;
 
 use reqwest::Url;
+use ruck_plugins::{Meta, Origin, Plugin};
+use ruck_slack::client::Fetch;
 use rune::{El, FileDialogOptions, TextEdit, Tx, col, el, row, text};
-use taut_plugins::{Meta, Origin, Plugin};
-use taut_slack::client::Fetch;
 
 use super::{heading, words};
 use crate::icons::Icon;

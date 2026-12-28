@@ -1,8 +1,8 @@
 //! Files and pictures in messages.
 
+use ruck_slack::model::{Attachment, File, Message};
+use ruck_slack::{Id, Ts, body};
 use rune::{Cursor, El, Shape, SurfaceFit, Tx, canvas, col, el, rich, row, text};
-use taut_slack::model::{Attachment, File, Message};
-use taut_slack::{Id, Ts, body};
 
 use super::{Spot, code, email, links, media, source, viewer};
 use crate::icons::Icon;
@@ -399,7 +399,7 @@ pub fn block(s: &State, shown: &body::Picture, title: Option<&str>) -> El {
     let out = col().w_full().mt(8.0).mb(4.0);
     let id = Id::new(&shown.url);
     let folded = s.messages.folded.contains(&id);
-    let title = title.map_or_else(|| "Image".to_owned(), taut_slack::emoji::replace_shortcodes);
+    let title = title.map_or_else(|| "Image".to_owned(), ruck_slack::emoji::replace_shortcodes);
     let out = out.child(fold(&id, title, folded));
     if folded {
         out

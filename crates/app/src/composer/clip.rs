@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
+use ruck_huddle::audio::Voice;
+use ruck_huddle::clip::Recorder;
+use ruck_slack::engine::Source;
 use rune::{El, Key, KeyEvent, Tx, el, row, text};
-use taut_huddle::audio::Voice;
-use taut_huddle::clip::Recorder;
-use taut_slack::engine::Source;
 
 use super::{Spot, upload};
 use crate::icons::Icon;

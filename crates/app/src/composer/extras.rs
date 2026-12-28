@@ -1,10 +1,10 @@
 //! What goes with a message besides its text and new files: canvases, lists and GIFs.
 
+use ruck_slack::Id;
+use ruck_slack::model::{Extras, File};
+use ruck_slack::store;
 use rune::{Align, Cursor, El, Side, SurfaceFit, Tx, col, el, row, text};
 use serde_json::json;
-use taut_slack::Id;
-use taut_slack::model::{Extras, File};
-use taut_slack::store;
 
 use super::{Spot, sync, upload};
 use crate::documents::{self, Level, share};

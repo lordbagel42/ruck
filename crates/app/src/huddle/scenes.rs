@@ -1,10 +1,10 @@
 //! States of a huddle for snapshots. All but `huddle` and `huddle-invite` show its own window.
 //! Take them with `--size 1100x760`, or `565x356` for the small one.
 
+use ruck_huddle::Voice;
+use ruck_slack::Id;
+use ruck_slack::huddles::{Draw, DrawKind, MOMENTS, Peer};
 use rune::Tx;
-use taut_huddle::Voice;
-use taut_slack::Id;
-use taut_slack::huddles::{Draw, DrawKind, MOMENTS, Peer};
 
 use super::health::{self, Section};
 use super::{Link, Panel, RAISED_HAND, moods, panels, react, set_sticker, video};
@@ -239,14 +239,14 @@ pub fn report_pick(s: &mut State, tx: &mut Tx) {
 /// The computer has no camera.
 pub fn no_camera(s: &mut State, tx: &mut Tx) {
     pose(s, tx, |s, tx| {
-        video::filmed(s, taut_huddle::Filming::Missing, tx)
+        video::filmed(s, ruck_huddle::Filming::Missing, tx)
     });
 }
 
 /// macOS does not let Ruck use the camera.
 pub fn forbidden_camera(s: &mut State, tx: &mut Tx) {
     pose(s, tx, |s, tx| {
-        video::filmed(s, taut_huddle::Filming::Forbidden, tx)
+        video::filmed(s, ruck_huddle::Filming::Forbidden, tx)
     });
 }
 

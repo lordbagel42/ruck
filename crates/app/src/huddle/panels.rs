@@ -1,7 +1,7 @@
 //! What opens over the buttons of the huddle's window.
 
+use ruck_slack::Id;
 use rune::{Align, Cx, El, Side, SurfaceFit, TextEdit, Tx, col, el, row, spacer, text};
-use taut_slack::Id;
 
 use super::window::{TITLE, TOOLBAR};
 use super::{health, scenery, themes, video};

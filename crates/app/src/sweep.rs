@@ -2,9 +2,9 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Id;
 use rune::{Align, El, Side, Tx, text};
 use rustc_hash::{FxHashMap, FxHashSet};
-use taut_slack::Id;
 
 use crate::checklist::Checklist;
 use crate::menus::{self, Item};
@@ -128,8 +128,8 @@ fn shown(s: &State) -> Rc<[Id]> {
         .quiet
         .iter()
         .filter(|(id, seen)| {
-            let private = |one: &taut_slack::model::Channel| {
-                one.kind == taut_slack::model::ChannelKind::Private
+            let private = |one: &ruck_slack::model::Channel| {
+                one.kind == ruck_slack::model::ChannelKind::Private
             };
             **seen < last && (ui.private || !store.channel(id).is_some_and(private))
         })

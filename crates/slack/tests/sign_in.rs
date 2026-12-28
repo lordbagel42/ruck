@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use taut_slack::client::{Client, Error, Session, sign_in, sign_in_with_token};
-use taut_slack::magic::{self, Link};
+use ruck_slack::client::{Client, Error, Session, sign_in, sign_in_with_token};
+use ruck_slack::magic::{self, Link};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -463,7 +463,7 @@ async fn a_link_that_asks_for_no_proof_gets_none() {
 }
 
 #[tokio::test]
-async fn a_binding_that_taut_does_not_know_ends_the_sign_in() {
+async fn a_binding_that_ruck_does_not_know_ends_the_sign_in() {
     let head = "200 OK\r\nSecure-Session-Registration: (ES256);path=\"/x\"\r\nSet-Cookie: d=xoxd-1; path=/; HttpOnly";
     let server = Server::start(move |_| (head, ONE.into())).await;
     let shown = exchange(&server).await.unwrap_err().to_string();
@@ -487,7 +487,7 @@ async fn a_session_whose_key_is_gone_sends_nothing() {
 }
 
 #[tokio::test]
-async fn a_session_of_an_older_taut_still_works_and_sends_the_same() {
+async fn a_session_of_an_older_ruck_still_works_and_sends_the_same() {
     let server = Server::start(|_| {
         let head = "200 OK\r\nSet-Cookie: d=xoxd-new; path=/; HttpOnly";
         (head, r#"{"ok":true}"#.into())

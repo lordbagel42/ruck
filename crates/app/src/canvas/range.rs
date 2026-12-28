@@ -1,10 +1,10 @@
 //! A selection that goes over more than one part of a canvas. The field where it starts keeps the
 //! caret and shows its own share. The others only show a highlight.
 
+use ruck_slack::Id;
+use ruck_slack::body::Inline;
+use ruck_slack::canvas::{self, Block, Kind};
 use rune::{ClipboardContent, InputPress, Key, KeyEvent, Mark, PointerEvent, Tx};
-use taut_slack::Id;
-use taut_slack::body::Inline;
-use taut_slack::canvas::{self, Block, Kind};
 
 use super::doc::{Doc, Item, Part};
 use super::{Spot, keys, touched};

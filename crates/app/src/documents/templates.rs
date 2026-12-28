@@ -1,8 +1,8 @@
 //! The window with the canvases that a new one can start from.
 
+use ruck_slack::Id;
 use rune::{Cursor, Cx, El, TextEdit, Tx, col, el, row, spacer, text};
 use serde_json::Value;
-use taut_slack::Id;
 
 use super::clone;
 use crate::channel_tabs::{self, Tab};

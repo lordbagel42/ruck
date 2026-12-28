@@ -8,10 +8,10 @@ pub mod templates;
 
 use std::cell::RefCell;
 
+use ruck_slack::{Id, Ts};
 use rune::{El, Tx};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
-use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};

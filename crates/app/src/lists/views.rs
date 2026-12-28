@@ -1,13 +1,13 @@
 //! The views of a list: which one is open, what it hides, filters, sorts and groups. Also the
 //! fields of the list.
 
+use ruck_slack::Id;
+use ruck_slack::lists::{Column, Filter, Group, Kind, Layout, Shown, Sort, View};
 use rune::{
     Align, Cursor, Cx, El, Key, KeyEvent, PayloadHoverPhase, Side, TextEdit, Tx, col, el, row,
     spacer, text, text_input,
 };
 use serde_json::{Value, json};
-use taut_slack::Id;
-use taut_slack::lists::{Column, Filter, Group, Kind, Layout, Shown, Sort, View};
 
 use super::{Open, about, cells, fields, finish, item, load, pick, refresh, send, send_then};
 use crate::icons::Icon;
@@ -748,8 +748,8 @@ pub fn menu_view(s: &State, cx: &mut Cx<State>) -> El {
 /// The items that a view shows, for this user.
 pub fn records_of(s: &State, open: &Open, view: &View) -> Vec<String> {
     let me = s.store().me.clone();
-    let today = taut_slack::lists::date(times::day_of(times::now()));
-    let look = taut_slack::lists::Look {
+    let today = ruck_slack::lists::date(times::day_of(times::now()));
+    let look = ruck_slack::lists::Look {
         me: &me,
         today: &today,
         archived: false,
@@ -978,7 +978,7 @@ fn step(s: &mut State, id: &Id, view: &str, up: bool) {
     views.insert(to, moved);
     let place = |at: Option<usize>| Some(views.get(at?)?.position.clone());
     let (low, high) = (place(to.checked_sub(1)), place(Some(to + 1)));
-    let position = taut_slack::lists::between(low.as_deref(), high.as_deref());
+    let position = ruck_slack::lists::between(low.as_deref(), high.as_deref());
     views[to].position.clone_from(&position);
     let params = vec![
         ("list_id", id.to_string()),
@@ -1038,7 +1038,7 @@ fn make(s: &mut State, id: &Id, name: String, wanted: View, like: &str) {
                 .iter()
                 .map(|view| view.position.as_str())
                 .max();
-            let position = taut_slack::lists::between(last, None);
+            let position = ruck_slack::lists::between(last, None);
             open.list.views.push(View {
                 id: view,
                 position,
@@ -1993,7 +1993,7 @@ fn filter_value(s: &State, id: &Id, at: usize, column: &Column, filter: &Filter)
                     Item::plain("Pick a day…", move |s, tx| {
                         let set = set.clone();
                         let then = move |s: &mut State, day: i64, _: &mut Tx| {
-                            set(s, vec![taut_slack::lists::date(day)]);
+                            set(s, vec![ruck_slack::lists::date(day)]);
                         };
                         let today = times::day_of(times::now());
                         times::calendar(s, &near, today, std::rc::Rc::new(then), tx);

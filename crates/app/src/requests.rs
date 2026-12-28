@@ -6,11 +6,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+use ruck_mock::Mock;
+use ruck_slack::engine::{Cmd, Source};
+use ruck_slack::{Id, Ts, magic};
 use rune::{Key, Mods, Tx};
 use serde_json::Value;
-use taut_mock::Mock;
-use taut_slack::engine::{Cmd, Source};
-use taut_slack::{Id, Ts, magic};
 
 use crate::menus::{self, Target};
 use crate::state::{Page, State, Tab};
@@ -646,10 +646,10 @@ fn requests_are_like_the_ones_of_slacks_client() {
 
 /// The start of a window on a mock, with every request it made until it rests.
 fn start(organization: bool) -> (Window, Mock, Vec<Value>) {
-    let mock = Mock::start(&taut_mock::Options {
+    let mock = Mock::start(&ruck_mock::Options {
         chatter: false,
         enterprise: organization,
-        ..taut_mock::Options::default()
+        ..ruck_mock::Options::default()
     })
     .expect("a mock");
     mock.requests();
@@ -695,7 +695,7 @@ fn the_start_asks_for_less_than_the_one_of_slacks_client() {
     }
 }
 
-/// Does all acts in an organization whose token cannot use what [`taut_mock`] refuses it.
+/// Does all acts in an organization whose token cannot use what [`ruck_mock`] refuses it.
 #[test]
 #[ignore = "takes minutes; run it after a change of what we send"]
 fn no_act_needs_what_an_organization_refuses() {
@@ -712,11 +712,11 @@ fn no_act_needs_what_an_organization_refuses() {
         self::act(&mut window, name);
         rest(&mut window);
         rest(&mut window);
-        let refused = taut_slack::report::problems();
+        let refused = ruck_slack::report::problems();
         println!("{name}: {refused:?}");
         go_back(&mut window);
     }
-    let refused = taut_slack::report::problems();
+    let refused = ruck_slack::report::problems();
     let refused = refused.iter().filter(|p| p.code.ends_with("_restricted"));
     assert_eq!(refused.map(|p| &*p.what).collect::<Vec<_>>(), [""; 0]);
     assert_eq!(mock.ended_sessions(), [""; 0]);

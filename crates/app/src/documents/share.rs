@@ -2,10 +2,10 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Id;
+use ruck_slack::body;
 use rune::{Align, El, Side, Tx, col, el, row, spacer, text};
 use serde_json::json;
-use taut_slack::Id;
-use taut_slack::body;
 
 use super::{About, Level, about, link, noun, refresh};
 use crate::composer;

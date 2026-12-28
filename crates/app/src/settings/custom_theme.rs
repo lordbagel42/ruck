@@ -87,7 +87,7 @@ pub fn view(s: &State) -> Vec<El> {
         ))
         .child(
             button("theme-surprise", Icon::Ball, "Surprise me").on_press(|s: &mut State| {
-                keep(s, &Theme::surprise(taut_slack::Ts::now().0));
+                keep(s, &Theme::surprise(ruck_slack::Ts::now().0));
             }),
         );
     let mut out = vec![

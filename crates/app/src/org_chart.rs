@@ -1,9 +1,9 @@
 //! Who reports to whom, as Slack's Org Chart in the directories.
 
+use ruck_slack::Id;
 use rune::{Align, Cursor, Cx, El, Side, SurfaceFit, Tx, col, el, row, text};
 use rustc_hash::FxHashMap;
 use serde_json::Value;
-use taut_slack::Id;
 
 use crate::cards::{self, Load};
 use crate::icons::Icon;

@@ -4,11 +4,11 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use ruck_slack::Id;
+use ruck_slack::body::Control;
+use ruck_slack::engine::Source;
 use rune::{ClipboardContent, El, FileDialogOptions, Tx, col, el, row, text};
 use serde_json::{Value, json};
-use taut_slack::Id;
-use taut_slack::body::Control;
-use taut_slack::engine::Source;
 
 use super::{Owner, PREVIEW};
 use crate::composer::upload::{self, Attached};

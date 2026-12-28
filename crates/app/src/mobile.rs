@@ -1,8 +1,8 @@
 //! Signs the user in to Slack on their phone with a code to scan.
 
 use qrcodegen::{QrCode, QrCodeEcc};
+use ruck_slack::body::{Inline, Style};
 use rune::{El, Pixels, SurfaceFit, Tx, col, el, row, text};
-use taut_slack::body::{Inline, Style};
 
 use crate::icons::Icon;
 use crate::messages::body::{self, Paint};

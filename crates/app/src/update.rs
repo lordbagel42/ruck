@@ -24,10 +24,10 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use ring::{digest, signature};
+use ruck_slack::otel;
+use ruck_slack::trace::{self, What};
 use rune::{AppHandle, El, Tx, text};
 use serde::Deserialize;
-use taut_slack::otel;
-use taut_slack::trace::{self, What};
 
 use crate::launch::Launch;
 use crate::state::State;

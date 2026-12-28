@@ -6,14 +6,14 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use ruck_banner::Banner;
+use ruck_slack::engine::Event;
+use ruck_slack::model::Message;
+use ruck_slack::store::Load;
+use ruck_slack::{Id, Store, Ts, otel, trace};
 use rune::{LocalTime, Tx};
 use rune_notify::{Click, Identity};
 use rustc_hash::{FxHashMap, FxHashSet};
-use taut_banner::Banner;
-use taut_slack::engine::Event;
-use taut_slack::model::Message;
-use taut_slack::store::Load;
-use taut_slack::{Id, Store, Ts, otel, trace};
 
 use crate::menus::{Item, Row};
 use crate::messages::body;
@@ -292,7 +292,7 @@ fn post(s: &State, mut banner: Banner, sound: Option<&'static Sound>) {
             banner.post();
             // macOS decides about the sound itself. If it shows nothing, it also plays nothing.
             if let Some(file) = file
-                && !taut_banner::PLAYS
+                && !ruck_banner::PLAYS
                 && rune_notify::interruptions_allowed() != Some(false)
             {
                 sounds::play_file(file, 1.0);

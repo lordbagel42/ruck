@@ -5,14 +5,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
+use ruck_huddle::audio::Voice;
+use ruck_huddle::clip::{Clip, Recorder};
+use ruck_huddle::{Filming, Mixer};
+use ruck_slack::engine::Source;
 use rune::{
     Align, Color, Cx, Drag, El, FileDialogOptions, Key, KeyEvent, Phase, Player, PlayerState, Side,
     SurfaceFit, Tx, col, el, row, spacer, text,
 };
-use taut_huddle::audio::Voice;
-use taut_huddle::clip::{Clip, Recorder};
-use taut_huddle::{Filming, Mixer};
-use taut_slack::engine::Source;
 
 use super::{Spot, upload};
 use crate::huddle::{self, Place};
@@ -327,7 +327,7 @@ fn stop(s: &mut State, tx: &mut Tx) {
 fn review(clip: Clip) -> std::io::Result<Review> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
-    let name = format!("taut-clip-{}-{next}.mp4", std::process::id());
+    let name = format!("ruck-clip-{}-{next}.mp4", std::process::id());
     let path = std::env::temp_dir().join(name);
     std::fs::write(&path, &clip.file)?;
     let player = Player::file(&path);

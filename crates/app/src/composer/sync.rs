@@ -2,11 +2,11 @@
 //!
 //! A conversation can have many drafts. One is in the message box, and [`Draft::saved`] says which.
 
+use ruck_slack::body::Body;
+use ruck_slack::engine::{Cmd, Event};
+use ruck_slack::model::{self, Extras};
 use rune::{Align, Side, Tx};
 use rustc_hash::{FxHashMap, FxHashSet};
-use taut_slack::body::Body;
-use taut_slack::engine::{Cmd, Event};
-use taut_slack::model::{self, Extras};
 
 use super::{Draft, Spot, key};
 use crate::menus::{self, Item, Row};

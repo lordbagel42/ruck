@@ -3,9 +3,9 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Id;
+use ruck_slack::model::File;
 use rune::{Align, Cursor, El, Side, TextEdit, Tx, col, el, row, spacer, text};
-use taut_slack::Id;
-use taut_slack::model::File;
 
 use super::{Level, about, refresh, share};
 use crate::channel_tabs::{self, Tab};

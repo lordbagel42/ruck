@@ -1,4 +1,4 @@
-// Runs Slack's real web client against taut-mock and photographs it, to compare our app with it.
+// Runs Slack's real web client against ruck-mock and photographs it, to compare our app with it.
 // No request reaches Slack's API and no cookie leaves this machine: only static files from the CDN
 // and the client's HTML page load from the network.
 //
@@ -11,7 +11,7 @@
 // --steps runs the file's default function with the Playwright page.
 // --calls prints the parameters of every call to a method that fits.
 // --acts does what acts.mjs says, and writes the requests of each act.
-// ENTERPRISE=1 is for a taut-mock with --enterprise. It prints the token of each method, and what
+// ENTERPRISE=1 is for a ruck-mock with --enterprise. It prints the token of each method, and what
 // the mock refused.
 
 import { execSync } from 'node:child_process'

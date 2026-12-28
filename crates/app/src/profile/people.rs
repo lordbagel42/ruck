@@ -1,8 +1,8 @@
 //! Who somebody works for, and who works for them.
 
+use ruck_slack::Id;
 use rune::{Cursor, El, Tx, col, row, text};
 use serde_json::Value;
-use taut_slack::Id;
 
 use crate::state::State;
 use crate::ui::{self, Look};

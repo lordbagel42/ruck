@@ -2,11 +2,11 @@
 
 use std::rc::Rc;
 
+use ruck_plugins::{self as plugins, Place};
+use ruck_slack::engine::{Cmd, Todo};
+use ruck_slack::model::{Channel, Delivery, Message, User};
+use ruck_slack::{Id, Ts};
 use rune::{Align, Cx, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, row, text, text_input};
-use taut_plugins::{self as plugins, Place};
-use taut_slack::engine::{Cmd, Todo};
-use taut_slack::model::{Channel, Delivery, Message, User};
-use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::overlay::{self, Confirm, Overlay, Run};
@@ -1841,7 +1841,7 @@ fn header_rows(s: &State, id: &Id) -> Vec<Row> {
 /// again.
 pub fn leave(s: &mut State, channel: &Channel) {
     let id = channel.id.clone();
-    if channel.kind == taut_slack::model::ChannelKind::Public {
+    if channel.kind == ruck_slack::model::ChannelKind::Public {
         return s.send(Cmd::Leave(id));
     }
     overlay::confirm(

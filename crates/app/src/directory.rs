@@ -4,12 +4,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
+use ruck_slack::Id;
+use ruck_slack::engine::{Cmd, Event};
+use ruck_slack::model::{Channel, ChannelKind, User, Usergroup};
+use ruck_slack::store::natural;
 use rune::{Align, Cursor, Cx, El, ScrollSpec, Side, SurfaceFit, TextEdit, Tx, col, el, row, text};
 use serde_json::Value;
-use taut_slack::Id;
-use taut_slack::engine::{Cmd, Event};
-use taut_slack::model::{Channel, ChannelKind, User, Usergroup};
-use taut_slack::store::natural;
 
 use crate::cards::Load;
 use crate::icons::Icon;

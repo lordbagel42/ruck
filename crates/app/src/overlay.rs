@@ -2,9 +2,9 @@
 
 use std::rc::Rc;
 
+use ruck_plugins::Modal;
+use ruck_slack::{Id, Ts, otel};
 use rune::{Cx, El, Tx, col, el, row, text};
-use taut_plugins::Modal;
-use taut_slack::{Id, Ts, otel};
 
 use crate::state::State;
 use crate::ui::{self, Look};

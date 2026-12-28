@@ -3,14 +3,14 @@
 
 use std::cell::Cell;
 
+use ruck_slack::body::{Block, Picture};
+use ruck_slack::model::{ChannelKind, File, Message};
+use ruck_slack::store::{Load, Store};
+use ruck_slack::{Id, Ts};
 use rune::{
     AnimExt, Cursor, Curve, Cx, Drag, Easing, El, Key, KeyEvent, MagnifyEvent, Phase, PointerPress,
     SurfaceFit, Tx, WheelEvent, col, el, row, spacer, text,
 };
-use taut_slack::body::{Block, Picture};
-use taut_slack::model::{ChannelKind, File, Message};
-use taut_slack::store::{Load, Store};
-use taut_slack::{Id, Ts};
 
 use super::{Goal, Spot, files, look, media, thread, when};
 use crate::icons::Icon;

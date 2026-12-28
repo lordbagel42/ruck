@@ -149,7 +149,7 @@ impl World {
                 let name =
                     self.channels.get(&channel).ok_or("channel_not_found")?.info["name"].clone();
                 let address = format!(
-                    "{}-aaaaq4xk2@taut-mock.slack.example",
+                    "{}-aaaaq4xk2@ruck-mock.slack.example",
                     name.as_str().unwrap_or("channel")
                 );
                 self.admin.emails.insert(channel, address.clone());

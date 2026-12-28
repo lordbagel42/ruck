@@ -2,12 +2,12 @@
 
 use std::sync::{Arc, OnceLock};
 
+use ruck_slack::Id;
+use ruck_slack::body::Block;
+use ruck_slack::email::{self, Part};
+use ruck_slack::model::{Address, Enclosed, File};
 use rune::{Cursor, El, Span, Tx, col, el, rich, row, text};
 use rustc_hash::FxHashMap;
-use taut_slack::Id;
-use taut_slack::body::Block;
-use taut_slack::email::{self, Part};
-use taut_slack::model::{Address, Enclosed, File};
 
 use super::body::{self, Paint};
 use super::{files, media, when};

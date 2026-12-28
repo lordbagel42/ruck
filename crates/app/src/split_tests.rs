@@ -1,7 +1,7 @@
 //! The card that keeps a conversation beside the one that the user is in.
 
+use ruck_slack::Id;
 use rune::{Mods, PhysicalInput};
-use taut_slack::Id;
 
 use crate::state::{Page, Pane, State};
 use crate::testing::Window;

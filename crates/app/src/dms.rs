@@ -2,11 +2,11 @@
 
 use std::rc::Rc;
 
+use ruck_slack::{Event, Id, Store};
 use rune::{
     Align, Color, Cursor, El, Key, KeyEvent, PointerPress, ScrollSpec, Side, TextEdit, Tx, col,
     memo, row, text,
 };
-use taut_slack::{Event, Id, Store};
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row, Target};
@@ -615,8 +615,8 @@ mod tests {
 
     #[test]
     fn only_an_incoming_dm_scrolls_the_list_to_the_top() {
-        use taut_slack::Ts;
-        use taut_slack::model::Message;
+        use ruck_slack::Ts;
+        use ruck_slack::model::Message;
 
         let mut window = Window::sized(1100.0, 450.0);
         window.run(|s, tx| s.open_tab(Tab::Dms, tx));

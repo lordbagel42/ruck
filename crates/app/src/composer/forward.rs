@@ -2,12 +2,12 @@
 
 use std::time::Instant;
 
+use ruck_slack::body::{self, Block, Inline, Style};
+use ruck_slack::engine::{Cmd, Event};
+use ruck_slack::model::{Channel, Message};
+use ruck_slack::{Id, Ts, store};
 use rune::{Cx, El, Tx, col, row, spacer, text};
 use serde_json::json;
-use taut_slack::body::{self, Block, Inline, Style};
-use taut_slack::engine::{Cmd, Event};
-use taut_slack::model::{Channel, Message};
-use taut_slack::{Id, Ts, store};
 
 use crate::overlay::{self, Overlay};
 use crate::place::{self, Place};

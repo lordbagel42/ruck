@@ -70,7 +70,7 @@ fn start(window: &mut Window) {
         assert!(crate::workflows::open_link(
             s,
             &url,
-            Some((general, taut_slack::Ts::now())),
+            Some((general, ruck_slack::Ts::now())),
             tx
         ));
     });
@@ -322,7 +322,7 @@ fn a_file_brings_a_workflow_back() {
     window.run(|s, tx| super::open(s, "Wf0GOODMORNING", tx));
     window.until("the workflow is here", |s| s.builder.load == Load::Done);
     let steps = steps(&window.rt.state);
-    let path = std::env::temp_dir().join(format!("taut-flow-{}.json", std::process::id()));
+    let path = std::env::temp_dir().join(format!("ruck-flow-{}.json", std::process::id()));
     let file = path.clone();
     window.run(move |s, _| {
         let params = vec![("workflow_id", s.builder.id.clone())];
@@ -546,7 +546,7 @@ fn a_file_of_a_form_goes_to_the_next_step() {
     });
     settle(&mut window);
     window.click(&crate::blocks::first_control(&window.rt.state).unwrap());
-    let path = std::env::temp_dir().join(format!("taut-form-{}.txt", std::process::id()));
+    let path = std::env::temp_dir().join(format!("ruck-form-{}.txt", std::process::id()));
     std::fs::write(&path, "wet").unwrap();
     window.run(|s, tx| crate::blocks::files::take_paths(s, &[&path], tx));
     let view = |s: &State| {

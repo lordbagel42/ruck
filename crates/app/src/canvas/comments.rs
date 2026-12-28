@@ -1,12 +1,12 @@
 //! Comments on the sections of a canvas. Slack keeps them as threads in a channel of the canvas's
 //! own, whose ID is the canvas's with another first letter.
 
+use ruck_slack::canvas;
+use ruck_slack::model::Message;
+use ruck_slack::{Id, Ts, body};
 use rune::{Align, Cursor, El, Side, Tx, col, el, row, spacer, text};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
-use taut_slack::canvas;
-use taut_slack::model::Message;
-use taut_slack::{Id, Ts, body};
 
 use super::doc::Doc;
 use super::{Spot, open_page};
@@ -123,7 +123,7 @@ pub fn open(s: &mut State, spot: &Spot, tx: &mut Tx) {
         let root = talk.root;
         return show(s, &id, root, tx);
     }
-    let words = taut_slack::canvas::markdown(&part.text());
+    let words = ruck_slack::canvas::markdown(&part.text());
     let short: String = words.chars().take(300).collect();
     let params = vec![
         ("channel", channel(&id).to_string()),

@@ -2,12 +2,12 @@
 
 use std::rc::Rc;
 
+use ruck_slack::engine::Cmd;
+use ruck_slack::model::{Channel, User};
+use ruck_slack::{Id, Ts};
 use rune::{Align, Cursor, Cx, El, Side, SurfaceFit, TextEdit, Tx, col, el, row, spacer, text};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
-use taut_slack::engine::Cmd;
-use taut_slack::model::{Channel, User};
-use taut_slack::{Id, Ts};
 
 use crate::cards::Load;
 use crate::icons::Icon;

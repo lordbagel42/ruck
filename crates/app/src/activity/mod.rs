@@ -13,11 +13,11 @@ use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use ruck_slack::engine::Event;
+use ruck_slack::model::Message;
+use ruck_slack::{Id, Ts};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col};
 use serde_json::{Value, json};
-use taut_slack::engine::Event;
-use taut_slack::model::Message;
-use taut_slack::{Id, Ts};
 
 use crate::cards::{self, Load};
 use crate::overlay::{self, Confirm};

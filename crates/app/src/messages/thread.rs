@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
+use ruck_slack::model::{Message, ThreadPreview};
+use ruck_slack::store::Load;
+use ruck_slack::{Id, Part, Ts};
 use rune::{Cursor, Cx, El, ScrollSpec, Tx, col, el, row, text};
 use rustc_hash::{FxHashMap, FxHashSet};
-use taut_slack::model::{Message, ThreadPreview};
-use taut_slack::store::Load;
-use taut_slack::{Id, Part, Ts};
 
 use super::reactions::join;
 use super::row::{self as message_row, Spot};
@@ -58,7 +58,7 @@ pub fn show(s: &mut State, channel: &Id, root: Ts, reply: Ts, tx: &mut Tx) {
 }
 
 fn header(s: &State, channel: &Id, root: Ts) -> El {
-    let open = taut_plugins::Open {
+    let open = ruck_plugins::Open {
         channel: Some(channel.clone()),
         thread: Some(root),
     };

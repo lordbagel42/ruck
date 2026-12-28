@@ -2,9 +2,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use taut_slack::client::{Client, Session, sign_in};
-use taut_slack::model::Message;
-use taut_slack::report;
+use ruck_slack::client::{Client, Session, sign_in};
+use ruck_slack::model::Message;
+use ruck_slack::report;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 

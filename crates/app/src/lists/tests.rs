@@ -1,8 +1,8 @@
 //! Works with a list in the real window and reads back what the server has.
 
+use ruck_slack::Id;
 use rune::Key;
 use serde_json::Value;
-use taut_slack::Id;
 
 use super::{cells, views};
 use crate::state::Pane;
@@ -203,7 +203,7 @@ fn others_change_the_list_too() {
     page.window.until("the change shows", move |s| {
         let list = &s.lists.lists[&id].list;
         let column = list.column("Col0COST").unwrap();
-        list.record(&row).unwrap().cell(column) == Some(taut_slack::lists::Cell::Number(7.0))
+        list.record(&row).unwrap().cell(column) == Some(ruck_slack::lists::Cell::Number(7.0))
     });
 }
 
@@ -409,7 +409,7 @@ fn new_lists_come_from_templates_copies_and_files() {
         .collect();
     assert_eq!(values, ["Lab", "8"]);
     let rooms = &list.columns[1];
-    assert_eq!(rooms.kind, taut_slack::lists::Kind::Select);
+    assert_eq!(rooms.kind, ruck_slack::lists::Kind::Select);
     assert_eq!(rooms.choices.len(), 2);
 }
 
@@ -448,7 +448,7 @@ fn a_new_field_keeps_what_the_window_holds() {
     let columns = &s.lists.lists[&page.id].list.columns;
     let effort = columns.iter().find(|column| column.name == "Effort");
     let effort = effort.expect("the field is there");
-    assert_eq!(effort.kind, taut_slack::lists::Kind::Rating);
+    assert_eq!(effort.kind, ruck_slack::lists::Kind::Rating);
 }
 
 #[test]
@@ -457,12 +457,12 @@ fn files_and_ranges_of_days_stay_in_their_fields() {
     let stickers = page.record("Order stickers");
     let row = stickers.clone();
     with(&mut page, |s, id, tx| {
-        use taut_slack::engine::Source;
+        use ruck_slack::engine::Source;
         let words = Source::Bytes(b"red, round".as_slice().into());
         let files = vec![("stickers.txt".to_owned(), words)];
         super::files::add(s, id, &row, "Col0FILES", files, tx);
         let days = ["2026-12-24", "2026-12-28"].map(str::to_owned);
-        let days = taut_slack::lists::Cell::Days(days.into());
+        let days = ruck_slack::lists::Cell::Days(days.into());
         super::set_cell(s, id, &row, "Col0WHEN", Some(days));
     });
     let id = page.id.clone();
@@ -474,7 +474,7 @@ fn files_and_ranges_of_days_stay_in_their_fields() {
     page.again();
     let list = &page.window.rt.state.lists.lists[&page.id].list;
     let files = &list.record(&stickers).unwrap().cells["Col0FILES"];
-    assert!(matches!(files, taut_slack::lists::Cell::Files(files) if files.len() == 1));
+    assert!(matches!(files, ruck_slack::lists::Cell::Files(files) if files.len() == 1));
     let days = page.cell(&stickers, "Col0WHEN");
     assert_eq!(days, "Dec 24, 2026 to Dec 28, 2026");
 }
@@ -486,7 +486,7 @@ fn fast_changes_arrive_in_order() {
     let row = stickers.clone();
     with(&mut page, |s, id, _| {
         for cost in 1..=40 {
-            let cell = taut_slack::lists::Cell::Number(f64::from(cost));
+            let cell = ruck_slack::lists::Cell::Number(f64::from(cost));
             super::set_cell(s, id, &row, "Col0COST", Some(cell));
         }
     });
@@ -557,7 +557,7 @@ fn people_without_access_are_offered_the_list() {
         all.find(|user| !members.contains(user)).expect("somebody")
     };
     page.window.run(move |s, _| {
-        let people = taut_slack::lists::Cell::People(vec![Id::new(&outsider)]);
+        let people = ruck_slack::lists::Cell::People(vec![Id::new(&outsider)]);
         super::set_cell(s, &id, &stickers, name, Some(people));
     });
     page.window.until("the question shows", |s| {

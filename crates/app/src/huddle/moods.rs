@@ -1,8 +1,8 @@
 //! What the user shows to the others in a huddle: reactions, and effects over the whole
 //! window.
 
+use ruck_slack::huddles::{self, Peer, ReactionKind};
 use rune::{El, Spring, SpringPair, Transition, Tx, col, el, row, spacer, text};
-use taut_slack::huddles::{self, Peer, ReactionKind};
 
 use super::Live;
 use crate::gifs::{self, Gif};

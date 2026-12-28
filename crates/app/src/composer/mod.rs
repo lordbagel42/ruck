@@ -20,17 +20,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use ruck_plugins::{Entry, Hook, Open, Outcome, Outgoing, Place, Target};
+use ruck_slack::body::{self, Block, Body, Inline, Style};
+use ruck_slack::engine::{Cmd, Progress};
+use ruck_slack::model::{Channel, Delivery, Extras, Message};
+use ruck_slack::{Id, Store, Ts};
 use rune::{
     Align, Block as Line, CodeBlockStyle, Cursor, Cx, El, InputCause, IntoMemoKey, Key, KeyEvent,
     Mark, PillStyle, RichStyle, ScrollSpec, Side, TextEdit, Tx, col, el, row, spacer, text,
     text_input,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use taut_plugins::{Entry, Hook, Open, Outcome, Outgoing, Place, Target};
-use taut_slack::body::{self, Block, Body, Inline, Style};
-use taut_slack::engine::{Cmd, Progress};
-use taut_slack::model::{Channel, Delivery, Extras, Message};
-use taut_slack::{Id, Store, Ts};
 
 use crate::icons::Icon;
 use crate::menus::{self, Item};
@@ -131,7 +131,7 @@ pub struct Draft {
     /// The ones among them that get no preview.
     without_preview: Vec<String>,
     /// The copy that Slack has.
-    saved: Option<taut_slack::model::Draft>,
+    saved: Option<ruck_slack::model::Draft>,
     /// When to look whether Slack needs a new copy.
     due: Option<f64>,
     /// When the text changed last.
@@ -176,7 +176,7 @@ impl Draft {
 pub struct Ui {
     drafts: FxHashMap<Spot, Draft>,
     /// The files of Slack that are in message boxes.
-    known: FxHashMap<Id, taut_slack::model::File>,
+    known: FxHashMap<Id, ruck_slack::model::File>,
     blank: TextEdit,
     /// The box that had the caret last. Plugins and the emoji picker write there.
     last: Option<Spot>,
@@ -693,8 +693,8 @@ fn last_own(s: &State, spot: &Spot, sending: bool) -> Option<Arc<Message>> {
     let mut messages = timeline?.messages.iter().rev().take(200);
     let last = messages.find(|message| {
         message.user.as_ref() == Some(&store.me)
-            && (message.delivery == taut_slack::model::Delivery::Sent
-                || sending && message.delivery == taut_slack::model::Delivery::Sending)
+            && (message.delivery == ruck_slack::model::Delivery::Sent
+                || sending && message.delivery == ruck_slack::model::Delivery::Sending)
             && !message.is_system()
             && !message.is_deleted()
             && !message.ephemeral
@@ -729,7 +729,7 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
     };
     if typed.contains(&tx.input_cause()) {
         let known = |s: &State, name: &str| {
-            taut_slack::emoji::unicode(name).is_some() || s.store().custom_emoji(name).is_some()
+            ruck_slack::emoji::unicode(name).is_some() || s.store().custom_emoji(name).is_some()
         };
         let name = s.composer.text(spot).and_then(rules::shortcode);
         let emoji = name.filter(|(_, name)| known(s, name));
@@ -1069,7 +1069,7 @@ fn clean(s: &State, mut content: Body) -> Body {
                 continue;
             };
             if !rules.is_empty() {
-                *url = taut_plugins::rules::clean_link(url, &rules).into_owned();
+                *url = ruck_plugins::rules::clean_link(url, &rules).into_owned();
             }
             if label.is_none()
                 && let Some(link) = routes::own_message(s, url, *style)
@@ -1235,7 +1235,7 @@ pub(crate) fn schedule(s: &mut State, spot: &Spot, at: i64, tx: &mut Tx) {
             } else {
                 body::mrkdwn(&sent)
             };
-            let planned = taut_slack::model::Draft {
+            let planned = ruck_slack::model::Draft {
                 channel: spot.channel.clone(),
                 thread: spot.thread,
                 broadcast: draft.broadcast,
@@ -1253,7 +1253,7 @@ pub(crate) fn schedule(s: &mut State, spot: &Spot, at: i64, tx: &mut Tx) {
 }
 
 /// Gives Slack the message of a box for later. The files that are new must be there before it.
-fn plan(s: &mut State, spot: &Spot, mut planned: taut_slack::model::Draft) {
+fn plan(s: &mut State, spot: &Spot, mut planned: ruck_slack::model::Draft) {
     let mut draft = s.composer.drafts.remove(spot).unwrap_or_default();
     sync::finished(s, spot, &mut draft);
     s.composer.typed = None;
@@ -1286,7 +1286,7 @@ fn clear(s: &mut State, spot: &Spot) {
 }
 
 /// Sends what waited on the page of drafts.
-pub fn send_draft(s: &mut State, draft: &taut_slack::model::Draft, tx: &mut Tx) {
+pub fn send_draft(s: &mut State, draft: &ruck_slack::model::Draft, tx: &mut Tx) {
     let spot = Spot::new(s, &draft.channel, draft.thread);
     let written = body::to_mrkdwn(&draft.body);
     let more = Outgoing {
@@ -1646,7 +1646,7 @@ fn has_lock(spot: &Spot, channel: &Channel) -> bool {
     spot.thread.is_none()
         && spot.edit.is_none()
         && !spot.note
-        && channel.kind == taut_slack::model::ChannelKind::Private
+        && channel.kind == ruck_slack::model::ChannelKind::Private
 }
 
 fn message_box(s: &State, spot: &Spot, channel: &Channel, tallest: f32) -> El {
@@ -1833,7 +1833,7 @@ fn field(s: &State, spot: &Spot, channel: &Channel, edit: &TextEdit, tallest: f3
 
 /// The picture of a custom emoji, sized for a line of text.
 pub fn picture(s: &State, name: &str) -> Option<rune::InlineImage> {
-    if taut_slack::emoji::unicode(name).is_some() {
+    if ruck_slack::emoji::unicode(name).is_some() {
         return None;
     }
     let url = s.store().custom_emoji(name).cloned()?;
@@ -2096,7 +2096,7 @@ fn broadcast(s: &State, spot: &Spot, on: bool) -> El {
     let label = broadcast_label(s, spot);
     let channel = s.store().channel(&spot.channel).cloned();
     let place = channel.filter(|channel| !channel.is_dm()).map(|channel| {
-        let private = channel.kind == taut_slack::model::ChannelKind::Private;
+        let private = channel.kind == ruck_slack::model::ChannelKind::Private;
         let icon = if private {
             Icon::LockFilled
         } else {
@@ -2153,7 +2153,7 @@ fn broadcast(s: &State, spot: &Spot, on: bool) -> El {
 fn footer(s: &State, spot: &Spot, draft: Option<&Draft>, slim: bool) -> El {
     let hidden = s.plugins.setting("composer.hidden");
     let shows = |name: &str| {
-        let mut hidden = hidden.iter().flat_map(taut_plugins::rules::list);
+        let mut hidden = hidden.iter().flat_map(ruck_plugins::rules::list);
         !hidden.any(|item| item.as_str() == Some(name))
     };
     let written = draft.is_some_and(|draft| !draft.text.text.trim().is_empty());

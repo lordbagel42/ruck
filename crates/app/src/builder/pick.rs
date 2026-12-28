@@ -3,9 +3,9 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Id;
+use ruck_slack::engine::Cmd;
 use rune::{Align, Cursor, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, row, text, text_input};
-use taut_slack::Id;
-use taut_slack::engine::Cmd;
 
 use super::flow::{Function, Var, is_token};
 use super::{Window, clear, label, load_files};
@@ -112,7 +112,7 @@ pub fn words(s: &State, kind: &str, value: &str) -> String {
     if value.contains("{{") {
         // Text with references in it.
         let words = super::flow::read_words(value);
-        return crate::messages::body::plain(s, &vec![taut_slack::body::Block::Text(words)]);
+        return crate::messages::body::plain(s, &vec![ruck_slack::body::Block::Text(words)]);
     }
     match of(kind, value) {
         "user_id" | "user_context" => s.user_name(value).to_string(),
@@ -120,7 +120,7 @@ pub fn words(s: &State, kind: &str, value: &str) -> String {
         "usergroup_id" => {
             let store = s.store();
             let group = store.usergroup(value);
-            let name = |group: &taut_slack::model::Usergroup| match kind {
+            let name = |group: &ruck_slack::model::Usergroup| match kind {
                 "collection" => group.name.clone(),
                 _ => format!("@{}", group.handle),
             };

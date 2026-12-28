@@ -3,11 +3,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ruck_slack::Id;
+use ruck_slack::canvas::Kind;
+use ruck_slack::engine::Source;
+use ruck_slack::model::File;
 use rune::{ClipboardContent, El, FileDialogOptions, Tx, col, el, row, text};
-use taut_slack::Id;
-use taut_slack::canvas::Kind;
-use taut_slack::engine::Source;
-use taut_slack::model::File;
 
 use super::doc::Part;
 use super::{Spot, changed, keys, touched};

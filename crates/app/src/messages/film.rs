@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use ruck_slack::client::{Client, Error};
 use rune::ByteStream;
-use taut_slack::client::{Client, Error};
 
 /// A connection that would need longer than this many bytes to get to a place opens again there.
 const NEAR: u64 = 1 << 20;
@@ -112,7 +112,7 @@ impl Film {
     pub fn new(ext: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let next = NEXT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("taut-{}-{next}.{ext}", std::process::id());
+        let name = format!("ruck-{}-{next}.{ext}", std::process::id());
         Self {
             path: std::env::temp_dir().join(name),
             ext: ext.to_owned(),
@@ -416,7 +416,7 @@ impl Drop for Film {
 mod tests {
     use std::time::Instant;
 
-    use taut_slack::client::NewFile;
+    use ruck_slack::client::NewFile;
 
     use super::*;
     use crate::testing::Window;

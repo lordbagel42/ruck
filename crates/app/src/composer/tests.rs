@@ -1,9 +1,9 @@
 //! What the text field holds must reach Slack as it looks, and come back for editing.
 
+use ruck_slack::body::{self, mrkdwn, to_mrkdwn};
+use ruck_slack::engine::Source;
+use ruck_slack::model::Delivery;
 use rune::{Block as Line, Key, Mark, MarkRange, TextEdit};
-use taut_slack::body::{self, mrkdwn, to_mrkdwn};
-use taut_slack::engine::Source;
-use taut_slack::model::Delivery;
 
 use super::draft::{fill, read};
 use crate::launch::Launch;
@@ -648,7 +648,7 @@ fn a_forwarded_message_opens_where_it_went() {
         timeline.is_some_and(|timeline| !timeline.messages.is_empty())
     });
     window.run(|s, tx| {
-        let from = taut_slack::Id::from("C0001GENERAL");
+        let from = ruck_slack::Id::from("C0001GENERAL");
         let ts = s.store().timeline(&from).unwrap().messages[0].ts;
         super::forward::open(s, &from, ts, tx);
     });
@@ -854,10 +854,10 @@ fn other_devices_show_the_draft_of_the_box() {
     };
     // Another device has a draft here, which this one did not hear about.
     let mock = window.rt.state.mock.as_ref().unwrap();
-    mock.draft_elsewhere(taut_mock::ME, "C0001GENERAL", "from the phone");
+    mock.draft_elsewhere(ruck_mock::ME, "C0001GENERAL", "from the phone");
     window.write("mine");
     // It hears about the draft before it saves its own.
-    window.run(|s, _| s.send(taut_slack::engine::Cmd::Drafts));
+    window.run(|s, _| s.send(ruck_slack::engine::Cmd::Drafts));
     has(&mut window, "mine");
     let all = window.rt.state.mock.as_ref().unwrap().drafts();
     assert!(all.iter().any(|one| one.contains("from the phone")));

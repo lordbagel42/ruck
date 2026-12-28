@@ -2,10 +2,10 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Id;
 use rune::{
     Align, Cx, El, ScrollSpec, Side, Span, SpanBox, SurfaceFit, Tx, col, el, row, spacer, text,
 };
-use taut_slack::Id;
 
 use super::{
     Link, Live, Panel, RAISED_HAND, Reaction, health, moods, scenery, stage, themes, video,
@@ -632,7 +632,7 @@ fn person(
         .map(|emoji| {
             let word = super::panels::STICKERS
                 .iter()
-                .find(|(known, _)| *known == taut_slack::emoji::split_tone(emoji).0)
+                .find(|(known, _)| *known == ruck_slack::emoji::split_tone(emoji).0)
                 .map(|(_, word)| *word);
             let pill = row()
                 .key(format!("huddle-sticker-{user}"))

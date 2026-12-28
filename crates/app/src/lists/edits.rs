@@ -2,10 +2,10 @@
 
 use std::rc::Rc;
 
+use ruck_slack::lists::{Cell, Column, Kind};
+use ruck_slack::{Id, Ts};
 use rune::{Cursor, El, Tx, col, el, row, spacer, text};
 use serde_json::Value;
-use taut_slack::lists::{Cell, Column, Kind};
-use taut_slack::{Id, Ts};
 
 use super::cells::{self, Place, Spot};
 use super::{item, load};

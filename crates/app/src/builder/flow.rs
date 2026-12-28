@@ -2,9 +2,9 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Id;
+use ruck_slack::body::{self, Body, Inline};
 use serde_json::{Map, Value, json};
-use taut_slack::Id;
-use taut_slack::body::{self, Body, Inline};
 
 /// Slack's names for the types of values start with this.
 pub const TYPES: &str = "slack#/types/";
@@ -740,7 +740,7 @@ pub fn write_words(items: &[Inline]) -> String {
         Inline::Text(text, _) => text.clone(),
         Inline::Token { id, .. } => id.clone(),
         Inline::Emoji(name) => {
-            taut_slack::emoji::unicode(name).unwrap_or_else(|| format!(":{name}:"))
+            ruck_slack::emoji::unicode(name).unwrap_or_else(|| format!(":{name}:"))
         }
         Inline::Link { url, label, .. } => label.clone().unwrap_or_else(|| url.clone()),
         _ => String::new(),

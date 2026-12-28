@@ -1,5 +1,5 @@
 [package]
-name = "taut-huddle"
+name = "ruck-huddle"
 description = "Calls over Amazon Chime, the service behind Slack huddles"
 version.workspace = true
 edition.workspace = true
@@ -41,7 +41,7 @@ rune-media-av = { workspace = true, features = ["macos-media"] }
 [dev-dependencies]
 serde_json.workspace = true
 reqwest.workspace = true
-taut-mock.workspace = true
+ruck-mock.workspace = true
 
 [lints]
 workspace = true

@@ -730,9 +730,9 @@ mod tests {
     }
 
     #[test]
-    fn a_place_does_not_tell_who_built_taut() {
+    fn a_place_does_not_tell_who_built_ruck() {
         assert_eq!(
-            short("/Users/orpheus/taut/crates/app/src/view.rs"),
+            short("/Users/orpheus/ruck/crates/app/src/view.rs"),
             "crates/app/src/view.rs"
         );
         assert_eq!(

@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
+use ruck_slack::model::ChannelKind;
 use rune::{Align, Cursor, El, PointerPress, ScrollSpec, Side, Tx, col, el, memo, row, text};
-use taut_slack::model::ChannelKind;
 
 use super::item::{Item, Place, What};
 use super::{Filter, ask, clear_before, clear_one, mark, pick_one, press, show_view};
@@ -50,7 +50,7 @@ pub fn shown(s: &State) -> Vec<usize> {
 fn says(s: &State, item: &Item, words: &str) -> bool {
     let said = body::plain(
         s,
-        &vec![taut_slack::body::Block::Text(item.words(s, usize::MAX))],
+        &vec![ruck_slack::body::Block::Text(item.words(s, usize::MAX))],
     );
     said.to_lowercase().contains(words)
         || item.who(s).name.to_lowercase().contains(words)
@@ -267,7 +267,7 @@ fn draw(s: &State, item: &Item, first: bool) -> El {
         count: item.count(s),
         when: ui::ago(item.at),
     };
-    let seen = |message: &Option<std::sync::Arc<taut_slack::model::Message>>| {
+    let seen = |message: &Option<std::sync::Arc<ruck_slack::model::Message>>| {
         message.as_ref().map(|message| message.revision)
     };
     let facts = (

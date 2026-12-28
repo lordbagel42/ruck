@@ -6,7 +6,7 @@ use super::{What, about, cells, item, start_edit, views};
 use crate::state::State;
 use crate::{channel_tabs, overlay};
 
-fn tab(s: &mut State, tx: &mut Tx) -> taut_slack::Id {
+fn tab(s: &mut State, tx: &mut Tx) -> ruck_slack::Id {
     let (channel, list) = super::first(s);
     s.open_channel(&channel, tx);
     channel_tabs::show(s, channel_tabs::Tab::List(list.clone()), tx);
@@ -14,12 +14,12 @@ fn tab(s: &mut State, tx: &mut Tx) -> taut_slack::Id {
 }
 
 /// Opens the list, then does more once it is there.
-fn then(s: &mut State, tx: &mut Tx, run: fn(&mut State, &taut_slack::Id, &mut Tx)) {
+fn then(s: &mut State, tx: &mut Tx, run: fn(&mut State, &ruck_slack::Id, &mut Tx)) {
     let list = tab(s, tx);
     wait(s, list, run);
 }
 
-fn wait(s: &mut State, list: taut_slack::Id, run: fn(&mut State, &taut_slack::Id, &mut Tx)) {
+fn wait(s: &mut State, list: ruck_slack::Id, run: fn(&mut State, &ruck_slack::Id, &mut Tx)) {
     s.ask("api.test", Vec::new(), move |s, _, tx| {
         if s.lists.lists.contains_key(&list) {
             run(s, &list, tx);
@@ -168,12 +168,12 @@ pub fn keep(s: &mut State, tx: &mut Tx) {
         let channel = store.channels().find(|channel| &*channel.name == "general");
         channel.map(|channel| channel.id.clone())
     };
-    super::keep::open(s, &place.unwrap_or_default(), taut_slack::Ts::now(), tx);
+    super::keep::open(s, &place.unwrap_or_default(), ruck_slack::Ts::now(), tx);
 }
 
 /// The third step of an import.
 pub fn import(s: &mut State, tx: &mut Tx) {
-    use taut_slack::engine::Source;
+    use ruck_slack::engine::Source;
     super::import::open(s, None, tx);
     let csv = "Workshop,Room,Seats\nSolder a badge,Lab,12\nWrite a shader,Library,20\nPrint a map,Lab,8\n";
     let file = (
@@ -241,7 +241,7 @@ pub fn todo(s: &mut State, tx: &mut Tx) {
                 .is_some_and(|title| title.contains("to-dos"))
         });
         if let Some(id) = list.and_then(|file| file["id"].as_str()) {
-            super::open_page(s, &taut_slack::Id::new(id), tx);
+            super::open_page(s, &ruck_slack::Id::new(id), tx);
         }
     });
 }

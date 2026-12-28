@@ -2,9 +2,9 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Id;
 use rune::{Cursor, El, GrowthSpec, ScrollSpec, col, row, text};
 use rustc_hash::FxHashSet;
-use taut_slack::Id;
 
 use crate::state::State;
 use crate::{settings, sidebar, theme};

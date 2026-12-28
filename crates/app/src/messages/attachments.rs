@@ -1,9 +1,9 @@
 //! Link previews, quoted messages and what bots attach.
 
+use ruck_slack::body::{Block, cut};
+use ruck_slack::model::{Attachment, ChannelKind, Field, Message};
+use ruck_slack::{Id, Ts};
 use rune::{Color, Cursor, El, Tx, col, el, row, text};
-use taut_slack::body::{Block, cut};
-use taut_slack::model::{Attachment, ChannelKind, Field, Message};
-use taut_slack::{Id, Ts};
 
 use super::body::{self, Paint};
 use super::{Spot, files, links, when};
@@ -348,7 +348,7 @@ fn author(s: &State, attachment: &Attachment) -> Option<El> {
 }
 
 fn heading(title: &str, attachment: &Attachment) -> El {
-    let title = taut_slack::emoji::replace_shortcodes(title);
+    let title = ruck_slack::emoji::replace_shortcodes(title);
     let link = attachment.title_link.clone();
     let color = if link.is_some() {
         theme::link()
@@ -425,7 +425,7 @@ fn footer(s: &State, attachment: &Attachment) -> Option<El> {
     Some(
         line.children(icon.map(|icon| files::square(s, icon, 16.0, 2.0)))
             .child(
-                text(taut_slack::emoji::replace_shortcodes(&words))
+                text(ruck_slack::emoji::replace_shortcodes(&words))
                     .font(theme::SMALL)
                     .color(theme::faint())
                     .shrink()

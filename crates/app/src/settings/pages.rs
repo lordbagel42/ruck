@@ -1186,7 +1186,7 @@ const MESSAGES: &[Part] = &[
 fn example(s: &State, message: &str) -> El {
     let me = s.store().me.clone();
     let user = s.store().user(&me).cloned();
-    let time = when::clock(taut_slack::Ts::now().secs(), s.store().prefs.hours_24);
+    let time = when::clock(ruck_slack::Ts::now().secs(), s.store().prefs.hours_24);
     let name = text(s.user_name(&me).to_string())
         .font(theme::NAME)
         .color(theme::text());
@@ -1711,11 +1711,11 @@ const PRIVACY: &[Part] = &[
 ];
 
 fn hidden_people(s: &State, _: &mut Cx<State>) -> El {
-    let hidden: Vec<taut_slack::Id> = {
+    let hidden: Vec<ruck_slack::Id> = {
         let store = s.store();
         let ids = store.pref_text("hidden_users").split(',');
         ids.filter(|id| !id.is_empty())
-            .map(taut_slack::Id::new)
+            .map(ruck_slack::Id::new)
             .collect()
     };
     if hidden.is_empty() {

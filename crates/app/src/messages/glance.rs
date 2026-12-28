@@ -1,8 +1,8 @@
 //! The larger card that opens over the card of a link while the pointer rests on it.
 
+use ruck_slack::Ts;
+use ruck_slack::model::{Attachment, Field, Message};
 use rune::{Align, Cursor, El, Side, SurfaceFit, Tx, col, row, text};
-use taut_slack::Ts;
-use taut_slack::model::{Attachment, Field, Message};
 
 use super::{Spot, body, links};
 use crate::state::State;

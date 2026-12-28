@@ -42,10 +42,10 @@ func choose(_ app: URL) {
 /// Runs where macOS starts the app for a link.
 final class Porter: NSObject, NSApplicationDelegate {
   func application(_ app: NSApplication, open urls: [URL]) {
-    let taut = space.urlForApplication(withBundleIdentifier: "app.taut.native")
+    let ruck = space.urlForApplication(withBundleIdentifier: "app.taut.native")
     // The user can delete Ruck while it has the links.
     let others = space.urlsForApplications(toOpen: probe).filter { $0.standardizedFileURL != me }
-    guard let next = taut ?? others.first else { return app.terminate(nil) }
+    guard let next = ruck ?? others.first else { return app.terminate(nil) }
     space.open(urls, withApplicationAt: next, configuration: .init()) { _, _ in
       DispatchQueue.main.async { app.terminate(nil) }
     }

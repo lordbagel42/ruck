@@ -3,10 +3,10 @@
 
 use std::fmt::Write;
 
+use ruck_slack::Ts;
+use ruck_slack::proof::Kept;
+use ruck_slack::report::{self, Problem};
 use rune::{Cx, El, Tx, col, row, spacer, text};
-use taut_slack::Ts;
-use taut_slack::proof::Kept;
-use taut_slack::report::{self, Problem};
 
 use crate::documents::history;
 use crate::state::State;

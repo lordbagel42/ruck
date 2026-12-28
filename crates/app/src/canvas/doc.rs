@@ -3,12 +3,12 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Id;
+use ruck_slack::body::{Inline, Style};
+use ruck_slack::canvas::{self, Block, Canvas, Change, Frame, Kind, Side};
+use ruck_slack::model::File;
 use rune::TextEdit;
 use rustc_hash::FxHashMap;
-use taut_slack::Id;
-use taut_slack::body::{Inline, Style};
-use taut_slack::canvas::{self, Block, Canvas, Change, Frame, Kind, Side};
-use taut_slack::model::File;
 
 use crate::composer::draft;
 use crate::state::State;
@@ -101,8 +101,8 @@ fn read(edit: &TextEdit) -> Vec<Inline> {
 
 fn field(s: &State, kind: &Kind, text: &[Inline]) -> TextEdit {
     match kind {
-        Kind::Code => TextEdit::new(taut_slack::body::plain_text(
-            &[taut_slack::body::Block::Text(text.to_vec())],
+        Kind::Code => TextEdit::new(ruck_slack::body::plain_text(
+            &[ruck_slack::body::Block::Text(text.to_vec())],
             |_| String::new(),
         ))
         .with_return_inserts_newline(true),

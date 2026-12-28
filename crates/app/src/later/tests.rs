@@ -223,7 +223,7 @@ fn news_of_another_device_shows() {
             "type": kind, "saved": saved, "counts": {"uncompleted_overdue_count": 0},
         });
         let kind = kind.to_owned();
-        window.run(move |s, _| super::landed(s, &taut_slack::Event::Other { kind, value }));
+        window.run(move |s, _| super::landed(s, &ruck_slack::Event::Other { kind, value }));
     };
     assert!(count > 0);
     tell(&mut window, "saved_updated", &saved);
@@ -261,7 +261,7 @@ fn a_list_that_was_on_its_way_does_not_undo_news() {
             "date_due": item.due, "date_completed": 0, "todo_state": state,
         }});
         let kind = kind.to_owned();
-        taut_slack::Event::Other { kind, value }
+        ruck_slack::Event::Other { kind, value }
     });
     // Between two frames, so that the answer cannot come before the news.
     window.run(|s, _| {

@@ -1,7 +1,7 @@
 //! Hides what a person writes.
 
+use ruck_slack::Id;
 use rune::{Cursor, El, Tx, row, text};
-use taut_slack::Id;
 
 use crate::icons::Icon;
 use crate::overlay;

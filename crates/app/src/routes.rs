@@ -1,10 +1,10 @@
 //! Where an address of Slack leads in Ruck: a link in a message, one that another program opens,
 //! or one that a second start of Ruck hands over.
 
+use ruck_slack::body::{Inline, Style};
+use ruck_slack::model::File;
+use ruck_slack::{Id, Ts};
 use rune::Tx;
-use taut_slack::body::{Inline, Style};
-use taut_slack::model::File;
-use taut_slack::{Id, Ts};
 
 use crate::state::{State, Tab};
 use crate::{documents, files, huddle, settings, sign_in, workflows};

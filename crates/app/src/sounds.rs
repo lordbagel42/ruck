@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use ruck_slack::Id;
+use ruck_slack::client::Client;
+use ruck_slack::model::Message;
 use rune::media::{AudioOutput, AudioOutputSpec, SampleFormat};
 use rune_audio::mp3::{Mp3Limits, decode_mp3_into};
 use rune_audio::wav::decode_wav;
-use taut_slack::Id;
-use taut_slack::client::Client;
-use taut_slack::model::Message;
 
 use crate::huddle::scenery::SLACK;
 use crate::messages::media::network;
@@ -125,7 +125,7 @@ impl Sound {
 
 /// A recording on this computer. The first time, it comes from Slack.
 async fn load(file: &str, client: &Client) -> Option<PathBuf> {
-    let path = folder()?.join(format!("taut-{file}.wav"));
+    let path = folder()?.join(format!("ruck-{file}.wav"));
     if !path.is_file() {
         let url = format!("{SLACK}/{file}.mp3");
         let mp3 = client.download(&url, LIMIT).await.ok()?;
@@ -136,7 +136,7 @@ async fn load(file: &str, client: &Client) -> Option<PathBuf> {
 
 /// Where the recordings are. macOS finds the sound of a notification only in its own folder.
 fn folder() -> Option<PathBuf> {
-    if taut_banner::PLAYS {
+    if ruck_banner::PLAYS {
         std::env::home_dir().map(|home| home.join("Library/Sounds"))
     } else {
         persist::default_folder().map(|folder| folder.join("sounds"))

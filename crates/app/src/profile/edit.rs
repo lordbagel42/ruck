@@ -1,9 +1,9 @@
 //! The window that changes the user's own profile.
 
+use ruck_slack::engine::Source;
 use rune::{Align, Cx, El, FileDialogOptions, Side, TextEdit, Tx, col, row, text, text_input};
 use rustc_hash::FxHashMap;
 use serde_json::{Map, Value, json};
-use taut_slack::engine::Source;
 
 use super::Field;
 use super::said::{self, Take};

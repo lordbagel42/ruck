@@ -2,9 +2,9 @@
 
 use std::rc::Rc;
 
+use ruck_slack::{Id, Ts};
 use rune::{Cursor, El, Span, Tx, col, row, spacer, text};
 use rustc_hash::FxHashMap;
-use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::messages::when;

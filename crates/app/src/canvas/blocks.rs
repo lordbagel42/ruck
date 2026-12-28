@@ -1,10 +1,10 @@
 //! What stands beside the text of a canvas: the handle of each block with its menu, the line that
 //! shows where a dragged block goes, and the tools of a table.
 
+use ruck_slack::Id;
+use ruck_slack::body::Inline;
+use ruck_slack::canvas::{self, Frame};
 use rune::{Align, Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, Side, Tx, el, row};
-use taut_slack::Id;
-use taut_slack::body::Inline;
-use taut_slack::canvas::{self, Frame};
 
 use super::doc::Item as Style;
 use super::doc::{Cell, Doc};

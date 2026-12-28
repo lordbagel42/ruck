@@ -11,11 +11,11 @@ mod tests;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use ruck_slack::Ts;
+use ruck_slack::engine::Event;
+use ruck_slack::model::{File, Message};
 use rune::{El, Tx, col};
 use serde_json::{Value, json};
-use taut_slack::Ts;
-use taut_slack::engine::Event;
-use taut_slack::model::{File, Message};
 
 use crate::cards::{self, Load};
 use crate::messages;
@@ -154,7 +154,7 @@ pub fn is_loading(s: &State) -> bool {
 
 /// Whether Slack told the page about a message.
 #[cfg(test)]
-pub fn has(s: &State, channel: &taut_slack::Id, ts: Ts) -> bool {
+pub fn has(s: &State, channel: &ruck_slack::Id, ts: Ts) -> bool {
     let place = Some((channel.clone(), ts));
     s.later.items.iter().any(|item| item.place() == place)
 }

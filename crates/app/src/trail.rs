@@ -2,11 +2,11 @@
 //! page, tab or workspace, a tab of a channel, a search, and also a side pane that opens or closes.
 //! Dialogs, menus and the split card are no steps.
 
+use ruck_slack::Id;
+use ruck_slack::engine::Cmd;
 use rune::Tx;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use taut_slack::Id;
-use taut_slack::engine::Cmd;
 
 use crate::simple::Level;
 use crate::state::{Page, Pane, State, Tab};

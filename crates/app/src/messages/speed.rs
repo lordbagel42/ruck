@@ -1,9 +1,9 @@
 //! Measures what the reader waits for. It says little in a debug build, so run it with
-//! `cargo test --profile fast -p taut speed -- --ignored --nocapture`.
+//! `cargo test --profile fast -p ruck speed -- --ignored --nocapture`.
 
 use std::time::Instant;
 
-use taut_slack::Id;
+use ruck_slack::Id;
 
 use super::timeline;
 use crate::messages::Spot;

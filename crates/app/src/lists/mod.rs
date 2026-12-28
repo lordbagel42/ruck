@@ -22,13 +22,13 @@ pub use item::{know_comments, open as open_item, pane, talk_head};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
+use ruck_slack::engine::{Cmd, Event, Source};
+use ruck_slack::lists::{self as model, Cell, Column, Kind, Layout, List, Section, View};
+use ruck_slack::model::File;
+use ruck_slack::{Id, Ts};
 use rune::{Cursor, Cx, El, TextEdit, Tx, col, el, row, text, text_input};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
-use taut_slack::engine::{Cmd, Event, Source};
-use taut_slack::lists::{self as model, Cell, Column, Kind, Layout, List, Section, View};
-use taut_slack::model::File;
-use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::state::{Page, Pane, State};

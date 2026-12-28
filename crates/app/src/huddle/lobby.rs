@@ -3,10 +3,10 @@
 
 use std::sync::mpsc::{Receiver, channel};
 
+use ruck_huddle::Event;
+use ruck_huddle::check::{self, Trial};
+use ruck_slack::{Id, Ts};
 use rune::{Align, El, Side, SurfaceFit, Tx, col, el, rich, row, spacer, text};
-use taut_huddle::Event;
-use taut_huddle::check::{self, Trial};
-use taut_slack::{Id, Ts};
 
 use super::panels::{camera_rows, device_name, device_rows};
 use super::video;
@@ -101,10 +101,10 @@ pub fn tick(s: &mut State) -> bool {
 }
 
 /// The user chose other devices.
-pub fn follow(s: &State, devices: &taut_huddle::Devices) {
+pub fn follow(s: &State, devices: &ruck_huddle::Devices) {
     let trial = s.huddle.lobby.as_ref().and_then(|it| it.trial.as_ref());
     if let Some(trial) = trial {
-        trial.send(taut_huddle::Command::Devices(devices.clone()));
+        trial.send(ruck_huddle::Command::Devices(devices.clone()));
     }
 }
 

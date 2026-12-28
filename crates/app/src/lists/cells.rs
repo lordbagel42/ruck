@@ -1,8 +1,8 @@
 //! How a value looks, and what a press on it does.
 
+use ruck_slack::Id;
+use ruck_slack::lists::{self as model, Cell, Column, Kind};
 use rune::{Color, Cursor, El, TextEdit, Tx, col, el, row, text};
-use taut_slack::Id;
-use taut_slack::lists::{self as model, Cell, Column, Kind};
 
 use super::{What, files, item, pick, set_cell, start_edit};
 use crate::composer::draft;

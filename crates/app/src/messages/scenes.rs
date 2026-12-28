@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
+use ruck_slack::engine::Todo;
+use ruck_slack::model::Message;
+use ruck_slack::{Event, Id, Ts};
 use rune::Tx;
-use taut_slack::engine::Todo;
-use taut_slack::model::Message;
-use taut_slack::{Event, Id, Ts};
 
 use super::{Spot, dates, glance, viewer};
 use crate::composer;
@@ -49,7 +49,7 @@ pub fn private_thread(s: &mut State, tx: &mut Tx) {
 
 /// The menu of a moderator.
 pub fn moderation(s: &mut State, tx: &mut Tx) {
-    s.store_mut().moderates = Some(taut_slack::store::Moderates {
+    s.store_mut().moderates = Some(ruck_slack::store::Moderates {
         lock: true,
         hide: true,
     });

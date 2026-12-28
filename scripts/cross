@@ -2,7 +2,7 @@
 # Builds for Macs with Apple silicon on Linux.
 #
 #   scripts/cross scripts/package
-#   scripts/cross cargo check -p taut
+#   scripts/cross cargo check -p ruck
 #
 # It runs any command with Apple's SDK, a compiler for C and Swift, and what else a Mac would have.
 # It loads them once to ~/.cache/taut-cross, or TAUT_CROSS. Needs the packages lld, llvm, cmake,

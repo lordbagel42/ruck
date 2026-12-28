@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
+use ruck_slack::lists::{Cell, Kind};
 use rune::{Align, Color, Cursor, El, GrowthSpec, PointerPress, Side, Tx, col, el, row, text};
-use taut_slack::lists::{Cell, Kind};
 
 use super::cells::{self, Place, Spot};
 use super::{LEFT, Open, add, fields, finish, item, table};

@@ -1,5 +1,5 @@
 [package]
-name = "taut-mock"
+name = "ruck-mock"
 description = "Local Slack workspace server for development and tests"
 version.workspace = true
 edition.workspace = true
@@ -14,7 +14,7 @@ pulldown-cmark.workspace = true
 ring.workspace = true
 serde_json.workspace = true
 str0m.workspace = true
-taut-huddle.workspace = true
+ruck-huddle.workspace = true
 tokio.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

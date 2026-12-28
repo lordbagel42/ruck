@@ -1,10 +1,10 @@
 //! Ways through the app that people use all day, with the keyboard and the mouse.
 
+use ruck_mock::{ME, Mock, Options};
+use ruck_slack::Id;
+use ruck_slack::model::Message;
+use ruck_slack::store::Load;
 use rune::{A11yAuditRule, Key, Mods};
-use taut_mock::{ME, Mock, Options};
-use taut_slack::Id;
-use taut_slack::model::Message;
-use taut_slack::store::Load;
 
 use crate::channel_tabs::{self, Tab};
 use crate::composer;
@@ -360,9 +360,9 @@ fn an_app_message_works_in_results_and_pins() {
     window.press(Key::Escape);
     assert_eq!(window.rt.state.page, Page::Search);
 
-    let app = taut_slack::Id::new("D0009DIRECT");
+    let app = ruck_slack::Id::new("D0009DIRECT");
     window.run(|s, tx| s.open_channel(&app, tx));
-    let ts = |s: &State| Some(s.store().newest(&taut_slack::Id::new("D0009DIRECT"))?.ts);
+    let ts = |s: &State| Some(s.store().newest(&ruck_slack::Id::new("D0009DIRECT"))?.ts);
     window.until("the message", |s| ts(s).is_some());
     window.run(|s, _| {
         let params = vec![
@@ -503,7 +503,7 @@ fn a_workspace_that_is_not_open_stays_connected() {
 /// What the next start finds: the session, the settings, and the workspace before Slack answers.
 #[test]
 fn the_app_comes_back_as_it_was() {
-    let data = std::env::temp_dir().join(format!("taut-comes-back-{}", std::process::id()));
+    let data = std::env::temp_dir().join(format!("ruck-comes-back-{}", std::process::id()));
     std::fs::remove_dir_all(&data).ok();
     let quiet = Options {
         chatter: false,
@@ -577,7 +577,7 @@ fn the_app_comes_back_as_it_was() {
 /// Hack Club lets people have more than one account in its workspace.
 #[test]
 fn two_accounts_of_one_workspace_stay_apart() {
-    let data = std::env::temp_dir().join(format!("taut-two-accounts-{}", std::process::id()));
+    let data = std::env::temp_dir().join(format!("ruck-two-accounts-{}", std::process::id()));
     std::fs::remove_dir_all(&data).ok();
     std::fs::create_dir_all(&data).unwrap();
     let mock = Mock::start(&Options {
@@ -585,7 +585,7 @@ fn two_accounts_of_one_workspace_stay_apart() {
         ..Options::default()
     });
     let mock = mock.unwrap();
-    let session = |user: &str| taut_slack::client::Session {
+    let session = |user: &str| ruck_slack::client::Session {
         base_url: mock.url(),
         token: Mock::token(user),
         cookie: Mock::cookie(user),
@@ -658,7 +658,7 @@ fn a_moderator_stops_the_replies_to_a_thread() {
     });
     let mock = mock.unwrap();
     let open = |user: &str| {
-        let mut window = Window::with_session(taut_slack::client::Session {
+        let mut window = Window::with_session(ruck_slack::client::Session {
             base_url: mock.url(),
             token: Mock::token(user),
             cookie: Mock::cookie(user),
@@ -714,7 +714,7 @@ fn a_workspace_admin_can_delete_another_persons_message() {
     })
     .unwrap();
     let open = |user: &str| {
-        let mut window = Window::with_session(taut_slack::client::Session {
+        let mut window = Window::with_session(ruck_slack::client::Session {
             base_url: mock.url(),
             token: Mock::token(user),
             cookie: Mock::cookie(user),
@@ -781,7 +781,7 @@ fn newest(s: &State, channel: &str) -> String {
 #[test]
 fn a_workflow_shows_its_form_and_posts_the_answers() {
     let mut window = Window::new();
-    let ship = taut_slack::Id::new("C0003SHIP");
+    let ship = ruck_slack::Id::new("C0003SHIP");
     window.run(|s, tx| s.open_channel(&ship, tx));
     window.until("the tab with workflows", |s| {
         s.tabs().has_shortcuts() && s.store().channel(&ship).is_some()
@@ -809,8 +809,8 @@ fn a_workflow_shows_its_form_and_posts_the_answers() {
 fn a_workflow_that_reads_more_asks_first() {
     let mut window = Window::new();
     let link = "https://slack.com/shortcuts/Ft0SUMMARY00/0123456789abcdef";
-    let help = taut_slack::Id::new("C0017HELP");
-    let on = Some((help.clone(), taut_slack::Ts::default()));
+    let help = ruck_slack::Id::new("C0017HELP");
+    let on = Some((help.clone(), ruck_slack::Ts::default()));
     window.run(|s, tx| {
         s.open_channel(&help, tx);
         assert!(crate::workflows::open_link(s, link, on, tx));
@@ -1055,7 +1055,7 @@ fn a_channels_rules_change_from_its_details() {
     use crate::channel_admin::{self, Window as Rules};
     use crate::details;
     let mut window = Window::new();
-    let ship = taut_slack::Id::new("C0003SHIP");
+    let ship = ruck_slack::Id::new("C0003SHIP");
     window.run(|s, tx| {
         s.open_channel(&ship, tx);
         details::open(s, &ship, details::Tab::About, tx);
@@ -1065,7 +1065,7 @@ fn a_channels_rules_change_from_its_details() {
     let mock = window.rt.state.mock.as_ref().unwrap();
     let mut members = mock.members(&ship).into_iter();
     let new = |id: &String| !["UADA", "UESME", ME].contains(&id.as_str());
-    let new = taut_slack::Id::new(&members.find(new).unwrap());
+    let new = ruck_slack::Id::new(&members.find(new).unwrap());
     window.run(|s, _| drop(s.user_name(&new)));
     window.until("the person", |s| s.store().user(&new).is_some());
     let name = window.rt.state.user_name(&new).to_string();
@@ -1100,7 +1100,7 @@ fn a_channels_rules_change_from_its_details() {
     let shown = |window: &Window, text: &str| texts(window).iter().any(|it| it.contains(text));
     window.until("the address", |s| s.admin.has_email());
     window.frame();
-    assert!(shown(&window, "@taut-mock.slack"));
+    assert!(shown(&window, "@ruck-mock.slack"));
 }
 
 /// The conversations of the section with this name.
@@ -1204,7 +1204,7 @@ fn a_shared_section_shows_its_channels() {
     window.write("For you");
     window.click(&format!("share-list-{}", own.channels[0]));
     window.click("share-section-ok");
-    let random = taut_slack::Id::new("C0002RANDOM");
+    let random = ruck_slack::Id::new("C0002RANDOM");
     window.run(|s, tx| s.open_channel(&random, tx));
     let shared = |s: &State| {
         let store = s.store();
@@ -1212,7 +1212,7 @@ fn a_shared_section_shows_its_channels() {
         messages.into_iter().flatten().any(|message| {
             message.body.iter().any(|block| {
                 // One channel is cleared, and another one belongs to two companies.
-                matches!(block, taut_slack::body::Block::Section { name, channels, .. }
+                matches!(block, ruck_slack::body::Block::Section { name, channels, .. }
                     if name == "Making" && channels.len() == own.channels.len() - 2)
             })
         })
@@ -1308,7 +1308,7 @@ fn a_thread_stays_in_the_tab_where_it_was_opened() {
     use crate::state::Tab;
     let mut window = Window::new();
     window.loaded();
-    window.run(|s, tx| s.open_thread(&"C0001GENERAL".into(), taut_slack::Ts(1), tx));
+    window.run(|s, tx| s.open_thread(&"C0001GENERAL".into(), ruck_slack::Ts(1), tx));
     assert!(window.rt.state.side_pane().is_some());
     window.run(|s, tx| s.open_tab(Tab::Dms, tx));
     assert!(window.rt.state.side_pane().is_none());
@@ -1851,7 +1851,7 @@ fn a_notification_loads_its_conversation_before_the_click() {
     assert!(window.rt.state.store().timeline(&channel).is_none());
     let say = |window: &Window, message: serde_json::Value| {
         let mock = window.rt.state.mock.as_ref().unwrap();
-        taut_slack::Ts::parse(&mock.say("C0006HARDWARE", message)).unwrap()
+        ruck_slack::Ts::parse(&mock.say("C0006HARDWARE", message)).unwrap()
     };
     let asked = |window: &Window| {
         let mock = window.rt.state.mock.as_ref().unwrap();
@@ -1887,7 +1887,7 @@ fn a_notification_loads_its_conversation_before_the_click() {
     );
     window.until("both threads and the channel", |s| {
         let ready =
-            |it: &taut_slack::store::Timeline| it.load == Load::Ready && it.messages.len() > 2;
+            |it: &ruck_slack::store::Timeline| it.load == Load::Ready && it.messages.len() > 2;
         s.store().timeline(&channel).is_some_and(ready) && has(s, old, answer) && has(s, root, root)
     });
     let later = say(

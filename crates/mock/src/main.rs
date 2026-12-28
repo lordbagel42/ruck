@@ -1,7 +1,7 @@
-//! `taut-mock [--port N] [--messages N] [--seed N] [--quiet] [--second] [--enterprise] [--rush N]
+//! `ruck-mock [--port N] [--messages N] [--seed N] [--quiet] [--second] [--enterprise] [--rush N]
 //! [--large N]`
 
-use taut_mock::{Mock, Options};
+use ruck_mock::{Mock, Options};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut options = Options {
@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--enterprise" => options.enterprise = true,
             _ => {
                 println!(
-                    "usage: taut-mock [--port N] [--messages N] [--seed N] [--quiet] [--second] [--enterprise] [--rush N] [--large N]"
+                    "usage: ruck-mock [--port N] [--messages N] [--seed N] [--quiet] [--second] [--enterprise] [--rush N] [--large N]"
                 );
                 return Ok(());
             }
@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("Token for the organization: {}", Mock::org_token(&me));
     }
     println!("Cookie: {}", Mock::cookie(&me));
-    println!("Client: taut --connect {} --user {me}", mock.url());
+    println!("Client: ruck --connect {} --user {me}", mock.url());
     loop {
         std::thread::park();
     }

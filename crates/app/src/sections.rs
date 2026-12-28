@@ -2,11 +2,11 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Id;
+use ruck_slack::engine::Cmd;
+use ruck_slack::store::SidebarSection;
 use rune::{Align, El, Side, TextEdit, Tx};
 use rustc_hash::FxHashSet;
-use taut_slack::Id;
-use taut_slack::engine::Cmd;
-use taut_slack::store::SidebarSection;
 
 use crate::checklist::Checklist;
 use crate::icons::Icon;

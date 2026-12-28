@@ -3,12 +3,12 @@
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use ruck_mock::Mock;
+use ruck_slack::client::{Error, Session, WorkspaceToken};
+use ruck_slack::engine::{Cmd, Event};
+use ruck_slack::model::Message;
+use ruck_slack::{Engine, Id, trace};
 use rune::{Tx, WindowPlacement};
-use taut_mock::Mock;
-use taut_slack::client::{Error, Session, WorkspaceToken};
-use taut_slack::engine::{Cmd, Event};
-use taut_slack::model::Message;
-use taut_slack::{Engine, Id, trace};
 
 use crate::persist::{Frame, Saved, Settings, Workspace};
 use crate::state::{Page, Pane, State};
@@ -100,7 +100,7 @@ impl Link {
             }
             Event::Disconnected { .. } if self.lost_at.is_none() => {
                 self.lost_at = Some(tx.clock());
-                self.last_online = taut_slack::Ts::now().secs();
+                self.last_online = ruck_slack::Ts::now().secs();
                 tx.wake_after(std::time::Duration::from_secs_f64(PATIENCE));
             }
             Event::Failed { what, error } if *what == "load the workspace" => {
@@ -171,7 +171,7 @@ impl State {
         if let Some(options) = self.launch.mock.take() {
             self.open_test_workspace(&options);
             if self.launch.second {
-                self.start_test_side(&taut_mock::Options {
+                self.start_test_side(&ruck_mock::Options {
                     second: true,
                     ..options
                 });
@@ -187,7 +187,7 @@ impl State {
     }
 
     /// Starts a workspace on this computer and signs in to it.
-    pub fn open_test_workspace(&mut self, options: &taut_mock::Options) {
+    pub fn open_test_workspace(&mut self, options: &ruck_mock::Options) {
         match Mock::start(options) {
             Ok(mock) => {
                 self.connect(test_session(&mock), false);

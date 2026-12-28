@@ -10,15 +10,15 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
+use ruck_slack::Id;
+use ruck_slack::client::Session;
+use ruck_slack::privacy::{Level, Privacy};
+use ruck_slack::proof;
+use ruck_slack::store::Snapshot;
 use rune::{Tx, Waker, WindowPlacement};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use taut_slack::Id;
-use taut_slack::client::Session;
-use taut_slack::privacy::{Level, Privacy};
-use taut_slack::proof;
-use taut_slack::store::Snapshot;
 
 use crate::looks::LOOKS;
 use crate::own_theme;
@@ -258,7 +258,7 @@ impl Prefs {
 #[serde(default)]
 pub struct Settings {
     pub app: Prefs,
-    pub plugins: taut_plugins::Settings,
+    pub plugins: ruck_plugins::Settings,
 }
 
 /// A workspace the user signed in to.
@@ -495,7 +495,7 @@ fn read_copy(
         }
         Some(())
     };
-    let thread = std::thread::Builder::new().name("taut-copy".into());
+    let thread = std::thread::Builder::new().name("ruck-copy".into());
     thread.spawn(read).ok()?;
     Some(receive)
 }
@@ -520,7 +520,7 @@ impl Writer {
     fn start() -> io::Result<Self> {
         let (jobs, queue) = mpsc::channel::<(PathBuf, Option<Encode>)>();
         let thread = std::thread::Builder::new()
-            .name("taut-files".into())
+            .name("ruck-files".into())
             .spawn(move || {
                 while let Ok(first) = queue.recv() {
                     // Only the newest content of a file matters.
@@ -616,7 +616,7 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("taut-{name}-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("ruck-{name}-{}", std::process::id()));
         fs::remove_dir_all(&path).ok();
         path
     }

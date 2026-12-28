@@ -1,8 +1,8 @@
 //! Ruck's own page: what Ruck notes about itself, and where that may go. See [`privacy`].
 
+use ruck_slack::otel;
+use ruck_slack::privacy::{self, Level, Privacy, Share, Topic};
 use rune::{Cx, El, Tx, col, row};
-use taut_slack::otel;
-use taut_slack::privacy::{self, Level, Privacy, Share, Topic};
 
 use super::{heading, line, option, option_off, report, select, small, words};
 use crate::state::State;

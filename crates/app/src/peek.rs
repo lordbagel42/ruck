@@ -1,7 +1,7 @@
 //! The list of a tab, which shows beside the rail while the pointer rests on the tab.
 
+use ruck_slack::engine::Cmd;
 use rune::{Align, Cursor, El, Side, Tx, col, el, row, spacer, text};
-use taut_slack::engine::Cmd;
 
 use crate::state::{Page, State, Tab};
 use crate::{activity, dms, later, sidebar, theme, ui};

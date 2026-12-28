@@ -3,14 +3,14 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use ruck_plugins::rules::clean_link;
+use ruck_slack::body::{self, Block, Body, Inline, Style};
+use ruck_slack::model::ChannelKind;
+use ruck_slack::{Id, Ts, emoji};
 use rune::{
     Color, El, GridTrack, InlineImage, LineHeightMode, Link, LinkPaint, PillStyle, PointerPress,
     PopupItem, PopupMenu, Span, SpanBox, SurfaceFit, TextStyle, Tx, col, el, rich, row, text,
 };
-use taut_plugins::rules::clean_link;
-use taut_slack::body::{self, Block, Body, Inline, Style};
-use taut_slack::model::ChannelKind;
-use taut_slack::{Id, Ts, emoji};
 
 use super::{apps, files, find, look, when};
 use crate::blocks::{self, Host};

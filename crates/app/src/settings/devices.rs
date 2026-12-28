@@ -2,10 +2,10 @@
 
 use std::sync::mpsc::{Receiver, channel};
 
+use ruck_huddle::check::{self, Check, Kit, News, Outcome, Part, Trial};
+use ruck_huddle::{Command, Credentials, Devices, Event};
+use ruck_slack::huddles::Entry;
 use rune::{Color, Cx, El, SurfaceFit, Tx, col, el, row, text};
-use taut_huddle::check::{self, Check, Kit, News, Outcome, Part, Trial};
-use taut_huddle::{Command, Credentials, Devices, Event};
-use taut_slack::huddles::Entry;
 
 use super::{option, words};
 use crate::huddle::{self, panels, video};

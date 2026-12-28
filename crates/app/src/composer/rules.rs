@@ -2,8 +2,8 @@
 
 use std::ops::Range;
 
+use ruck_slack::body;
 use rune::{Block as Line, Mark, MarkRange, TextEdit};
-use taut_slack::body;
 
 /// The shortcode that the user just closed with a colon, and where it is.
 pub fn shortcode(edit: &TextEdit) -> Option<(Range<usize>, String)> {
@@ -310,7 +310,7 @@ mod tests {
     }
 
     fn mrkdwn(text: &str) -> String {
-        taut_slack::body::to_mrkdwn(&draft::read(&typed(text)))
+        ruck_slack::body::to_mrkdwn(&draft::read(&typed(text)))
     }
 
     #[test]

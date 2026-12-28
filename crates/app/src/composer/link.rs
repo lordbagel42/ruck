@@ -1,7 +1,7 @@
 //! The window that adds a link to the text, or changes one.
 
+use ruck_slack::body::address_end;
 use rune::{Cx, El, Mark, TextEdit, Tx};
-use taut_slack::body::address_end;
 
 use super::Spot;
 use crate::overlay::{self, Overlay};

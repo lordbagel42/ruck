@@ -4,12 +4,12 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Instant;
 
+use ruck_plugins::{Action, Bundled, Entry, Open, OptKind, Outcome, Place, Plugins, Target};
+use ruck_slack::Id;
+use ruck_slack::engine::Event;
+use ruck_slack::model::{Boot, Channel, Message, Team, User};
 use rune::{App, AppSpec, Cx, El, Env, Runtime, Tx, col};
 use serde_json::{Value, json};
-use taut_plugins::{Action, Bundled, Entry, Open, OptKind, Outcome, Place, Plugins, Target};
-use taut_slack::Id;
-use taut_slack::engine::Event;
-use taut_slack::model::{Boot, Channel, Message, Team, User};
 
 use crate::launch::Launch;
 use crate::overlay::Overlay;
@@ -81,7 +81,7 @@ impl Test {
     /// Turns on only these plugins, each with its options.
     fn new(plugins: &[(&str, Value)]) -> Self {
         let folder = std::env::temp_dir().join(format!(
-            "taut-plugin-test-{}-{:?}",
+            "ruck-plugin-test-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -609,7 +609,7 @@ fn links_lose_their_trackers() {
         json!({"extraRules": ["ref_*", "si@*.youtube.com"]}),
     );
     let clean = |test: &Test, text: &str| {
-        taut_plugins::rules::clean_links(text, &test.plugins().link_rules()).into_owned()
+        ruck_plugins::rules::clean_links(text, &test.plugins().link_rules()).into_owned()
     };
     assert_eq!(
         clean(&test, "https://a.example/?ref_src=1&q=2"),
@@ -785,7 +785,7 @@ fn last_seen_uses_search_and_what_happens() {
         s.plugins.member_profile::<State>(&ada)
     };
     assert_eq!(test.draw(profile), "");
-    let day = taut_slack::Ts::now().secs() - 3 * 86_400;
+    let day = ruck_slack::Ts::now().secs() - 3 * 86_400;
     let asked = test
         .answer(move |_| Ok(json!({"items": [{"messages": [{"ts": format!("{day}.000100")}]}]})));
     assert!(asked[0].contains("from:<@UADA>"), "{asked:?}");
@@ -854,7 +854,7 @@ fn streamer_mode_blurs_what_is_private() {
             .allow_notification(&id("DADA"), &message(json!({})))
     );
     assert!(test.plugins().flag("vip.hidden"));
-    let keys = taut_plugins::Shortcut {
+    let keys = ruck_plugins::Shortcut {
         key: "p".into(),
         command: true,
         shift: true,
@@ -902,7 +902,7 @@ fn thread_jump_moves_through_a_long_thread() {
     test.draw(|s| {
         let open = Open {
             channel: Some("CGEN".into()),
-            thread: taut_slack::Ts::parse("100.000000"),
+            thread: ruck_slack::Ts::parse("100.000000"),
         };
         s.plugins.thread_header::<State>(&open)
     });
@@ -1079,7 +1079,7 @@ fn office_hours_undo_only_what_they_set() {
     assert_eq!(status.borrow()["status_emoji"], ":no_entry:");
     assert_eq!(status.borrow()["status_text_canonical"], "Out of office");
     let left =
-        status.borrow()["status_expiration"].as_i64().unwrap() - taut_slack::Ts::now().secs();
+        status.borrow()["status_expiration"].as_i64().unwrap() - ruck_slack::Ts::now().secs();
     assert!((6 * 86_400..=8 * 86_400).contains(&left), "{left}");
 
     test.store("OfficeHours", "outOfOffice", json!([]));
@@ -1101,7 +1101,7 @@ fn plugins_call_what_works_in_an_organization() {
             continue;
         }
         let source = std::fs::read_to_string(&path).unwrap();
-        for method in taut_mock::refused_in_an_organization() {
+        for method in ruck_mock::refused_in_an_organization() {
             // Without this answer, the plugin copies the names that Slack gave with the message.
             let handled = path.ends_with("CopyReacted.tsx") && method == "reactions.get";
             let calls = source.contains(&format!("'{method}'"));
@@ -1203,7 +1203,7 @@ fn owl_mode_never_speaks_as_the_user() {
     );
     let thread = Open {
         channel: Some("CGEN".into()),
-        thread: taut_slack::Ts::parse("100.000000"),
+        thread: ruck_slack::Ts::parse("100.000000"),
     };
     let write = |test: &Test, text: &str| {
         test.plugins()
@@ -1248,7 +1248,7 @@ fn owl_mode_never_speaks_as_the_user() {
     assert!(asked[0].contains("it is me") && asked[1].contains("wave"));
 
     // What owl cannot do must not go out as the user.
-    let files = taut_plugins::Outgoing {
+    let files = ruck_plugins::Outgoing {
         files: 1,
         ..Default::default()
     };
@@ -1257,7 +1257,7 @@ fn owl_mode_never_speaks_as_the_user() {
     assert_eq!(write(&test, "<@UADA> hi"), Outcome::Cancel);
 }
 
-/// Prints what plugins cost: `cargo test --profile fast -p taut -- --ignored plugins_are_quick --nocapture`.
+/// Prints what plugins cost: `cargo test --profile fast -p ruck -- --ignored plugins_are_quick --nocapture`.
 #[test]
 #[ignore = "a measurement"]
 fn plugins_are_quick() {
@@ -1266,9 +1266,9 @@ fn plugins_are_quick() {
         (0..count).for_each(&mut *work);
         start.elapsed() / count
     };
-    let shared = || std::rc::Rc::new(taut_plugins::Shared::new(std::rc::Rc::default()));
+    let shared = || std::rc::Rc::new(ruck_plugins::Shared::new(std::rc::Rc::default()));
     let load = |ids: &[&str], all: bool| {
-        let settings = taut_plugins::Settings {
+        let settings = ruck_plugins::Settings {
             enabled: ids.iter().map(|id| ((*id).to_owned(), true)).collect(),
             ..Default::default()
         };

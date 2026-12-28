@@ -3806,6 +3806,132 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5974e397833d890f2f74963408e0d4a6cd8eda2f6a445ae06750291b5d7a997e"
 
 [[package]]
+name = "ruck"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "iana-time-zone",
+ "material-colors",
+ "procwatch",
+ "qrcodegen",
+ "reqwest",
+ "ring",
+ "ruck-banner",
+ "ruck-huddle",
+ "ruck-mock",
+ "ruck-plugins",
+ "ruck-slack",
+ "rune",
+ "rune-audio",
+ "rune-highlights",
+ "rune-notify",
+ "rune-psychoscript",
+ "rustc-hash 2.1.5",
+ "rustix 1.1.7",
+ "serde",
+ "serde_json",
+ "tar",
+ "tokio",
+ "tzdb",
+]
+
+[[package]]
+name = "ruck-banner"
+version = "0.1.0"
+dependencies = [
+ "rune-notify",
+ "rune-objc",
+]
+
+[[package]]
+name = "ruck-enclave"
+version = "0.1.0"
+
+[[package]]
+name = "ruck-huddle"
+version = "0.1.0"
+dependencies = [
+ "ashpd",
+ "cpal",
+ "fast_image_resize",
+ "futures-util",
+ "nokhwa",
+ "openh264",
+ "openssl",
+ "opus",
+ "pipewire",
+ "prost",
+ "reqwest",
+ "rten",
+ "rten-tensor",
+ "rtrb",
+ "ruck-mock",
+ "rune-media-av",
+ "serde_json",
+ "sonora",
+ "str0m",
+ "symphonia",
+ "tokio",
+ "tokio-tungstenite",
+ "xcap",
+ "yuv",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "ruck-mock"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "pulldown-cmark",
+ "ring",
+ "ruck-huddle",
+ "rustix 1.1.7",
+ "serde_json",
+ "str0m",
+ "tokio",
+]
+
+[[package]]
+name = "ruck-plugins"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "ruck-slack",
+ "rune",
+ "rune-fs-watch",
+ "rune-psychoscript",
+ "rustc-hash 2.1.5",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ruck-slack"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "futures-util",
+ "keyring",
+ "prost",
+ "pulldown-cmark",
+ "regex",
+ "reqwest",
+ "ring",
+ "ruck-enclave",
+ "ruck-mock",
+ "rustc-hash 2.1.5",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "rune"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=af2e602af290ded351091bb03aab8a2fccae90db#af2e602af290ded351091bb03aab8a2fccae90db"
@@ -5425,132 +5551,6 @@ name = "target-lexicon"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
-
-[[package]]
-name = "taut"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "flate2",
- "iana-time-zone",
- "material-colors",
- "procwatch",
- "qrcodegen",
- "reqwest",
- "ring",
- "rune",
- "rune-audio",
- "rune-highlights",
- "rune-notify",
- "rune-psychoscript",
- "rustc-hash 2.1.5",
- "rustix 1.1.7",
- "serde",
- "serde_json",
- "tar",
- "taut-banner",
- "taut-huddle",
- "taut-mock",
- "taut-plugins",
- "taut-slack",
- "tokio",
- "tzdb",
-]
-
-[[package]]
-name = "taut-banner"
-version = "0.1.0"
-dependencies = [
- "rune-notify",
- "rune-objc",
-]
-
-[[package]]
-name = "taut-enclave"
-version = "0.1.0"
-
-[[package]]
-name = "taut-huddle"
-version = "0.1.0"
-dependencies = [
- "ashpd",
- "cpal",
- "fast_image_resize",
- "futures-util",
- "nokhwa",
- "openh264",
- "openssl",
- "opus",
- "pipewire",
- "prost",
- "reqwest",
- "rten",
- "rten-tensor",
- "rtrb",
- "rune-media-av",
- "serde_json",
- "sonora",
- "str0m",
- "symphonia",
- "taut-mock",
- "tokio",
- "tokio-tungstenite",
- "xcap",
- "yuv",
- "zune-jpeg",
-]
-
-[[package]]
-name = "taut-mock"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "futures-util",
- "pulldown-cmark",
- "ring",
- "rustix 1.1.7",
- "serde_json",
- "str0m",
- "taut-huddle",
- "tokio",
-]
-
-[[package]]
-name = "taut-plugins"
-version = "0.1.0"
-dependencies = [
- "regex",
- "rune",
- "rune-fs-watch",
- "rune-psychoscript",
- "rustc-hash 2.1.5",
- "serde",
- "serde_json",
- "taut-slack",
-]
-
-[[package]]
-name = "taut-slack"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "flate2",
- "futures-util",
- "keyring",
- "prost",
- "pulldown-cmark",
- "regex",
- "reqwest",
- "ring",
- "rustc-hash 2.1.5",
- "serde",
- "serde_json",
- "taut-enclave",
- "taut-mock",
- "tokio",
- "tokio-tungstenite",
-]
 
 [[package]]
 name = "tempfile"

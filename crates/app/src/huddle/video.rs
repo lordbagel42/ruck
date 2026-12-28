@@ -6,15 +6,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc;
 
+use ruck_huddle::{
+    Call, Command, Device, End, Event, Film, Filming, Input, Mixer, Picture, Pool, Scene, Show,
+    Video, Watch,
+};
+use ruck_slack::{Id, huddles};
 use rune::native_surface::{
     ByteFrame, ColorGamut, ColorInfo, Format, Matrix, PlaneRecycler, Transfer,
 };
 use rune::{Align, El, LiveRev, NativeSurface, Side, SurfaceFit, Tx, Waker, el};
-use taut_huddle::{
-    Call, Command, Device, End, Event, Film, Filming, Input, Mixer, Picture, Pool, Scene, Show,
-    Video, Watch,
-};
-use taut_slack::{Id, huddles};
 
 use super::{Panel, scenery, stage};
 use crate::icons::Icon;
@@ -357,7 +357,7 @@ pub fn cameras() -> Vec<Device> {
             name: "Test camera".into(),
         }];
     }
-    taut_huddle::cameras()
+    ruck_huddle::cameras()
 }
 
 fn camera(s: &State, id: Option<String>, place: &Arc<Place>) -> Film {
@@ -455,7 +455,7 @@ pub struct Preview {
     /// Why there are no pictures.
     news: mpsc::Receiver<String>,
     pub problem: Option<String>,
-    _film: Option<taut_huddle::Preview>,
+    _film: Option<ruck_huddle::Preview>,
 }
 
 /// Shows a camera to the user alone. None is the one that the system uses.
@@ -467,7 +467,7 @@ pub fn look_at(s: &mut State, id: Option<String>) {
     let (sender, news) = mpsc::channel();
     let waker = s.waker.clone();
     let film = camera(s, id.clone(), &place);
-    let film = taut_huddle::preview(film, move |event| {
+    let film = ruck_huddle::preview(film, move |event| {
         let problem = match event {
             Filming::Missing => Some(NO_CAMERA.to_owned()),
             Filming::Forbidden => Some(FORBIDDEN.to_owned()),
@@ -530,7 +530,7 @@ fn share_screen(s: &mut State, screen: Option<String>, tx: &mut Tx) {
     let film = share(screen, Some(place.clone()));
     let (sender, events) = mpsc::channel();
     let waker = s.waker.clone();
-    let call = taut_huddle::share(&credentials, film, move |event| {
+    let call = ruck_huddle::share(&credentials, film, move |event| {
         // The share can be over before its call hears it.
         let _ = sender.send(event);
         if let Some(waker) = &waker {

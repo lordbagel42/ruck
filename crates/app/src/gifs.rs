@@ -3,11 +3,11 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
+use ruck_slack::Id;
 use rune::{
     Align, Cursor, El, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, row, text, text_input,
 };
 use serde_json::Value;
-use taut_slack::Id;
 
 use crate::messages::body;
 use crate::state::State;

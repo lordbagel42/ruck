@@ -3,16 +3,16 @@
 
 use std::rc::Rc;
 
+use ruck_slack::body::{self as content, Block, Body, Control};
+use ruck_slack::engine::Event;
+use ruck_slack::model::{AppAction, Message, View};
+use ruck_slack::{Id, Ts};
 use rune::{
     Align, Cursor, Cx, El, Key, KeyEvent, Side, TextEdit, Tx, auto_grow, col, el, row, text,
     text_input,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
-use taut_slack::body::{self as content, Block, Body, Control};
-use taut_slack::engine::Event;
-use taut_slack::model::{AppAction, Message, View};
-use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};
@@ -1310,7 +1310,7 @@ fn choices(s: &State, list: &List) -> Vec<Choice> {
             let Some(channel) = store.channel(id) else {
                 return false;
             };
-            use taut_slack::model::ChannelKind;
+            use ruck_slack::model::ChannelKind;
             let kind = match channel.kind {
                 ChannelKind::Public => "public",
                 ChannelKind::Private => "private",

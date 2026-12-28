@@ -8,13 +8,13 @@ mod people;
 pub mod said;
 mod status;
 
+use ruck_slack::Id;
+use ruck_slack::body::calm;
+use ruck_slack::engine::Cmd;
+use ruck_slack::model::User;
 use rune::{Align, Cx, El, LocalTime, ScrollSpec, Side, Tx, col, el, row, spacer, text};
 use rustc_hash::FxHashMap;
 use serde_json::Value;
-use taut_slack::Id;
-use taut_slack::body::calm;
-use taut_slack::engine::Cmd;
-use taut_slack::model::User;
 
 pub use card::{
     Card, close as close_card, hover_avatar, hover_link, is_over_card, person, tick,

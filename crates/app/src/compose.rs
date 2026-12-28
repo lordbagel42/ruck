@@ -1,8 +1,8 @@
 //! The page that starts a message to people of the user's choice.
 
+use ruck_slack::Id;
+use ruck_slack::engine::{Cmd, Event};
 use rune::{Cx, El, Tx, el, row, text};
-use taut_slack::Id;
-use taut_slack::engine::{Cmd, Event};
 
 use crate::picker::{Picker, Spec};
 use crate::state::{Page, State};

@@ -4,13 +4,13 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
 
+use ruck_slack::body::{Broadcast, Inline, Style};
+use ruck_slack::engine::Cmd;
+use ruck_slack::model::{AppAction, Command};
+use ruck_slack::store::rank;
+use ruck_slack::{Id, emoji};
 use rune::{Align, Cx, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, row, text};
 use rustc_hash::FxHashMap;
-use taut_slack::body::{Broadcast, Inline, Style};
-use taut_slack::engine::Cmd;
-use taut_slack::model::{AppAction, Command};
-use taut_slack::store::rank;
-use taut_slack::{Id, emoji};
 
 use super::{Spot, actions, draft};
 use crate::icons::Icon;
@@ -765,7 +765,7 @@ fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
             Inline::Channel { id, .. } => {
                 let channel = store.channel(id);
                 let private = channel
-                    .is_some_and(|channel| channel.kind == taut_slack::model::ChannelKind::Private);
+                    .is_some_and(|channel| channel.kind == ruck_slack::model::ChannelKind::Private);
                 if channel.is_some_and(|channel| !channel.is_member) {
                     side = Some("Not in channel");
                 }

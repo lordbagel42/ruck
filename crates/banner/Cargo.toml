@@ -1,5 +1,5 @@
 [package]
-name = "taut-banner"
+name = "ruck-banner"
 description = "A desktop notification with a sound of its own"
 version.workspace = true
 edition.workspace = true

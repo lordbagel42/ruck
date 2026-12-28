@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
+use ruck_slack::Ts;
+use ruck_slack::engine::Event;
+use ruck_slack::model::{Channel, Message, User};
+use ruck_slack::store::{Snapshot, Store};
 use rune::{Key, Mods};
-use taut_slack::Ts;
-use taut_slack::engine::Event;
-use taut_slack::model::{Channel, Message, User};
-use taut_slack::store::{Snapshot, Store};
 
 use crate::messages::speed::Times;
 use crate::testing::Window;
@@ -136,7 +136,7 @@ fn speed_of_a_large_copy() {
 }
 
 /// What the app does on a workspace as large as the largest ones. Start
-/// `taut-mock --quiet --large 5 --port 4041` first, and run this with
+/// `ruck-mock --quiet --large 5 --port 4041` first, and run this with
 /// `TAUT_MOCK_URL=http://127.0.0.1:4041`.
 #[cfg(target_os = "linux")]
 #[test]
@@ -173,7 +173,7 @@ fn speed_of_the_largest_workspace() {
     };
     rest(&mut window, 3.0);
     say(&window, "after the start");
-    let busy: taut_slack::Id = "CXBUSY".into();
+    let busy: ruck_slack::Id = "CXBUSY".into();
     window.run(|s, tx| s.open_channel(&busy, tx));
     rest(&mut window, 0.5);
     let root = window.rt.state.store().timeline(&busy).and_then(|open| {
@@ -315,13 +315,13 @@ fn memory_of_a_long_day() {
         }
     };
     rest(&mut window, 3.0);
-    let mut mine: Vec<taut_slack::Id> = {
+    let mut mine: Vec<ruck_slack::Id> = {
         let store = window.rt.state.store();
         let mine = store.channels().filter(|channel| channel.is_member);
         mine.map(|channel| channel.id.clone()).collect()
     };
     mine.sort();
-    let busy: taut_slack::Id = "CXBUSY".into();
+    let busy: ruck_slack::Id = "CXBUSY".into();
     let start = Instant::now();
     for round in 0..rounds {
         if round % 10 == 0 {

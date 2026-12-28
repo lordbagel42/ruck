@@ -3,11 +3,11 @@
 
 use std::rc::Rc;
 
+use ruck_slack::lists::List;
+use ruck_slack::{Id, Ts};
 use rune::{El, Tx, col, el, row, text};
 use rustc_hash::FxHashSet;
 use serde_json::Value;
-use taut_slack::lists::List;
-use taut_slack::{Id, Ts};
 
 use super::{Open, load, open_page, refresh};
 use crate::documents::history::{self, Entry};

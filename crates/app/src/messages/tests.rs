@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
+use ruck_slack::body::{Block, Inline};
+use ruck_slack::model::Message;
+use ruck_slack::{Event, Id, Ts};
 use rune::Key;
 use serde_json::{Value, json};
-use taut_slack::body::{Block, Inline};
-use taut_slack::model::Message;
-use taut_slack::{Event, Id, Ts};
 
 use super::Spot;
 use crate::shell_tests::texts;
@@ -1221,7 +1221,7 @@ pub(crate) fn resident() -> f64 {
 }
 
 /// Hours of a busy workspace, while the user reads here and there. Start
-/// `taut-mock --quiet --rush 60 --port 4041` first, and run this with
+/// `ruck-mock --quiet --rush 60 --port 4041` first, and run this with
 /// `TAUT_MOCK_URL=http://127.0.0.1:4041 TAUT_MINUTES=5`.
 #[cfg(target_os = "linux")]
 #[test]

@@ -3,9 +3,9 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use taut_mock::{ME, Mock, Options};
-use taut_slack::trace::{self, Element, Page, Report};
-use taut_slack::{Client, Session};
+use ruck_mock::{ME, Mock, Options};
+use ruck_slack::trace::{self, Element, Page, Report};
+use ruck_slack::{Client, Session};
 
 const TEXT: &str = "meet Orpheus at the dino park";
 

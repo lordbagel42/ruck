@@ -812,7 +812,7 @@ fn note(content: El) -> El {
 
 /// A sentence with bold words between asterisks.
 fn said(s: &State, words: &str) -> El {
-    let content = taut_slack::body::mrkdwn(words);
+    let content = ruck_slack::body::mrkdwn(words);
     let lines = messages::body::draw(s, &content, messages::body::Paint::default());
     col().children(lines)
 }

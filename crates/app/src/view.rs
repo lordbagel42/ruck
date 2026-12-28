@@ -1,8 +1,8 @@
 //! The window: the bar and rail around it, sidebar, page, side pane and what lies over them.
 
+use ruck_plugins::Hook;
+use ruck_slack::Id;
 use rune::{Cx, El, PointerButton, PointerEvent, Spring, Tx, col, el, row, text};
-use taut_plugins::Hook;
-use taut_slack::Id;
 
 use crate::icons::Icon;
 use crate::overlay::Overlay;
@@ -152,7 +152,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("sidebar-edit", |s| {
         s.scene = Some(|s, _| {
-            let ids = ["C0002RANDOM", "C0003SHIP"].map(taut_slack::Id::new);
+            let ids = ["C0002RANDOM", "C0003SHIP"].map(ruck_slack::Id::new);
             s.sidebar.picked = Some(ids.into_iter().collect());
             s.sidebar.drawer = true;
         });
@@ -728,12 +728,12 @@ pub const SCENES: &[Scene] = &[
 
 /// The open conversation, for the scenes.
 /// The first section that the user made.
-fn own_section(s: &State) -> Option<taut_slack::store::SidebarSection> {
+fn own_section(s: &State) -> Option<ruck_slack::store::SidebarSection> {
     let sections = s.store().sidebar();
     sections.into_iter().find(|one| one.kind == "standard")
 }
 
-fn here(s: &State) -> taut_slack::Id {
+fn here(s: &State) -> ruck_slack::Id {
     s.shared.open.borrow().channel.clone().unwrap_or_default()
 }
 
@@ -1236,7 +1236,7 @@ pub fn page(s: &State, cx: &mut Cx<State>) -> El {
 fn start_workflow(s: &mut State, id: &str, tx: &mut Tx) {
     s.open_channel(&"C0017HELP".into(), tx);
     let link = format!("https://slack.com/shortcuts/{id}/0123456789abcdef");
-    let on = Some(("C0017HELP".into(), taut_slack::Ts::default()));
+    let on = Some(("C0017HELP".into(), ruck_slack::Ts::default()));
     workflows::open_link(s, &link, on, tx);
 }
 

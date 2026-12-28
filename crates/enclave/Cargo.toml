@@ -1,5 +1,5 @@
 [package]
-name = "taut-enclave"
+name = "ruck-enclave"
 description = "A signing key in the Secure Enclave of a Mac"
 version.workspace = true
 edition.workspace = true

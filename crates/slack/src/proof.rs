@@ -67,7 +67,7 @@ pub struct Key(Signer);
 #[derive(Clone)]
 enum Signer {
     Own(Arc<EcdsaKeyPair>),
-    Enclave(taut_enclave::Key),
+    Enclave(ruck_enclave::Key),
 }
 
 fn missing<E>(_: E) -> Error {
@@ -85,7 +85,7 @@ impl Key {
         Ok(Self(Signer::Own(Arc::new(pair))))
     }
 
-    fn sealed(sealed: taut_enclave::Key) -> Self {
+    fn sealed(sealed: ruck_enclave::Key) -> Self {
         Self(Signer::Enclave(sealed))
     }
 
@@ -95,7 +95,7 @@ impl Key {
     /// Not in the Keychain of a Mac, which asks for the password after each update of Ruck.
     pub(crate) async fn make(system: bool) -> Result<(Self, Kept), Error> {
         away(move || {
-            if let Some(sealed) = taut_enclave::Key::make() {
+            if let Some(sealed) = ruck_enclave::Key::make() {
                 let kept = Kept::Enclave(BASE64.encode(sealed.sealed()));
                 return Ok((Self::sealed(sealed), kept));
             }
@@ -139,7 +139,7 @@ impl Key {
                 }
                 Kept::Enclave(text) => {
                     let sealed = BASE64.decode(text).map_err(missing)?;
-                    let sealed = taut_enclave::Key::open(sealed).ok_or(()).map_err(missing)?;
+                    let sealed = ruck_enclave::Key::open(sealed).ok_or(()).map_err(missing)?;
                     return Ok((Self::sealed(sealed), None));
                 }
                 Kept::Here(text) => text,
@@ -257,7 +257,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "uses the key store of this computer; run it after a change of `keyring` or `enclave`"]
-    async fn the_system_keeps_a_key_until_taut_forgets_it() {
+    async fn the_system_keeps_a_key_until_ruck_forgets_it() {
         let (key, kept) = Key::make(true).await.unwrap();
         assert!(!matches!(kept, Kept::Here(_)), "this system can do more");
         let (again, _) = Key::load(kept.clone()).await.unwrap();

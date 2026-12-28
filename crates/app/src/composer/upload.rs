@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ruck_slack::body::{self, Body};
+use ruck_slack::engine::{Cmd, Outgoing, Progress, Source};
+use ruck_slack::model::Extras;
+use ruck_slack::{Id, Ts, store};
 use rune::{Cursor, El, FileDialogOptions, SurfaceFit, TextEdit, Tx, col, el, row, text};
 use rustc_hash::FxHashMap;
-use taut_slack::body::{self, Body};
-use taut_slack::engine::{Cmd, Outgoing, Progress, Source};
-use taut_slack::model::Extras;
-use taut_slack::{Id, Ts, store};
 
 use super::{Draft, Spot};
 use crate::icons::Icon;

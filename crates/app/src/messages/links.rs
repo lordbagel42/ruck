@@ -1,7 +1,7 @@
 //! The cards that Slack draws for links to other sites.
 
+use ruck_slack::model::{Attachment, Message};
 use rune::{Cursor, El, SurfaceFit, Tx, col, el, row, text};
-use taut_slack::model::{Attachment, Message};
 
 use super::{Spot, body, files, glance};
 use crate::icons::Icon;
@@ -183,7 +183,7 @@ pub(super) fn cross(key: String, label: &str) -> El {
 
 pub(super) fn name(attachment: &Attachment) -> El {
     let title = attachment.title.as_deref().unwrap_or_default();
-    text(taut_slack::emoji::replace_shortcodes(title))
+    text(ruck_slack::emoji::replace_shortcodes(title))
         .font(theme::CARD_TITLE)
         .color(theme::text())
 }

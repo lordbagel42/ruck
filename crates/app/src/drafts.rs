@@ -3,11 +3,11 @@
 
 use std::rc::Rc;
 
+use ruck_slack::engine::Cmd;
+use ruck_slack::model::Draft;
+use ruck_slack::store::Store;
+use ruck_slack::{Id, Ts};
 use rune::{Align, Cursor, Cx, El, Side, TextEdit, Tx, col, el, row, text};
-use taut_slack::engine::Cmd;
-use taut_slack::model::Draft;
-use taut_slack::store::Store;
-use taut_slack::{Id, Ts};
 
 use crate::cards::{self, Card, List, Load};
 use crate::composer::{self, draft, sync};

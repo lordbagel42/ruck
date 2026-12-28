@@ -1,9 +1,9 @@
 //! The whole app in huddles with made-up people, over the media server of the test workspace.
 
+use ruck_huddle::Voice;
+use ruck_slack::Id;
+use ruck_slack::huddles::{Draw, DrawKind, MOMENTS, Peer, STAYS, Whom};
 use serde_json::json;
-use taut_huddle::Voice;
-use taut_slack::Id;
-use taut_slack::huddles::{Draw, DrawKind, MOMENTS, Peer, STAYS, Whom};
 
 use super::video::Place;
 use super::{Link, WINDOW, stage};
@@ -408,7 +408,7 @@ fn a_bug_in_the_window_of_the_huddle_can_be_reported() {
 
 #[test]
 fn the_room_behind_the_user_stays_hidden() {
-    use taut_huddle::Backdrop;
+    use ruck_huddle::Backdrop;
 
     let mut window = inside();
     turn(&mut window);
@@ -549,7 +549,7 @@ fn a_gif_goes_to_everyone_and_comes_from_others() {
     let second = crate::gifs::urls(&window.rt.state).swap_remove(1);
     window.click("gif-1");
     assert!(window.rt.state.overlay.is_none(), "the picker closes");
-    let kind = taut_slack::huddles::ReactionKind::Gif;
+    let kind = ruck_slack::huddles::ReactionKind::Gif;
     let from_ada = second.replace("cat", "dog");
     let peer = Peer::react("", &from_ada, kind);
     let mock = window.rt.state.mock.as_ref().unwrap();
@@ -592,7 +592,7 @@ fn an_effect_flies_and_a_theme_changes_for_everyone() {
 }
 
 /// The mock of the workspace in which the huddle runs, while the other one is open.
-fn home(s: &State) -> &taut_mock::Mock {
+fn home(s: &State) -> &ruck_mock::Mock {
     s.sides[0].mock.as_ref().unwrap()
 }
 
@@ -627,7 +627,7 @@ fn a_huddle_goes_on_in_a_workspace_that_is_not_open() {
     window.until("the themes", |s| !s.huddle.themes.is_empty());
     window.click("huddle-theme-RED_DESERT");
     window.click("huddle-theme-save");
-    let home_store = |s: &State, look: &dyn Fn(&taut_slack::Store) -> bool| {
+    let home_store = |s: &State, look: &dyn Fn(&ruck_slack::Store) -> bool| {
         s.sides
             .first()
             .is_some_and(|side| look(&side.store.borrow()))

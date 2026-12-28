@@ -1,7 +1,7 @@
 //! The window that makes a channel.
 
+use ruck_slack::Id;
 use rune::{Align, El, TextEdit, Tx, col, row, text, text_input};
-use taut_slack::Id;
 
 use crate::icons::Icon;
 use crate::overlay::{self, Overlay};
@@ -79,8 +79,8 @@ fn save(s: &mut State, _: &mut Tx) {
                 let Some(id) = made["channel"]["id"].as_str().map(Id::new) else {
                     return;
                 };
-                if let Some(channel) = taut_slack::model::Channel::from_json(&made["channel"]) {
-                    let event = taut_slack::engine::Event::Channel(Box::new(channel));
+                if let Some(channel) = ruck_slack::model::Channel::from_json(&made["channel"]) {
+                    let event = ruck_slack::engine::Event::Channel(Box::new(channel));
                     s.store_mut().apply(event, std::time::Instant::now());
                 }
                 overlay::close(s, tx);

@@ -2,11 +2,11 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Id;
+use ruck_slack::engine::Cmd;
+use ruck_slack::lists::List;
 use rune::{Align, El, Side, Tx, col, el, row, spacer, text};
 use serde_json::json;
-use taut_slack::Id;
-use taut_slack::engine::Cmd;
-use taut_slack::lists::List;
 
 use super::{Open, What, cells, finish, history, item, open_page, refresh, send, start_edit};
 use crate::icons::Icon;

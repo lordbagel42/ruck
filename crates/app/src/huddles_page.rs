@@ -1,12 +1,12 @@
 //! The "Huddles" page of Home: the huddles that run, where to start one, and those that are over.
 
+use ruck_slack::engine::Cmd;
+use ruck_slack::huddles::Huddle;
+use ruck_slack::model::ChannelKind;
+use ruck_slack::{Id, Ts};
 use rune::{Align, Cursor, Cx, El, Side, TextEdit, Tx, col, el, row, spacer, text};
 use rustc_hash::FxHashMap;
 use serde_json::Value;
-use taut_slack::engine::Cmd;
-use taut_slack::huddles::Huddle;
-use taut_slack::model::ChannelKind;
-use taut_slack::{Id, Ts};
 
 use crate::cards::{self, Load};
 use crate::icons::Icon;
@@ -1278,7 +1278,7 @@ pub mod scenes {
                     found.map(|one| one.id.clone())
                 };
                 if let Some(id) = id {
-                    mock.come(user, &id, taut_huddle::Voice::Silence, false);
+                    mock.come(user, &id, ruck_huddle::Voice::Silence, false);
                 }
             }
         }

@@ -54,9 +54,9 @@ mod system {
 mod system {
     // `enclave.swift` has these.
     unsafe extern "C" {
-        fn taut_enclave_make(out: *mut u8, size: isize) -> isize;
-        fn taut_enclave_public(key: *const u8, length: isize, out: *mut u8, size: isize) -> isize;
-        fn taut_enclave_sign(
+        fn ruck_enclave_make(out: *mut u8, size: isize) -> isize;
+        fn ruck_enclave_public(key: *const u8, length: isize, out: *mut u8, size: isize) -> isize;
+        fn ruck_enclave_sign(
             key: *const u8,
             length: isize,
             text: *const u8,
@@ -78,20 +78,20 @@ mod system {
 
     pub fn make() -> Option<Vec<u8>> {
         // SAFETY: it writes at most `size` bytes to `out`.
-        filled(|out, size| unsafe { taut_enclave_make(out, size) })
+        filled(|out, size| unsafe { ruck_enclave_make(out, size) })
     }
 
     pub fn public(key: &[u8]) -> Option<Vec<u8>> {
         let length = key.len() as isize;
         // SAFETY: as above, and it reads the `length` bytes of `key`, which outlives the call.
-        filled(|out, size| unsafe { taut_enclave_public(key.as_ptr(), length, out, size) })
+        filled(|out, size| unsafe { ruck_enclave_public(key.as_ptr(), length, out, size) })
     }
 
     pub fn sign(key: &[u8], text: &[u8]) -> Option<Vec<u8>> {
         let (length, count) = (key.len() as isize, text.len() as isize);
         // SAFETY: as above, for `key` and `text`.
         filled(|out, size| unsafe {
-            taut_enclave_sign(key.as_ptr(), length, text.as_ptr(), count, out, size)
+            ruck_enclave_sign(key.as_ptr(), length, text.as_ptr(), count, out, size)
         })
     }
 }

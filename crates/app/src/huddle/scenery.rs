@@ -1,15 +1,15 @@
 //! What shows behind the user in their own video: the room, a blur or a picture.
 //!
-//! `taut_huddle` changes the pictures of the camera before anything else sees them. Huddles and
+//! `ruck_huddle` changes the pictures of the camera before anything else sees them. Huddles and
 //! video clips use the same choice.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ruck_huddle::{Backdrop, Scenery};
+use ruck_slack::engine::Source;
 use rune::{Cx, El, FileDialogOptions, ImageLimits, SurfaceFit, Tx, el, row, text};
-use taut_huddle::{Backdrop, Scenery};
-use taut_slack::engine::Source;
 
 use super::{Panel, Place, video};
 use crate::icons::Icon;

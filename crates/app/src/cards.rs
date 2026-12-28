@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
+use ruck_slack::body::{Block, Body, Inline, Style};
+use ruck_slack::model::{ChannelKind, Message};
+use ruck_slack::{Id, Ts};
 use rune::{El, Tx, col, row, text};
 use rustc_hash::FxHashMap;
 use serde_json::{Value, json};
-use taut_slack::body::{Block, Body, Inline, Style};
-use taut_slack::model::{ChannelKind, Message};
-use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::messages::body::{self, Paint};

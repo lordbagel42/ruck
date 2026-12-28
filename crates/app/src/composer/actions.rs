@@ -1,10 +1,10 @@
 //! What Slack does itself in the `/` list: the commands that need no app, and the shortcuts that
 //! open a window or a page.
 
-use taut_slack::body::{Block, Body, Inline, to_mrkdwn};
-use taut_slack::engine::Cmd;
-use taut_slack::model::{Channel, Command};
-use taut_slack::store::{Level, rank};
+use ruck_slack::body::{Block, Body, Inline, to_mrkdwn};
+use ruck_slack::engine::Cmd;
+use ruck_slack::model::{Channel, Command};
+use ruck_slack::store::{Level, rank};
 
 use rune::Tx;
 

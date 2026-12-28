@@ -1,14 +1,14 @@
 //! The page must follow Slack's news, and what the user does must reach Slack.
 
+use ruck_slack::Id;
 use serde_json::json;
-use taut_slack::Id;
 
 use super::filter::{Filter, Kind};
 use super::item::{Item, Place, What};
 use crate::cards::Load;
 use crate::state::{Page, State, Tab};
 use crate::testing::Window;
-use taut_slack::Ts;
+use ruck_slack::Ts;
 
 fn window() -> Window {
     let mut window = Window::new();

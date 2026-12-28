@@ -13,17 +13,17 @@ mod tests;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use ruck_slack::Id;
+use ruck_slack::body::Inline;
+use ruck_slack::canvas::{self, Frame, Kind};
+use ruck_slack::client::Error;
+use ruck_slack::engine::{Cmd, Event};
 use rune::{
     Align, ClipboardContent, Cursor, Cx, El, InputCause, InputPress, KeyEvent, RichStyle,
     ScrollSpec, Side, TextEdit, TextHighlight, TextStyle, Tx, col, el, row, spacer, text,
     text_input,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use taut_slack::Id;
-use taut_slack::body::Inline;
-use taut_slack::canvas::{self, Frame, Kind};
-use taut_slack::client::Error;
-use taut_slack::engine::{Cmd, Event};
 
 use crate::composer::{self, complete, rules};
 use crate::icons::Icon;
@@ -70,7 +70,7 @@ pub struct Ui {
     pressed: Option<(Spot, usize)>,
     carry: Option<blocks::Carry>,
     /// What the user copied here, as text and as blocks.
-    copied: Option<(String, Vec<taut_slack::canvas::Block>)>,
+    copied: Option<(String, Vec<ruck_slack::canvas::Block>)>,
     comments: comments::Ui,
     /// The canvas that files are over now.
     over: Option<Id>,
@@ -325,7 +325,7 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
     if by_hand && !shape {
         let name = s.canvas.edit_mut(spot).and_then(|e| rules::shortcode(e));
         let pill = name.and_then(|(range, name)| {
-            let known = taut_slack::emoji::unicode(&name).is_some()
+            let known = ruck_slack::emoji::unicode(&name).is_some()
                 || s.store().custom_emoji(&name).is_some();
             let pill = known.then(|| composer::draft::pill(s, &Inline::Emoji(name)))??;
             Some((range, pill))

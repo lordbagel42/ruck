@@ -1,10 +1,10 @@
 //! "Add to list…" of a message: the window that asks for the list.
 
+use ruck_slack::lists::Kind;
+use ruck_slack::model::File;
+use ruck_slack::{Id, Ts};
 use rune::{Cursor, El, TextEdit, Tx, el, row, spacer, text};
 use serde_json::Value;
-use taut_slack::lists::Kind;
-use taut_slack::model::File;
-use taut_slack::{Id, Ts};
 
 use super::{item, load};
 use crate::icons::Icon;

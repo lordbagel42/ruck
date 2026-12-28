@@ -3,10 +3,10 @@
 
 use std::time::{Duration, Instant};
 
-use taut_mock::{Mock, Options};
-use taut_slack::client::{FileKind, NewFile, Session};
-use taut_slack::magic::{self, Link};
-use taut_slack::{Client, Engine, Error, Event};
+use ruck_mock::{Mock, Options};
+use ruck_slack::client::{FileKind, NewFile, Session};
+use ruck_slack::magic::{self, Link};
+use ruck_slack::{Client, Engine, Error, Event};
 
 fn organization() -> Mock {
     let options = Options {

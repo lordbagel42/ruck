@@ -1,6 +1,6 @@
 //! Huddles: the call that the user is in, and what the app shows about the others.
 //!
-//! `taut-huddle` holds the call on a thread of its own. Its events land in [`tick`]. The huddle
+//! `ruck-huddle` holds the call on a thread of its own. Its events land in [`tick`]. The huddle
 //! has a window of its own (`window.rs`); `parts.rs` draws what the main window shows of it.
 //! `video.rs` holds the cameras and screens, `stage.rs` draws a shared screen, and `scenery.rs`
 //! chooses what shows behind the user. `lobby.rs` is the window before the user goes in.
@@ -29,14 +29,14 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ruck_huddle::{Call, Command, Credentials, Device, Devices, End, Fake, Voice, Way};
+use ruck_plugins::huddle_json;
+use ruck_slack::engine::{Cmd, Event};
+use ruck_slack::huddles::{self, Entry, Huddle, Peer, ReactionKind, Transcript};
+use ruck_slack::{Id, Ts, otel, trace};
 use rune::{El, KeyEvent, SharedWindowSpec, TextEdit, Tx, WindowHandle};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
-use taut_huddle::{Call, Command, Credentials, Device, Devices, End, Fake, Voice, Way};
-use taut_plugins::huddle_json;
-use taut_slack::engine::{Cmd, Event};
-use taut_slack::huddles::{self, Entry, Huddle, Peer, ReactionKind, Transcript};
-use taut_slack::{Id, Ts, otel, trace};
 
 pub use panels::{Panel, view as panel_view};
 pub use parts::{bar, card, faces, header_button, invites, sidebar_mark};
@@ -141,7 +141,7 @@ pub struct Live {
     attendee: String,
     credentials: Option<Credentials>,
     call: Option<Call>,
-    events: Option<mpsc::Receiver<taut_huddle::Event>>,
+    events: Option<mpsc::Receiver<ruck_huddle::Event>>,
     pub link: Link,
     pub muted: bool,
     pub microphone: bool,
@@ -163,7 +163,7 @@ pub struct Live {
     pub pins: Vec<Id>,
     pub page: usize,
     pub videos: video::Videos,
-    pub health: Option<taut_huddle::Health>,
+    pub health: Option<ruck_huddle::Health>,
     /// For how many seconds the connection was bad without a pause.
     faulty: u32,
     /// How loud the microphone is while the connection panel shows it, from 0 to 1.
@@ -415,7 +415,7 @@ fn came_in(s: &mut State, entry: Entry, tx: &mut Tx) {
     };
     let (sender, events) = mpsc::channel();
     live.credentials = Some(credentials.clone());
-    let call = taut_huddle::join(credentials, devices, live.muted, move |event| {
+    let call = ruck_huddle::join(credentials, devices, live.muted, move |event| {
         // The window can be gone before the call hears that it is over.
         let _ = sender.send(event);
         if let Some(waker) = &waker {
@@ -561,9 +561,9 @@ pub fn look_for_devices(s: &State) {
     }
     let (known, waker) = (s.huddle.devices.clone(), s.waker.clone());
     std::thread::spawn(move || {
-        let (inputs, outputs) = taut_huddle::audio::list();
+        let (inputs, outputs) = ruck_huddle::audio::list();
         let cameras = video::cameras();
-        let screens = taut_huddle::screens();
+        let screens = ruck_huddle::screens();
         *known.lock().unwrap_or_else(|p| p.into_inner()) = Known {
             inputs,
             outputs,
@@ -832,7 +832,7 @@ fn tick_at_home(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 /// Traces each step of every call, with all frames of its signaling socket. It happens on the
 /// thread of the call, so the times are exact, and the window does not wake for it.
 pub fn trace_steps() {
-    taut_huddle::observe(|step| {
+    ruck_huddle::observe(|step| {
         let name = match step.way {
             Way::Sent => "huddle sent",
             Way::Received => "huddle received",
@@ -849,8 +849,8 @@ pub fn trace_steps() {
     });
 }
 
-fn heard(s: &mut State, event: taut_huddle::Event, now: f64, tx: &mut Tx) -> bool {
-    use taut_huddle::Event as Heard;
+fn heard(s: &mut State, event: ruck_huddle::Event, now: f64, tx: &mut Tx) -> bool {
+    use ruck_huddle::Event as Heard;
     let me = s.store().me.clone();
     let Some(live) = &mut s.huddle.live else {
         return false;

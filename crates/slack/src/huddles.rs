@@ -1,4 +1,4 @@
-//! Huddles as Slack describes them: who is in which one. `taut-huddle` carries the sound.
+//! Huddles as Slack describes them: who is in which one. `ruck-huddle` carries the sound.
 
 use std::fmt;
 

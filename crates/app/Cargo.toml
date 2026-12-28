@@ -1,5 +1,5 @@
 [package]
-name = "taut"
+name = "ruck"
 description = "Native Slack client with runtime plugins"
 version.workspace = true
 edition.workspace = true
@@ -30,11 +30,11 @@ rune-psychoscript = { workspace = true, features = ["runtime"] }
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-taut-banner.workspace = true
-taut-huddle.workspace = true
-taut-mock.workspace = true
-taut-plugins.workspace = true
-taut-slack.workspace = true
+ruck-banner.workspace = true
+ruck-huddle.workspace = true
+ruck-mock.workspace = true
+ruck-plugins.workspace = true
+ruck-slack.workspace = true
 tokio.workspace = true
 tzdb = "0.7.4"
 

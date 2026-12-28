@@ -12,7 +12,7 @@ static ONLY_IN: LazyLock<Option<String>> =
     LazyLock::new(|| std::env::var("TAUT_CHANGES_ONLY_IN").ok());
 
 /// What the guard says in place of Slack.
-const REFUSED: &str = "taut_trial";
+const REFUSED: &str = "ruck_trial";
 
 const IN_CHANNEL: [&str; 7] = [
     "chat.postMessage",

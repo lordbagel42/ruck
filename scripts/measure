@@ -72,8 +72,8 @@ check() {
 row() { check "$1" "$2" "$(printf '%-34s %s' "$1" "$2")"; }
 
 app() {
-	cargo build -q --profile fast --features tooling -p taut -p taut-mock
-	"$target/taut-mock" --port $port --quiet >"$dir/mock.log" 2>&1 & pids+=($!)
+	cargo build -q --profile fast --features tooling -p ruck -p ruck-mock
+	"$target/ruck-mock" --port $port --quiet >"$dir/mock.log" 2>&1 & pids+=($!)
 	Xvfb :97 -screen 0 1280x800x24 >"$dir/screen.log" 2>&1 & pids+=($!)
 	export DISPLAY=:97
 	# The log would go to the real server, because a saved workspace counts as a real one.
@@ -85,7 +85,7 @@ app() {
 	jq -n --arg url "http://127.0.0.1:$port" '{active: "T0MOCK0001", list: [{id: "T0MOCK0001", name: "Test Workspace",
 		icon: null, session: {base_url: $url, token: "xoxc-mock-U0ME", cookie: "xoxd-mock-U0ME"}}]}' >"$dir/data/workspaces.json"
 	open() {
-		"$target/taut" --data "$dir/data" --times >"$dir/out" 2>"$dir/err" & pid=$!
+		"$target/ruck" --data "$dir/data" --times >"$dir/out" 2>"$dir/err" & pid=$!
 		pids+=($pid)
 		for _ in $(seq 100); do grep -q '^full' "$dir/out" && return; sleep 0.1; done
 		echo "the app showed no messages:" >&2
@@ -135,8 +135,8 @@ app() {
 }
 
 frames() {
-	# Two of the measurements need `taut-mock --large`.
-	cargo test -q --profile fast --features tooling -p taut speed -- --ignored --nocapture --test-threads 1 \
+	# Two of the measurements need `ruck-mock --large`.
+	cargo test -q --profile fast --features tooling -p ruck speed -- --ignored --nocapture --test-threads 1 \
 		--skip largest --skip memory >"$dir/frames" 2>&1 || { cat "$dir/frames" >&2; exit 1; }
 	while IFS= read -r line; do
 		check "$(sed -E 's/ +p50 .*//' <<<"$line")" "$(sed -nE 's/.* p90 +([0-9.]+) .*/\1/p' <<<"$line")" "$line"

@@ -1,7 +1,7 @@
 //! What a tab of the Activity page holds: the filters, and the views that the user made of them.
 
+use ruck_slack::Id;
 use serde_json::{Value, json};
-use taut_slack::Id;
 
 use super::item::Item;
 use crate::icons::Icon;

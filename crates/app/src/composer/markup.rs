@@ -1,6 +1,6 @@
 //! The mode where the user writes Slack's signs, such as `*bold*`, and the box keeps them as signs.
 
-use taut_slack::body::{self, Block, Body, Inline, Style};
+use ruck_slack::body::{self, Block, Body, Inline, Style};
 
 use crate::state::State;
 

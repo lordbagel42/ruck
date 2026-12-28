@@ -1,7 +1,7 @@
 //! The side pane with the people and the channels of a user group.
 
+use ruck_slack::Id;
 use rune::{Cursor, El, Tx, col, el, row, spacer, text};
-use taut_slack::Id;
 
 use crate::cards::Load;
 use crate::icons::Icon;

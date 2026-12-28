@@ -2,11 +2,11 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Id;
+use ruck_slack::engine::Cmd;
+use ruck_slack::model::{Channel, ChannelKind};
+use ruck_slack::store::Level;
 use rune::{Align, Cursor, Cx, El, Side, TextEdit, Tx, col, el, row, text};
-use taut_slack::Id;
-use taut_slack::engine::Cmd;
-use taut_slack::model::{Channel, ChannelKind};
-use taut_slack::store::Level;
 
 use crate::directory::Who;
 use crate::icons::Icon;

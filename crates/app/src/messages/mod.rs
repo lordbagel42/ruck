@@ -34,12 +34,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ruck_slack::engine::{Event, Todo};
+use ruck_slack::model::{Delivery, Message};
+use ruck_slack::store::{Load, Timeline};
+use ruck_slack::{Id, Part, Store, Ts, otel};
 use rune::{Tween, Tx};
 use rustc_hash::{FxHashMap, FxHashSet};
-use taut_slack::engine::{Event, Todo};
-use taut_slack::model::{Delivery, Message};
-use taut_slack::store::{Load, Timeline};
-use taut_slack::{Id, Part, Store, Ts, otel};
 
 pub use apps::contact;
 pub use list::view;

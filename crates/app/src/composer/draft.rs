@@ -2,10 +2,10 @@
 
 use std::ops::Range;
 
+use ruck_slack::Id;
+use ruck_slack::body::{self, Block, Body, Broadcast, Inline, Style};
+use ruck_slack::emoji;
 use rune::{Block as Line, Mark, MarkRange, TextEdit};
-use taut_slack::Id;
-use taut_slack::body::{self, Block, Body, Broadcast, Inline, Style};
-use taut_slack::emoji;
 
 use crate::state::State;
 

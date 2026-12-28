@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use taut_mock::{ME, Mock};
-use taut_slack::client::Session;
+use ruck_mock::{ME, Mock};
+use ruck_slack::client::Session;
 
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime, Tx};
 
@@ -18,15 +18,15 @@ pub struct Window {
 impl Window {
     /// A window that shows a loaded workspace.
     pub fn new() -> Self {
-        Self::with_messages(taut_mock::Options::default().messages)
+        Self::with_messages(ruck_mock::Options::default().messages)
     }
 
     /// The same with this many messages in #general.
     pub fn with_messages(messages: usize) -> Self {
-        let options = taut_mock::Options {
+        let options = ruck_mock::Options {
             chatter: false,
             messages,
-            ..taut_mock::Options::default()
+            ..ruck_mock::Options::default()
         };
         let mut window = Self::open((1280.0, 800.0), Some(options), None);
         window.loaded();
@@ -35,9 +35,9 @@ impl Window {
 
     /// A window with two workspaces that are connected.
     pub fn pair() -> Self {
-        let options = taut_mock::Options {
+        let options = ruck_mock::Options {
             chatter: false,
-            ..taut_mock::Options::default()
+            ..ruck_mock::Options::default()
         };
         let app = crate::app(Launch {
             mock: Some(options),
@@ -54,16 +54,16 @@ impl Window {
 
     /// The same in a window of another size.
     pub fn sized(width: f32, height: f32) -> Self {
-        let options = taut_mock::Options {
+        let options = ruck_mock::Options {
             chatter: false,
-            ..taut_mock::Options::default()
+            ..ruck_mock::Options::default()
         };
         let mut window = Self::open((width, height), Some(options), None);
         window.loaded();
         window
     }
 
-    /// A window on a `taut-mock` that runs in a process of its own, so that what this process
+    /// A window on a `ruck-mock` that runs in a process of its own, so that what this process
     /// uses is what the app uses.
     #[cfg(target_os = "linux")]
     pub fn connected(url: &str) -> Self {
@@ -88,7 +88,7 @@ impl Window {
     }
 
     /// A window that keeps its files in a folder, before anything is loaded.
-    pub fn open(size: (f32, f32), mock: Option<taut_mock::Options>, data: Option<PathBuf>) -> Self {
+    pub fn open(size: (f32, f32), mock: Option<ruck_mock::Options>, data: Option<PathBuf>) -> Self {
         let app = crate::app(Launch {
             mock,
             data,

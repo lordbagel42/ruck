@@ -118,7 +118,7 @@ jobs:
         run: |
           stamp="$(date -u +%Y%m%d%H%M)"
           echo "STAMP=$stamp" >>"$GITHUB_ENV"
-          TAUT_BUILD=$stamp MACOSX_DEPLOYMENT_TARGET=13.0 scripts/cross cargo build --locked --release -p taut
+          TAUT_BUILD=$stamp MACOSX_DEPLOYMENT_TARGET=13.0 scripts/cross cargo build --locked --release -p ruck
       # with another certificate, macOS asks every user for the camera, microphone and screen again
       - name: Sign and pack
         env:

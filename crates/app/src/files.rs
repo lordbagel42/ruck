@@ -1,10 +1,10 @@
 //! The page with the workspace's files and the list that picks what it shows. Slack finds them,
 //! because a workspace has more of them than the app can hold.
 
+use ruck_slack::model::File;
+use ruck_slack::{Id, Ts};
 use rune::{Align, Cursor, Cx, El, PointerPress, Side, TextEdit, Tx, col, el, row, text};
 use serde_json::Value;
-use taut_slack::model::File;
-use taut_slack::{Id, Ts};
 
 use crate::cards::Load;
 use crate::icons::Icon;

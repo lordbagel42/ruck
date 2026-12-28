@@ -1,10 +1,10 @@
 //! What people draw on a shared screen. Each client gets the lines over the call and draws them
 //! itself, so they are not in the video. A line fades soon after its end.
 
+use ruck_slack::Id;
+use ruck_slack::huddles::{self, Draw, DrawKind, Peer};
 use rune::{Cursor, Drag, El, LineCap, Path, Phase, PointerEvent, Shape, Tx, el, row, text};
 use rustc_hash::FxHashSet;
-use taut_slack::Id;
-use taut_slack::huddles::{self, Draw, DrawKind, Peer};
 
 use super::{Live, clock};
 use crate::icons::Icon;
@@ -61,7 +61,7 @@ impl Line {
 
 /// Slack names a screen by the attendee who shares it, without the mark of the second call.
 fn owner(attendee: &str) -> &str {
-    let end = attendee.strip_suffix(taut_huddle::signal::CONTENT);
+    let end = attendee.strip_suffix(ruck_huddle::signal::CONTENT);
     end.unwrap_or(attendee)
 }
 

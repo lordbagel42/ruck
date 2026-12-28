@@ -1,7 +1,7 @@
 //! The window that sets the user's own status.
 
+use ruck_slack::engine::Cmd;
 use rune::{Align, Cursor, Cx, El, LocalTime, Side, TextEdit, Tx, col, el, row, text, text_input};
-use taut_slack::engine::Cmd;
 
 use super::clock;
 use crate::icons::Icon;

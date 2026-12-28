@@ -2,11 +2,11 @@
 
 use std::sync::mpsc::{self, TryRecvError};
 
+use ruck_slack::Id;
+use ruck_slack::client::{Error, sign_in, sign_in_with_token};
+use ruck_slack::magic::{self, Link, SignedIn};
+use ruck_slack::report;
 use rune::{Cursor, Cx, El, TextEdit, Tx, col, el, row, text};
-use taut_slack::Id;
-use taut_slack::client::{Error, sign_in, sign_in_with_token};
-use taut_slack::magic::{self, Link, SignedIn};
-use taut_slack::report;
 
 use crate::chrome::workspace_icon;
 use crate::icons::Icon;
@@ -230,7 +230,7 @@ fn run(s: &mut State, work: impl Future<Output = Result<SignedIn, Error>> + Send
     let waker = s.waker.clone();
     let (send, receive) = mpsc::channel();
     let started = std::thread::Builder::new()
-        .name("taut-sign-in".into())
+        .name("ruck-sign-in".into())
         .spawn(move || {
             let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -682,7 +682,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                     .w_full()
                     .h(44.0)
                     .on_press(|s: &mut State| {
-                        s.open_test_workspace(&taut_mock::Options::default());
+                        s.open_test_workspace(&ruck_mock::Options::default());
                     }),
             )
             .child(
@@ -749,7 +749,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
 
 #[cfg(test)]
 mod tests {
-    use taut_mock::{Mock, Options};
+    use ruck_mock::{Mock, Options};
 
     use crate::testing::Window;
 
@@ -802,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn a_browser_signs_in_and_taut_has_the_links_only_until_then() {
+    fn a_browser_signs_in_and_ruck_has_the_links_only_until_then() {
         for enterprise in [false, true] {
             let mock = mock(enterprise);
             let mut window = window(&mock);
@@ -825,7 +825,7 @@ mod tests {
             if enterprise {
                 mock.unbind_sessions("/");
                 window.until("Ruck keeps the session without its key", |s| {
-                    s.send(taut_slack::Cmd::SetAway(false));
+                    s.send(ruck_slack::Cmd::SetAway(false));
                     s.workspaces.list[0].session.key.is_none()
                 });
             }

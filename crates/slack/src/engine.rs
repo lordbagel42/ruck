@@ -657,7 +657,7 @@ impl Engine {
         let client = Client::new(session)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
-            .thread_name("taut-net")
+            .thread_name("ruck-net")
             .enable_all()
             .build()
             .map_err(|error| Error::Network(error.to_string()))?;

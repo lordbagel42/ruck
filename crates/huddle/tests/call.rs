@@ -10,13 +10,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::{Value, json};
-use taut_huddle::check::{self, Kit, News, Outcome, Part};
-use taut_huddle::{
+use ruck_huddle::check::{self, Kit, News, Outcome, Part};
+use ruck_huddle::{
     Call, Command, Credentials, Devices, End, Event, Fake, Film, Filming, Input, Person, Picture,
     Scene, Show, Video, Voice, Watch, audio::ms,
 };
-use taut_mock::{Mock, Options};
+use ruck_mock::{Mock, Options};
+use serde_json::{Value, json};
 
 const CHANNEL: &str = "general";
 
@@ -98,7 +98,7 @@ impl Office {
             ..Devices::default()
         };
         let (sender, events) = mpsc::channel();
-        let call = taut_huddle::join(credentials.clone(), devices, false, move |event| {
+        let call = ruck_huddle::join(credentials.clone(), devices, false, move |event| {
             let _ = sender.send(event);
         });
         Caller {
@@ -301,7 +301,7 @@ fn people_see_each_others_cameras_and_screens() {
 
     // Sam shares a screen beside the camera. Nobody new is in the call.
     let (sender, own) = mpsc::channel();
-    let share = taut_huddle::share(&sam.credentials, film(Scene::Screen), move |event| {
+    let share = ruck_huddle::share(&sam.credentials, film(Scene::Screen), move |event| {
         let _ = sender.send(event);
     });
     let share = share.unwrap();
@@ -500,7 +500,7 @@ fn a_wrong_token_ends_at_once() {
         fake: Some(Fake::default()),
         ..Devices::default()
     };
-    let _call = taut_huddle::join(credentials, devices, false, move |event| {
+    let _call = ruck_huddle::join(credentials, devices, false, move |event| {
         let _ = sender.send(event);
     });
     let end = events.recv_timeout(Duration::from_secs(5)).unwrap();

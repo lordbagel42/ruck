@@ -3,9 +3,9 @@
 
 use std::rc::Rc;
 
+use ruck_slack::store::Moderates;
+use ruck_slack::{Id, Ts};
 use rune::{Align, El, Side, Tx};
-use taut_slack::store::Moderates;
-use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};

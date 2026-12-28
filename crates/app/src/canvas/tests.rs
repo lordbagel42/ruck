@@ -1,8 +1,8 @@
 //! Edits a canvas in the real window and reads back what the server has.
 
+use ruck_slack::Id;
+use ruck_slack::canvas;
 use rune::{Key, Mods};
-use taut_slack::Id;
-use taut_slack::canvas;
 
 use super::{Spot, open_page};
 use crate::testing::Window;
@@ -310,7 +310,7 @@ fn a_file_goes_in() {
     let mut page = Page::new();
     page.at("Ask in public, answer in threads.");
     let spot = page.window.rt.state.canvas.last.clone().unwrap();
-    let source = taut_slack::engine::Source::Bytes(b"hello".as_slice().into());
+    let source = ruck_slack::engine::Source::Bytes(b"hello".as_slice().into());
     page.window.run(move |s, tx| {
         super::files::insert(s, &spot, vec![("notes.txt".into(), source)], tx);
     });
@@ -538,7 +538,7 @@ fn a_new_canvas_becomes_a_tab() {
 #[test]
 fn a_refused_change_makes_canvases_read_only() {
     let mut page = Page::new();
-    let error = taut_slack::client::Error::Slack("not_allowed_token_type".into());
+    let error = ruck_slack::client::Error::Slack("not_allowed_token_type".into());
     assert!(super::is_refused("change the canvas", &error));
     page.window.run(super::refused);
     let id = page.id.clone();

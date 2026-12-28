@@ -8,16 +8,16 @@ exclude = ["vendor"]
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/lordbagel42/taut"
+repository = "https://github.com/lordbagel42/ruck"
 publish = false
 
 [workspace.dependencies]
-taut-slack = { path = "crates/slack" }
-taut-banner = { path = "crates/banner" }
-taut-enclave = { path = "crates/enclave" }
-taut-huddle = { path = "crates/huddle" }
-taut-mock = { path = "crates/mock" }
-taut-plugins = { path = "crates/plugins" }
+ruck-slack = { path = "crates/slack" }
+ruck-banner = { path = "crates/banner" }
+ruck-enclave = { path = "crates/enclave" }
+ruck-huddle = { path = "crates/huddle" }
+ruck-mock = { path = "crates/mock" }
+ruck-plugins = { path = "crates/plugins" }
 
 rune = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db" }
 rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "af2e602af290ded351091bb03aab8a2fccae90db", default-features = false, features = ["compiler"] }
@@ -59,7 +59,7 @@ opt-level = 2
 debug = false
 
 # It handles each pixel of a video, which takes too long without this.
-[profile.dev.package.taut-huddle]
+[profile.dev.package.ruck-huddle]
 opt-level = 2
 
 # GitHub releases each push to main, so this builds only what changed. Whole-program optimization

@@ -1,7 +1,7 @@
 //! A line that takes people and channels as pills, with suggestions under it.
 
+use ruck_slack::Id;
 use rune::{Align, Cursor, El, Key, KeyEvent, Side, TextEdit, Tx, row, text, text_input};
-use taut_slack::Id;
 
 use crate::icons::Icon;
 use crate::state::State;

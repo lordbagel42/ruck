@@ -4,8 +4,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use ruck_huddle::{Command, Health};
 use rune::{Color, Cx, El, Tx, col, el, row, spacer, text};
-use taut_huddle::{Command, Health};
 
 use super::{Link, Live, Panel, panels, video};
 use crate::icons::Icon;

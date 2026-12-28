@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
+use ruck_slack::engine::Event;
+use ruck_slack::unread_threads::UnreadThread;
+use ruck_slack::{Id, Ts};
 use rune::{Color, Cursor, El, LineCap, PointerPress, Shape, Tx, canvas, el, memo, row, text};
 use rustc_hash::FxHashSet;
-use taut_slack::engine::Event;
-use taut_slack::unread_threads::UnreadThread;
-use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::menus::{self, Item, Row};

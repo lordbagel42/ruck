@@ -2,9 +2,9 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Id;
+use ruck_slack::lists::{Choice, Kind};
 use rune::{Align, Cursor, Cx, El, Key, KeyEvent, Side, TextEdit, Tx, row, text, text_input};
-use taut_slack::Id;
-use taut_slack::lists::{Choice, Kind};
 
 use super::{cells, fields, send};
 use crate::icons::Icon;

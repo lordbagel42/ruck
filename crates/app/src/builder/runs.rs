@@ -2,9 +2,9 @@
 
 use std::rc::Rc;
 
+use ruck_slack::Id;
 use rune::{Align, El, Side, Tx, col, el, row, text};
 use serde_json::{Value, json};
-use taut_slack::Id;
 
 use super::page::waits;
 use super::{Window, form, pick, titled};

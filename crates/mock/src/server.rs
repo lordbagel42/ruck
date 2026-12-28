@@ -188,7 +188,7 @@ pub async fn serve(listener: tokio::net::TcpListener, state: State) {
         ))
         .with_state(state);
     if let Err(error) = axum::serve(listener, app).await {
-        eprintln!("taut-mock: {error}");
+        eprintln!("ruck-mock: {error}");
     }
 }
 
@@ -2982,9 +2982,9 @@ async fn control(
         // Somebody comes into a channel's huddle. A new one can belong to a `thread`.
         "huddle" if input["action"] == "join" => {
             let voice = match input["tone"].as_f64() {
-                Some(hz) => taut_huddle::Voice::Tone(hz as f32),
-                None if input["silent"] == true => taut_huddle::Voice::Silence,
-                None => taut_huddle::Voice::Mumble(150.0),
+                Some(hz) => ruck_huddle::Voice::Tone(hz as f32),
+                None if input["silent"] == true => ruck_huddle::Voice::Silence,
+                None => ruck_huddle::Voice::Mumble(150.0),
             };
             let user = text("user");
             let (thread, muted) = (input["thread"].as_str(), input["muted"] == true);

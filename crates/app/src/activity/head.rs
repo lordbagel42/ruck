@@ -1,7 +1,7 @@
 //! What stands over the list: the title, the tabs, the filters and the actions on picked rows.
 
+use ruck_slack::Id;
 use rune::{Align, Cursor, El, PointerPress, Side, TextEdit, Tx, col, el, rich, row, spacer, text};
-use taut_slack::Id;
 
 use super::filter::{CHOICES, Choice, Filter, From, Kind, View};
 use super::{change_filter, finish_picked, pick, set_dense, show_view, shown, turn_pref};

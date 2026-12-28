@@ -2,9 +2,9 @@
 
 use std::rc::Rc;
 
+use ruck_slack::body::{self, Inline};
 use rune::{Align, El, TextEdit, Tx, col, el, row};
 use serde_json::{Value, json};
-use taut_slack::body::{self, Inline};
 
 use super::flow::{
     CASE, Function, Kind, Rule, SWITCH, Step, Var, is_token, read_words, write_words,

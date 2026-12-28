@@ -2,9 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use taut_mock::{Mock, Options};
-use taut_slack::privacy::{self, Level, Privacy, Share, Topic};
-use taut_slack::trace::{self, Report, What};
+use ruck_mock::{Mock, Options};
+use ruck_slack::privacy::{self, Level, Privacy, Share, Topic};
+use ruck_slack::trace::{self, Report, What};
 
 /// The names of all measures in the batches, in order.
 fn names(batches: &[serde_json::Value]) -> Vec<&str> {
@@ -24,7 +24,7 @@ fn a_run_sends_its_log_and_what_the_last_one_left() {
         ..Options::default()
     })
     .unwrap();
-    let folder = std::env::temp_dir().join(format!("taut-log-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("ruck-log-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let left = r#"{"v":1,"source":{},"entries":[{"seq":1,"at":1,"kind":"measure","name":"left"}]}"#;
     std::fs::write(folder.join("old.json"), left).unwrap();

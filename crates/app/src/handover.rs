@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use ruck_slack::otel;
 use rune::{Cx, El, FramePixels, Pixels, SurfaceFit, Tween, Tx, WindowEvent, el};
-use taut_slack::otel;
 
 use crate::state::{Page, Pane, State};
 use crate::{channel_tabs, composer, downloads, feedback, theme, update};
@@ -203,7 +203,7 @@ pub fn watch(s: &mut State, now: f64, tx: &mut Tx) {
     }
     // A window that nobody sees would come to the front. One in full screen has a virtual desktop of
     // its own on a Mac, so the user would see that one go and another one come.
-    let seen = s.window_focused || taut_banner::is_seen();
+    let seen = s.window_focused || ruck_banner::is_seen();
     if seen
         && !s.full_screen.get()
         && !is_busy(s)

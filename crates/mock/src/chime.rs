@@ -19,14 +19,14 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use ruck_huddle::signal::{self, Duplex, Frame, Kind, Media, PingKind};
+use ruck_huddle::{Command, Credentials, Devices, Fake, Film, Scene, Voice};
 use str0m::{
     Candidate, Event, Input, Output, Rtc, RtcError,
     change::SdpOffer,
     media::{Frequency, KeyframeRequestKind, MediaData, MediaTime, Mid},
     net::{Protocol, Receive},
 };
-use taut_huddle::signal::{self, Duplex, Frame, Kind, Media, PingKind};
-use taut_huddle::{Command, Credentials, Devices, Fake, Film, Scene, Voice};
 use tokio::{
     net::UdpSocket,
     sync::mpsc,
@@ -159,8 +159,8 @@ pub struct Guest {
     meeting: String,
     user: String,
     credentials: Credentials,
-    call: taut_huddle::Call,
-    screen: Option<taut_huddle::Call>,
+    call: ruck_huddle::Call,
+    screen: Option<ruck_huddle::Call>,
 }
 
 impl State {
@@ -195,7 +195,7 @@ impl State {
             }),
             ..Devices::default()
         };
-        let call = taut_huddle::join(credentials.clone(), devices, muted, |_| {})
+        let call = ruck_huddle::join(credentials.clone(), devices, muted, |_| {})
             .map_err(|_| "no_thread")?;
         self.guests
             .lock()
@@ -224,7 +224,7 @@ impl State {
             ];
             Scene::Person(walls[user.bytes().map(usize::from).sum::<usize>() % walls.len()])
         };
-        let film = on.then(|| Film::new(taut_huddle::Input::Fake(scene), None));
+        let film = on.then(|| Film::new(ruck_huddle::Input::Fake(scene), None));
         let mut guests = self.guests.lock().unwrap_or_else(|p| p.into_inner());
         for guest in guests.iter_mut().filter(|guest| guest.user == user) {
             if !screen {
@@ -236,7 +236,7 @@ impl State {
             }
             let film = film.clone();
             guest.screen =
-                film.and_then(|film| taut_huddle::share(&guest.credentials, film, |_| {}).ok());
+                film.and_then(|film| ruck_huddle::share(&guest.credentials, film, |_| {}).ok());
             if guest.screen.is_some() {
                 // The same as from Slack's desktop app: what the guest shares, and that the others
                 // can draw on it.
@@ -461,7 +461,7 @@ impl From<axum::Error> for Gone {
 
 impl From<RtcError> for Gone {
     fn from(error: RtcError) -> Self {
-        eprintln!("taut-mock: huddle: {error}");
+        eprintln!("ruck-mock: huddle: {error}");
         Self(true)
     }
 }
@@ -536,7 +536,7 @@ impl Line {
         }
         if let Some(subscribe) = frame.subscribe {
             if self.rtc.is_some() && is_strange(&subscribe) {
-                eprintln!("taut-mock: huddle: the server hangs after a strange offer");
+                eprintln!("ruck-mock: huddle: the server hangs after a strange offer");
                 let _ = self.outbox.send(Cast::Hang);
                 if let Some(meeting) = self.state.meetings.lock().get(&self.meeting) {
                     meeting.cast(Some(self.id), &Cast::Hang);

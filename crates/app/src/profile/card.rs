@@ -1,9 +1,9 @@
 //! The card that opens when the pointer rests on a name, a photo or a link.
 
+use ruck_slack::body::{Inline, Style};
+use ruck_slack::engine::Cmd;
+use ruck_slack::{Id, Ts};
 use rune::{Align, Cursor, Cx, El, Side, Tx, col, row, spacer, text};
-use taut_slack::body::{Inline, Style};
-use taut_slack::engine::Cmd;
-use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::state::{Page, State};

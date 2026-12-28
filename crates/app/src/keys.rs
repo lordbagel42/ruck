@@ -2,9 +2,9 @@
 
 use std::rc::Rc;
 
+use ruck_plugins::Shortcut;
+use ruck_slack::Id;
 use rune::{Key, KeyEvent, PointerButton, Tx};
-use taut_plugins::Shortcut;
-use taut_slack::Id;
 
 use crate::composer::Spot;
 use crate::emoji_picker::{self, Target};

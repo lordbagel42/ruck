@@ -1,8 +1,8 @@
 //! The dialog that adds a custom emoji to the workspace.
 
+use ruck_slack::emoji;
+use ruck_slack::engine::Source;
 use rune::{El, FileDialogOptions, SurfaceFit, TextEdit, Tx, col, el, row, text, text_input};
-use taut_slack::emoji;
-use taut_slack::engine::Source;
 
 use crate::icons::Icon;
 use crate::messages::body;
@@ -327,7 +327,7 @@ fn error_free(ui: &Ui, s: &State) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use taut_slack::engine::Source;
+    use ruck_slack::engine::Source;
 
     use super::{fitting, open, take};
     use crate::testing::Window;

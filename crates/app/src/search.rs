@@ -2,13 +2,13 @@
 
 use std::ops::Range;
 
+use ruck_slack::body::{Block, Body, Inline};
+use ruck_slack::engine::{Cmd, Event};
+use ruck_slack::model::{ChannelKind, Message, SearchHit};
+use ruck_slack::store::Load;
+use ruck_slack::{Id, Ts};
 use rune::{Align, Cx, El, Side, Tx, col, el, row, text};
 use rustc_hash::FxHashSet;
-use taut_slack::body::{Block, Body, Inline};
-use taut_slack::engine::{Cmd, Event};
-use taut_slack::model::{ChannelKind, Message, SearchHit};
-use taut_slack::store::Load;
-use taut_slack::{Id, Ts};
 
 use crate::blocks::Host;
 use crate::icons::Icon;
@@ -643,7 +643,7 @@ fn reaction_rows(s: &State) -> Vec<Row> {
                 .collect::<Vec<_>>(),
         );
         rows.extend(names.iter().map(|name| {
-            let glyph = taut_slack::emoji::unicode(name);
+            let glyph = ruck_slack::emoji::unicode(name);
             let label =
                 glyph.map_or_else(|| format!(":{name}:"), |glyph| format!("{glyph}  :{name}:"));
             tick(s, Of::Results, label, reaction(name, mine)).into()
@@ -1132,7 +1132,7 @@ const SHORT: f32 = 116.0;
 /// About how many lines a message takes in a result.
 fn lines(content: &Body) -> usize {
     let words = |items: &[Inline]| {
-        let text = taut_slack::body::plain_text(&[Block::Text(items.to_vec())], |_| "name".into());
+        let text = ruck_slack::body::plain_text(&[Block::Text(items.to_vec())], |_| "name".into());
         text.split('\n').map(|line| 1 + line.len() / 140).sum()
     };
     let block = |block: &Block| match block {

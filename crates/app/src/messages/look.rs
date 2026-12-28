@@ -5,13 +5,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use ruck_plugins::rules::{LinkRule, TextRule};
+use ruck_plugins::{Decoration, Tag};
+use ruck_slack::body::{self, Body};
+use ruck_slack::model::{File, Message};
+use ruck_slack::{Id, Ts};
 use rune::{El, SurfaceFit, el, text};
 use rustc_hash::FxHashMap;
-use taut_plugins::rules::{LinkRule, TextRule};
-use taut_plugins::{Decoration, Tag};
-use taut_slack::body::{self, Body};
-use taut_slack::model::{File, Message};
-use taut_slack::{Id, Ts};
 
 use crate::icons::Icon;
 use crate::state::State;

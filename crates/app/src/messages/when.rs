@@ -3,9 +3,9 @@
 use std::cell::RefCell;
 use std::time::Instant;
 
+use ruck_slack::Ts;
 use rune::LocalTime;
 use rustc_hash::FxHashMap;
-use taut_slack::Ts;
 
 use crate::lang;
 

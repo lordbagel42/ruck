@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
+use ruck_slack::Engine;
+use ruck_slack::client::Client;
+use ruck_slack::engine::Source;
+use ruck_slack::otel::{self, Span};
 use rune::{Image, ImageCache, ImageError, ImageLimits, Pixels, Waker};
 use rustc_hash::{FxHashMap, FxHasher};
-use taut_slack::Engine;
-use taut_slack::client::Client;
-use taut_slack::engine::Source;
-use taut_slack::otel::{self, Span};
 use tokio::sync::Semaphore;
 
 use crate::log;

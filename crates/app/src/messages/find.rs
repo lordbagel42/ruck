@@ -2,8 +2,8 @@
 
 use std::ops::Range;
 
+use ruck_slack::Ts;
 use rune::{Align, Color, El, Key, KeyEvent, TextEdit, Tx, col, row, text, text_input};
-use taut_slack::Ts;
 
 use super::{Goal, Spot, body};
 use crate::icons::Icon;

@@ -1,5 +1,5 @@
 {
-  "name": "taut-native-server",
+  "name": "ruck-native-server",
   "private": true,
   "type": "module",
   "scripts": {

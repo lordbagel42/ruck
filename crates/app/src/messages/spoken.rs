@@ -1,8 +1,8 @@
 //! What a screen reader says for a message: the parts that the user chose, in their order and in
 //! Slack's words.
 
-use taut_slack::model::{Draft, Message};
-use taut_slack::{Id, Store};
+use ruck_slack::model::{Draft, Message};
+use ruck_slack::{Id, Store};
 
 use super::{body, when};
 use crate::state::State;
@@ -240,7 +240,7 @@ pub fn say(s: &State, channel: &Id, message: &Message) -> String {
             1 => Some("1 reply".into()),
             count => Some(format!("{count} replies")),
         },
-        Part::Links => some(taut_slack::body::links(&message.body).len(), "link"),
+        Part::Links => some(ruck_slack::body::links(&message.body).len(), "link"),
         Part::Attachments => some(
             message.files.len() + message.attachments.len(),
             "attachment",

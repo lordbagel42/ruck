@@ -1,5 +1,5 @@
 //! Measures the work for one picture. Run it with
-//! `cargo test --profile fast -p taut-huddle speed -- --ignored --nocapture`.
+//! `cargo test --profile fast -p ruck-huddle speed -- --ignored --nocapture`.
 
 use std::{hint::black_box, time::Instant};
 

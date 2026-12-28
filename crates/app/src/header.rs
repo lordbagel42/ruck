@@ -1,10 +1,10 @@
 //! The bar over a conversation.
 
+use ruck_plugins::Hook;
+use ruck_slack::Id;
+use ruck_slack::model::{Channel, ChannelKind};
+use ruck_slack::store::Level;
 use rune::{Align, Cursor, El, Side, Tx, col, el, row, text};
-use taut_plugins::Hook;
-use taut_slack::Id;
-use taut_slack::model::{Channel, ChannelKind};
-use taut_slack::store::Level;
 
 use crate::details;
 use crate::icons::Icon;
@@ -502,7 +502,7 @@ fn about(s: &State, channel: &Channel) -> El {
     if channel.topic.is_empty() {
         return line;
     }
-    let content = taut_slack::body::mrkdwn(&channel.topic);
+    let content = ruck_slack::body::mrkdwn(&channel.topic);
     let topic = body::plain(s, &content);
     let shown = body::preview(
         s,

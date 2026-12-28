@@ -20,13 +20,13 @@ pub mod welcome;
 
 use std::borrow::Cow;
 
+use ruck_slack::engine::Event;
+use ruck_slack::{Id, Store};
 use rune::{
     Align, Color, Cursor, Cx, El, IntoMemoKey, Link, Side, Span, TextEdit, Tx, col, el, rich, row,
     text, text_input,
 };
 use rustc_hash::FxHashMap;
-use taut_slack::engine::Event;
-use taut_slack::{Id, Store};
 
 use crate::icons::Icon;
 use crate::menus::{self, Row};

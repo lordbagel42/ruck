@@ -1,7 +1,7 @@
+use ruck_slack::Store;
+use ruck_slack::engine::Event;
+use ruck_slack::model::Boot;
 use serde_json::json;
-use taut_slack::Store;
-use taut_slack::engine::Event;
-use taut_slack::model::Boot;
 
 use super::*;
 
@@ -251,7 +251,7 @@ export default definePlugin({ name: 'D', enabledByDefault: true, start(taut) {
 
 #[test]
 fn a_folder_of_plugins_loads_and_reloads() {
-    let folder = std::env::temp_dir().join(format!("taut-plugins-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("ruck-plugins-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("Multi")).unwrap();
     std::fs::write(folder.join("Nick.tsx"), NICKNAMES).unwrap();
     std::fs::write(
@@ -350,7 +350,7 @@ export default { name: 'Peek' }",
 
 #[test]
 fn a_plugin_can_be_added_updated_and_removed() {
-    let folder = std::env::temp_dir().join(format!("taut-added-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("ruck-added-{}", std::process::id()));
     let old = "export default { name: 'Old', enabledByDefault: true, start() {} }";
     let mut plugins = plugins(&[("Nick", old)]);
     plugins.folder = Some(folder.clone());
@@ -392,7 +392,7 @@ fn a_plugin_can_be_added_updated_and_removed() {
 
 #[test]
 fn a_plugin_that_never_starts_costs_time_once() {
-    let folder = std::env::temp_dir().join(format!("taut-stuck-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("ruck-stuck-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let stuck = "while (true) {}\nexport default { name: 'S', enabledByDefault: true, start() {} }";
     std::fs::write(folder.join("S.tsx"), stuck).unwrap();

@@ -1,9 +1,9 @@
 //! The window where a new list starts: empty, from a template, or from a file.
 
+use ruck_slack::Id;
+use ruck_slack::lists::List;
 use rune::{Cursor, El, Tx, col, el, row, spacer, text};
 use serde_json::{Value, json};
-use taut_slack::Id;
-use taut_slack::lists::List;
 
 use super::cells::{self, Place, Spot};
 use super::{import, make};

@@ -498,29 +498,19 @@ fn tall(s: &State, item: &Item, look: &Look) -> El {
         )
         .children(answered(s, item));
     let said = item.has_message() || !matches!(item.what, What::Reminder);
-    let pills =
-        match (&item.what, &item.message) {
-            (What::Reaction { .. }, Some(message)) => {
-                Some(row().w_full().pt(8.0).pb(4.0).gap(4.0).children(
-                    message.reactions.iter().map(|mark| {
-                        row()
-                            .h(24.0)
-                            .px(8.0)
-                            .gap(4.0)
-                            .center_y()
-                            .radius(12.0)
-                            .fill(theme::surface())
-                            .child(body::emoji(s, &mark.name, 16.0))
-                            .child(
-                                text(mark.count.to_string())
-                                    .font(theme::SMALL)
-                                    .color(theme::text()),
-                            )
-                    }),
-                ))
-            }
-            _ => None,
-        };
+    let pills = match (&item.what, &item.message) {
+        (What::Reaction { .. }, Some(message)) => Some(
+            crate::messages::reactions::bar(
+                s,
+                &format!("activity-{}-", item.key),
+                &item.channel,
+                message,
+            )
+            .pt(8.0)
+            .pb(4.0),
+        ),
+        _ => None,
+    };
     row()
         .w_full()
         .py(12.0)

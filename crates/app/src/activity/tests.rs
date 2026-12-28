@@ -323,3 +323,78 @@ fn a_direct_message_without_a_channel_keeps_its_place() {
     let place = item.place(&window.rt.state);
     assert!(matches!(place, Place::Words(words) if words == "Direct message"));
 }
+
+#[test]
+fn a_reaction_row_shows_who_reacted_when_hovered() {
+    let mut window = window();
+    let mock = window.rt.state.mock.as_ref().unwrap();
+    mock.say(
+        "C0002RANDOM",
+        json!({
+            "user": "U0ME",
+            "text": "a message of mine",
+            "reactions": [{"name": "fire", "count": 2, "users": ["UADA", "UCHIYO"]}]
+        }),
+    );
+    window.run(|s, tx| {
+        s.open_tab(Tab::Activity, tx);
+        super::change_filter(s, |filter| filter.turn(&[Kind::Reactions]));
+    });
+    let has = |s: &State| {
+        s.activity.list().items.iter().any(|item| {
+            matches!(item.what, What::Reaction { .. })
+                && item
+                    .message
+                    .as_ref()
+                    .is_some_and(|message| !message.reactions.is_empty())
+        })
+    };
+    window.until("the reactions load with their messages", |s| {
+        s.activity.list().load == Load::Done && has(s)
+    });
+    let key = window
+        .rt
+        .state
+        .activity
+        .list()
+        .items
+        .iter()
+        .find(|item| {
+            matches!(item.what, What::Reaction { .. })
+                && item
+                    .message
+                    .as_ref()
+                    .is_some_and(|message| !message.reactions.is_empty())
+        })
+        .unwrap()
+        .key
+        .clone();
+    let prefix = format!("activity-{key}-reaction-");
+    let pill = window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|one| {
+            one.key
+                .as_deref()
+                .is_some_and(|key| key.starts_with(&prefix))
+        })
+        .expect("the reaction row has a pill");
+    window.rt.pointer_move(
+        pill.rect[0] + pill.rect[2] / 2.0,
+        pill.rect[1] + pill.rect[3] / 2.0,
+    );
+    for _ in 0..30 {
+        window.frame();
+    }
+    let hint = window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|one| one.key.as_deref() == Some("reaction-hint"))
+        .expect("hovering a reaction in the activity list shows who reacted");
+    assert!(
+        hint.rect[2] > 0.0 && hint.rect[3] > 0.0,
+        "the hint is drawn"
+    );
+}

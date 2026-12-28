@@ -150,6 +150,12 @@ pub fn app(launch: Launch) -> App<State> {
     {
         app = app.font_smoothing(rune::FontSmoothing::Off);
     }
+    // Slack's Linux client is Chromium, which draws text with FreeType's hintslight on whole
+    // pixels.
+    #[cfg(target_os = "linux")]
+    {
+        app = app.font_smoothing(rune::FontSmoothing::Hinted);
+    }
     if hidden {
         app = app.windowless();
     }

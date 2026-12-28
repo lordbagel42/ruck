@@ -116,6 +116,7 @@ pub fn list(s: &State) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .scroll_anchor_off_top()
         .child(
             col()
                 .key("activity-rows")

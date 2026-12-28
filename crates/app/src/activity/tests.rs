@@ -262,6 +262,8 @@ fn news_scrolls_up_unless_the_user_is_in_the_list() {
     window.until("the invitations over the list load", |s| {
         crate::connect::to_review(s).is_some()
     });
+    // Without invitations the first row itself moves when news arrives.
+    window.run(|s, _| s.directory.connect = Default::default());
     let rest = |window: &mut Window| (0..90).for_each(|_| window.frame());
     let top = |window: &Window, key: &str| {
         let key = format!("activity-row-{key}");

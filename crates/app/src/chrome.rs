@@ -609,6 +609,40 @@ pub fn switch_menu(s: &State) -> El {
     )
 }
 
+fn settings_url(team: &str, domain: &str, path: &str) -> String {
+    if team.starts_with('E') {
+        let section = match path {
+            "admin" => Some("people"),
+            "admin/audit_logs" => Some("security/audit-logs"),
+            _ => None,
+        };
+        if let Some(section) = section {
+            return format!("https://app.slack.com/manage/{team}/{section}");
+        }
+    }
+    format!("https://{domain}.slack.com/{path}")
+}
+
+#[test]
+fn organization_admin_links_use_the_enterprise_id() {
+    assert_eq!(
+        settings_url("E123", "example", "admin"),
+        "https://app.slack.com/manage/E123/people"
+    );
+    assert_eq!(
+        settings_url("E123", "example", "admin/audit_logs"),
+        "https://app.slack.com/manage/E123/security/audit-logs"
+    );
+    assert_eq!(
+        settings_url("T123", "example", "admin"),
+        "https://example.slack.com/admin"
+    );
+    assert_eq!(
+        settings_url("E123", "example", "admin/settings"),
+        "https://example.slack.com/admin/settings"
+    );
+}
+
 /// Opens the menu under the workspace's name in the sidebar.
 pub fn open_workspace_menu(s: &mut State, tx: &mut Tx) {
     let team = s.store().team.clone();
@@ -622,7 +656,8 @@ pub fn open_workspace_menu(s: &mut State, tx: &mut Tx) {
         rows.push(
             Item::more("Tools & settings", |s| {
                 let link = |label: &str, path: &str| {
-                    let url = format!("https://{}.slack.com/{path}", s.store().team.domain);
+                    let team = &s.store().team;
+                    let url = settings_url(&team.id, &team.domain, path);
                     let open = move |s: &mut State, tx: &mut Tx| s.open_url(&url, tx);
                     Row::from(Item::plain(label, open))
                 };

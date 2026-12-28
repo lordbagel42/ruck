@@ -34,7 +34,7 @@ create table if not exists reports (
   until timestamptz not null,
   cut boolean not null
 );
--- The SHA-256 of the key that the device sent, in hex, and when Amp was told of the report.
+-- The SHA-256 of the key that the device sent, in hex, and when the agent call was claimed.
 alter table reports add column if not exists reporter text;
 alter table reports add column if not exists called timestamptz;
 -- The state of the app at the click, `Snapshot` in `trace.rs`. Older builds send none.

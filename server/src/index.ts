@@ -247,18 +247,24 @@ async function listTraces(request: Request, env: Env): Promise<Response> {
 }
 
 /**
- * Tells Amp of a report, so that an agent looks into it. Anybody can send a report, and an agent
- * has secrets, so this is only for devices in `reporters`. Amp gets the ID and nothing else.
+ * Only trusted devices can wake Devin. Other reports stay in the private triage queue.
+ * Match the sender too: a duplicate ID must not let another device trigger a retry.
  */
 async function call(
   id: string,
+  reporter: string | null,
   sql: NeonQueryFunction<false, false>,
   env: Env
 ) {
   // A report without `called` had no agent, so it is known which ones wait.
-  if (!env.AGENTS) return
+  if (!env.AGENTS || !reporter) return
+  if (!env.DEVIN_WEBHOOK?.startsWith('https://') || !env.DEVIN_WEBHOOK_SECRET) {
+    console.error('Devin webhook not configured')
+    return
+  }
   const [called] = await sql`update reports set called = now()
-    where id = ${id} and called is null and reporter in (select reporter from reporters)
+    where id = ${id} and called is null and reporter = ${reporter}
+      and reporter in (select reporter from reporters)
       and (select count(*) from reports where called > now() - interval '1 day') < ${MOST_CALLS}
     returning id`
   if (!called) return
@@ -266,9 +272,14 @@ async function call(
   for (const wait of [0, 1000, 4000]) {
     await scheduler.wait(wait)
     try {
-      const answer = await fetch(env.AMP_WEBHOOK, {
+      const answer = await fetch(env.DEVIN_WEBHOOK, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': id },
+        redirect: 'manual',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': id,
+          'X-Webhook-Secret': env.DEVIN_WEBHOOK_SECRET,
+        },
         body: JSON.stringify({ report: id }),
         signal: AbortSignal.timeout(5000),
       })
@@ -319,7 +330,7 @@ async function report(
         ${reporter}, ${snapshot && JSON.stringify(snapshot)}::jsonb)
       on conflict do nothing`,
   ])
-  ctx.waitUntil(call(id, sql, env))
+  ctx.waitUntil(call(id, reporter, sql, env))
   if (await isTrusted(reporter, env))
     ctx.waitUntil(keepTraces(all.session, to as number, env))
   return Response.json({ id }, { status: 202 })

@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "check": "wrangler types && tsc --noEmit",
+    "test": "node --test report.test.mjs",
     "deploy": "wrangler deploy",
     "dev": "wrangler dev"
   },
@@ -11,6 +12,9 @@
     "@neondatabase/serverless": "1.2.2"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.3.14",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261217.1",
     "typescript": "7.1.2",
     "wrangler": "4.177.0"
   }

@@ -20,7 +20,14 @@
   "observability": { "enabled": true },
   // Whether an agent hears about each bug report. The server keeps each report in both cases.
   "vars": { "AGENTS": false },
-  "secrets": { "required": ["DATABASE_URL", "ADMIN_KEY", "AMP_WEBHOOK"] },
+  "secrets": {
+    "required": [
+      "DATABASE_URL",
+      "ADMIN_KEY",
+      "DEVIN_WEBHOOK",
+      "DEVIN_WEBHOOK_SECRET"
+    ]
+  },
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "taut-native" }],
   "ratelimits": [
     {

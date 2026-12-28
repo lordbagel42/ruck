@@ -150,12 +150,6 @@ pub fn app(launch: Launch) -> App<State> {
     {
         app = app.font_smoothing(rune::FontSmoothing::Off);
     }
-    // Chromium, and so Slack's desktop client, draws text on Linux with FreeType's light
-    // autohinter on whole-pixel pens. Without it, outlines are unhinted and look soft.
-    #[cfg(target_os = "linux")]
-    {
-        app = app.font_smoothing(rune::FontSmoothing::Hinted);
-    }
     if hidden {
         app = app.windowless();
     }

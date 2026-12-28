@@ -28,6 +28,7 @@ mod others {
 
     /// Who has the links. Nothing where Ruck cannot take them.
     pub fn holder(app: &AppHandle<State>) -> Option<Holder> {
+        keep_menu_entry();
         let status = wait(app.url_scheme_status(SCHEME)).ok()?;
         status.can_claim.then_some(match status.handler {
             None => Holder::Nobody,
@@ -74,7 +75,9 @@ mod others {
     }
 
     /// Copies the menu entry of the installed package for the user. The system finds a link's program
-    /// through such an entry, and Rune would write one that hides Ruck from the menu.
+    /// through such an entry, and Rune would write one that hides Ruck from the menu. Also makes sure
+    /// the entry passes the link as an argument: Rune reuses an entry without `%u` as it is, and
+    /// then the system starts Ruck with no link.
     fn keep_menu_entry() {
         if !cfg!(target_os = "linux") {
             return;
@@ -98,7 +101,101 @@ mod others {
             && !own.exists()
         {
             std::fs::create_dir_all(folder).ok();
-            std::fs::copy(found, own).ok();
+            std::fs::copy(found, &own).ok();
+        }
+        let Ok(contents) = std::fs::read_to_string(&own) else {
+            return;
+        };
+        if let Some(fixed) = with_url_argument(&contents) {
+            std::fs::write(&own, fixed).ok();
+        }
+    }
+
+    /// Adds `%u` to the menu entry's `Exec=` when it has no field code that passes a link.
+    fn with_url_argument(contents: &str) -> Option<String> {
+        let mut in_entry = false;
+        let mut changed = false;
+        let mut out = Vec::new();
+        for line in contents.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                in_entry = trimmed == "[Desktop Entry]";
+            } else if in_entry
+                && !changed
+                && let Some((key, value)) = trimmed.split_once('=')
+                && key.trim() == "Exec"
+                && !passes_url(value)
+            {
+                out.push(format!("{line} %u"));
+                changed = true;
+                continue;
+            }
+            out.push(line.to_owned());
+        }
+        if !changed {
+            return None;
+        }
+        let mut result = out.join("\n");
+        if contents.ends_with('\n') {
+            result.push('\n');
+        }
+        Some(result)
+    }
+
+    /// Whether an `Exec=` value has a field code that passes the URL: `%u` or `%U`.
+    fn passes_url(exec: &str) -> bool {
+        let mut chars = exec.chars();
+        while let Some(c) = chars.next() {
+            if c != '%' {
+                continue;
+            }
+            match chars.next() {
+                Some('%') => {}
+                Some('u' | 'U') => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn adds_url_argument_to_exec() {
+            let entry = "[Desktop Entry]\nType=Application\nExec=\"/home/u/.local/bin/ruck\"\n";
+            let fixed = with_url_argument(entry).unwrap();
+            assert_eq!(
+                fixed,
+                "[Desktop Entry]\nType=Application\nExec=\"/home/u/.local/bin/ruck\" %u\n"
+            );
+        }
+
+        #[test]
+        fn keeps_url_argument_that_is_present() {
+            for exec in ["Exec=ruck %u", "Exec=ruck --hidden %U"] {
+                let entry = format!("[Desktop Entry]\n{exec}\n");
+                assert_eq!(with_url_argument(&entry), None, "{exec}");
+            }
+        }
+
+        #[test]
+        fn escaped_percent_is_not_a_field_code() {
+            let entry = "[Desktop Entry]\nExec=\"/home/%%u/ruck\"\n";
+            let fixed = with_url_argument(entry).unwrap();
+            assert_eq!(fixed, "[Desktop Entry]\nExec=\"/home/%%u/ruck\" %u\n");
+        }
+
+        #[test]
+        fn leaves_action_entries_alone() {
+            let entry =
+                "[Desktop Entry]\nExec=ruck\n\n[Desktop Action new-window]\nExec=ruck --hidden\n";
+            let fixed = with_url_argument(entry).unwrap();
+            assert_eq!(
+                fixed,
+                "[Desktop Entry]\nExec=ruck %u\n\n[Desktop Action new-window]\nExec=ruck --hidden\n"
+            );
         }
     }
 }

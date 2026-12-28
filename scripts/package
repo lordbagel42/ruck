@@ -139,7 +139,7 @@ install -Dm644 /dev/stdin "$root/usr/share/applications/$id.desktop" <<-END
 	Name=Ruck
 	GenericName=Slack client
 	Comment=Chat in your Slack workspaces
-	Exec=ruck
+	Exec=ruck %u
 	Icon=$id
 	StartupWMClass=$id
 	Categories=Network;InstantMessaging;Chat;

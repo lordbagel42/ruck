@@ -49,7 +49,7 @@ KEY
     # Desktop launchers may have a different PATH from the user's shell.
     desktop=$tmp/share/applications/app.taut.native.desktop
     escaped=$(printf '%s' "$bin/ruck" | sed 's/%/%%/g; s/[\\`"$]/\\\\&/g; s/[\\&|]/\\&/g')
-    sed -i "s|^Exec=ruck$|Exec=\"$escaped\"|" "$desktop"
+    sed -i "s|^Exec=ruck %u$|Exec=\"$escaped\" %u|" "$desktop"
     cp -R "$tmp/share/." "$share/"
     mv -fT "$tmp/bin/ruck" "$bin/ruck"
     echo "Installed Ruck. Launch it from your desktop menu or run $bin/ruck"

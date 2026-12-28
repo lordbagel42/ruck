@@ -162,6 +162,27 @@ pub fn resume(s: &mut State, tx: &mut Tx) {
 pub fn landed(s: &mut State, event: &Event) {
     match event {
         Event::Boot(_) | Event::BootAgain(_) => s.send(Cmd::Drafts),
+        Event::Sent {
+            channel,
+            thread,
+            client_msg_id,
+            result,
+        } => {
+            // A message that the user took back before Slack confirmed it.
+            if !s.composer.unsending.remove(client_msg_id) {
+                return;
+            }
+            match result {
+                Ok(message) => s.send(Cmd::Delete {
+                    channel: channel.clone(),
+                    ts: message.ts,
+                }),
+                // It never reached Slack, and the text is already back in the box.
+                Err(_) => s
+                    .store_mut()
+                    .forget_pending(channel, *thread, client_msg_id),
+            }
+        }
         Event::Drafts(_) => {
             let drafts = s.store().drafts.clone();
             for draft in drafts {

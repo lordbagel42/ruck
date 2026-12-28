@@ -25,11 +25,11 @@ use rune::{
     Mark, PillStyle, RichStyle, ScrollSpec, Side, TextEdit, Tx, col, el, row, spacer, text,
     text_input,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use taut_plugins::{Entry, Hook, Open, Outcome, Outgoing, Place, Target};
 use taut_slack::body::{self, Block, Body, Inline, Style};
 use taut_slack::engine::{Cmd, Progress};
-use taut_slack::model::{Channel, Extras, Message};
+use taut_slack::model::{Channel, Delivery, Extras, Message};
 use taut_slack::{Id, Store, Ts};
 
 use crate::icons::Icon;
@@ -184,6 +184,9 @@ pub struct Ui {
     editing: Option<Spot>,
     /// Where the user just sent something that a key can take back.
     unsend: Option<Spot>,
+    /// Messages that the user took back while Slack had not confirmed them. They are deleted when
+    /// Slack answers.
+    unsending: FxHashSet<String>,
     typed: Option<(Spot, f64)>,
     clip: clip::Ui,
     film: film::Ui,
@@ -240,6 +243,7 @@ impl Default for Ui {
             last: None,
             editing: None,
             unsend: None,
+            unsending: FxHashSet::default(),
             typed: None,
             clip: clip::Ui::default(),
             film: film::Ui::default(),
@@ -609,7 +613,7 @@ fn save_edit(s: &mut State, spot: &Spot, tx: &mut Tx) {
 
 /// Edits the user's newest message here.
 fn edit_last(s: &mut State, spot: &Spot, tx: &mut Tx) -> bool {
-    let last = last_own(s, spot).map(|message| message.ts);
+    let last = last_own(s, spot, false).map(|message| message.ts);
     if let Some(ts) = last {
         edit(s, &spot.channel, ts, tx);
     }
@@ -621,18 +625,38 @@ fn unsend(s: &mut State, spot: &Spot, tx: &mut Tx) -> bool {
     if s.composer.unsend.as_ref() != Some(spot) {
         return false;
     }
-    let Some(message) = last_own(s, spot).filter(|message| message.files.is_empty()) else {
+    let Some(message) = last_own(s, spot, true).filter(|message| message.files.is_empty()) else {
+        return false;
+    };
+    let Some(id) = message.client_msg_id.clone() else {
         return false;
     };
     let place = spot.clone();
     let run: overlay::Run = Rc::new(move |s, tx| {
         s.composer.unsend = None;
+        let Some(message) = s.store().sent_by_id(&place.channel, place.thread, &id) else {
+            return;
+        };
         let text = filled(s, &message.body);
         s.composer.drafts.entry(place.clone()).or_default().text = text;
-        s.send(Cmd::Delete {
-            channel: place.channel.clone(),
-            ts: message.ts,
-        });
+        match message.delivery {
+            // Slack knows the message's timestamp only once it answers, so the delete waits for
+            // that answer.
+            Delivery::Sending => {
+                s.composer.unsending.insert(id.clone());
+            }
+            // It never reached anybody, and the text is already back in the box.
+            Delivery::Failed => {
+                s.store_mut()
+                    .forget_pending(&place.channel, place.thread, &id);
+            }
+            Delivery::Sent => {
+                s.send(Cmd::Delete {
+                    channel: place.channel.clone(),
+                    ts: message.ts,
+                });
+            }
+        }
         tx.focus(key(&place), false);
     });
     let asks = s
@@ -659,8 +683,8 @@ fn unsend(s: &mut State, spot: &Spot, tx: &mut Tx) -> bool {
     true
 }
 
-/// The user's newest message here.
-fn last_own(s: &State, spot: &Spot) -> Option<Arc<Message>> {
+/// The user's newest message here. With `sending`, also one that Slack has not confirmed yet.
+fn last_own(s: &State, spot: &Spot, sending: bool) -> Option<Arc<Message>> {
     let store = s.store();
     let timeline = match spot.thread {
         Some(root) => store.thread(&spot.channel, root),
@@ -669,7 +693,8 @@ fn last_own(s: &State, spot: &Spot) -> Option<Arc<Message>> {
     let mut messages = timeline?.messages.iter().rev().take(200);
     let last = messages.find(|message| {
         message.user.as_ref() == Some(&store.me)
-            && message.delivery == taut_slack::model::Delivery::Sent
+            && (message.delivery == taut_slack::model::Delivery::Sent
+                || sending && message.delivery == taut_slack::model::Delivery::Sending)
             && !message.is_system()
             && !message.is_deleted()
             && !message.ephemeral

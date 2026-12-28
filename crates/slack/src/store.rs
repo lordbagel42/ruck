@@ -1681,7 +1681,8 @@ impl Store {
         }
     }
 
-    fn forget_pending(&mut self, channel: &Id, thread: Option<Ts>, client_msg_id: &str) {
+    /// Removes a message that this device placed while Slack had not answered yet.
+    pub fn forget_pending(&mut self, channel: &Id, thread: Option<Ts>, client_msg_id: &str) {
         if let Some(timeline) = self.timelines.get_mut(channel) {
             timeline.remove_pending(client_msg_id);
         }
@@ -1690,6 +1691,26 @@ impl Store {
         {
             timeline.remove_pending(client_msg_id);
         }
+    }
+
+    /// The message that this device sent with this client message ID, before or after Slack's answer.
+    pub fn sent_by_id(
+        &self,
+        channel: &Id,
+        thread: Option<Ts>,
+        client_msg_id: &str,
+    ) -> Option<Arc<Message>> {
+        let timeline = match thread {
+            Some(root) => self.replies.get(&(channel.clone(), root))?,
+            None => self.timelines.get(channel)?,
+        };
+        timeline
+            .messages
+            .iter()
+            .chain(&timeline.late)
+            .rev()
+            .find(|message| message.client_msg_id.as_deref() == Some(client_msg_id))
+            .cloned()
     }
 
     /// Shows the new text of a message at once and returns the request that saves it.

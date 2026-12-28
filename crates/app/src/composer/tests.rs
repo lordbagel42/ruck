@@ -161,6 +161,37 @@ fn typed(window: &Window) -> String {
 }
 
 #[test]
+fn undo_right_after_send_restores_the_reply() {
+    let mut window = window();
+    let here = window.rt.state.here().unwrap();
+    let root = window.rt.state.store().timeline(&here).unwrap().messages[0].ts;
+    window.run(|s, tx| {
+        s.store_mut()
+            .set_pref("should_show_unsend_message_confirmation", false);
+        s.open_thread(&here, root, tx);
+    });
+    let spot = super::Spot::new(&window.rt.state, &here, Some(root));
+    window.run(|_, tx| tx.focus(super::key(&spot), false));
+    window.write("restore this reply");
+    window.press(Key::Enter);
+    window.press_with(Key::Command('z'), CTRL);
+    window.until("the reply returns to the composer", |s| {
+        s.composer
+            .text(&spot)
+            .is_some_and(|edit| edit.text == "restore this reply")
+    });
+    let shows = |s: &State| {
+        s.store().thread(&here, root).is_some_and(|thread| {
+            thread
+                .messages
+                .iter()
+                .any(|one| !one.is_deleted() && to_mrkdwn(&one.body) == "restore this reply")
+        })
+    };
+    window.until("the reply is deleted", |s| !shows(s));
+}
+
+#[test]
 fn typed_formatting_and_mentions_reach_slack() {
     let mut window = window();
     window.write("*bold* & <b> @ada");

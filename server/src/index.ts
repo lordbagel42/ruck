@@ -349,6 +349,16 @@ async function authorized(request: Request, key?: string): Promise<boolean> {
   return crypto.subtle.timingSafeEqual(a, b)
 }
 
+/** An admin key for Amp or for Devin. Either one may manage reports and traces. */
+async function adminAuthorized(request: Request, env: Env): Promise<boolean> {
+  const devin = (env as Env & { ADMIN_KEY_DEVIN?: string }).ADMIN_KEY_DEVIN
+  const [amp, other] = await Promise.all([
+    authorized(request, env.ADMIN_KEY),
+    authorized(request, devin),
+  ])
+  return amp || other
+}
+
 const priorities = ['P0', 'P1', 'P2', 'P3', 'P4']
 const statuses = ['open', 'in_progress', 'resolved', 'closed']
 type Database = NeonQueryFunction<false, false>
@@ -527,7 +537,7 @@ async function answer(
     const edit = request.method === 'PATCH' && third && UUID.test(third)
     if (list || edit) {
       const key = (env as Env & { TRIAGE_KEY?: string }).TRIAGE_KEY
-      const admin = await authorized(request, env.ADMIN_KEY)
+      const admin = await adminAuthorized(request, env)
       if (!admin && !(await authorized(request, key)))
         throw new Refused(401, 'not allowed')
       if (!third) return withTriage(env, (sql) => listReports(url, sql))
@@ -538,7 +548,7 @@ async function answer(
     }
   }
   if (reads) {
-    if (!(await authorized(request, env.ADMIN_KEY)))
+    if (!(await adminAuthorized(request, env)))
       throw new Refused(401, 'not allowed')
     if (second === 'traces' && !third) return listTraces(request, env)
     if (second === 'traces' && third && fourth) {
@@ -562,7 +572,7 @@ async function answer(
     throw new Refused(404, 'not found')
   }
   if (second === 'reports' && third && UUID.test(third) && fourth === 'trust') {
-    if (!(await authorized(request, env.ADMIN_KEY)))
+    if (!(await adminAuthorized(request, env)))
       throw new Refused(401, 'not allowed')
     if (request.method === 'PUT' || request.method === 'DELETE')
       return trust(third, request.method === 'PUT', env)

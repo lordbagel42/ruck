@@ -1015,8 +1015,7 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
         ];
     }
     let mine = message.user.as_ref() == Some(&s.store().me);
-    let me = s.store().me.clone();
-    let admin = s.store().user(&me).is_some_and(|me| me.is_admin);
+    let admin = s.store().is_admin();
     let root = message.thread_ts.unwrap_or(ts);
     let writable = !message.is_deleted() && !message.ephemeral;
     let mut rows: Vec<Row> = Vec::new();

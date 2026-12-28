@@ -1483,6 +1483,8 @@ pub struct Boot {
     pub team: Team,
     /// The user set themselves to away.
     pub is_away: bool,
+    /// The user is an admin of the workspace, which Slack keeps in `team_user` of `users.info`.
+    pub workspace_admin: bool,
     pub channels: Vec<Channel>,
     pub users: Vec<User>,
     /// `None` where the answer has none, as when Slack could not read them.

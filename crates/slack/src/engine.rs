@@ -1055,10 +1055,34 @@ async fn load_boot(client: &Client) -> Result<Boot, Error> {
         let first = || boot["workspaces"][0]["id"].as_str();
         team.workspace = known.or_else(first).map(Id::new).unwrap_or_default();
     }
+    // Slack keeps whether the user is an admin of a workspace in `team_user`, which
+    // `client.init` does not carry for an organization.
+    let workspace = if team.workspace.is_empty() {
+        &team.id
+    } else {
+        &team.workspace
+    };
+    let workspace_admin = client
+        .call(
+            "users.info",
+            &[
+                ("reason", "fetch-workspace-account-types"),
+                ("self", "true"),
+                ("team", workspace.as_str()),
+            ],
+        )
+        .await
+        .is_ok_and(|found| {
+            let team_user = &found["user"]["team_user"];
+            ["is_admin", "is_owner", "is_primary_owner"]
+                .iter()
+                .any(|flag| team_user[*flag] == true)
+        });
     Ok(Boot {
         me: Id::new(boot["self"]["id"].as_str().unwrap_or_default()),
         team,
         is_away: boot["self"]["manual_presence"] == "away",
+        workspace_admin,
         channels,
         users,
         sections: self::sections(&listed["sections"]),

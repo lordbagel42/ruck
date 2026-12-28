@@ -147,6 +147,10 @@ const KNOWN: &[(&str, &str)] = &[
         "It is for the list that Activity loads",
     ),
     (
+        "users.info.",
+        "Ruck asks at boot whether the user is an admin of the workspace, as Slack's client does",
+    ),
+    (
         "users/list.",
         "Ruck shows people, apps and bots in one list. The record sorts by name and loads people \
          and apps one after the other",

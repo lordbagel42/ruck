@@ -389,6 +389,12 @@ fn form(body: &[u8]) -> Params {
         .collect()
 }
 
+/// Slack keeps a workspace admin's rights in `team_user` of `users.info`, not in the user.
+fn as_client(mut user: Value) -> Value {
+    user["is_admin"] = json!(false);
+    user
+}
+
 fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
     // Slack's client writes messages and commands as blocks, and Slack makes the text of them.
     let writes = matches!(method, "chat.postMessage" | "chat.update" | "chat.command");
@@ -443,7 +449,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 }
             }
             Ok(json!({
-                "self": world.users[me], "team": world.team, "teams": [world.team],
+                "self": as_client(world.users[me].clone()), "team": world.team, "teams": [world.team],
                 "default_workspace": world.team["id"], "slack_route": world.team["id"],
                 "prefs": prefs,
             }))
@@ -589,12 +595,26 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         "emoji.list" => Ok(json!({"emoji": state.lock().emoji})),
         "users.info" => {
             let world = state.lock();
+            if text("self") == "true" && !text("team").is_empty() {
+                let known = world.person(me).ok_or("user_not_found")?;
+                let admin = known["is_admin"] == true;
+                let mut user = as_client(known);
+                user["team_user"] = json!({
+                    "team_id": text("team"), "user_id": me,
+                    "is_admin": admin, "is_owner": false, "is_primary_owner": false,
+                });
+                return Ok(json!({"user": user}));
+            }
             if let Some(ids) = params.get("users") {
-                let users: Vec<_> = ids.split(',').filter_map(|id| world.person(id)).collect();
+                let users: Vec<_> = ids
+                    .split(',')
+                    .filter_map(|id| world.person(id))
+                    .map(as_client)
+                    .collect();
                 return Ok(json!({"users": users}));
             }
             let user = world.person(need("user")?).ok_or("user_not_found")?;
-            Ok(json!({"user": user}))
+            Ok(json!({"user": as_client(user)}))
         }
         "users.list" => {
             let world = state.lock();
@@ -602,6 +622,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 .users
                 .values()
                 .filter(|user| !world.is_stranger(user))
+                .map(|user| as_client(user.clone()))
                 .collect();
             Ok(json!({"members": members, "response_metadata": {"next_cursor": ""}}))
         }
@@ -1754,7 +1775,10 @@ fn lookup(state: &State, what: &str, headers: &HeaderMap, body: &str) -> Json<Va
         return Json(answer);
     }
     let found: Vec<Value> = match what {
-        "users/info" => wanted().filter_map(|(id, _)| world.person(id)).collect(),
+        "users/info" => wanted()
+            .filter_map(|(id, _)| world.person(id))
+            .map(as_client)
+            .collect(),
         "usergroups/info" => usergroups()
             .into_iter()
             .filter(|group| {
@@ -1785,7 +1809,7 @@ fn lookup(state: &State, what: &str, headers: &HeaderMap, body: &str) -> Json<Va
                 })
             };
             let users = world.users.iter().filter(|(id, _)| member(id));
-            let mut users: Vec<Value> = users.map(|(_, user)| user.clone()).collect();
+            let mut users: Vec<Value> = users.map(|(_, user)| as_client(user.clone())).collect();
             {
                 // Small pages, so that a test workspace has more than one.
                 let page = if input["channels"].is_array() { 20 } else { 12 };

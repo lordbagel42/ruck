@@ -473,7 +473,7 @@ pub fn member_button(s: &State, id: &Id, user: &Id) -> Option<El> {
         return None;
     }
     let managers = s.admin.managers.as_ref()?;
-    let manage = me.is_admin || managers.contains(&store.me);
+    let manage = store.is_admin() || managers.contains(&store.me);
     let kick = !channel.is_general && (manage || channel.creator.as_ref() == Some(&store.me));
     let role = manage && !target.is_guest;
     if !role && !kick {

@@ -421,6 +421,8 @@ pub struct Store {
     pub team: Team,
     /// The user set themselves to away.
     pub is_away: bool,
+    /// The user is an admin of the workspace, as Slack's `team_user` says.
+    pub workspace_admin: bool,
     pub booted: bool,
     /// The GIFs of messages that are not sent yet, by the name of the message.
     unsent: FxHashMap<String, Vec<Value>>,
@@ -1800,6 +1802,11 @@ impl Store {
         })
     }
 
+    /// Whether the user is an admin of the workspace, from either `client.init` or `users.info`.
+    pub fn is_admin(&self) -> bool {
+        self.workspace_admin || self.user(&self.me).is_some_and(|me| me.is_admin)
+    }
+
     /// One of the user's settings in Slack, by Slack's name.
     pub fn pref(&self, name: &str) -> &Value {
         self.settings.get(name).unwrap_or(&Value::Null)
@@ -2570,6 +2577,7 @@ impl Store {
         self.me = boot.me;
         self.team = boot.team;
         self.is_away = boot.is_away;
+        self.workspace_admin = boot.workspace_admin;
         if let Some(sections) = boot.sections {
             self.sections = sections;
         }

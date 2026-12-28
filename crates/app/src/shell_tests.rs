@@ -706,6 +706,70 @@ fn a_moderator_stops_the_replies_to_a_thread() {
     }
 }
 
+#[test]
+fn a_workspace_admin_can_delete_another_persons_message() {
+    let mock = Mock::start(&Options {
+        chatter: false,
+        ..Options::default()
+    })
+    .unwrap();
+    let open = |user: &str| {
+        let mut window = Window::with_session(taut_slack::client::Session {
+            base_url: mock.url(),
+            token: Mock::token(user),
+            cookie: Mock::cookie(user),
+            ..Default::default()
+        });
+        window.run(|s, tx| s.open_channel(&"C0001GENERAL".into(), tx));
+        window.until("the messages", |s| {
+            s.store().timeline("C0001GENERAL").is_some_and(|known| {
+                known
+                    .messages
+                    .iter()
+                    .any(|message| message.user.as_ref().is_some_and(|user| **user == *"UADA"))
+            })
+        });
+        window
+    };
+    let menu = |window: &mut Window| {
+        let ts = {
+            let store = window.rt.state.store();
+            let timeline = store.timeline("C0001GENERAL").unwrap();
+            let message = timeline
+                .messages
+                .iter()
+                .find(|message| message.user.as_ref().is_some_and(|user| **user == *"UADA"))
+                .unwrap();
+            message.ts
+        };
+        let channel = Id::new("C0001GENERAL");
+        window.run(|s, tx| {
+            crate::menus::open(
+                s,
+                crate::menus::Target::Message { channel, ts },
+                [400.0, 300.0],
+                tx,
+            );
+        });
+        window.frame();
+        let shown = texts(window);
+        window.press(Key::Escape);
+        shown
+    };
+    let mut admin = open("UESME");
+    let mut other = open(ME);
+    assert!(
+        menu(&mut admin)
+            .iter()
+            .any(|text| text == "Delete message…")
+    );
+    assert!(
+        !menu(&mut other)
+            .iter()
+            .any(|text| text == "Delete message…")
+    );
+}
+
 /// The newest message of a conversation.
 fn newest(s: &State, channel: &str) -> String {
     let store = s.store();

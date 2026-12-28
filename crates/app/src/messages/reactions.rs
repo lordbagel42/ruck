@@ -2,8 +2,8 @@
 
 use rune::{Align, Cursor, El, Side, Span, Tx, col, el, rich, row, text};
 use taut_plugins::{Hook, Place};
+use taut_slack::Id;
 use taut_slack::model::{Message, Reaction};
-use taut_slack::{Id, Ts};
 
 use super::body;
 use crate::icons::Icon;
@@ -19,9 +19,7 @@ const DELAY: f64 = 0.3;
 pub struct Hint {
     /// The key of its button.
     anchor: String,
-    channel: Id,
-    ts: Ts,
-    name: String,
+    reaction: Reaction,
     since: f64,
     pub shown: bool,
 }
@@ -44,12 +42,11 @@ impl Hint {
 /// Who gave the reaction under the pointer, over its button.
 pub fn hint(s: &State) -> Option<El> {
     let hint = s.messages.hint.as_ref().filter(|hint| hint.shown)?;
-    let message = s.store().message(&hint.channel, hint.ts).cloned()?;
-    let reaction = message.reactions.iter().find(|r| r.name == hint.name)?;
+    let reaction = &hint.reaction;
     let me = s.store().me.clone();
     let names = who(s, reaction, &me);
     let end = names.len();
-    let words = format!("{names} reacted with :{}:", hint.name);
+    let words = format!("{names} reacted with :{}:", reaction.name);
     Some(
         col()
             .key("reaction-hint")
@@ -68,7 +65,7 @@ pub fn hint(s: &State) -> Option<El> {
                 el().padding(4.0)
                     .radius(4.0)
                     .fill(theme::on_color())
-                    .child(body::emoji(s, &hint.name, 56.0)),
+                    .child(body::emoji(s, &hint.reaction.name, 56.0)),
             )
             .child(
                 rich(
@@ -87,19 +84,19 @@ pub fn hint(s: &State) -> Option<El> {
     )
 }
 
-pub fn view(s: &State, place: &str, channel: &Id, message: &Message) -> El {
+/// The reaction buttons of a message, with the names and extras they share.
+pub fn bar(s: &State, place: &str, channel: &Id, message: &Message) -> El {
     let me = s.store().me.clone();
     let extras = s.plugins.draws(Hook::ReactionExtra);
-    let mut bar = row()
-        .w_full()
-        .flex_wrap()
-        .gap(4.0)
-        .mt(4.0)
-        .mb(4.0)
-        .selection_enabled(false);
+    let mut bar = row().w_full().flex_wrap().gap(4.0).selection_enabled(false);
     for reaction in &message.reactions {
         bar = bar.child(one(s, place, channel, message, reaction, &me, extras));
     }
+    bar
+}
+
+pub fn view(s: &State, place: &str, channel: &Id, message: &Message) -> El {
+    let bar = bar(s, place, channel, message).mt(4.0).mb(4.0);
     let target = taut_plugins::Target::Message(channel, message);
     let added = s.plugins.entries(Place::ReactionButton, target);
     let added = added.into_iter().map(|entry| {
@@ -173,7 +170,7 @@ fn one(
     let (channel, ts, name) = (channel.clone(), message.ts, reaction.name.clone());
     let label = format!("{} reacted with :{name}:", who(s, reaction, me));
     let anchor = format!("{place}reaction-{ts}-{name}");
-    let over = (anchor.clone(), channel.clone(), name.clone());
+    let over = (anchor.clone(), reaction.clone());
     let count = text(reaction.count.to_string())
         .font(if mine {
             theme::SMALL_BOLD
@@ -184,15 +181,13 @@ fn one(
     let mut out = pill(anchor)
         .label(label)
         .on_hover_change(move |s: &mut State, on, tx: &mut Tx| {
-            let (anchor, channel, name) = over.clone();
+            let (anchor, reaction) = over.clone();
             let known = s.messages.hint.as_ref();
             if on {
                 let since = tx.clock();
                 s.messages.hint = Some(Hint {
                     anchor,
-                    channel,
-                    ts,
-                    name,
+                    reaction,
                     since,
                     shown: false,
                 });

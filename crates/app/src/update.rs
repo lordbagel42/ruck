@@ -46,7 +46,7 @@ const KEY: &str = include_str!("../../../update.pub");
 /// How long the start waits for the server's answer, and then for a build to load.
 const ANSWER: Duration = Duration::from_millis(500);
 const LOAD: Duration = Duration::from_secs(6);
-/// The start has more urgent work than what is new and what went wrong.
+/// The start has more urgent work than what went wrong.
 const FIRST: Duration = Duration::from_secs(10);
 const MINUTE: Duration = Duration::from_secs(60);
 const DAY: Duration = Duration::from_secs(24 * 3600);
@@ -546,13 +546,6 @@ impl Updater {
         Ok(())
     }
 
-    /// The changes of the last builds. Nothing else needs them, so a failure is quiet.
-    async fn changes(&self) -> Option<Vec<Change>> {
-        let url = format!("{}/whats-new", self.server);
-        let answer = self.http.get(url).timeout(SILENCE).send().await.ok()?;
-        serde_json::from_slice(&answer.bytes().await.ok()?).ok()
-    }
-
     /// Tells the log about a build that did not start. Returns its number, and whether that is news.
     fn tell_bad(&self, own: u64) -> Option<(u64, bool)> {
         let file = self.place.bad();
@@ -582,6 +575,8 @@ impl Updater {
         if !self.place.is_on_trial(own) {
             fs::remove_dir_all(self.place.old()).ok();
         }
+        // What's new comes with the start, beside the first look for a build.
+        tokio::spawn(changes_of(self.http.clone(), self.server.clone(), own));
         // A build that did not start is no update.
         let mut now = number(&self.place.bad()).unwrap_or(own).max(own);
         let mut pause = MINUTE;
@@ -633,7 +628,7 @@ impl Updater {
         }
     }
 
-    /// Tells the user once what is new, or that a build did not start.
+    /// Tells the user once that a build did not start.
     async fn greet(&self, own: u64) {
         if let Some((_, true)) = self.tell_bad(own)
             && let Some(app) = app()
@@ -641,11 +636,36 @@ impl Updater {
             let words = "The new version did not start, so the one before it is back.";
             app.update(move |s, tx| s.toast(words.to_owned(), tx));
         }
-        if let Some(changes) = self.changes().await
-            && let Some(app) = app()
-        {
-            app.update(move |s, _| whats_new::take(s, changes, built_at(own)));
+    }
+}
+
+/// Loads the changes of the last builds and gives them to the window as soon as they arrive.
+/// Nothing else needs them, so a failure is quiet.
+async fn changes_of(http: reqwest::Client, server: String, own: u64) {
+    let url = format!("{server}/whats-new");
+    let Ok(answer) = http.get(url).timeout(SILENCE).send().await else {
+        return;
+    };
+    let Ok(bytes) = answer.bytes().await else {
+        return;
+    };
+    let Ok(changes) = serde_json::from_slice::<Vec<Change>>(&bytes) else {
+        return;
+    };
+    // The update thread can start before the window does.
+    let mut waited = Duration::ZERO;
+    let app = loop {
+        if let Some(app) = app() {
+            break Some(app);
         }
+        if waited >= SILENCE {
+            break None;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        waited += Duration::from_millis(50);
+    };
+    if let Some(app) = app {
+        app.update(move |s, _| whats_new::take(s, changes, built_at(own)));
     }
 }
 
@@ -981,5 +1001,74 @@ mod tests {
         let bench = whole("fixed");
         fs::set_permissions(&bench.folder, fs::Permissions::from_mode(0o555)).unwrap();
         bench.stays_old("disk");
+    }
+
+    #[test]
+    fn whats_new_is_asked_for_at_the_start() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let folder = std::env::temp_dir().join(format!("taut-update-{}-news", std::process::id()));
+        fs::remove_dir_all(&folder).ok();
+        let (app, program_path) = if cfg!(target_os = "macos") {
+            let app = folder.join("Taut.app");
+            (app, Place::program(&folder))
+        } else {
+            (folder.join("taut"), folder.join("taut"))
+        };
+        fs::create_dir_all(program_path.parent().unwrap()).unwrap();
+        fs::write(&program_path, program(OLD)).unwrap();
+        fs::set_permissions(&program_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let asked = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 1024];
+                let read = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..read]);
+                let body = if request.starts_with("GET /whats-new ") {
+                    seen.store(true, Ordering::SeqCst);
+                    "[]"
+                } else {
+                    ""
+                };
+                let status = if body.is_empty() {
+                    "404 Not Found"
+                } else {
+                    "200 OK"
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).ok();
+                stream.write_all(body.as_bytes()).ok();
+            }
+        });
+        let updater = Updater {
+            place: Place { app },
+            server: format!("http://{address}"),
+            platform: "here".to_owned(),
+            key: Vec::new(),
+            http: reqwest::Client::new(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (tell, _told) = mpsc::channel();
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), updater.run(OLD, tell))
+                .await
+                .ok();
+        });
+        fs::remove_dir_all(&folder).ok();
+        assert!(
+            asked.load(Ordering::SeqCst),
+            "what's new is asked for at the start, not after the first ten seconds"
+        );
     }
 }

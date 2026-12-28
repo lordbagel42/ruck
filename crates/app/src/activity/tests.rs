@@ -257,13 +257,24 @@ fn a_resting_pointer_does_not_keep_the_list_from_the_news() {
 
 #[test]
 fn news_scrolls_up_unless_the_user_is_in_the_list() {
+    check_news_scroll(true);
+}
+
+#[test]
+fn news_scrolls_up_without_invitations() {
+    check_news_scroll(false);
+}
+
+fn check_news_scroll(invitations: bool) {
     let mut window = window();
     window.run(|s, tx| s.open_tab(Tab::Activity, tx));
     window.until("the invitations over the list load", |s| {
         crate::connect::to_review(s).is_some()
     });
     // Without invitations the first row itself moves when news arrives.
-    window.run(|s, _| s.directory.connect = Default::default());
+    if !invitations {
+        window.run(|s, _| s.directory.connect = Default::default());
+    }
     let rest = |window: &mut Window| (0..90).for_each(|_| window.frame());
     let top = |window: &Window, key: &str| {
         let key = format!("activity-row-{key}");
@@ -283,17 +294,20 @@ fn news_scrolls_up_unless_the_user_is_in_the_list() {
     rest(&mut window);
     assert_eq!(top(&window, &key(&window.rt.state, 0)), Some(start));
 
-    // The pointer is on the list.
+    // The reader keeps their place even when invitations are still in view.
     window.rt.pointer_move(700.0, 500.0);
-    window.rt.wheel(700.0, 500.0, -500.0);
-    rest(&mut window);
-    let shown = (0..9).map(|at| key(&window.rt.state, at));
-    let mut shown = shown.filter_map(|key| Some((top(&window, &key)?, key)));
-    let (before, read) = shown.find(|(top, _)| *top > start).unwrap();
-    say(&window, "C0002RANDOM", "two for <@U0ME>");
-    window.until("it is the first row", |s| first(s) == "two for <@U0ME>");
-    rest(&mut window);
-    assert_eq!(top(&window, &read), Some(before));
+    for offset in [50.0, 150.0, 500.0] {
+        window.run(move |_, tx| tx.scroll_to_instant(super::LIST, 0.0, offset));
+        rest(&mut window);
+        let shown = (0..9).map(|at| key(&window.rt.state, at));
+        let mut shown = shown.filter_map(|key| Some((top(&window, &key)?, key)));
+        let (before, read) = shown.find(|(top, _)| *top > start).unwrap();
+        let words = format!("news at {offset} for <@U0ME>");
+        say(&window, "C0002RANDOM", &words);
+        window.until("it is the first row", |s| first(s) == words);
+        rest(&mut window);
+        assert_eq!(top(&window, &read), Some(before), "offset {offset}");
+    }
 
     // It is somewhere else.
     window.rt.pointer_move(700.0, 5.0);

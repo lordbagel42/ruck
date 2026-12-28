@@ -136,7 +136,10 @@ pub fn list(s: &State) -> El {
                         Line::More => "activity-next".into(),
                     },
                     move |s: &State, at| match &lines[at] {
-                        Line::Review => col().w_full().children(connect::to_review(s)),
+                        Line::Review => col()
+                            .w_full()
+                            .no_scroll_anchor()
+                            .children(connect::to_review(s)),
                         Line::Day(secs) => heading(*secs),
                         Line::Item(key) => match s.activity.item(key) {
                             Some(item) => draw(s, item, first.as_ref() == Some(key)),

@@ -318,6 +318,55 @@ fn a_search_menu_stays_open_for_more_than_one_person() {
 }
 
 #[test]
+fn search_results_turn_pages_by_number() {
+    let mut window = Window::new();
+    window.press_with(key('g'), CTRL);
+    window.write("the");
+    window.press(Key::Enter);
+    window.until("results", |s| s.search.found() > Some(0));
+    window.frame();
+    let keys = |window: &Window| -> Vec<String> {
+        let elements = window.rt.elements().into_iter();
+        elements.filter_map(|it| it.key).collect()
+    };
+    let keys_now = keys(&window);
+    assert!(keys_now.iter().any(|key| key == "page-2"));
+    assert!(!keys_now.iter().any(|key| key == "more"));
+    let first: Vec<_> = window
+        .rt
+        .state
+        .search
+        .hits
+        .iter()
+        .map(|hit| (hit.channel.clone(), hit.message.ts))
+        .collect();
+    assert_eq!(first.len(), 40);
+    window.click("page-2");
+    let start = first.first().cloned();
+    window.until("the second page", |s| {
+        s.search
+            .hits
+            .first()
+            .map(|hit| (hit.channel.clone(), hit.message.ts))
+            != start
+    });
+    let second: Vec<_> = window
+        .rt
+        .state
+        .search
+        .hits
+        .iter()
+        .map(|hit| (hit.channel.clone(), hit.message.ts))
+        .collect();
+    assert_eq!(second.len(), 40);
+    assert!(first.iter().all(|hit| !second.contains(hit)));
+    window.frame();
+    let keys_now = keys(&window);
+    assert!(keys_now.iter().any(|key| key == "page-prev"));
+    assert!(keys_now.iter().any(|key| key == "page-next"));
+}
+
+#[test]
 fn a_result_has_the_reactions_of_its_message() {
     let mut window = Window::new();
     window.press_with(key('g'), CTRL);

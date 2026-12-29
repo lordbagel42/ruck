@@ -31,9 +31,13 @@ pub struct Ui {
     sort: Sort,
     pub hits: Vec<SearchHit>,
     total: u32,
+    /// The page whose results are shown.
+    page: u32,
+    /// How many pages the answer has.
     pages: u32,
+    /// The page on its way, while it loads.
+    asking: Option<u32>,
     load: Load,
-    more: bool,
     /// The long results that the user opened to their end.
     whole: FxHashSet<(Id, Ts)>,
     /// Whether Slack leaves out what only means about the same.
@@ -181,6 +185,8 @@ pub fn open(s: &mut State, query: &str, tx: &mut Tx) {
         tab: if here { s.search.tab } else { Tab::default() },
         sort,
         exact: s.search.exact && here,
+        page: 1,
+        pages: 1,
         load: Load::Loading,
         files: files::List::loading(),
         ..Ui::default()
@@ -223,8 +229,9 @@ fn only(s: &State) -> Vec<(&'static str, String)> {
     only
 }
 
-fn ask(s: &State, page: u32) {
+fn ask(s: &mut State, page: u32) {
     let (sort, direction) = s.search.sort.params();
+    s.search.asking = Some(page);
     s.send(Cmd::Search {
         query: s.search.query.clone(),
         page,
@@ -280,16 +287,20 @@ pub fn landed(s: &mut State, event: &Event) {
     if *query != s.search.query {
         return;
     }
-    s.search.more = false;
+    let asked = s.search.asking.take();
+    // An answer to a page that the user no longer waits for leaves what is here alone.
+    if asked.is_some_and(|asked| asked != *page) {
+        return;
+    }
     match result {
         Ok(found) => {
             if *page == 1 {
-                s.search.hits.clear();
                 s.search.whole.clear();
             }
             let hidden = s.store().pref_text("search_exclude_channels").to_owned();
             let hits = found.hits.iter().cloned();
             let shown = hits.filter(|hit| !hidden.split(',').any(|id| id == &*hit.channel));
+            s.search.hits.clear();
             s.search.hits.extend(shown);
             let ui = &mut s.search;
             for hit in &ui.hits {
@@ -308,7 +319,8 @@ pub fn landed(s: &mut State, event: &Event) {
             }
             s.store_mut().keep_found(s.search.hits.iter());
             s.search.total = found.total;
-            s.search.pages = *page;
+            s.search.page = *page;
+            s.search.pages = found.pages.max(1);
             s.search.load = Load::Ready;
         }
         // The results that are here stay.
@@ -1095,7 +1107,6 @@ fn messages(s: &State, page: El) -> El {
             "You may want to use other words, check the spelling, or remove a filter.",
         )),
         Load::Ready => {
-            let more = (ui.hits.len() as u32) < ui.total;
             let cards = ui.hits.iter();
             page.child(
                 ui::scroller("results")
@@ -1106,24 +1117,112 @@ fn messages(s: &State, page: El) -> El {
                     .children(
                         cards.map(|hit| card(s, &hit.channel, &hit.channel_name, &hit.message)),
                     )
-                    .children(more.then(|| {
-                        let label = if ui.more {
-                            "Loading…"
-                        } else {
-                            "Show more results"
-                        };
-                        ui::button("more", label, ui::Look::Plain).mt(8.0).on_press(
-                            |s: &mut State| {
-                                if !s.search.more {
-                                    s.search.more = true;
-                                    ask(s, s.search.pages + 1);
-                                }
-                            },
-                        )
-                    })),
+                    .children((ui.pages > 1).then(|| pages_nav(s, ui.page, ui.pages))),
             )
         }
     }
+}
+
+/// Turns to another page of results.
+fn turn_to(s: &mut State, page: u32, tx: &mut Tx) {
+    if s.search.asking.is_some() || page == s.search.page || page < 1 || page > s.search.pages {
+        return;
+    }
+    ask(s, page);
+    tx.scroll_to_instant("results", 0.0, 0.0);
+}
+
+/// The pages to offer, with `None` for a gap between them.
+fn page_numbers(page: u32, pages: u32) -> Vec<Option<u32>> {
+    if pages <= 7 {
+        return (1..=pages).map(Some).collect();
+    }
+    let (from, to) = if page <= 4 {
+        (2, 5)
+    } else if page >= pages - 3 {
+        (pages - 4, pages - 1)
+    } else {
+        (page - 1, page + 1)
+    };
+    let mut out = vec![Some(1)];
+    if from > 2 {
+        out.push(None);
+    }
+    out.extend((from..=to).map(Some));
+    if to + 1 < pages {
+        out.push(None);
+    }
+    out.push(Some(pages));
+    out
+}
+
+/// The numbered pages under the results.
+fn pages_nav(s: &State, page: u32, pages: u32) -> El {
+    let arrow = |key: &'static str, label: &'static str, icon: Icon, target: u32, on: bool| {
+        let button = ui::icon_button(key, label, icon);
+        if on && s.search.asking.is_none() {
+            button.on_press(move |s: &mut State, tx: &mut Tx| turn_to(s, target, tx))
+        } else {
+            button.disabled(true).opacity(0.4)
+        }
+    };
+    let numbers = page_numbers(page, pages)
+        .into_iter()
+        .map(|number| match number {
+            None => text("…").font(theme::LABEL).color(theme::faint()).px(4.0),
+            Some(n) if n == page => el()
+                .key(format!("page-{n}"))
+                .role("button")
+                .label(format!("Page {n}"))
+                .a11y_selected(true)
+                .focusable(true)
+                .press_on_return()
+                .size(32.0, 32.0)
+                .center()
+                .radius(6.0)
+                .fill(theme::selected())
+                .child(
+                    text(n.to_string())
+                        .font(theme::LABEL_BOLD)
+                        .color(theme::on_color()),
+                ),
+            Some(n) => el()
+                .key(format!("page-{n}"))
+                .role("button")
+                .label(format!("Page {n}"))
+                .focusable(true)
+                .press_on_return()
+                .cursor(rune::Cursor::Pointer)
+                .size(32.0, 32.0)
+                .center()
+                .radius(6.0)
+                .hover_fill(theme::hover())
+                .press_fill(theme::press())
+                .child(text(n.to_string()).font(theme::LABEL).color(theme::muted()))
+                .on_press(move |s: &mut State, tx: &mut Tx| turn_to(s, n, tx)),
+        });
+    row()
+        .key("search-pages")
+        .w_full()
+        .justify_center()
+        .center_y()
+        .gap(4.0)
+        .pt(8.0)
+        .child(arrow(
+            "page-prev",
+            "Previous page",
+            Icon::Left,
+            page.saturating_sub(1),
+            page > 1,
+        ))
+        .children(numbers)
+        .child(arrow(
+            "page-next",
+            "Next page",
+            Icon::Right,
+            page + 1,
+            page < pages,
+        ))
 }
 
 /// The tallest a long result is while it is not open: five lines.
@@ -1393,7 +1492,36 @@ pub fn scene(s: &mut State, tx: &mut Tx) {
 
 #[cfg(test)]
 mod tests {
-    use super::{DATES, matches, part, with, words};
+    use super::{DATES, matches, page_numbers, part, with, words};
+
+    #[test]
+    fn pages_show_their_neighbours_and_the_ends() {
+        assert_eq!(page_numbers(1, 1), [Some(1)]);
+        assert_eq!(
+            page_numbers(1, 5),
+            [Some(1), Some(2), Some(3), Some(4), Some(5)]
+        );
+        assert_eq!(
+            page_numbers(1, 135),
+            [Some(1), Some(2), Some(3), Some(4), Some(5), None, Some(135)]
+        );
+        assert_eq!(
+            page_numbers(70, 135),
+            [Some(1), None, Some(69), Some(70), Some(71), None, Some(135)]
+        );
+        assert_eq!(
+            page_numbers(135, 135),
+            [
+                Some(1),
+                None,
+                Some(131),
+                Some(132),
+                Some(133),
+                Some(134),
+                Some(135)
+            ]
+        );
+    }
 
     #[test]
     fn a_filter_takes_the_place_of_the_one_before() {

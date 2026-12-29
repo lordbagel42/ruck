@@ -3824,6 +3824,7 @@ dependencies = [
  "ruck-slack",
  "rune",
  "rune-audio",
+ "rune-headless",
  "rune-highlights",
  "rune-notify",
  "rune-psychoscript",
@@ -4151,6 +4152,14 @@ dependencies = [
  "rune-win32",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "rune-headless"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=af2e602af290ded351091bb03aab8a2fccae90db#af2e602af290ded351091bb03aab8a2fccae90db"
+dependencies = [
+ "rune",
 ]
 
 [[package]]

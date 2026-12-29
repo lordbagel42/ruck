@@ -932,3 +932,37 @@ fn other_devices_show_the_draft_of_the_box() {
     let all = window.rt.state.mock.as_ref().unwrap().drafts();
     assert!(all.iter().any(|one| one.contains("mine")));
 }
+
+/// Slack answers for an app small enough to make its preview later: nothing shows until then.
+#[test]
+fn a_pending_preview_shows_no_card() {
+    let mut window = window();
+    window.rt.state.mock.as_ref().unwrap().requests();
+    let url = "https://github.com/an-owner/a-repo";
+    window.rt.paste(url);
+    window.frame();
+    let mut asked = Vec::new();
+    for _ in 0..120 {
+        window.frame();
+        asked.extend(window.rt.state.mock.as_ref().unwrap().requests());
+        if asked.iter().any(|one| one["method"] == "chat.unfurlLink") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        asked.iter().any(|one| one["method"] == "chat.unfurlLink"),
+        "the link was not looked up"
+    );
+    for _ in 0..30 {
+        window.frame();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let key = format!("preview-{url}");
+    let shown = window
+        .rt
+        .elements()
+        .iter()
+        .any(|element| element.key.as_deref() == Some(key.as_str()));
+    assert!(!shown, "a pending preview drew an empty card");
+}

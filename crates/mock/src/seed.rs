@@ -1308,6 +1308,22 @@ fn parts(world: &mut World, channel: &str, now: u64, base: &str) {
         world,
         json!({"user": "USLACKBOT", "text": "", "upload": true, "display_as_bot": true, "files": [email]}),
     );
+    let mut portrait = world.add_file_as(
+        "F0000PORTRAIT",
+        "portrait.mp4",
+        "video/mp4",
+        Content::Bytes(include_bytes!("../assets/portrait.mp4").to_vec()),
+        base,
+    );
+    let url = portrait["url_private"].clone();
+    merge(
+        &mut portrait,
+        json!({"duration_ms": 6000, "mp4": url, "thumb_video": scene("clip"), "thumb_video_w": 180, "thumb_video_h": 320, "original_w": 180, "original_h": 320, "media_display_type": "video"}),
+    );
+    add(
+        world,
+        json!({"user": "UMINA", "text": "The vertical cut", "files": [portrait]}),
+    );
 }
 
 /// What the user keeps: links on a channel, saved messages and pins.

@@ -25,6 +25,17 @@ use crate::own_theme;
 use crate::theme::{self, Chrome, Look, Mode};
 use crate::trail::Trail;
 
+/// Where a message's menu offers to open it, or [`OpenIn::Off`] to keep that line away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenIn {
+    #[default]
+    Off,
+    Slack,
+    Taut,
+    Slick,
+}
+
 /// The app's own settings. Change them in `State::prefs`; `State::poll` saves them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -82,6 +93,8 @@ pub struct Prefs {
     pub stays: bool,
     /// Restart for a downloaded update after a quiet spell.
     pub restart_when_idle: bool,
+    /// Where a message's menu opens it, or nowhere.
+    pub open_in: OpenIn,
     pub seen_welcome: bool,
     /// What opened Slack's links before Ruck did, as the system wrote it.
     pub links_before: Option<String>,
@@ -141,6 +154,7 @@ impl Default for Prefs {
             windows: Vec::new(),
             stays: true,
             restart_when_idle: true,
+            open_in: OpenIn::Off,
             seen_welcome: false,
             links_before: None,
             download_folder: None,

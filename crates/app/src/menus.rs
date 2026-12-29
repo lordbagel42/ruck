@@ -1207,14 +1207,21 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
         &(id.clone(), message.clone()),
         |(channel, message)| plugins::Target::Message(channel, message),
     );
-    rows.push(Row::Line);
-    rows.push(
-        Item::new("Open in Slack", Icon::External, move |s, tx| {
-            let link = link(s, &id, Some(&message));
-            s.browse(&link, tx);
-        })
-        .into(),
-    );
+    let client = s.prefs.open_in;
+    if client != crate::persist::OpenIn::Off {
+        rows.push(Row::Line);
+        let (at, there) = (id.clone(), message.clone());
+        rows.push(
+            Item::new(
+                crate::open_in::label(client),
+                Icon::External,
+                move |s, tx| {
+                    crate::open_in::open(s, &at, &there, tx);
+                },
+            )
+            .into(),
+        );
+    }
     rows
 }
 

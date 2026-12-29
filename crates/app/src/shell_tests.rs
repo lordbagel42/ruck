@@ -90,6 +90,44 @@ fn the_switcher_opens_a_direct_message_in_its_tab() {
 }
 
 #[test]
+fn the_switcher_puts_people_you_talk_to_first() {
+    let mut window = Window::new();
+    window.until("the names are here", |s| {
+        s.store().users().any(|user| user.handle == "ada")
+    });
+    window.run(|s, _| {
+        let at = std::time::Instant::now();
+        let mut store = s.store_mut();
+        let raw = |id: &str, handle: &str, name: &str| {
+            serde_json::json!({
+                "id": id, "name": handle, "real_name": name,
+                "profile": {"real_name": name, "display_name": name},
+            })
+        };
+        let friend =
+            ruck_slack::model::User::from_json(&raw("U0FRIEND", "beaexample", "Bea Example"))
+                .unwrap();
+        let other = ruck_slack::model::User::from_json(&raw("U0OTHER", "bea", "Bea")).unwrap();
+        store.apply(ruck_slack::engine::Event::Users(vec![friend, other]), at);
+        let talk = ruck_slack::model::Channel::from_json(&serde_json::json!({
+            "id": "D0FRIEND", "is_im": true, "user": "U0FRIEND", "is_member": true,
+            "is_open": true, "latest": "1798399211.659479",
+        }))
+        .unwrap();
+        store.apply(ruck_slack::engine::Event::Channel(Box::new(talk)), at);
+    });
+    window.press_with(key('k'), CTRL);
+    window.write("bea");
+    window.press(Key::Enter);
+    assert_eq!(here(&window.rt.state), "Bea Example");
+    // A name with a space is found as well.
+    window.press_with(key('k'), CTRL);
+    window.write("bea example");
+    window.press(Key::Enter);
+    assert_eq!(here(&window.rt.state), "Bea Example");
+}
+
+#[test]
 fn the_search_takes_filters_as_the_user_types_them() {
     let mut window = Window::new();
     let place = here(&window.rt.state);
@@ -315,6 +353,55 @@ fn a_search_menu_stays_open_for_more_than_one_person() {
     window.press(Key::Escape);
     window.click("filter-reset");
     window.until("everyone", |s| s.search.found() == all);
+}
+
+#[test]
+fn search_results_turn_pages_by_number() {
+    let mut window = Window::new();
+    window.press_with(key('g'), CTRL);
+    window.write("the");
+    window.press(Key::Enter);
+    window.until("results", |s| s.search.found() > Some(0));
+    window.frame();
+    let keys = |window: &Window| -> Vec<String> {
+        let elements = window.rt.elements().into_iter();
+        elements.filter_map(|it| it.key).collect()
+    };
+    let keys_now = keys(&window);
+    assert!(keys_now.iter().any(|key| key == "page-2"));
+    assert!(!keys_now.iter().any(|key| key == "more"));
+    let first: Vec<_> = window
+        .rt
+        .state
+        .search
+        .hits
+        .iter()
+        .map(|hit| (hit.channel.clone(), hit.message.ts))
+        .collect();
+    assert_eq!(first.len(), 40);
+    window.click("page-2");
+    let start = first.first().cloned();
+    window.until("the second page", |s| {
+        s.search
+            .hits
+            .first()
+            .map(|hit| (hit.channel.clone(), hit.message.ts))
+            != start
+    });
+    let second: Vec<_> = window
+        .rt
+        .state
+        .search
+        .hits
+        .iter()
+        .map(|hit| (hit.channel.clone(), hit.message.ts))
+        .collect();
+    assert_eq!(second.len(), 40);
+    assert!(first.iter().all(|hit| !second.contains(hit)));
+    window.frame();
+    let keys_now = keys(&window);
+    assert!(keys_now.iter().any(|key| key == "page-prev"));
+    assert!(keys_now.iter().any(|key| key == "page-next"));
 }
 
 #[test]
@@ -650,6 +737,71 @@ fn two_accounts_of_one_workspace_stay_apart() {
     std::fs::remove_dir_all(&data).ok();
 }
 
+/// Signing out of one account of a workspace leaves the other one signed in.
+#[test]
+fn signing_out_of_one_account_leaves_the_other() {
+    let data = std::env::temp_dir().join(format!("ruck-sign-out-account-{}", std::process::id()));
+    std::fs::remove_dir_all(&data).ok();
+    std::fs::create_dir_all(&data).unwrap();
+    let mock = Mock::start(&Options {
+        chatter: false,
+        ..Options::default()
+    });
+    let mock = mock.unwrap();
+    let session = |user: &str| ruck_slack::client::Session {
+        base_url: mock.url(),
+        token: Mock::token(user),
+        cookie: Mock::cookie(user),
+        ..Default::default()
+    };
+    let saved = serde_json::json!({"list": [
+        {"id": "T0MOCK0001", "name": "Test Workspace", "icon": null, "session": session(ME), "user": ME},
+    ]});
+    std::fs::write(data.join("workspaces.json"), saved.to_string()).unwrap();
+    let size = (1280.0, 800.0);
+    let mut window = Window::open(size, None, Some(data.clone()));
+    window.loaded();
+    window.run(|s, tx| {
+        s.set_aside(tx);
+        s.connect(session("UADA"), true);
+    });
+    window.loaded();
+    window.until("both accounts", |s| {
+        s.workspaces.list.len() == 2 && s.places().len() == 2
+    });
+    assert_eq!(*window.rt.state.store().me, *"UADA");
+    window.run(crate::chrome::open_account_menu);
+    window.rt.click_by_role("menuitem", "Sign out of ada");
+    window.frame();
+    let Overlay::Confirm(confirm) = window.rt.state.overlay.as_ref().unwrap() else {
+        panic!("the window asks first");
+    };
+    assert_eq!(confirm.title, "Sign out of ada?");
+    assert!(
+        confirm
+            .text
+            .contains("Your other account in Test Workspace stays signed in."),
+        "{}",
+        confirm.text
+    );
+    window.click("confirm-ok");
+    window.until("the first account is back", |s| {
+        *s.store().me == *ME && s.store().booted
+    });
+    assert_eq!(window.rt.state.places().len(), 1);
+    let ids: Vec<_> = window
+        .rt
+        .state
+        .workspaces
+        .list
+        .iter()
+        .map(|one| one.id.to_string())
+        .collect();
+    assert_eq!(ids, ["T0MOCK0001"]);
+    drop(window);
+    std::fs::remove_dir_all(&data).ok();
+}
+
 #[test]
 fn a_moderator_stops_the_replies_to_a_thread() {
     let mock = Mock::start(&Options {
@@ -703,6 +855,48 @@ fn a_moderator_stops_the_replies_to_a_thread() {
     for window in [&mut admin, &mut other] {
         window.until("the lock", locked);
         assert!(texts(window).iter().any(|text| text == note));
+    }
+}
+
+#[test]
+fn a_message_opens_in_another_client_only_when_the_user_chose_one() {
+    use crate::menus::{self, Target};
+    use crate::persist::OpenIn;
+    let mut window = Window::new();
+    let channel = Id::new("C0001GENERAL");
+    window.run(|s, tx| s.open_channel(&channel, tx));
+    window.until("the messages", |s| {
+        s.store()
+            .timeline("C0001GENERAL")
+            .is_some_and(|known| !known.messages.is_empty())
+    });
+    let ts = window
+        .rt
+        .state
+        .store()
+        .timeline("C0001GENERAL")
+        .unwrap()
+        .messages[0]
+        .ts;
+    let menu = |window: &mut Window| {
+        let channel = channel.clone();
+        window.run(move |s, tx| {
+            menus::open(s, Target::Message { channel, ts }, [400.0, 300.0], tx);
+        });
+        window.frame();
+        let shown = texts(window);
+        window.press(Key::Escape);
+        shown
+    };
+    assert!(!menu(&mut window).iter().any(|text| text == "Open in Slack"));
+    for (client, label) in [
+        (OpenIn::Slack, "Open in Slack"),
+        (OpenIn::Taut, "Open in Taut"),
+        (OpenIn::Slick, "Open in Slick"),
+    ] {
+        window.run(|s, _| s.prefs.open_in = client);
+        let shown = menu(&mut window);
+        assert!(shown.iter().any(|text| text == label), "{shown:?}");
     }
 }
 
@@ -768,6 +962,44 @@ fn a_workspace_admin_can_delete_another_persons_message() {
             .iter()
             .any(|text| text == "Delete message…")
     );
+}
+
+#[test]
+fn a_person_can_delete_a_message_only_they_see() {
+    let mut window = Window::new();
+    let channel = Id::new("C0001GENERAL");
+    window.run(|s, tx| s.open_channel(&channel, tx));
+    window.until("the messages", |s| {
+        s.store()
+            .timeline(&channel)
+            .is_some_and(|known| known.messages.iter().any(|message| message.ephemeral))
+    });
+    let ts = {
+        let store = window.rt.state.store();
+        let timeline = store.timeline(&channel).unwrap();
+        timeline
+            .messages
+            .iter()
+            .find(|message| message.ephemeral)
+            .unwrap()
+            .ts
+    };
+    window.run(|s, tx| {
+        crate::menus::open(
+            s,
+            crate::menus::Target::Message {
+                channel: channel.clone(),
+                ts,
+            },
+            [400.0, 300.0],
+            tx,
+        );
+        crate::menus::pick(s, "Delete message…", tx);
+    });
+    window.click("confirm-ok");
+    window.until("the message is gone", |s| {
+        s.store().message(&channel, ts).is_none()
+    });
 }
 
 /// The newest message of a conversation.
@@ -1357,6 +1589,30 @@ fn the_org_chart_moves_to_another_person() {
     );
 }
 
+#[test]
+fn the_profile_about_me_shows_only_the_fields_of_its_section() {
+    let mut window = Window::new();
+    window.run(|s, tx| s.open_profile(&"UROSA".into(), tx));
+    // The sections come with the people around the person.
+    wait_for_text(&mut window, "Organization");
+    wait_for_text(&mut window, "Shaders, water and skies");
+    let texts = texts(&window);
+    // The workspace keeps this field in another section of the profile.
+    assert!(!texts.iter().any(|text| text == "Office"), "{texts:?}");
+}
+
+#[test]
+fn the_profile_people_section_shows_the_manager() {
+    let mut window = Window::new();
+    let has = |window: &Window, key: &str| {
+        let mut elements = window.rt.elements().into_iter();
+        elements.any(|it| !it.exiting && it.key.as_deref() == Some(key))
+    };
+    window.run(|s, tx| s.open_profile(&"UROSA".into(), tx));
+    wait_for_text(&mut window, "Manager");
+    assert!(has(&window, "profile-person-UCHIYO"));
+}
+
 /// Links that the browser or a second start of Ruck hands over.
 #[test]
 fn a_link_from_outside_opens_its_place() {
@@ -1794,6 +2050,89 @@ fn a_menu_beside_a_menu_stays_at_its_row() {
     }
 }
 
+/// A pointer that crosses the rows of a menu on its way to a submenu keeps that submenu open.
+#[test]
+fn crossing_a_menu_toward_its_submenu_keeps_it_open() {
+    use crate::menus::{self, Item, Row};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let mut window = Window::sized(1200.0, 800.0);
+    window.run(|s, _| s.prefs.zoom = 1);
+    let ran = Rc::new(Cell::new(false));
+    let item_flag = ran.clone();
+    window.run(move |s, tx| {
+        let click = item_flag.clone();
+        let submenu = move |_: &State| -> Vec<Row> {
+            let click = click.clone();
+            (0..6)
+                .map(|at| {
+                    let click = click.clone();
+                    Item::plain(format!("Sub {at}"), move |_, _| click.set(true)).into()
+                })
+                .collect()
+        };
+        let first: Vec<Row> = vec![
+            Item::plain("One", |_, _| {}).into(),
+            Item::more("More", submenu).into(),
+            Item::plain("Three", |_, _| {}).into(),
+            Item::plain("Four", |_, _| {}).into(),
+        ];
+        menus::show(s, first, [200.0, 100.0], tx);
+    });
+    let rect = |window: &Window, key: &str| {
+        window
+            .rt
+            .elements()
+            .into_iter()
+            .find(|it| !it.exiting && it.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no {key}"))
+            .rect
+    };
+    window.frame();
+    let parent = rect(&window, "menu-0-1");
+    let start = [parent[0] + parent[2] * 0.2, parent[1] + parent[3] * 0.5];
+    window.rt.pointer_move(start[0], start[1]);
+    window.frame();
+    window.frame();
+    let sub = rect(&window, "menu-1");
+    assert!(sub[0] >= parent[0] + parent[2] - 1.0, "{sub:?} {parent:?}");
+    let end = [sub[0] + sub[2] * 0.4, sub[1] + sub[3] * 0.6];
+    let mut crossed = false;
+    for step in 1..=10 {
+        let t = step as f32 / 10.0;
+        let x = start[0] + (end[0] - start[0]) * t;
+        let y = start[1] + (end[1] - start[1]) * t;
+        for key in ["menu-0-2", "menu-0-3"] {
+            let r = rect(&window, key);
+            if (r[0]..=r[0] + r[2]).contains(&x) && (r[1]..=r[1] + r[3]).contains(&y) {
+                crossed = true;
+            }
+        }
+        window.rt.pointer_move(x, y);
+        window.frame();
+        assert!(
+            window.rt.find("menu-1").is_some(),
+            "the submenu closed on step {step}"
+        );
+    }
+    assert!(crossed, "the path must cross the rows of the parent menu");
+    // Coming back out of the submenu to another row closes it.
+    let one = rect(&window, "menu-0-0");
+    window
+        .rt
+        .pointer_move(one[0] + one[2] * 0.5, one[1] + one[3] * 0.5);
+    window.frame();
+    assert!(window.rt.find("menu-1").is_none());
+    // The submenu's own item takes a press and runs.
+    window.rt.pointer_move(start[0], start[1]);
+    window.frame();
+    window.frame();
+    assert!(window.rt.find("menu-1").is_some());
+    let item = rect(&window, "menu-1-2");
+    window.click_at(item[0] + item[2] * 0.5, item[1] + item[3] * 0.5);
+    assert!(ran.get());
+}
+
 /// The menu has a few shortcuts of apps. A window finds the others and remembers what ran.
 #[test]
 fn a_shortcut_of_an_app_is_found_by_its_app_and_comes_first_after_it_ran() {
@@ -1903,4 +2242,49 @@ fn a_notification_loads_its_conversation_before_the_click() {
     window.run(|s, tx| s.open_reply(&channel, old, answer, tx));
     wait_for_text(&mut window, "an old thread");
     assert_eq!(asked(&window), Vec::<serde_json::Value>::new());
+}
+
+/// The menu of a section opens at its button, not at the corner of the window.
+#[test]
+fn a_section_menu_opens_at_its_button() {
+    let mut window = Window::new();
+    window.frame();
+    let button = window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|it| it.key.as_deref() == Some("section-more"))
+        .expect("a section has a menu button");
+    let [bx, by, bw, bh] = button.rect;
+    window.click_at(bx + bw / 2.0, by + bh / 2.0);
+    window.frame();
+    let menu = window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|it| it.key.as_deref() == Some("menu"))
+        .expect("the section menu opens");
+    let [mx, my, ..] = menu.rect;
+    assert!(
+        (mx - bx).abs() < 200.0 && (my - (by + bh)).abs() < 30.0,
+        "menu at {mx},{my} for button at {bx},{by},{bw},{bh}"
+    );
+}
+
+#[test]
+fn a_new_channel_prompts_to_add_people_and_suggests_them() {
+    let mut window = Window::new();
+    window.run(crate::create::open);
+    window.write("people-to-add");
+    window.click("create-save");
+    window.click("create-save");
+    window.until("the add-people dialog", |s| {
+        matches!(s.overlay, Some(Overlay::AddPeople))
+    });
+    window.frame();
+    window.write("ada");
+    window.frame();
+    // The suggestion shows inside the dialog, not clipped by its scrolling body.
+    window.click("add-people-to-0");
+    assert_eq!(window.rt.state.invite.people.to.len(), 1);
 }

@@ -424,16 +424,16 @@ fn managers_view(s: &State) -> El {
     let same = now.len() == people.len() && now.iter().all(|user| people.contains(user));
     let mut body = vec![
         quiet("Channel Managers must be existing members of this channel."),
-        MANAGERS.field(
+        MANAGERS.field_in_modal(
             s,
             if ui.people.to.is_empty() {
                 "Select members"
             } else {
                 ""
             },
+            472.0,
         ),
     ];
-    body.extend(MANAGERS.list(s, 472.0));
     body.extend(ui.error.as_deref().map(ui::alert));
     let place = ui::place_name(s, &ui.channel);
     let (title, ok) = if now.is_empty() {
@@ -659,8 +659,7 @@ fn posting_view(s: &State) -> El {
         } else {
             ""
         };
-        body.push(WRITERS.field(s, hint));
-        body.extend(WRITERS.list(s, 472.0));
+        body.push(WRITERS.field_in_modal(s, hint, 472.0));
     }
     // Where everyone may post, everyone may reply.
     if draft.who != Who::Everyone {

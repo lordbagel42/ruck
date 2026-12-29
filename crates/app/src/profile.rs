@@ -41,6 +41,8 @@ pub struct Ui {
     pub seen_as: Option<Eyes>,
     /// The fields that the workspace added to profiles, in its order.
     fields: Vec<Field>,
+    /// The section of the profile that "About me" shows.
+    about_section: Option<String>,
     /// How each person says their name.
     said: FxHashMap<Id, said::Said>,
     /// The lead and the reports of each person.
@@ -61,6 +63,8 @@ pub enum Eyes {
 #[derive(Clone, Debug)]
 struct Field {
     id: String,
+    /// The section of the profile that holds it.
+    section: String,
     label: String,
     hint: String,
     /// `text`, `date`, `link`, `options_list` or `user`.
@@ -77,6 +81,7 @@ impl Field {
         }
         Some(Self {
             id: value["id"].as_str()?.to_owned(),
+            section: text("section_id"),
             label: calm(text("label")),
             hint: calm(text("hint")),
             kind: text("type"),
@@ -650,6 +655,11 @@ fn about(s: &State, user: &User) -> Option<El> {
     let values = s.profile.values.get(&user.id)?;
     let mut lines = Vec::new();
     for field in &s.profile.fields {
+        if let Some(section) = &s.profile.about_section
+            && field.section != *section
+        {
+            continue;
+        }
         let value = values[&field.id]["value"].as_str().unwrap_or_default();
         if value.is_empty() {
             continue;

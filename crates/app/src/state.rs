@@ -599,9 +599,15 @@ impl State {
         notice
     }
 
-    fn apply(&mut self, event: Event, tx: &mut Tx) {
+    pub(crate) fn apply(&mut self, event: Event, tx: &mut Tx) {
         // Data that arrives must not slide into place.
         tx.instant();
+        // A message that the user just took back stays under its red light for a moment.
+        if let Event::Deleted { channel, ts } = &event
+            && messages::holds(self, channel, *ts)
+        {
+            return;
+        }
         let composing = compose::landed(self, &event, tx);
         match &event {
             Event::Search { .. } => search::landed(self, &event),

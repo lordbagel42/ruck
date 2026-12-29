@@ -994,6 +994,11 @@ fn admin_tools_open_in_the_order_chosen() {
     let entries = test.entries(Place::MemberMenu, Target::User(&ada));
     let labels: Vec<_> = entries.iter().map(|entry| entry.label.as_str()).collect();
     assert_eq!(labels, ["Open in Joe", "Open in HCB"]);
+    let bot = test.user("UAPP");
+    assert!(
+        test.entries(Place::MemberMenu, Target::User(&bot))
+            .is_empty()
+    );
     test.press(&entries[1], Target::User(&ada));
     assert!(
         matches!(&test.actions()[0], Action::OpenUrl(url) if url == "https://hcb.example/UADA")

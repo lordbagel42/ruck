@@ -65,7 +65,8 @@ pub fn tick(s: &mut State, now: f64) -> bool {
         s.ask("chat.unfurlLink", params, move |s, result, _| {
             // Many pages have no preview, so an error is not news for the user.
             let found = result.ok().map(|found| found["attachments"][&url].clone());
-            let found = found.filter(|found| found.is_object());
+            let found =
+                found.filter(|found| found.is_object() && found["is_preview_pending"] != true);
             let found = found.map(|found| Attachment::from_json(&found));
             s.composer.preview.pages.insert(url, found);
         });

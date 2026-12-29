@@ -453,6 +453,17 @@ pub fn is_for_one_start(arg: &OsString) -> bool {
     arg == "--hidden" || arg.starts_with("slack:") || arg.starts_with("https:")
 }
 
+/// Puts a build that waits in the place of this one, so that a handover starts it at once.
+/// Returns where the program is after the change.
+pub fn prepare_handover() -> Option<PathBuf> {
+    let now = build()?;
+    let exe = std::env::current_exe().ok()?;
+    let place = Place::of(&exe)?;
+    let exe = place.rename().unwrap_or(exe);
+    place.install(now).ok();
+    Some(exe)
+}
+
 // ---- looking for a build ----
 
 struct Updater {

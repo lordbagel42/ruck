@@ -235,6 +235,8 @@ palette! {
     pinned: alpha(hex(0xf2_c7_44), 0.1), alpha(hex(0xf2_c7_44), 0.2);
     /// The row of a message that the user edits, and the light on one that they jumped to.
     edit_wash: alpha(hex(0xf2_c7_44), 0.2), alpha(hex(0xf2_c7_44), 0.2);
+    /// The light on a message that the user just took back.
+    unsent_wash: alpha(hex(0xd3_30_5d), 0.3), alpha(hex(0xe0_1e_5a), 0.2);
     /// The line above new messages.
     new_line: hex(0xde_4e_2b), hex(0xe0_1e_5a);
     /// What lies under a dialog.

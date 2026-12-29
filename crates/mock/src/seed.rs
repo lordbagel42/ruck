@@ -254,6 +254,7 @@ pub fn world(options: &Options, base: &str) -> World {
                 info["profile"]["phone"] = json!("+351 21 555 0142");
                 info["profile"]["fields"] = json!({
                     "Xf0MANAGER": {"value": "UESME", "alt": ""},
+                    "Xf0OFFICE": {"value": "Lisbon HQ", "alt": ""},
                     "Xf0START": {"value": "2024-03-18", "alt": ""},
                     "Xf0SITE": {"value": "https://example.com/rosa", "alt": "example.com/rosa"},
                     "Xf0ABOUT": {"value": "Shaders, water and skies", "alt": ""},
@@ -1069,7 +1070,9 @@ fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
                 {"type": "rich_text_list", "style": "ordered", "indent": 1, "elements": [
                     {"type": "rich_text_section", "elements": [{"type": "text", "text": "Linux"}]},
                     {"type": "rich_text_section", "elements": [{"type": "text", "text": "macOS"}]}]},
-                {"type": "rich_text_quote", "elements": [{"type": "text", "text": "Ship when it is ready, and not before."}]}]},
+                {"type": "rich_text_quote", "elements": [{"type": "text", "text": "Ship when it is ready, and not before."}]},
+                {"type": "rich_text_divider"},
+                {"type": "rich_text_section", "elements": [{"type": "text", "text": "Sign-off is on Friday."}]}]},
             {"type": "table", "rows": [
                 [{"type": "raw_text", "text": "System"}, {"type": "raw_text", "text": "Owner"}, {"type": "raw_text", "text": "State"}],
                 [{"type": "raw_text", "text": "Linux"}, {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [{"type": "user", "user_id": "UBRAM"}]}]}, {"type": "raw_text", "text": "Done"}],
@@ -1307,6 +1310,22 @@ fn parts(world: &mut World, channel: &str, now: u64, base: &str) {
     add(
         world,
         json!({"user": "USLACKBOT", "text": "", "upload": true, "display_as_bot": true, "files": [email]}),
+    );
+    let mut portrait = world.add_file_as(
+        "F0000PORTRAIT",
+        "portrait.mp4",
+        "video/mp4",
+        Content::Bytes(include_bytes!("../assets/portrait.mp4").to_vec()),
+        base,
+    );
+    let url = portrait["url_private"].clone();
+    merge(
+        &mut portrait,
+        json!({"duration_ms": 6000, "mp4": url, "thumb_video": scene("clip"), "thumb_video_w": 180, "thumb_video_h": 320, "original_w": 180, "original_h": 320, "media_display_type": "video"}),
+    );
+    add(
+        world,
+        json!({"user": "UMINA", "text": "The vertical cut", "files": [portrait]}),
     );
 }
 

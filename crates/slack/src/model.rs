@@ -1259,6 +1259,9 @@ pub struct Usergroup {
     /// The channels that its people come into by themselves.
     #[serde(default)]
     pub channels: Vec<Id>,
+    /// The people in it, when Slack sends them with it.
+    #[serde(default)]
+    pub members: Vec<Id>,
 }
 
 impl Usergroup {
@@ -1278,6 +1281,12 @@ impl Usergroup {
                 .filter_map(|kind| value["prefs"][*kind].as_array())
                 .flatten()
                 .filter_map(|id| Some(Id::new(id.as_str()?)))
+                .collect(),
+            members: value["users"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(Id::new))
                 .collect(),
         })
         .filter(|group| !group.handle.is_empty() && value["date_delete"].as_u64().unwrap_or(0) == 0)

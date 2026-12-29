@@ -786,6 +786,7 @@ fn the_host_removes_an_outsider_and_ends_the_huddle_for_everyone() {
             .any(|one| one.id == place)
     );
     window.run(|s, tx| super::enter(s, &place, tx));
+    window.click("confirm-ok");
     window.until("three people", |s| count(s) == 3);
     let labels = |s: &State, user: &str| {
         let rows = super::window::tile_rows(s, &Id::new(user)).into_iter();
@@ -843,6 +844,35 @@ fn a_huddle_sounds_until_the_user_mutes_it() {
     window.run(|s, _| drop(s.store_mut().set_pref("mute_huddle_sounds", true)));
     window.click("bar-leave");
     assert_eq!(heard(&window), [true, false], "all sounds are off");
+}
+
+#[test]
+fn joining_a_running_huddle_asks_first() {
+    let mut window = Window::new();
+    let channel = general(&window);
+    window.run(|s, tx| s.open_channel(&channel, tx));
+    let mock = window.rt.state.mock.as_ref().unwrap();
+    mock.come("UADA", &channel, Voice::Tone(300.0), false);
+    window.until("a huddle to join", |s| s.store().huddle(&channel).is_some());
+    window.click("huddle");
+    assert!(
+        window.rt.state.huddle.live.is_none(),
+        "joined without asking"
+    );
+    assert!(matches!(
+        window.rt.state.overlay,
+        Some(crate::overlay::Overlay::Confirm(_))
+    ));
+    window.click("confirm-cancel");
+    assert!(window.rt.state.huddle.live.is_none());
+    window.click("huddle");
+    window.click("confirm-ok");
+    window.until("the user joins", |s| {
+        s.huddle
+            .live
+            .as_ref()
+            .is_some_and(|live| live.link == Link::Good)
+    });
 }
 
 #[test]

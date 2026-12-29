@@ -52,6 +52,7 @@ mod menus;
 mod messages;
 mod mobile;
 mod notify;
+mod open_in;
 mod org_chart;
 mod overlay;
 mod own_theme;
@@ -144,11 +145,8 @@ pub fn app(launch: Launch) -> App<State> {
     if let Some(frame) = frame {
         app = app.window_placement(frame.into());
     }
-    // Slack's stylesheet turns off the smoothing of macOS, which makes light text on a dark
-    // background look bolder.
-    #[cfg(target_os = "macos")]
-    {
-        app = app.font_smoothing(rune::FontSmoothing::Off);
+    if let Some(mode) = smoothing() {
+        app = app.font_smoothing(mode);
     }
     if hidden {
         app = app.windowless();
@@ -176,6 +174,37 @@ pub fn app(launch: Launch) -> App<State> {
             let loaded = s.pictures.is_idle() && !s.store().is_wanting();
             s.scene.is_none() && !s.huddle.stages && loaded
         })
+}
+
+/// How the app rasterises text, where Rune's default is not what Slack's client draws.
+fn smoothing() -> Option<rune::FontSmoothing> {
+    // Slack's stylesheet turns off the smoothing of macOS, which makes light text on a dark
+    // background look bolder.
+    #[cfg(target_os = "macos")]
+    {
+        Some(rune::FontSmoothing::Off)
+    }
+    // Chromium, and so Slack's desktop client, draws Linux text with FreeType's light autohinter
+    // on whole-pixel pens. Unhinted outlines look uneven at fractional scales such as 1.25x.
+    #[cfg(target_os = "linux")]
+    {
+        Some(rune::FontSmoothing::Hinted)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn text_is_rasterised_as_slacks_client_does() {
+        #[cfg(target_os = "macos")]
+        assert_eq!(super::smoothing(), Some(rune::FontSmoothing::Off));
+        #[cfg(target_os = "linux")]
+        assert_eq!(super::smoothing(), Some(rune::FontSmoothing::Hinted));
+    }
 }
 
 /// macOS lets a process have 256 files and sockets open until it asks for more. A few workspaces

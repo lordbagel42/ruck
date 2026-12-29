@@ -23,8 +23,8 @@ use crate::huddles::{Entry, Huddle};
 use crate::id::{Id, Ts};
 use crate::model::{
     AppAction, Boot, Channel, ChannelKind, ChannelPrefs, Command, Count, CustomEmoji, Draft,
-    Extras, Message, SearchHit, Section, Team, ThreadPreview, ThreadsState, User, Usergroup, View,
-    decode_each,
+    Extras, File, Message, SearchHit, Section, Team, ThreadPreview, ThreadsState, User, Usergroup,
+    View, decode_each,
 };
 use crate::otel::{self, Context, Span};
 use crate::{guard, report, trace};
@@ -390,6 +390,8 @@ pub enum Event {
     /// A page of all custom emoji came. This is the marker of the next one.
     EmojiPage(Option<String>),
     Users(Vec<User>),
+    /// Files that the messages had only as placeholders.
+    Files(Vec<File>),
     /// Another company, whose people write here.
     Company(Team),
     Channel(Box<Channel>),
@@ -617,6 +619,8 @@ pub struct Found {
     pub hits: Vec<SearchHit>,
     /// How many there are on all pages.
     pub total: u32,
+    /// How many pages there are.
+    pub pages: u32,
 }
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -1707,7 +1711,11 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             params.extend(only.iter().map(|(name, value)| (*name, value.as_str())));
             let found = client.call("search.modules.messages", &params).await;
             let result = found.map(|found| {
-                let total = found["pagination"]["total_count"].as_u64().unwrap_or(0) as u32;
+                let pagination = &found["pagination"];
+                let total = pagination["total_count"].as_u64().unwrap_or(0) as u32;
+                let pages = pagination["page_count"]
+                    .as_u64()
+                    .map_or_else(|| total.div_ceil(40), |pages| pages as u32);
                 let hits = found["items"].as_array().into_iter().flatten();
                 let hits = hits.filter_map(|hit| {
                     let channel = &hit["channel"];
@@ -1720,6 +1728,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 Found {
                     hits: hits.collect(),
                     total,
+                    pages,
                 }
             });
             out.send(Event::Search {
@@ -2464,7 +2473,18 @@ async fn finder(
 fn find(client: &Client, mut wanted: Vec<Id>, socket: &UnboundedSender<Signal>, out: &Out) {
     let mut take =
         |first: &[char]| -> Vec<Id> { wanted.extract_if(.., |id| id.starts_with(first)).collect() };
-    let (companies, groups, emoji) = (take(&['T', 'E']), take(&['S']), take(&[':']));
+    let (companies, groups, emoji, files) =
+        (take(&['T', 'E']), take(&['S']), take(&[':']), take(&['F']));
+    for id in files {
+        let (client, out) = (client.clone(), out.clone());
+        otel::spawn(async move {
+            if let Ok(info) = client.call("files.info", &[("file", id.as_str())]).await
+                && let Some(file) = serde_json::from_value::<File>(info["file"].clone()).ok()
+            {
+                out.send(Event::Files(vec![file]));
+            }
+        });
+    }
     for ids in companies.chunks(USERS_PER_CALL) {
         let (client, out, ids) = (client.clone(), out.clone(), ids.join(","));
         otel::spawn(async move {
@@ -2480,7 +2500,11 @@ fn find(client: &Client, mut wanted: Vec<Id>, socket: &UnboundedSender<Signal>, 
         });
     }
     for ids in groups.chunks(USERS_PER_CALL) {
-        let (client, out, args) = (client.clone(), out.clone(), json!({"ids": ids}));
+        let (client, out, args) = (
+            client.clone(),
+            out.clone(),
+            json!({"ids": ids, "include_users": true}),
+        );
         otel::spawn(async move {
             let found = found(&client, "usergroups/info", args).await;
             out.send(Event::Usergroups(usergroups(&found["results"])));

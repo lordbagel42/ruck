@@ -116,6 +116,11 @@ pub enum Inline {
     Broadcast(Broadcast),
     /// A shortcode without colons, with its skin tone as `name::skin-tone-2`.
     Emoji(String),
+    /// An emoji with the picture Slack sent for it, which can belong to another workspace.
+    EmojiPicture {
+        name: String,
+        url: String,
+    },
     /// Unix seconds, Slack's date format and the fallback text.
     Date {
         secs: i64,
@@ -416,7 +421,7 @@ pub fn cut(content: &[Block], mut chars: usize, mut lines: usize) -> Option<Body
                     Inline::Link { url, label, .. } => {
                         label.as_deref().unwrap_or(url).chars().count()
                     }
-                    Inline::Emoji(_) => 1,
+                    Inline::Emoji(_) | Inline::EmojiPicture { .. } => 1,
                     _ => 10,
                 };
                 out.push(item.clone());
@@ -513,7 +518,10 @@ pub fn plain_text(body: &[Block], mut name: impl FnMut(&Inline) -> String) -> St
             match item {
                 Inline::Text(text, _) => out.push_str(text),
                 Inline::Link { url, label, .. } => out.push_str(label.as_deref().unwrap_or(url)),
-                Inline::Emoji(shortcode) => match emoji::unicode(shortcode) {
+                Inline::Emoji(shortcode)
+                | Inline::EmojiPicture {
+                    name: shortcode, ..
+                } => match emoji::unicode(shortcode) {
                     Some(glyph) => out.push_str(&glyph),
                     None => {
                         out.push(':');
@@ -837,6 +845,7 @@ fn rich_element(element: &Value, out: &mut Body) {
             }
         }
         "rich_text_quote" => out.push(Block::Quote(items())),
+        "rich_text_divider" => out.push(Block::Divider),
         "rich_text_header" => out.push(Block::Heading {
             level: element["level"].as_u64().unwrap_or(1).clamp(1, 3) as u8,
             items: items(),
@@ -900,10 +909,14 @@ fn rich_inline(value: &Value) -> Option<Inline> {
         },
         "emoji" => {
             let name = str_of(value, "name");
-            Inline::Emoji(match value["skin_tone"].as_u64() {
+            let name = match value["skin_tone"].as_u64() {
                 Some(tone) => format!("{name}::skin-tone-{tone}"),
                 None => name.to_owned(),
-            })
+            };
+            match opt(value, "display_url") {
+                Some(url) => Inline::EmojiPicture { name, url },
+                None => Inline::Emoji(name),
+            }
         }
         "canvas" => Inline::Canvas(Id::new(&opt(value, "file_id")?), style),
         "color" => Inline::Text(opt(value, "value")?, style),
@@ -1064,13 +1077,21 @@ pub(crate) fn push_text(out: &mut Vec<Inline>, text: &str, style: Style) {
         return;
     }
     let text = unescape(text);
-    if let Some(Inline::Text(last, last_style)) = out.last_mut()
-        && *last_style == style
-    {
-        last.push_str(&text);
-        return;
+    for part in emoji::split_glyphs(&text) {
+        match part {
+            Err(name) => out.push(Inline::Emoji(name)),
+            Ok(part) if !part.is_empty() => {
+                if let Some(Inline::Text(last, last_style)) = out.last_mut()
+                    && *last_style == style
+                {
+                    last.push_str(part);
+                } else {
+                    out.push(Inline::Text(part.to_owned(), style));
+                }
+            }
+            Ok(_) => {}
+        }
     }
-    out.push(Inline::Text(text, style));
 }
 
 /// The end of a `*bold*`-style span whose marker is at `start`, or `None` for a plain character.
@@ -1421,7 +1442,7 @@ impl Writer {
                 Inline::Broadcast(kind) => {
                     self.put(&format!("<!{}>", kind.name()), Style::default());
                 }
-                Inline::Emoji(name) => {
+                Inline::Emoji(name) | Inline::EmojiPicture { name, .. } => {
                     // An emoji carries no style, but it does not end one either.
                     let style = self.open.iter().fold(Style::default(), |all, (bit, _)| {
                         if *bit == Style::CODE {
@@ -1641,7 +1662,10 @@ fn write_inline(item: &Inline) -> Value {
             json!({"type": "broadcast", "range": kind.name()}),
             Style::default(),
         ),
-        Inline::Emoji(shortcode) => {
+        Inline::Emoji(shortcode)
+        | Inline::EmojiPicture {
+            name: shortcode, ..
+        } => {
             let (name, tone) = match shortcode.split_once("::skin-tone-") {
                 Some((name, tone)) => (name, tone.parse::<u8>().ok()),
                 None => (shortcode.as_str(), None),
@@ -1765,6 +1789,7 @@ mod tests {
             {"type": "rich_text_list", "style": "ordered", "indent": 1, "offset": 4, "elements": [
                 {"type": "rich_text_section", "elements": [{"type": "text", "text": "x", "style": {"bold": true}}]},
             ]},
+            {"type": "rich_text_divider"},
         ]}]);
         assert_eq!(
             parse(&blocks, "fallback"),
@@ -1779,7 +1804,29 @@ mod tests {
                     start: 5,
                     items: vec![vec![text("x", Style::BOLD)]]
                 },
+                Block::Divider,
             ]
+        );
+    }
+
+    #[test]
+    fn emoji_keep_the_picture_slack_sent_for_them() {
+        let url = "https://emoji.slack-edge.com/T0ACME0001/badge/abc.png";
+        let blocks = json!([{"type": "rich_text", "elements": [
+            {"type": "rich_text_section", "elements": [
+                {"type": "emoji", "name": "heart", "unicode": "2764-fe0f"},
+                {"type": "emoji", "name": "badge", "display_team_id": "E0ACME0001", "display_url": url},
+            ]},
+        ]}]);
+        assert_eq!(
+            parse(&blocks, ""),
+            vec![Block::Text(vec![
+                Inline::Emoji("heart".into()),
+                Inline::EmojiPicture {
+                    name: "badge".into(),
+                    url: url.into()
+                },
+            ])]
         );
     }
 

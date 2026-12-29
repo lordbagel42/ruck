@@ -277,13 +277,14 @@ pub fn enter_from(s: &mut State, channel: &Id, thread: Option<Ts>, tx: &mut Tx) 
     if is_in(s, channel) {
         return show_window(s, tx);
     }
-    let (runs, members, warns) = {
+    let (runs, members, warns, preview) = {
         let store = s.store();
         let known = store.channel(channel);
         (
             store.huddle(channel).is_some(),
             known.and_then(|known| known.members).unwrap_or(0),
             store.pref_on("huddles_show_shouty_rooster", false),
+            store.pref_on(lobby::PREF, true),
         )
     };
     let place = crate::ui::place_name(s, channel);
@@ -299,11 +300,17 @@ pub fn enter_from(s: &mut State, channel: &Id, thread: Option<Ts>, tx: &mut Tx) 
             format!("{place} has {members} members. They all see that a huddle is happening."),
             "Start huddle",
         ))
+    } else if runs && !preview {
+        Some((
+            "Join huddle?",
+            format!("Join the huddle in {place}?"),
+            "Join",
+        ))
     } else {
         None
     };
     let Some((title, text, ok)) = ask else {
-        return if s.store().pref_on(lobby::PREF, true) {
+        return if preview {
             lobby::open(s, channel, thread, tx);
         } else {
             go_in(s, channel, thread, tx);

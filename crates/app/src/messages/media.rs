@@ -30,6 +30,10 @@ const BLIND: f64 = 1.5;
 /// The longest that it waits for, in seconds of the video.
 const MOST: f64 = 32.0;
 const SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+/// The narrowest video whose bar holds the volume button.
+const VOLUME_ROOM: f32 = 170.0;
+/// The narrowest video whose bar holds the volume button and the speed.
+const SPEED_ROOM: f32 = 210.0;
 
 const BARS: usize = 42;
 const BAR: f32 = 3.0;
@@ -70,6 +74,9 @@ struct Playing {
     speed: f32,
     /// Where the user drags the time to.
     target: Option<f64>,
+    /// Where a new player starts and whether it plays, after the user goes elsewhere while the
+    /// file is still on its way.
+    start: Option<(f64, bool)>,
     /// Grows when the message must draw again.
     version: u64,
     /// The time in tenths of a second and whether it moves, as the message shows them.
@@ -117,20 +124,24 @@ impl Playing {
     }
 
     fn go(&mut self, to: f64) {
+        let length = self.length();
+        let plays = self.waits || self.player.as_ref().is_none_or(Player::is_playing);
+        if self.film.end().is_none() && length > 0.0 {
+            // A player reading the stream cannot move to bytes that are not here: wake whatever
+            // read it waits on and drop it, then start a new one where the user went.
+            let old = self.player.take();
+            self.film.go(to / length);
+            drop(old);
+            self.start = Some((to, plays));
+            self.waits = false;
+            self.need = START;
+            return;
+        }
         let Some(player) = &self.player else {
             return;
         };
-        let length = self.length();
-        let plays = self.waits || player.is_playing();
         player.seek(to);
-        if self.film.end().is_none() && length > 0.0 {
-            self.film.go(to / length);
-            self.need = START;
-            self.waits = plays && self.film.ahead(to / length) * length < START;
-            if self.waits {
-                player.pause();
-            }
-        }
+        self.waits = false;
     }
 
     fn length(&self) -> f64 {
@@ -140,7 +151,9 @@ impl Playing {
 
     fn time(&self) -> f64 {
         let time = || self.player.as_ref().map_or(0.0, Player::time);
-        self.target.unwrap_or_else(time)
+        self.target
+            .or_else(|| self.start.map(|(at, _)| at))
+            .unwrap_or_else(time)
     }
 
     fn progress(&self) -> f32 {
@@ -251,6 +264,7 @@ pub fn toggle(s: &mut State, spot: &Spot, ts: Ts, file: &File) {
         need: START,
         speed: 1.0,
         target: None,
+        start: None,
         version: 0,
         shown: (0, true),
     });
@@ -357,7 +371,13 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 }
                 player.set_muted(muted);
                 player.set_rate(playing.speed);
-                player.play();
+                let restart = playing.start.take();
+                if let Some((at, _)) = restart {
+                    player.seek(at);
+                }
+                if restart.is_none_or(|(_, play)| play) {
+                    player.play();
+                }
                 otel::event("player", |span| {
                     span.set("file", &playing.file.id)
                         .set("complete", end.is_some());
@@ -528,8 +548,8 @@ fn track(progress: f32) -> El {
     )
 }
 
-/// The controls of a video, over its lower edge. `spot` is `None` over the whole window.
-pub fn controls(s: &State, file: &File, place: &str) -> El {
+/// The controls of a video, over its lower edge. `width` is the room across them.
+pub fn controls(s: &State, file: &File, place: &str, width: f32) -> El {
     let playing = s.messages.media.playing.as_ref();
     let playing = playing.filter(|playing| playing.file.id == file.id);
     let white = theme::white(1.0);
@@ -538,9 +558,12 @@ pub fn controls(s: &State, file: &File, place: &str) -> El {
         return line;
     };
     line = line.child(track(playing.progress()));
+    if width < VOLUME_ROOM {
+        return line;
+    }
     let muted = s.messages.media.muted;
     let volume = if muted { Icon::VolumeOff } else { Icon::Volume };
-    line.child(
+    line = line.child(
         el().key(format!("volume-{place}"))
             .role("button")
             .label(if muted { "Unmute" } else { "Mute" })
@@ -559,8 +582,11 @@ pub fn controls(s: &State, file: &File, place: &str) -> El {
                 }
                 touch(s);
             }),
-    )
-    .child(speed(Some(playing), place, white))
+    );
+    if width < SPEED_ROOM {
+        return line;
+    }
+    line.child(speed(Some(playing), place, white))
 }
 
 /// The time of a video, with the sign of what a press does.
@@ -580,12 +606,12 @@ pub fn clock(s: &State, file: &File) -> El {
     files::pill(icon, &when::length(time))
 }
 
-/// A video in a message. `picture` is its place with a frame of it.
-pub fn video(s: &State, spot: &Spot, ts: Ts, file: &File, picture: El) -> El {
+/// A video in a message. `picture` is its place with a frame of it, `width` the room across it.
+pub fn video(s: &State, spot: &Spot, ts: Ts, file: &File, picture: El, width: f32) -> El {
     let playing = s.messages.media.at(spot, ts, &file.id);
     let place = format!("{}-{}", file.id, spot.key(ts));
     let large = is_large(s);
-    let mut out = picture;
+    let mut out = picture.clip_rounded(8.0);
     if let Some(player) = playing.and_then(|p| p.player.as_ref()).filter(|_| !large) {
         let mut screen = el()
             .key("screen")
@@ -607,7 +633,7 @@ pub fn video(s: &State, spot: &Spot, ts: Ts, file: &File, picture: El) -> El {
     let bar = if playing.is_some() {
         // The controls hold presses that are for them.
         bar.child(
-            controls(s, file, &place)
+            controls(s, file, &place, width)
                 .grow(1.0)
                 .shrink()
                 .group_opacity(0.0, 1.0),

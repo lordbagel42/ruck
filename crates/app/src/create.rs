@@ -7,7 +7,7 @@ use crate::icons::Icon;
 use crate::overlay::{self, Overlay};
 use crate::state::State;
 use crate::ui::{self, Look};
-use crate::{details, settings, theme};
+use crate::{invite, settings, theme};
 
 /// The longest name that Slack takes.
 const LONGEST: usize = 80;
@@ -85,7 +85,7 @@ fn save(s: &mut State, _: &mut Tx) {
                 }
                 overlay::close(s, tx);
                 s.open_channel(&id, tx);
-                details::open(s, &id, details::Tab::Members, tx);
+                invite::open_people(s, &id, tx);
             }
             Err(error) => {
                 // Slack's words are about the name.

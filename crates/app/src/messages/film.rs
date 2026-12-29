@@ -384,13 +384,9 @@ impl ByteStream for Film {
                 break here;
             }
             if got.turn != turn {
-                // The player goes elsewhere and drops these bytes. Only macOS does not take a read
-                // without bytes for the end of the video.
-                if cfg!(target_os = "macos") {
-                    return Ok(0);
-                }
-                dst.fill(0);
-                return Ok(dst.len());
+                // The player goes elsewhere and drops these bytes. Making up zeros here would
+                // hand a player bytes that are not in the file.
+                return Ok(0);
             }
             got.wanted = Some(here);
             got = self.news.wait(got).unwrap_or_else(PoisonError::into_inner);
@@ -485,5 +481,42 @@ mod tests {
         assert_eq!(film.read_at(sent.len() as u64, &mut [0]).unwrap(), 0);
         drop(film);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_read_that_a_jump_interrupts_gets_no_bytes() {
+        let window = Window::new();
+        let state = &window.rt.state;
+        let engine = state.engine.as_ref().unwrap();
+        let (client, runtime) = (engine.client().clone(), engine.spawner().unwrap());
+        let sent = phone_video();
+        let file = NewFile {
+            name: "a.mp4".into(),
+            description: String::new(),
+            bytes: sent.clone(),
+            kind: None,
+        };
+        let ids = runtime.block_on(client.upload(vec![file], |_| {})).unwrap();
+        let mock = state.mock.as_ref().unwrap();
+        let url = format!("{}/files/{}/a.mp4", mock.url(), ids[0]);
+        mock.trickle(1_000_000);
+        let film = Arc::new(Film::new("mp4"));
+        let _work = runtime.spawn(film.clone().fetch(client, url));
+        let start = Instant::now();
+        while !film.has_index() || film.ahead(0.0) < 0.1 {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let reader = film.clone();
+        let read = std::thread::spawn(move || {
+            let mut out = vec![7; 64];
+            let count = reader.read_at(2_500_000, &mut out).unwrap();
+            (count, out)
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        film.go(0.9);
+        let (count, out) = read.join().unwrap();
+        assert_eq!(count, 0, "a jump gave the player bytes that are not here");
+        assert!(out.iter().all(|byte| *byte == 7));
     }
 }

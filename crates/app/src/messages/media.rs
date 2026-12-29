@@ -74,6 +74,9 @@ struct Playing {
     speed: f32,
     /// Where the user drags the time to.
     target: Option<f64>,
+    /// Where a new player starts and whether it plays, after the user goes elsewhere while the
+    /// file is still on its way.
+    start: Option<(f64, bool)>,
     /// Grows when the message must draw again.
     version: u64,
     /// The time in tenths of a second and whether it moves, as the message shows them.
@@ -121,20 +124,24 @@ impl Playing {
     }
 
     fn go(&mut self, to: f64) {
+        let length = self.length();
+        let plays = self.waits || self.player.as_ref().is_none_or(Player::is_playing);
+        if self.film.end().is_none() && length > 0.0 {
+            // A player reading the stream cannot move to bytes that are not here: wake whatever
+            // read it waits on and drop it, then start a new one where the user went.
+            let old = self.player.take();
+            self.film.go(to / length);
+            drop(old);
+            self.start = Some((to, plays));
+            self.waits = false;
+            self.need = START;
+            return;
+        }
         let Some(player) = &self.player else {
             return;
         };
-        let length = self.length();
-        let plays = self.waits || player.is_playing();
         player.seek(to);
-        if self.film.end().is_none() && length > 0.0 {
-            self.film.go(to / length);
-            self.need = START;
-            self.waits = plays && self.film.ahead(to / length) * length < START;
-            if self.waits {
-                player.pause();
-            }
-        }
+        self.waits = false;
     }
 
     fn length(&self) -> f64 {
@@ -144,7 +151,9 @@ impl Playing {
 
     fn time(&self) -> f64 {
         let time = || self.player.as_ref().map_or(0.0, Player::time);
-        self.target.unwrap_or_else(time)
+        self.target
+            .or_else(|| self.start.map(|(at, _)| at))
+            .unwrap_or_else(time)
     }
 
     fn progress(&self) -> f32 {
@@ -255,6 +264,7 @@ pub fn toggle(s: &mut State, spot: &Spot, ts: Ts, file: &File) {
         need: START,
         speed: 1.0,
         target: None,
+        start: None,
         version: 0,
         shown: (0, true),
     });
@@ -361,7 +371,13 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 }
                 player.set_muted(muted);
                 player.set_rate(playing.speed);
-                player.play();
+                let restart = playing.start.take();
+                if let Some((at, _)) = restart {
+                    player.seek(at);
+                }
+                if restart.is_none_or(|(_, play)| play) {
+                    player.play();
+                }
                 otel::event("player", |span| {
                     span.set("file", &playing.file.id)
                         .set("complete", end.is_some());

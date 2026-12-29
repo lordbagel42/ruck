@@ -1475,6 +1475,18 @@ fn the_org_chart_moves_to_another_person() {
     );
 }
 
+#[test]
+fn the_profile_about_me_shows_only_the_fields_of_its_section() {
+    let mut window = Window::new();
+    window.run(|s, tx| s.open_profile(&"UROSA".into(), tx));
+    // The sections come with the people around the person.
+    wait_for_text(&mut window, "Organization");
+    wait_for_text(&mut window, "Shaders, water and skies");
+    let texts = texts(&window);
+    // The workspace keeps this field in another section of the profile.
+    assert!(!texts.iter().any(|text| text == "Office"), "{texts:?}");
+}
+
 /// Links that the browser or a second start of Ruck hands over.
 #[test]
 fn a_link_from_outside_opens_its_place() {

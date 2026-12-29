@@ -707,6 +707,48 @@ fn a_moderator_stops_the_replies_to_a_thread() {
 }
 
 #[test]
+fn a_message_opens_in_another_client_only_when_the_user_chose_one() {
+    use crate::menus::{self, Target};
+    use crate::persist::OpenIn;
+    let mut window = Window::new();
+    let channel = Id::new("C0001GENERAL");
+    window.run(|s, tx| s.open_channel(&channel, tx));
+    window.until("the messages", |s| {
+        s.store()
+            .timeline("C0001GENERAL")
+            .is_some_and(|known| !known.messages.is_empty())
+    });
+    let ts = window
+        .rt
+        .state
+        .store()
+        .timeline("C0001GENERAL")
+        .unwrap()
+        .messages[0]
+        .ts;
+    let menu = |window: &mut Window| {
+        let channel = channel.clone();
+        window.run(move |s, tx| {
+            menus::open(s, Target::Message { channel, ts }, [400.0, 300.0], tx);
+        });
+        window.frame();
+        let shown = texts(window);
+        window.press(Key::Escape);
+        shown
+    };
+    assert!(!menu(&mut window).iter().any(|text| text == "Open in Slack"));
+    for (client, label) in [
+        (OpenIn::Slack, "Open in Slack"),
+        (OpenIn::Taut, "Open in Taut"),
+        (OpenIn::Slick, "Open in Slick"),
+    ] {
+        window.run(|s, _| s.prefs.open_in = client);
+        let shown = menu(&mut window);
+        assert!(shown.iter().any(|text| text == label), "{shown:?}");
+    }
+}
+
+#[test]
 fn a_workspace_admin_can_delete_another_persons_message() {
     let mock = Mock::start(&Options {
         chatter: false,

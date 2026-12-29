@@ -1034,10 +1034,22 @@ pub fn picture(pictures: &Pictures, url: &str, size: f32) -> El {
 
 /// The name to show for the author of a message.
 pub fn author(s: &State, message: &Message) -> String {
-    match (&message.username, &message.user) {
-        (Some(name), _) => name.clone(),
-        (None, Some(user)) => s.user_name(user).to_string(),
-        (None, None) => message.app_name.clone().unwrap_or_default(),
+    let bot = {
+        let store = s.store();
+        message.bot_id.is_some()
+            || message.subtype.as_deref() == Some("bot_message")
+            || message
+                .user
+                .as_ref()
+                .and_then(|user| store.user(user))
+                .is_some_and(|user| user.is_bot)
+    };
+    if let Some(name) = message.username.as_ref().filter(|_| bot) {
+        return name.clone();
+    }
+    match &message.user {
+        Some(user) => s.user_name(user).to_string(),
+        None => message.app_name.clone().unwrap_or_default(),
     }
 }
 

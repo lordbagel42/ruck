@@ -313,6 +313,26 @@ fn a_search_narrows_down_and_opens_a_message() {
     assert!(shown(&window, "rosa"));
 }
 
+#[test]
+fn a_search_result_names_a_person_by_display_name_not_username() {
+    let mut window = Window::new();
+    let message = serde_json::json!({"user": "UUMA", "text": "quixotic zephyr"});
+    window
+        .rt
+        .state
+        .mock
+        .as_ref()
+        .unwrap()
+        .say("C0007DESIGN", message);
+    window.press_with(key('g'), CTRL);
+    window.write("quixotic");
+    window.press(Key::Enter);
+    window.until("results", |s| s.search.found() > Some(0));
+    wait_for_text(&mut window, "Uma Joshi");
+    let shown = texts(&window);
+    assert!(!shown.iter().any(|it| it == "uma"), "{shown:?}");
+}
+
 /// Draws until a text shows, for names that Slack has to look up.
 fn wait_for_text(window: &mut Window, text: &str) {
     for _ in 0..500 {

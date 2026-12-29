@@ -2362,6 +2362,12 @@ fn search(world: &World, me: &str, query: &str, params: &Params) -> Value {
                     if message.get("thread_ts") == message.get("ts") {
                         message.remove("thread_ts");
                     }
+                    // Slack's search names the author by handle in every result.
+                    if message.get("username").is_none()
+                        && let Some(user) = world.users.get(author)
+                    {
+                        message.insert("username".into(), user["name"].clone());
+                    }
                 }
                 let hit = json!({
                     "iid": format!("{id}-{at}"),

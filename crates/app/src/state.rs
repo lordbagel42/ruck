@@ -599,9 +599,15 @@ impl State {
         notice
     }
 
-    fn apply(&mut self, event: Event, tx: &mut Tx) {
+    pub(crate) fn apply(&mut self, event: Event, tx: &mut Tx) {
         // Data that arrives must not slide into place.
         tx.instant();
+        // A message that the user just took back stays under its red light for a moment.
+        if let Event::Deleted { channel, ts } = &event
+            && messages::holds(self, channel, *ts)
+        {
+            return;
+        }
         let composing = compose::landed(self, &event, tx);
         match &event {
             Event::Search { .. } => search::landed(self, &event),
@@ -1084,12 +1090,11 @@ impl State {
         notify::clear(self, channel);
         let cmd = self.store_mut().open(channel);
         self.send(cmd);
-        let uncounted = {
+        let counted = {
             let store = self.store();
-            let known = store.channel(channel);
-            known.is_some_and(|known| !known.is_dm() && known.members.is_none())
+            store.channel(channel).is_some_and(|known| !known.is_dm())
         };
-        if uncounted {
+        if counted {
             self.send(Cmd::CountMembers(channel.clone()));
         }
         self.show_channel(channel, tx);

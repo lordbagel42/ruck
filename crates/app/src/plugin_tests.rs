@@ -778,6 +778,29 @@ fn human_count_leaves_out_apps() {
 }
 
 #[test]
+fn human_count_learns_who_comes_and_goes_without_a_member_count() {
+    let mut test = Test::one("HumanCount", json!({}));
+    let general = test.channel("CGEN");
+    assert_eq!(test.plugins().channel_count(&general), None);
+    let asked = test.answer(|_| Ok(json!({"counts": {"people": 2, "apps": 0, "guests": 0}})));
+    assert_eq!(asked.len(), 1);
+    let unknown = Channel {
+        members: None,
+        ..general
+    };
+    assert_eq!(test.plugins().channel_count(&unknown), Some(2));
+    test.plugins_mut().notice(&Event::Joined {
+        channel: id("CGEN"),
+        user: id("UBOB"),
+        joined: true,
+    });
+    assert_eq!(test.plugins().channel_count(&unknown), None);
+    let asked = test.answer(|_| Ok(json!({"counts": {"people": 3, "apps": 0, "guests": 0}})));
+    assert_eq!(asked.len(), 1);
+    assert_eq!(test.plugins().channel_count(&unknown), Some(3));
+}
+
+#[test]
 fn last_seen_uses_search_and_what_happens() {
     let mut test = Test::one("LastSeen", json!({}));
     let profile: Draw = |s| {
@@ -971,6 +994,11 @@ fn admin_tools_open_in_the_order_chosen() {
     let entries = test.entries(Place::MemberMenu, Target::User(&ada));
     let labels: Vec<_> = entries.iter().map(|entry| entry.label.as_str()).collect();
     assert_eq!(labels, ["Open in Joe", "Open in HCB"]);
+    let bot = test.user("UAPP");
+    assert!(
+        test.entries(Place::MemberMenu, Target::User(&bot))
+            .is_empty()
+    );
     test.press(&entries[1], Target::User(&ada));
     assert!(
         matches!(&test.actions()[0], Action::OpenUrl(url) if url == "https://hcb.example/UADA")

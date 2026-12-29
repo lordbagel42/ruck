@@ -376,6 +376,55 @@ fn a_search_menu_stays_open_for_more_than_one_person() {
 }
 
 #[test]
+fn search_results_turn_pages_by_number() {
+    let mut window = Window::new();
+    window.press_with(key('g'), CTRL);
+    window.write("the");
+    window.press(Key::Enter);
+    window.until("results", |s| s.search.found() > Some(0));
+    window.frame();
+    let keys = |window: &Window| -> Vec<String> {
+        let elements = window.rt.elements().into_iter();
+        elements.filter_map(|it| it.key).collect()
+    };
+    let keys_now = keys(&window);
+    assert!(keys_now.iter().any(|key| key == "page-2"));
+    assert!(!keys_now.iter().any(|key| key == "more"));
+    let first: Vec<_> = window
+        .rt
+        .state
+        .search
+        .hits
+        .iter()
+        .map(|hit| (hit.channel.clone(), hit.message.ts))
+        .collect();
+    assert_eq!(first.len(), 40);
+    window.click("page-2");
+    let start = first.first().cloned();
+    window.until("the second page", |s| {
+        s.search
+            .hits
+            .first()
+            .map(|hit| (hit.channel.clone(), hit.message.ts))
+            != start
+    });
+    let second: Vec<_> = window
+        .rt
+        .state
+        .search
+        .hits
+        .iter()
+        .map(|hit| (hit.channel.clone(), hit.message.ts))
+        .collect();
+    assert_eq!(second.len(), 40);
+    assert!(first.iter().all(|hit| !second.contains(hit)));
+    window.frame();
+    let keys_now = keys(&window);
+    assert!(keys_now.iter().any(|key| key == "page-prev"));
+    assert!(keys_now.iter().any(|key| key == "page-next"));
+}
+
+#[test]
 fn a_result_has_the_reactions_of_its_message() {
     let mut window = Window::new();
     window.press_with(key('g'), CTRL);
@@ -704,6 +753,71 @@ fn two_accounts_of_one_workspace_stay_apart() {
     window.run(|s, tx| s.forget_workspace(&"T0MOCK0001".into(), tx));
     window.until("the second account", |s| *s.store().me == *"UADA");
     assert_eq!(both(&window.rt.state), [place("T0MOCK0001-UADA", "", true)]);
+    drop(window);
+    std::fs::remove_dir_all(&data).ok();
+}
+
+/// Signing out of one account of a workspace leaves the other one signed in.
+#[test]
+fn signing_out_of_one_account_leaves_the_other() {
+    let data = std::env::temp_dir().join(format!("ruck-sign-out-account-{}", std::process::id()));
+    std::fs::remove_dir_all(&data).ok();
+    std::fs::create_dir_all(&data).unwrap();
+    let mock = Mock::start(&Options {
+        chatter: false,
+        ..Options::default()
+    });
+    let mock = mock.unwrap();
+    let session = |user: &str| ruck_slack::client::Session {
+        base_url: mock.url(),
+        token: Mock::token(user),
+        cookie: Mock::cookie(user),
+        ..Default::default()
+    };
+    let saved = serde_json::json!({"list": [
+        {"id": "T0MOCK0001", "name": "Test Workspace", "icon": null, "session": session(ME), "user": ME},
+    ]});
+    std::fs::write(data.join("workspaces.json"), saved.to_string()).unwrap();
+    let size = (1280.0, 800.0);
+    let mut window = Window::open(size, None, Some(data.clone()));
+    window.loaded();
+    window.run(|s, tx| {
+        s.set_aside(tx);
+        s.connect(session("UADA"), true);
+    });
+    window.loaded();
+    window.until("both accounts", |s| {
+        s.workspaces.list.len() == 2 && s.places().len() == 2
+    });
+    assert_eq!(*window.rt.state.store().me, *"UADA");
+    window.run(crate::chrome::open_account_menu);
+    window.rt.click_by_role("menuitem", "Sign out of ada");
+    window.frame();
+    let Overlay::Confirm(confirm) = window.rt.state.overlay.as_ref().unwrap() else {
+        panic!("the window asks first");
+    };
+    assert_eq!(confirm.title, "Sign out of ada?");
+    assert!(
+        confirm
+            .text
+            .contains("Your other account in Test Workspace stays signed in."),
+        "{}",
+        confirm.text
+    );
+    window.click("confirm-ok");
+    window.until("the first account is back", |s| {
+        *s.store().me == *ME && s.store().booted
+    });
+    assert_eq!(window.rt.state.places().len(), 1);
+    let ids: Vec<_> = window
+        .rt
+        .state
+        .workspaces
+        .list
+        .iter()
+        .map(|one| one.id.to_string())
+        .collect();
+    assert_eq!(ids, ["T0MOCK0001"]);
     drop(window);
     std::fs::remove_dir_all(&data).ok();
 }
@@ -1461,6 +1575,24 @@ fn a_thread_stays_in_the_tab_where_it_was_opened() {
 }
 
 #[test]
+fn an_app_profile_shows_what_the_app_can_do() {
+    let mut window = Window::new();
+    window.run(|s, tx| s.open_profile(&"UDEPLOY".into(), tx));
+    wait_for_text(&mut window, "Permissions");
+    let shown = texts(&window);
+    for want in [
+        "App",
+        "Add to Channel",
+        "Actions Deploy Bot can take",
+        "Information Deploy Bot can view",
+        "Full permissions, security and compliance",
+    ] {
+        assert!(shown.iter().any(|it| it == want), "no {want}: {shown:?}");
+    }
+    assert!(!shown.iter().any(|it| it == "Message"));
+}
+
+#[test]
 fn the_org_chart_moves_to_another_person() {
     let mut window = Window::new();
     let has = |window: &Window, key: &str| {
@@ -1493,6 +1625,30 @@ fn the_org_chart_moves_to_another_person() {
         window.rt.state.pane,
         Some(crate::state::Pane::Profile("UESME".into()))
     );
+}
+
+#[test]
+fn the_profile_about_me_shows_only_the_fields_of_its_section() {
+    let mut window = Window::new();
+    window.run(|s, tx| s.open_profile(&"UROSA".into(), tx));
+    // The sections come with the people around the person.
+    wait_for_text(&mut window, "Organization");
+    wait_for_text(&mut window, "Shaders, water and skies");
+    let texts = texts(&window);
+    // The workspace keeps this field in another section of the profile.
+    assert!(!texts.iter().any(|text| text == "Office"), "{texts:?}");
+}
+
+#[test]
+fn the_profile_people_section_shows_the_manager() {
+    let mut window = Window::new();
+    let has = |window: &Window, key: &str| {
+        let mut elements = window.rt.elements().into_iter();
+        elements.any(|it| !it.exiting && it.key.as_deref() == Some(key))
+    };
+    window.run(|s, tx| s.open_profile(&"UROSA".into(), tx));
+    wait_for_text(&mut window, "Manager");
+    assert!(has(&window, "profile-person-UCHIYO"));
 }
 
 /// Links that the browser or a second start of Ruck hands over.
@@ -2124,4 +2280,49 @@ fn a_notification_loads_its_conversation_before_the_click() {
     window.run(|s, tx| s.open_reply(&channel, old, answer, tx));
     wait_for_text(&mut window, "an old thread");
     assert_eq!(asked(&window), Vec::<serde_json::Value>::new());
+}
+
+/// The menu of a section opens at its button, not at the corner of the window.
+#[test]
+fn a_section_menu_opens_at_its_button() {
+    let mut window = Window::new();
+    window.frame();
+    let button = window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|it| it.key.as_deref() == Some("section-more"))
+        .expect("a section has a menu button");
+    let [bx, by, bw, bh] = button.rect;
+    window.click_at(bx + bw / 2.0, by + bh / 2.0);
+    window.frame();
+    let menu = window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|it| it.key.as_deref() == Some("menu"))
+        .expect("the section menu opens");
+    let [mx, my, ..] = menu.rect;
+    assert!(
+        (mx - bx).abs() < 200.0 && (my - (by + bh)).abs() < 30.0,
+        "menu at {mx},{my} for button at {bx},{by},{bw},{bh}"
+    );
+}
+
+#[test]
+fn a_new_channel_prompts_to_add_people_and_suggests_them() {
+    let mut window = Window::new();
+    window.run(crate::create::open);
+    window.write("people-to-add");
+    window.click("create-save");
+    window.click("create-save");
+    window.until("the add-people dialog", |s| {
+        matches!(s.overlay, Some(Overlay::AddPeople))
+    });
+    window.frame();
+    window.write("ada");
+    window.frame();
+    // The suggestion shows inside the dialog, not clipped by its scrolling body.
+    window.click("add-people-to-0");
+    assert_eq!(window.rt.state.invite.people.to.len(), 1);
 }

@@ -92,6 +92,9 @@ pub struct User {
     pub tz_offset: i32,
     pub color: String,
     pub is_bot: bool,
+    /// The app behind a bot user, where Slack says it.
+    #[serde(default)]
+    pub api_app_id: String,
     /// An app that people talk to as to a person.
     #[serde(default)]
     pub is_agent: bool,
@@ -215,6 +218,9 @@ impl User {
             tz_offset: value["tz_offset"].as_i64().unwrap_or(0) as i32,
             color: text(value, "color"),
             is_bot: flag("is_bot") || value["id"] == "USLACKBOT",
+            api_app_id: some(profile, "api_app_id")
+                .or_else(|| some(&value["bot_profile"], "app_id"))
+                .unwrap_or_default(),
             is_agent: value["agent_status"] == "consistently_an_agent",
             is_admin: flag("is_admin") || flag("is_owner"),
             is_guest: flag("is_restricted") || flag("is_ultra_restricted"),
@@ -1259,6 +1265,9 @@ pub struct Usergroup {
     /// The channels that its people come into by themselves.
     #[serde(default)]
     pub channels: Vec<Id>,
+    /// The people in it, when Slack sends them with it.
+    #[serde(default)]
+    pub members: Vec<Id>,
 }
 
 impl Usergroup {
@@ -1278,6 +1287,12 @@ impl Usergroup {
                 .filter_map(|kind| value["prefs"][*kind].as_array())
                 .flatten()
                 .filter_map(|id| Some(Id::new(id.as_str()?)))
+                .collect(),
+            members: value["users"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(Id::new))
                 .collect(),
         })
         .filter(|group| !group.handle.is_empty() && value["date_delete"].as_u64().unwrap_or(0) == 0)

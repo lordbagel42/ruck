@@ -1303,6 +1303,22 @@ impl Plugins {
                 let value = Data::from_json(value);
                 self.emit(kind, |ctx| vec![value.to_val(ctx)]);
             }
+            Event::Joined {
+                channel,
+                user,
+                joined,
+            } => {
+                let kind = if *joined {
+                    "member_joined_channel"
+                } else {
+                    "member_left_channel"
+                };
+                if self.listens(kind) {
+                    self.emit_fields(kind, |out| {
+                        out.str("channel", channel).str("user", user);
+                    });
+                }
+            }
             _ => {}
         }
     }

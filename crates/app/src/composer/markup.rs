@@ -5,7 +5,7 @@ use ruck_slack::body::{self, Block, Body, Inline, Style};
 use crate::state::State;
 
 /// How many spaces move an item of a list one level in.
-const INDENT: usize = 4;
+pub(super) const INDENT: usize = 4;
 
 pub fn is_on(s: &State) -> bool {
     s.store().pref_on("plain_text_mode", false)

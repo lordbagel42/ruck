@@ -126,6 +126,56 @@ impl Reader {
     }
 }
 
+/// Slack sends a file of a changed message as an ID only, until the client asks for it.
+#[test]
+fn a_file_placeholder_loads_its_full_record() {
+    let mut reader = Reader::new("general");
+    let channel = reader.spot.channel.clone();
+    let image = {
+        let store = reader.window.rt.state.store();
+        let mut files = store
+            .timeline(&channel)
+            .unwrap()
+            .messages
+            .iter()
+            .flat_map(|message| message.files.iter());
+        files
+            .find(|file| file.is_image())
+            .map(|file| file.id.clone())
+            .expect("a picture among the loaded messages")
+    };
+    let stub = json!({"id": image, "file_access": "check_file_info", "filetype": "png"});
+    let ts = reader.post(json!({
+        "type": "message", "user": "UADA", "text": "look", "files": [stub]
+    }));
+    let id = image.clone();
+    reader.window.until("the file loads", |s| {
+        let store = s.store();
+        let file = store
+            .message(&channel, ts)
+            .and_then(|message| message.files.iter().find(|file| file.id == id))
+            .expect("the file stays in the message");
+        file.mimetype == "image/png" && !file.url_private.is_empty()
+    });
+    let trouble = reader
+        .window
+        .rt
+        .state
+        .store()
+        .message(&channel, ts)
+        .unwrap()
+        .files[0]
+        .trouble();
+    assert_eq!(trouble, None);
+    reader.rest();
+    let words = texts(&reader.window);
+    assert!(
+        !words
+            .iter()
+            .any(|it| it == "This file can\u{2019}t be displayed.")
+    );
+}
+
 /// Slack leaves room between words and the name of a file, and none between a person and it.
 #[test]
 fn a_file_without_words_stands_right_under_its_author() {
@@ -841,6 +891,28 @@ fn a_mention_of_a_group_shows_its_handle() {
     });
     reader.rest();
     assert!(shows(&reader, "Good morning @design"));
+}
+
+/// A group pings its members, and only them.
+#[test]
+fn a_mention_of_my_group_pings_me() {
+    let mut reader = Reader::new("general");
+    let mine = reader.say("Hello <!subteam^S00ONCALL>");
+    let theirs = reader.say("Hello <!subteam^S00DESIGN>");
+    reader.window.until("the groups load", |s| {
+        let store = s.store();
+        ["S00ONCALL", "S00DESIGN"]
+            .iter()
+            .all(|id| store.usergroups.iter().any(|group| &*group.id == *id))
+    });
+    reader.rest();
+    let store = reader.window.rt.state.store();
+    let channel = reader.spot.channel.clone();
+    let message = |ts| store.message(&channel, ts).cloned().unwrap();
+    assert!(store.in_group("S00ONCALL"));
+    assert!(!store.in_group("S00DESIGN"));
+    assert!(store.mentions_me(&channel, &message(mine)));
+    assert!(!store.mentions_me(&channel, &message(theirs)));
 }
 
 /// Slackbot names the canvas only by its ID when somebody changes it.
@@ -1586,6 +1658,82 @@ fn authors_take_a_file_out_of_their_message_or_delete_it() {
     assert!(words.iter().any(|it| it == "Yes, Delete This File"));
 }
 
+/// Scrubbing a video that is still downloading keeps it playing.
+#[test]
+fn a_streamed_video_survives_scrubbing() {
+    let mut reader = Reader::new("design");
+    reader.window.rt.state.mock.as_ref().unwrap().trickle(1_500);
+    let key = reader
+        .window
+        .rt
+        .elements()
+        .into_iter()
+        .filter_map(|element| element.key)
+        .find(|key| key.starts_with("video-"))
+        .expect("a video shows");
+    let id = Id::new(key["video-".len()..].split('-').next().unwrap());
+    reader.window.click(&key);
+    reader.window.until("it plays", |s| {
+        s.messages.media.is_playing(&id) && s.messages.media.player(&id).is_some()
+    });
+    let slider = reader
+        .window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|element| element.role == "slider")
+        .expect("the time bar shows")
+        .rect;
+    let (x, y) = (slider[0] + slider[2] * 0.2, slider[1] + slider[3] * 0.5);
+    let to = slider[0] + slider[2] * 0.7;
+    reader.window.rt.pointer_move(x, y);
+    reader.window.rt.pointer_down(x, y);
+    reader.window.frame();
+    reader.window.rt.pointer_move(to, y);
+    reader.window.frame();
+    reader.window.rt.pointer_up(to, y);
+    reader.window.frame();
+    reader
+        .window
+        .rt
+        .state
+        .mock
+        .as_ref()
+        .unwrap()
+        .trickle(1_000_000);
+    let start = std::time::Instant::now();
+    loop {
+        reader.window.frame();
+        let state = &reader.window.rt.state;
+        let st = state.messages.media.player(&id).map(|p| p.state());
+        assert!(
+            !matches!(
+                st,
+                Some(rune::PlayerState::Failed(_)) | Some(rune::PlayerState::Ended)
+            ),
+            "the player stopped after scrubbing: {st:?}"
+        );
+        let at = state
+            .messages
+            .media
+            .player(&id)
+            .map(|p| p.time())
+            .unwrap_or(0.0);
+        if at > 3.0 {
+            break;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(8),
+            "it did not go on: at {at}, {st:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        reader.window.rt.state.messages.media.has(&id),
+        "the player went away after scrubbing"
+    );
+}
+
 /// The controls of a narrow video stay inside it.
 #[test]
 fn a_narrow_video_keeps_its_controls_inside() {
@@ -1634,5 +1782,67 @@ fn a_narrow_video_keeps_its_controls_inside() {
         slider.rect[0] >= left - 0.5 && slider.rect[0] + slider.rect[2] <= right + 0.5,
         "the time bar sits at {:?} in the video at {video:?}",
         slider.rect
+    );
+}
+
+#[test]
+fn a_divider_inside_rich_text_shows_as_a_line() {
+    let mut reader = Reader::new("general");
+    reader.post(json!({
+        "type": "message",
+        "user": "UADA",
+        "text": "before the line\nafter the line",
+        "blocks": [{
+            "type": "rich_text",
+            "elements": [
+                {"type": "rich_text_section", "elements": [{"type": "text", "text": "before the line"}]},
+                {"type": "rich_text_divider"},
+                {"type": "rich_text_section", "elements": [{"type": "text", "text": "after the line"}]},
+            ],
+        }],
+    }));
+    let words = texts(&reader.window);
+    assert!(
+        words.iter().any(|it| it.contains("before the line")),
+        "{words:?}"
+    );
+    assert!(
+        words.iter().any(|it| it.contains("after the line")),
+        "{words:?}"
+    );
+    assert!(
+        !words.iter().any(|it| it.contains("fully displayed")),
+        "{words:?}"
+    );
+}
+
+#[test]
+fn a_raw_emoji_in_a_message_names_itself_on_hover() {
+    let mut reader = Reader::new("general");
+    reader.say("hello 🚀 there");
+    reader.rest();
+    let el = reader
+        .window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("hello")))
+        .expect("message text");
+    let [x, y, w, h] = el.rect;
+    let mut seen = Vec::new();
+    for i in 0..30 {
+        reader
+            .window
+            .rt
+            .pointer_move(x + w * (i as f32 + 0.5) / 30.0, y + h * 0.5);
+        reader.window.frame();
+        reader.window.rt.frame(2.0);
+        if let Some((tip, _)) = reader.window.rt.help_tooltip() {
+            seen.push(tip.to_owned());
+        }
+    }
+    assert!(
+        seen.iter().any(|tip| tip == ":rocket:"),
+        "hover names the emoji: {seen:?}"
     );
 }

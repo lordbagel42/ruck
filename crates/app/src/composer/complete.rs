@@ -46,7 +46,7 @@ enum Choice {
 type Near = Rc<FxHashMap<Id, u8>>;
 
 /// Where the list goes. To read the caret makes the page draw twice for each key, so this keeps
-/// the place while the message box does not move.
+/// the place while the message box does not move and the words before the caret do not change.
 #[derive(Clone, Copy)]
 struct Place {
     trigger: [f32; 4],
@@ -55,6 +55,21 @@ struct Place {
     /// look at the same text is the right one.
     typed: usize,
     settled: bool,
+}
+
+impl Place {
+    /// Whether this place was worked out for the same box and the same words, and still lies
+    /// over the field it belongs to. The caret it was read from can be one of the text before,
+    /// so a place must not outlive the words or the line it was read from.
+    fn holds(&self, message_box: [f32; 4], field: [f32; 4], typed: usize) -> bool {
+        if self.message_box != message_box || self.typed != typed {
+            return false;
+        }
+        let (left, top) = (field[0], field[1]);
+        let (right, bottom) = (left + field[2].max(0.0), top + field[3].max(0.0));
+        let [x, y, ..] = self.trigger;
+        (top..=bottom).contains(&y) && x >= left - 24.0 && x <= right
+    }
 }
 
 /// The field that the list belongs to.
@@ -553,23 +568,41 @@ fn accept(s: &mut State, at: usize, tx: &mut Tx) {
     tx.focus(menu.field.key(), false);
 }
 
+/// The place from the look before, while it still describes the same box, field and words.
+fn reuse(
+    last: Option<&Place>,
+    message_box: [f32; 4],
+    field: [f32; 4],
+    typed: usize,
+) -> Option<[f32; 4]> {
+    let place = last?;
+    (place.settled && place.holds(message_box, field, typed)).then_some(place.trigger)
+}
+
 /// Where the text that the list completes begins, as `[x, y, w, h]` in window points.
 fn trigger_place(s: &State, menu: &Menu, cx: &mut Cx<State>) -> Option<[f32; 4]> {
     let message_box = cx.layout(&menu.field.box_key())?;
-    let last = menu.place.get().filter(|p| p.message_box == message_box);
-    if let Some(place) = last.filter(|place| place.settled) {
-        return Some(place.trigger);
+    let field = cx.layout(&menu.field.key())?;
+    let edit = menu.field.text(s)?;
+    let last = menu.place.get();
+    if let Some(trigger) = reuse(last.as_ref(), message_box, field, edit.focus) {
+        return Some(trigger);
     }
     let [x, y, w, h] = cx.caret(&menu.field.key())?;
-    let edit = menu.field.text(s)?;
+    // The caret can still be the one of the text from the frame before, so keep the list over
+    // the field it belongs to.
+    let (left, top) = (field[0], field[1]);
+    let (right, bottom) = (left + field[2].max(0.0), top + field[3].max(0.0));
+    let (x, y) = (x.clamp(left, right), y.clamp(top, bottom));
     let typed = edit.text.get(menu.from..edit.focus)?;
     let (width, _) = rune::text::measure(typed, &[], theme::BODY, None);
     let trigger = [(x - width - 16.0).max(8.0), y, w, h];
+    let same = last.is_some_and(|place| place.holds(message_box, field, edit.focus));
     menu.place.set(Some(Place {
         trigger,
         message_box,
         typed: edit.focus,
-        settled: last.is_some_and(|last| last.typed == edit.focus),
+        settled: same,
     }));
     Some(trigger)
 }
@@ -833,6 +866,34 @@ fn choice_view(s: &State, menu: &Menu, at: usize, choice: &Choice) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_is_kept_only_for_the_same_words() {
+        let place = Place {
+            trigger: [100.0, 20.0, 1.5, 23.0],
+            message_box: [0.0, 0.0, 300.0, 40.0],
+            typed: 4,
+            settled: true,
+        };
+        let field = [50.0, 10.0, 300.0, 40.0];
+        let last = Some(&place);
+        assert_eq!(
+            reuse(last, place.message_box, field, 4),
+            Some(place.trigger)
+        );
+        assert_eq!(reuse(last, place.message_box, field, 5), None);
+        assert_eq!(reuse(last, [0.0, 10.0, 300.0, 40.0], field, 4), None);
+        assert_eq!(
+            reuse(last, place.message_box, [50.0, 64.0, 300.0, 40.0], 4),
+            None
+        );
+        assert_eq!(reuse(None, place.message_box, field, 4), None);
+        let waiting = Place {
+            settled: false,
+            ..place
+        };
+        assert_eq!(reuse(Some(&waiting), place.message_box, field, 4), None);
+    }
 
     #[test]
     fn a_trigger_needs_a_word_boundary() {

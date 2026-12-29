@@ -124,6 +124,9 @@ pub fn single(s: &State, file: &File) -> El {
 
 /// The same with another largest size for a picture.
 pub fn large(s: &State, file: &File, max: [f32; 2]) -> El {
+    if file.file_access == "check_file_info" {
+        s.store().want(&file.id);
+    }
     if file.is_image() {
         let shown = body::Picture {
             url: file.picture_url().to_owned(),
@@ -155,6 +158,11 @@ fn list(
     let Some(first) = files.first() else {
         return Vec::new();
     };
+    for file in files {
+        if file.file_access == "check_file_info" {
+            s.store().want(&file.id);
+        }
+    }
     // Without pictures in line, the reader opens each one.
     let folded = s.messages.folded.contains(&first.id) == s.store().prefs.show_files;
     let mut out = vec![files_title(files, folded, under_words)];

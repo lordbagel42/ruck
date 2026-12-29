@@ -36,6 +36,8 @@ const LIST: &str = "activity-list";
 const NEAR_TOP: f32 = 40.0;
 /// How many lists of tabs and filters stay loaded.
 const KEPT: usize = 8;
+/// How long a new reaction shows in place of the bell on the rail.
+const FLASH: f64 = 3.0;
 
 pub struct Ui {
     views: Vec<View>,
@@ -75,6 +77,14 @@ pub struct Ui {
     counted: f64,
     /// Which words an empty list shows.
     turn: usize,
+    /// The reaction that the rail shows in place of its bell for a moment.
+    flash: Option<Flash>,
+}
+
+struct Flash {
+    name: String,
+    /// When it leaves the bell, on the runtime's clock. `None` until a tick sets it.
+    until: Option<f64>,
 }
 
 /// The rows that the user acts on together.
@@ -119,6 +129,7 @@ impl Default for Ui {
             make: Default::default(),
             counted: 0.0,
             turn: 0,
+            flash: None,
         }
     }
 }
@@ -163,6 +174,11 @@ pub fn count(s: &State) -> u32 {
     let items = s.activity.lists[0].items.iter();
     let items = items.filter(|item| !matches!(item.what, What::Reaction { .. }));
     items.map(|item| item.count(s)).sum()
+}
+
+/// The reaction that the rail shows in place of its bell for a moment, as in Slack.
+pub fn flash(s: &State) -> Option<&str> {
+    s.activity.flash.as_ref().map(|flash| flash.name.as_str())
 }
 
 /// Whether the page fills the card in place of the sidebar.
@@ -395,6 +411,18 @@ pub fn landed(s: &mut State, event: &Event, tx: &mut Tx) {
         Event::Other { kind, value } => match (kind.as_str(), value["subtype"].as_str()) {
             ("activity", Some("activity_updated")) => {
                 if let Some(item) = Item::from_json(&value["entry"]) {
+                    let known = s
+                        .activity
+                        .lists
+                        .iter()
+                        .flat_map(|list| &list.items)
+                        .any(|known| known.key == item.key);
+                    if let (Some(name), false) = (reaction_name(&item), known) {
+                        s.activity.flash = Some(Flash {
+                            name: name.to_owned(),
+                            until: None,
+                        });
+                    }
                     arrive(s, item, tx);
                 }
             }
@@ -519,12 +547,41 @@ fn follow_marks(s: &mut State, event: &Event) {
 
 /// Tells if the ages of the open list are out of date.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    if !matches!(s.tab, Tab::Activity | Tab::Dms) || now < s.activity.counted {
-        return false;
+    let mut changed = false;
+    let mut moved = false;
+    if let Some(flash) = s.activity.flash.as_mut() {
+        match flash.until {
+            None => {
+                flash.until = Some(now + FLASH);
+                tx.wake_at(now + FLASH);
+                changed = true;
+                moved = true;
+            }
+            Some(until) if now >= until => {
+                s.activity.flash = None;
+                changed = true;
+                moved = true;
+            }
+            Some(until) => tx.wake_at(until),
+        }
     }
-    s.activity.counted = now + 60.0;
-    tx.wake_after(std::time::Duration::from_secs(60));
-    true
+    if matches!(s.tab, Tab::Activity | Tab::Dms) && now >= s.activity.counted {
+        s.activity.counted = now + 60.0;
+        tx.wake_after(std::time::Duration::from_secs(60));
+        changed = true;
+    }
+    if moved {
+        tx.animated();
+    }
+    changed
+}
+
+/// The name of the emoji that somebody reacted with, for a reaction item.
+fn reaction_name(item: &Item) -> Option<&str> {
+    match &item.what {
+        What::Reaction { name, .. } => Some(name),
+        _ => None,
+    }
 }
 
 // ---- what the user does ----

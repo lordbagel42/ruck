@@ -327,6 +327,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     crate::sidebar::tick(s, now, tx);
     let card = profile::tick(s, now)
+        | profile::app_tick(s)
         | profile::said::tick(s, now, tx)
         | crate::peek::tick(s, now)
         | crate::focus::tick(s, now, tx)

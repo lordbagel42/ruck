@@ -232,6 +232,60 @@ pub fn marks(edit: &mut TextEdit) {
     close(edit, false);
 }
 
+/// Makes the lines of a pasted list into the items of a rich list.
+pub fn pasted(edit: &mut TextEdit) {
+    let lines = edit.paragraphs();
+    let mut blocks = edit.blocks().to_vec();
+    let mut soft = edit.soft_breaks().to_vec();
+    let mut strips = Vec::new();
+    for line in &lines {
+        if line.soft_break && line.block.is_list() {
+            soft.retain(|&at| at as usize != line.index);
+        }
+        if line.block == Line::Paragraph {
+            let text = &edit.text[line.range.clone()];
+            if let Some((block, len)) = list_marker(text) {
+                blocks[line.index] = block;
+                strips.push((line.range.start, len));
+            }
+        }
+    }
+    if strips.is_empty() && soft.len() == edit.soft_breaks().len() {
+        return;
+    }
+    if !strips.is_empty() {
+        edit.undo_group(|edit| {
+            for &(start, len) in strips.iter().rev() {
+                edit.set_selection(start, start + len);
+                edit.insert("");
+            }
+        });
+    }
+    edit.set_blocks(blocks);
+    edit.set_soft_breaks(soft);
+}
+
+/// The list that a pasted line starts, and how many bytes its sign takes.
+fn list_marker(line: &str) -> Option<(Line, usize)> {
+    let rest = line.trim_start_matches(' ');
+    let spaces = line.len() - rest.len();
+    let level = (spaces / super::markup::INDENT).min(5) as u8;
+    if let Some(sign) = ["- ", "* ", "• "]
+        .iter()
+        .find(|sign| rest.starts_with(**sign))
+    {
+        return Some((Line::Bullet(level), spaces + sign.len()));
+    }
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    if digits > 0 && rest[..digits].parse::<u32>().is_ok() {
+        let after = &rest[digits..];
+        if after.starts_with(". ") || after.starts_with(") ") {
+            return Some((Line::Numbered(level), spaces + digits + 2));
+        }
+    }
+    None
+}
+
 /// Applies the format inside a line that the last character closes.
 fn close(edit: &mut TextEdit, markdown: bool) {
     if edit.anchor != edit.focus {

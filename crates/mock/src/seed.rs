@@ -254,6 +254,7 @@ pub fn world(options: &Options, base: &str) -> World {
                 info["profile"]["phone"] = json!("+351 21 555 0142");
                 info["profile"]["fields"] = json!({
                     "Xf0MANAGER": {"value": "UESME", "alt": ""},
+                    "Xf0OFFICE": {"value": "Lisbon HQ", "alt": ""},
                     "Xf0START": {"value": "2024-03-18", "alt": ""},
                     "Xf0SITE": {"value": "https://example.com/rosa", "alt": "example.com/rosa"},
                     "Xf0ABOUT": {"value": "Shaders, water and skies", "alt": ""},
@@ -269,7 +270,10 @@ pub fn world(options: &Options, base: &str) -> World {
         }
         ids.push(id);
     }
-    for (id, name) in [("UDEPLOY", "Deploy Bot"), ("UISSUES", "Issue Tracker")] {
+    for (id, name, app, bot) in [
+        ("UDEPLOY", "Deploy Bot", "ADEPLOY", "BDEPLOY"),
+        ("UISSUES", "Issue Tracker", "AISSUES", "BISSUES"),
+    ] {
         let mut info = user(
             id,
             &name.to_lowercase().replace(' ', "_"),
@@ -279,6 +283,8 @@ pub fn world(options: &Options, base: &str) -> World {
             base,
         );
         info["is_bot"] = json!(true);
+        info["profile"]["api_app_id"] = json!(app);
+        info["profile"]["bot_id"] = json!(bot);
         world.users.insert(id.into(), info);
     }
     let mut slackbot = user("USLACKBOT", "slackbot", "Slackbot", "", "", base);
@@ -1069,7 +1075,9 @@ fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
                 {"type": "rich_text_list", "style": "ordered", "indent": 1, "elements": [
                     {"type": "rich_text_section", "elements": [{"type": "text", "text": "Linux"}]},
                     {"type": "rich_text_section", "elements": [{"type": "text", "text": "macOS"}]}]},
-                {"type": "rich_text_quote", "elements": [{"type": "text", "text": "Ship when it is ready, and not before."}]}]},
+                {"type": "rich_text_quote", "elements": [{"type": "text", "text": "Ship when it is ready, and not before."}]},
+                {"type": "rich_text_divider"},
+                {"type": "rich_text_section", "elements": [{"type": "text", "text": "Sign-off is on Friday."}]}]},
             {"type": "table", "rows": [
                 [{"type": "raw_text", "text": "System"}, {"type": "raw_text", "text": "Owner"}, {"type": "raw_text", "text": "State"}],
                 [{"type": "raw_text", "text": "Linux"}, {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [{"type": "user", "user_id": "UBRAM"}]}]}, {"type": "raw_text", "text": "Done"}],

@@ -17,6 +17,9 @@ use std::time::Duration;
 use ruck_slack::otel;
 use rune::{Cx, El, FramePixels, Pixels, SurfaceFit, Tween, Tx, WindowEvent, el};
 
+use ruck_slack::store::{Load, Timeline};
+
+use crate::simple;
 use crate::state::{Page, Pane, State};
 use crate::{channel_tabs, composer, downloads, feedback, theme, update};
 
@@ -35,7 +38,7 @@ const SWEEP: i64 = 1100;
 /// The name of the picture of the old window, beside the folder of [`READY`].
 const PICTURE: &str = "window";
 /// The new window waits so long for the page to be complete, in seconds.
-const PATIENCE: f64 = 2.0;
+const PATIENCE: f64 = 4.0;
 /// The page is complete when nothing loads for so long, in seconds.
 const CALM: f64 = 0.15;
 const FADE: f64 = 0.15;
@@ -50,6 +53,35 @@ pub struct Handover {
     /// None in a scene, which starts nothing.
     next: Option<Next>,
     light: Light,
+    /// The window as it was when the update began, under the light. Until it arrives the cover
+    /// shows nothing, so what the user sees does not change and the picture is of that too.
+    picture: Option<Picture>,
+    /// A scene that starts no other window shows the light from the start.
+    glow: bool,
+}
+
+/// The window as it was drawn, in its own points.
+struct Picture {
+    pixels: Pixels,
+    size: (f32, f32),
+}
+
+impl Picture {
+    fn of(shot: &FramePixels, zoom: f32) -> Self {
+        let scale = shot.scale * zoom;
+        let size = (shot.width as f32 / scale, shot.height as f32 / scale);
+        let pixels = Pixels::from_shared(shot.width, shot.height, shot.rgba.clone());
+        Self { pixels, size }
+    }
+}
+
+/// Draws a picture of a window at its top left, in the size it has in points.
+fn picture(pixels: &Pixels, size: (f32, f32)) -> El {
+    el().inert()
+        .key("handover-picture")
+        .pin(Some(0.0), Some(0.0), None, None)
+        .size(size.0, size.1)
+        .pixels_fit(pixels, SurfaceFit::Fit)
 }
 
 struct Next {
@@ -79,6 +111,8 @@ pub struct Arrival {
     calm: Option<f64>,
     /// The end of the last motion, and its value.
     fade: Option<(f64, Tween<f32>)>,
+    /// The picture is gone, and the light finishes its sweep over the new page.
+    gone: bool,
 }
 
 impl Light {
@@ -110,6 +144,7 @@ impl Light {
         ];
         let (x, y) = ((window.0 - self.side) / 2.0, (window.1 - self.side) / 2.0);
         el().inert()
+            .key("handover-light")
             .pin(Some(x), Some(y), None, None)
             .size(self.side, self.side)
             .linear_gradient(std::f32::consts::FRAC_PI_4 * 3.0, stops)
@@ -141,15 +176,23 @@ pub fn begin(s: &mut State, tx: &mut Tx) -> bool {
     s.quit();
     rune::release_instance();
     s.desktop.release_tray();
+    // The new build takes its place first, so that the process started here is it, without a
+    // second start to put it in place.
+    let exe = update::prepare_handover().unwrap_or(exe);
+    let zoom = simple::zoom(s);
     match start(&exe, READY, ready.into()) {
         Ok(child) => {
             let until = tx.clock() + LIMIT;
             let began = tx.unix_ms();
             let picture = folder.join(PICTURE);
-            tx.capture_frame(move |_: &mut State, shot, _| {
+            tx.capture_frame(move |s: &mut State, shot, _| {
+                let Ok(shot) = shot else {
+                    return;
+                };
                 // Without it the user sees the page load, and nothing else is wrong.
-                if let Ok(shot) = shot {
-                    keep(&picture, began, &shot).ok();
+                keep(&picture, began, &shot).ok();
+                if let Some(it) = &mut s.handover {
+                    it.picture = Some(Picture::of(&shot, zoom));
                 }
             });
             let next = Next {
@@ -268,9 +311,23 @@ fn keep(path: &Path, began: i64, shot: &FramePixels) -> io::Result<()> {
 /// The picture that the build before this one left, for the first frame.
 pub fn arrive(zoom: f32) -> Option<Arrival> {
     let ready = PathBuf::from(std::env::var_os(READY)?);
-    let bytes = fs::read(ready.with_file_name(PICTURE)).ok()?;
+    let path = ready.with_file_name(PICTURE);
+    let bytes = wait(&path)?;
     let now = std::time::UNIX_EPOCH.elapsed().ok()?.as_millis();
     read(&bytes, i64::try_from(now).ok()?, zoom)
+}
+
+/// Reads the picture, waiting a moment for the old window to write it after it started this one.
+fn wait(path: &Path) -> Option<Vec<u8>> {
+    for turn in 0..40 {
+        if let Ok(bytes) = fs::read(path) {
+            return Some(bytes);
+        }
+        if turn + 1 < 40 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    None
 }
 
 fn read(bytes: &[u8], now: i64, zoom: f32) -> Option<Arrival> {
@@ -294,18 +351,38 @@ fn read(bytes: &[u8], now: i64, zoom: f32) -> Option<Arrival> {
         until: None,
         calm: None,
         fade: None,
+        gone: false,
     })
 }
 
-/// Takes the picture away when the page under it is complete. Returns whether anything changed.
+/// Takes the picture away when the page under it is complete, and keeps the light until it has
+/// swept the whole window. Returns whether anything changed.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let calm = s.store().booted && !s.store().is_wanting() && s.pictures.is_idle();
+    let calm = s.store().booted
+        && !s.store().is_wanting()
+        && s.pictures.is_idle()
+        && loaded(&s.store(), &s.page);
     let Some(it) = &mut s.arrival else {
         return false;
     };
+    if it.gone {
+        let left = it.began + SWEEP - tx.unix_ms();
+        if left <= 0 {
+            s.arrival = None;
+            return true;
+        }
+        tx.wake_at(now + left as f64 / 1000.0 + 0.001);
+        return false;
+    }
     if let Some((end, _)) = it.fade {
         if now >= end {
-            s.arrival = None;
+            it.gone = true;
+            let left = it.began + SWEEP - tx.unix_ms();
+            if left <= 0 {
+                s.arrival = None;
+            } else {
+                tx.wake_at(now + left as f64 / 1000.0 + 0.001);
+            }
             return true;
         }
         tx.wake_at(end);
@@ -314,7 +391,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let until = *it.until.get_or_insert(now + PATIENCE);
     it.calm = calm.then(|| it.calm.unwrap_or(now));
     let complete = it.calm.is_some_and(|since| now >= since + CALM);
-    if now < until && (!complete || tx.unix_ms() < it.began + SWEEP) {
+    if now < until && !complete {
         tx.wake_at(now + LOOK);
         return false;
     }
@@ -322,6 +399,16 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     it.fade = Some((now + FADE, fade));
     tx.wake_at(now + FADE);
     true
+}
+
+/// Whether the page that the window opens has its messages already.
+fn loaded(store: &ruck_slack::store::Store, page: &Page) -> bool {
+    let ready = |timeline: Option<&Timeline>| timeline.is_none_or(|it| it.load == Load::Ready);
+    match page {
+        Page::Channel(channel) => ready(store.timeline(channel)),
+        Page::Thread { channel, root } => ready(store.thread(channel, *root)),
+        _ => true,
+    }
 }
 
 /// Stops all work. The window stays as it is.
@@ -333,6 +420,8 @@ fn freeze(s: &mut State, next: Option<Next>, tx: &mut Tx) {
     s.handover = Some(Handover {
         next,
         light: Light::new(s.window.get(), 0),
+        picture: None,
+        glow: false,
     });
     tx.blur();
     tx.wake_at(tx.clock() + LOOK);
@@ -345,6 +434,9 @@ pub fn scene(s: &mut State, tx: &mut Tx) {
         s.window.set((1280.0, 800.0));
     }
     freeze(s, None, tx);
+    if let Some(it) = &mut s.handover {
+        it.glow = true;
+    }
 }
 
 /// Starts the replacement without activating it, so macOS keeps the current Space.
@@ -433,18 +525,30 @@ pub fn view(s: &State, cx: &Cx<State>) -> Option<El> {
         .clip_rounded(0.0);
     if let Some(it) = &s.handover {
         let cover = cover.label("Ruck updates").hit();
+        if let Some(shot) = &it.picture {
+            let picture = picture(&shot.pixels, shot.size);
+            return Some(cover.child(picture).child(it.light.view(window)));
+        }
+        if !it.glow {
+            return Some(cover);
+        }
         return Some(cover.child(it.light.view(window)));
     }
     let it = s.arrival.as_ref().filter(|_| !s.in_window())?;
-    let picture = el()
-        .inert()
-        .pin(Some(0.0), Some(0.0), None, None)
-        .size(it.size.0, it.size.1)
-        .pixels_fit(&it.picture, SurfaceFit::Fit);
-    let cover = cover.child(picture).child(it.light.view(window));
+    if it.gone {
+        return Some(cover.child(it.light.view(window)).inert());
+    }
+    let shot = picture(&it.picture, it.size);
     Some(match &it.fade {
-        Some((_, fade)) => cover.inert().live_opacity(fade),
-        None => cover.label("Ruck updates").hit(),
+        Some((_, fade)) => cover
+            .child(shot.live_opacity(fade))
+            .child(it.light.view(window))
+            .inert(),
+        None => cover
+            .label("Ruck updates")
+            .hit()
+            .child(shot)
+            .child(it.light.view(window)),
     })
 }
 
@@ -509,6 +613,86 @@ mod tests {
         window.until("the picture goes", |s| s.arrival.is_none());
         window.frame();
         assert!(!covered(&window));
+    }
+
+    #[test]
+    fn the_light_runs_over_the_window_as_it_was() {
+        let mut window = Window::new();
+        window.loaded();
+        let has = |window: &Window, key: &str| {
+            let elements = window.rt.elements();
+            elements.iter().any(|it| it.key.as_deref() == Some(key))
+        };
+        window.run(super::scene);
+        // A scene glows without a picture. A handover waits for the picture first, so that the
+        // frame it captures is the window as it was.
+        window.run(|s, _| {
+            let it = s.handover.as_mut().expect("a handover");
+            it.glow = false;
+        });
+        window.frame();
+        assert!(!has(&window, "handover-light"));
+        assert!(!has(&window, "handover-picture"));
+        let shot = rune::FramePixels {
+            width: 16,
+            height: 10,
+            scale: 1.0,
+            rgba: [7, 8, 9, 255].repeat(160).into(),
+        };
+        window.run(|s, _| {
+            let zoom = crate::simple::zoom(s);
+            let it = s.handover.as_mut().expect("a handover");
+            it.picture = Some(super::Picture::of(&shot, zoom));
+        });
+        window.frame();
+        assert!(has(&window, "handover-picture"));
+        assert!(has(&window, "handover-light"));
+    }
+
+    #[test]
+    fn the_light_finishes_over_the_new_page() {
+        let mut window = Window::new();
+        window.loaded();
+        window.run(|s, tx| {
+            let now = tx.clock();
+            let size = (2.0, 1.0);
+            s.arrival = Some(super::Arrival {
+                picture: super::Pixels::from_shared(4, 2, [7u8, 8, 9, 255].repeat(8).into()),
+                size,
+                light: super::Light::new(size, 0),
+                began: tx.unix_ms(),
+                until: None,
+                calm: None,
+                fade: None,
+                gone: false,
+            });
+            // The picture waits its patience, then fades, while the light still sweeps.
+            super::tick(s, now, tx);
+            super::tick(s, now + super::PATIENCE + 0.1, tx);
+            super::tick(s, now + super::PATIENCE + 0.3, tx);
+            let it = s.arrival.as_ref().expect("the light goes on");
+            assert!(it.gone);
+        });
+        let keys = |window: &Window, key: &str| {
+            let elements = window.rt.elements();
+            elements.iter().any(|it| it.key.as_deref() == Some(key))
+        };
+        assert!(keys(&window, "handover-light"), "the sweep goes on");
+        assert!(!keys(&window, "handover-picture"));
+    }
+
+    #[test]
+    fn a_new_window_waits_for_the_picture() {
+        let path = std::env::temp_dir().join(format!("ruck-wait-{}", std::process::id()));
+        std::fs::remove_file(&path).ok();
+        let writing = path.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            std::fs::write(&writing, b"a picture").unwrap();
+        });
+        assert_eq!(super::wait(&path).as_deref(), Some(&b"a picture"[..]));
+        thread.join().unwrap();
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

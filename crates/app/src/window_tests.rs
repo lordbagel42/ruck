@@ -171,6 +171,31 @@ fn a_thread_fills_its_window_and_reads_new_replies() {
 }
 
 #[test]
+fn a_private_channel_learns_its_member_count() {
+    let mut window = Window::new();
+    let channel = Id::new("C0018TEAM1");
+    window.until("the private channel loads", |s| {
+        s.store().channel(&channel).is_some()
+    });
+    window.run(|s, tx| s.open_channel(&channel, tx));
+    window.until("the member count", |s| {
+        s.store()
+            .channel(&channel)
+            .and_then(|c| c.members)
+            .is_some()
+    });
+    let count = window
+        .rt
+        .state
+        .store()
+        .channel(&channel)
+        .unwrap()
+        .members
+        .unwrap();
+    assert!(count > 1, "the private channel has {count} members");
+}
+
+#[test]
 fn a_window_keeps_its_workspace() {
     let mut window = Window::pair();
     window.run(|s, tx| s.open_window(Pane::Channel(Id::new(SHIP)), None, tx));

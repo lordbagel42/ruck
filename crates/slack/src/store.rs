@@ -21,7 +21,7 @@ use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
 use crate::model::{
     AppAction, Attachment, Boot, Channel, ChannelKind, ChannelPrefs, Command, CustomEmoji,
-    Delivery, Draft, Message, Prefs, Reaction, SearchHit, Section, Team, ThreadPreview,
+    Delivery, Draft, File, Message, Prefs, Reaction, SearchHit, Section, Team, ThreadPreview,
     ThreadsState, Unsaid, User, Usergroup,
 };
 use crate::trace;
@@ -957,6 +957,12 @@ impl Store {
         (!wanted.is_empty()).then_some(Cmd::Find(wanted))
     }
 
+    /// Whether the user is in this user group, so a mention of it pings them.
+    pub fn in_group(&self, id: &str) -> bool {
+        self.usergroup(id)
+            .is_some_and(|group| group.members.contains(&self.me))
+    }
+
     /// Whether a message needs the user's attention.
     pub fn mentions_me(&self, channel: &Id, message: &Message) -> bool {
         if message.user.as_ref() == Some(&self.me) {
@@ -968,6 +974,7 @@ impl Store {
         direct
             || message.has(|part| match part {
                 Inline::User(user, _) => *user == self.me,
+                Inline::Usergroup { id, .. } => self.in_group(id),
                 Inline::Broadcast(_) => !quiet,
                 _ => false,
             })
@@ -2190,6 +2197,11 @@ impl Store {
                     self.put_user(user);
                 }
             }
+            Event::Files(files) => {
+                for file in files {
+                    self.put_file(file);
+                }
+            }
             Event::Company(company) => {
                 self.companies.insert(company.id.clone(), company);
                 self.names_version += 1;
@@ -2500,7 +2512,13 @@ impl Store {
                         .iter_mut()
                         .find(|known| known.id == group.id);
                     match known {
-                        Some(known) => *known = group,
+                        Some(known) => {
+                            let members = std::mem::take(&mut known.members);
+                            *known = group;
+                            if known.members.is_empty() {
+                                known.members = members;
+                            }
+                        }
                         None => self.usergroups.push(group),
                     }
                 }
@@ -2635,6 +2653,46 @@ impl Store {
         self.users.insert(user.id.clone(), Arc::new(user));
         self.names_version += 1;
         self.sidebar_version += 1;
+    }
+
+    /// Puts a file's full record in every message that has only a placeholder for it.
+    fn put_file(&mut self, file: File) {
+        let revision = self.next_revision();
+        let changed = |message: &mut Arc<Message>| {
+            if !message.files.iter().any(|known| known.id == file.id) {
+                return false;
+            }
+            let message = Arc::make_mut(message);
+            for known in &mut message.files {
+                if known.id == file.id {
+                    known.clone_from(&file);
+                }
+            }
+            message.revision = revision;
+            true
+        };
+        for timeline in self.timelines.values_mut().chain(self.replies.values_mut()) {
+            let mut moved = false;
+            for message in timeline.messages.iter_mut().chain(timeline.late.iter_mut()) {
+                moved |= changed(message);
+            }
+            timeline.version += u64::from(moved);
+        }
+        for message in self
+            .previews
+            .values_mut()
+            .chain(self.linked.values_mut().flatten())
+            .chain(self.found.values_mut())
+            .chain(self.unread_threads.messages_mut())
+        {
+            changed(message);
+        }
+        for thread in &mut self.threads {
+            changed(&mut thread.root);
+            for reply in &mut thread.replies {
+                changed(reply);
+            }
+        }
     }
 
     /// Grows when anything about a channel changes, except its messages and unread marks.

@@ -481,6 +481,16 @@ fn face(key: impl IntoMemoKey, label: &str, look: Look) -> El {
     }
 }
 
+/// A [`button`] with an icon before its label, at the size of [`button`].
+pub fn icon_label_button(key: impl IntoMemoKey, icon: Icon, label: &str, look: Look) -> El {
+    face(key, label, look)
+        .h(36.0)
+        .min_w(80.0)
+        .gap(6.0)
+        .child(icon.el(18.0, look.text()))
+        .child(text(label).font(theme::BODY_BOLD).color(look.text()))
+}
+
 /// A [`button`] with an icon before its label, which gives way where the place is tight.
 pub fn icon_text_button(key: impl IntoMemoKey, icon: Icon, label: &str) -> El {
     face(key, label, Look::Plain)

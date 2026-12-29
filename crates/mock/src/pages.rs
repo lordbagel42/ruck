@@ -300,8 +300,17 @@ impl World {
             "conversations.invite" => {
                 let id = need("channel")?;
                 for user in need("users")?.split(',') {
-                    let channel = self.channels.get_mut(&id).ok_or("channel_not_found")?;
-                    if channel.members.insert(user.to_owned()) {
+                    let joined = self
+                        .channels
+                        .get_mut(&id)
+                        .ok_or("channel_not_found")?
+                        .members
+                        .insert(user.to_owned());
+                    if joined {
+                        self.emit(
+                            Audience::Channel(id.clone()),
+                            json!({"type": "member_joined_channel", "channel": id, "user": user}),
+                        );
                         self.post(&id, json!({"subtype": "channel_join", "user": user, "inviter": me, "text": format!("<@{user}> has joined the channel")}))?;
                     }
                 }

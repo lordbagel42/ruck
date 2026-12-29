@@ -113,6 +113,9 @@ pub fn load(s: &mut State, user: &Id) {
         let sections = &answer["result"]["data"]["user"]["profileSections"];
         let sections = || sections.as_array().into_iter().flatten();
         let find = |kind: &str| sections().find(|section| section["type"] == kind);
+        s.profile.about_section = find("ADDITIONAL_INFO")
+            .and_then(|section| section["sectionId"].as_str())
+            .map(str::to_owned);
         if let Some(people) = find("PEOPLE").and_then(People::from_json) {
             s.profile.people.insert(id.clone(), people);
         } else {

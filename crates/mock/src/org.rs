@@ -43,8 +43,8 @@ pub fn section(user: &str) -> Value {
     json!({
         "sectionId": "Ps0PEOPLE", "type": "PEOPLE", "label": "Organization", "order": 3,
         "isHidden": false, "profileElements": [
-            person("manager", "Manager", lead(user).into_iter().collect()),
-            person("report", "Direct reports", reports(user).to_vec()),
+            person("custom_manager", "Manager", lead(user).into_iter().collect()),
+            person("custom_report", "Direct reports", reports(user).to_vec()),
         ],
     })
 }

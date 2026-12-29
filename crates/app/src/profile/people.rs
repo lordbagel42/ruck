@@ -31,15 +31,18 @@ struct List {
 impl People {
     pub fn from_json(section: &Value) -> Option<Self> {
         let elements = || section["profileElements"].as_array().into_iter().flatten();
-        let lists = ["manager", "report"].into_iter().filter_map(|key| {
-            let element = elements().find(|element| element["elementKey"] == key)?;
-            let people = element["persons"].as_array()?.iter();
-            let people: Vec<Id> = people.filter_map(Value::as_str).map(Id::new).collect();
-            (!people.is_empty()).then(|| List {
-                label: element["label"].as_str().unwrap_or_default().to_owned(),
-                people,
-            })
-        });
+        // Slack names each element after the field it holds, or a custom key,
+        // and types it `PERSON`.
+        let lists = elements()
+            .filter(|element| element["type"] == "PERSON")
+            .filter_map(|element| {
+                let people = element["persons"].as_array()?.iter();
+                let people: Vec<Id> = people.filter_map(Value::as_str).map(Id::new).collect();
+                (!people.is_empty()).then(|| List {
+                    label: element["label"].as_str().unwrap_or_default().to_owned(),
+                    people,
+                })
+            });
         let lists: Vec<List> = lists.collect();
         (!lists.is_empty()).then(|| Self {
             title: section["label"].as_str().unwrap_or_default().to_owned(),

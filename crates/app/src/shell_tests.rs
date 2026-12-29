@@ -90,6 +90,44 @@ fn the_switcher_opens_a_direct_message_in_its_tab() {
 }
 
 #[test]
+fn the_switcher_puts_people_you_talk_to_first() {
+    let mut window = Window::new();
+    window.until("the names are here", |s| {
+        s.store().users().any(|user| user.handle == "ada")
+    });
+    window.run(|s, _| {
+        let at = std::time::Instant::now();
+        let mut store = s.store_mut();
+        let raw = |id: &str, handle: &str, name: &str| {
+            serde_json::json!({
+                "id": id, "name": handle, "real_name": name,
+                "profile": {"real_name": name, "display_name": name},
+            })
+        };
+        let friend =
+            ruck_slack::model::User::from_json(&raw("U0FRIEND", "beaexample", "Bea Example"))
+                .unwrap();
+        let other = ruck_slack::model::User::from_json(&raw("U0OTHER", "bea", "Bea")).unwrap();
+        store.apply(ruck_slack::engine::Event::Users(vec![friend, other]), at);
+        let talk = ruck_slack::model::Channel::from_json(&serde_json::json!({
+            "id": "D0FRIEND", "is_im": true, "user": "U0FRIEND", "is_member": true,
+            "is_open": true, "latest": "1798399211.659479",
+        }))
+        .unwrap();
+        store.apply(ruck_slack::engine::Event::Channel(Box::new(talk)), at);
+    });
+    window.press_with(key('k'), CTRL);
+    window.write("bea");
+    window.press(Key::Enter);
+    assert_eq!(here(&window.rt.state), "Bea Example");
+    // A name with a space is found as well.
+    window.press_with(key('k'), CTRL);
+    window.write("bea example");
+    window.press(Key::Enter);
+    assert_eq!(here(&window.rt.state), "Bea Example");
+}
+
+#[test]
 fn the_search_takes_filters_as_the_user_types_them() {
     let mut window = Window::new();
     let place = here(&window.rt.state);
@@ -1872,6 +1910,89 @@ fn a_menu_beside_a_menu_stays_at_its_row() {
         );
         window.run(crate::overlay::close);
     }
+}
+
+/// A pointer that crosses the rows of a menu on its way to a submenu keeps that submenu open.
+#[test]
+fn crossing_a_menu_toward_its_submenu_keeps_it_open() {
+    use crate::menus::{self, Item, Row};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let mut window = Window::sized(1200.0, 800.0);
+    window.run(|s, _| s.prefs.zoom = 1);
+    let ran = Rc::new(Cell::new(false));
+    let item_flag = ran.clone();
+    window.run(move |s, tx| {
+        let click = item_flag.clone();
+        let submenu = move |_: &State| -> Vec<Row> {
+            let click = click.clone();
+            (0..6)
+                .map(|at| {
+                    let click = click.clone();
+                    Item::plain(format!("Sub {at}"), move |_, _| click.set(true)).into()
+                })
+                .collect()
+        };
+        let first: Vec<Row> = vec![
+            Item::plain("One", |_, _| {}).into(),
+            Item::more("More", submenu).into(),
+            Item::plain("Three", |_, _| {}).into(),
+            Item::plain("Four", |_, _| {}).into(),
+        ];
+        menus::show(s, first, [200.0, 100.0], tx);
+    });
+    let rect = |window: &Window, key: &str| {
+        window
+            .rt
+            .elements()
+            .into_iter()
+            .find(|it| !it.exiting && it.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no {key}"))
+            .rect
+    };
+    window.frame();
+    let parent = rect(&window, "menu-0-1");
+    let start = [parent[0] + parent[2] * 0.2, parent[1] + parent[3] * 0.5];
+    window.rt.pointer_move(start[0], start[1]);
+    window.frame();
+    window.frame();
+    let sub = rect(&window, "menu-1");
+    assert!(sub[0] >= parent[0] + parent[2] - 1.0, "{sub:?} {parent:?}");
+    let end = [sub[0] + sub[2] * 0.4, sub[1] + sub[3] * 0.6];
+    let mut crossed = false;
+    for step in 1..=10 {
+        let t = step as f32 / 10.0;
+        let x = start[0] + (end[0] - start[0]) * t;
+        let y = start[1] + (end[1] - start[1]) * t;
+        for key in ["menu-0-2", "menu-0-3"] {
+            let r = rect(&window, key);
+            if (r[0]..=r[0] + r[2]).contains(&x) && (r[1]..=r[1] + r[3]).contains(&y) {
+                crossed = true;
+            }
+        }
+        window.rt.pointer_move(x, y);
+        window.frame();
+        assert!(
+            window.rt.find("menu-1").is_some(),
+            "the submenu closed on step {step}"
+        );
+    }
+    assert!(crossed, "the path must cross the rows of the parent menu");
+    // Coming back out of the submenu to another row closes it.
+    let one = rect(&window, "menu-0-0");
+    window
+        .rt
+        .pointer_move(one[0] + one[2] * 0.5, one[1] + one[3] * 0.5);
+    window.frame();
+    assert!(window.rt.find("menu-1").is_none());
+    // The submenu's own item takes a press and runs.
+    window.rt.pointer_move(start[0], start[1]);
+    window.frame();
+    window.frame();
+    assert!(window.rt.find("menu-1").is_some());
+    let item = rect(&window, "menu-1-2");
+    window.click_at(item[0] + item[2] * 0.5, item[1] + item[3] * 0.5);
+    assert!(ran.get());
 }
 
 /// The menu has a few shortcuts of apps. A window finds the others and remembers what ran.

@@ -1,12 +1,15 @@
 //! Menus for messages, people and conversations. Other views show their own with [`show`].
 
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use ruck_plugins::{self as plugins, Place};
 use ruck_slack::engine::{Cmd, Todo};
 use ruck_slack::model::{Channel, Delivery, Message, User};
 use ruck_slack::{Id, Ts};
 use rune::{Align, Cx, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, row, text, text_input};
+use rune_headless::MenuAimTracker;
 
 use crate::icons::Icon;
 use crate::overlay::{self, Confirm, Overlay, Run};
@@ -267,6 +270,8 @@ pub struct Ui {
     /// What the user typed to find an item, and when.
     typed: (String, f64),
     find: Option<Find>,
+    /// Keeps an open submenu while the pointer crosses its parent menu toward it.
+    aim: Rc<RefCell<MenuAimTracker>>,
 }
 
 /// A field over the first menu, which narrows it down.
@@ -556,6 +561,32 @@ fn hover(s: &mut State, depth: usize, at: usize) {
     unfold(s);
 }
 
+/// How long to keep an open submenu while the pointer rests on another row of its parent menu,
+/// when it is still on its way to the submenu.
+fn aim_grace(s: &mut State, depth: usize, at: usize, now: f64) -> Option<Duration> {
+    let ui = &mut s.menus;
+    if ui
+        .levels
+        .get(depth)
+        .is_none_or(|level| level.active == Some(at))
+    {
+        return None;
+    }
+    if ui.levels.len() <= depth + 1 {
+        return None;
+    }
+    let parent = menu_key(depth);
+    let sub = menu_key(depth + 1);
+    ui.aim.borrow_mut().remaining_grace(&parent, &sub, now)
+}
+
+fn menu_key(depth: usize) -> String {
+    match depth {
+        0 => "menu".into(),
+        _ => format!("menu-{depth}"),
+    }
+}
+
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     // The return key can come before the lines follow the last letter.
     poll(s);
@@ -641,6 +672,14 @@ fn height(rows: &[Row]) -> f32 {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let open = &s.menus;
+    let aim = open.aim.clone();
+    {
+        let mut tracker = aim.borrow_mut();
+        for depth in 0..open.levels.len() + 3 {
+            let sub = (depth + 1 < open.levels.len()).then(|| menu_key(depth + 1));
+            tracker.sync_open_submenu(&menu_key(depth), sub.as_deref());
+        }
+    }
     let depth = open.levels.len().saturating_sub(1);
     let active = open.levels.last().and_then(|level| level.active);
     let active = active.map(|at| row_key(depth, at)).unwrap_or_default();
@@ -683,6 +722,25 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .radius(corner)
             .py(above)
             .min_h(0.0)
+    };
+    let tracked = |el: El, depth: usize| {
+        let key = menu_key(depth);
+        let (layout_aim, layout_key) = (aim.clone(), key.clone());
+        let (move_aim, move_key, parent) =
+            (aim.clone(), key, (depth > 0).then(|| menu_key(depth - 1)));
+        el.on_layout_any(move |rect, tx| {
+            layout_aim.borrow_mut().record_layout(&layout_key, rect);
+            tx.live_only();
+        })
+        .on_pointer_move_any(move |p, tx| {
+            move_aim.borrow_mut().record_pointer_move(
+                &move_key,
+                parent.as_deref(),
+                [p.window_x, p.window_y],
+                tx.clock(),
+            );
+            tx.live_only();
+        })
     };
     let menu = face().key("menu").label("Actions").w(open.width);
     let menu = match &open.anchor {
@@ -727,7 +785,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .active_descendant(active)
             .on_key(on_key),
     });
-    let menu = menu.modal_tx(true, overlay::close).children(first);
+    let menu = tracked(menu.modal_tx(true, overlay::close).children(first), 0);
     let deeper = levels.enumerate().map(|(above, list)| {
         let from = open.levels[above].active.unwrap_or_default();
         let rows = &open.levels[above + 1].rows;
@@ -756,9 +814,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
             None => menu.anchored_fit(edge_key(above, from), Side::Right, Align::Start, 0.0),
         };
-        menu.key(format!("menu-{}", above + 1))
-            .label("More actions")
-            .child(list)
+        tracked(
+            menu.key(format!("menu-{}", above + 1))
+                .label("More actions")
+                .child(list),
+            above + 1,
+        )
     });
     menu.children(deeper)
 }
@@ -827,7 +888,18 @@ fn entry(s: &State, item: &Item, depth: usize, at: usize, active: bool, large: b
         .gap(if large { 16.0 } else { 10.0 })
         .center_y()
         .cursor(rune::Cursor::Pointer)
-        .on_hover(move |s: &mut State| hover(s, depth, at))
+        .hover_delays(Duration::ZERO, Duration::ZERO)
+        .on_hover_change(move |s: &mut State, inside: bool, tx: &mut Tx| {
+            if !inside {
+                return;
+            }
+            if let Some(delay) = aim_grace(s, depth, at, tx.clock()) {
+                tx.defer_hover_enter(delay);
+                tx.live_only();
+                return;
+            }
+            hover(s, depth, at);
+        })
         .on_press(move |s: &mut State, tx: &mut Tx| {
             hover(s, depth, at);
             s.menus.levels.truncate(depth + 1);

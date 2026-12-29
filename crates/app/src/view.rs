@@ -338,6 +338,35 @@ pub const SCENES: &[Scene] = &[
     ("workspaces", |s| {
         s.scene = Some(|s, _| s.overlay = Some(Overlay::Switch));
     }),
+    ("workspaces-two", |s| {
+        s.scene = Some(|s, tx| {
+            second_account(s, tx);
+            s.overlay = Some(Overlay::Switch);
+        });
+    }),
+    ("account-two", |s| {
+        s.scene = Some(|s, tx| {
+            second_account(s, tx);
+            chrome::open_account_menu(s, tx);
+        });
+    }),
+    ("workspace-menu-two", |s| {
+        s.scene = Some(|s, tx| {
+            second_account(s, tx);
+            chrome::open_workspace_menu(s, tx);
+        });
+    }),
+    ("sign-in-account", |s| {
+        s.scene = Some(|s, _| {
+            let address = s
+                .link
+                .session
+                .as_ref()
+                .map(|session| session.base_url.clone())
+                .unwrap_or_default();
+            s.sign_in = sign_in::Ui::account(&address);
+        });
+    }),
     ("shortcuts", |s| {
         s.scene = Some(shortcuts::toggle);
     }),
@@ -729,6 +758,32 @@ pub const SCENES: &[Scene] = &[
         s.scene = Some(|s, _| s.link.offline = true);
     }),
 ];
+
+/// Signs a second account of the test workspace in beside the first, for scenes with two accounts.
+fn second_account(s: &mut State, tx: &mut Tx) {
+    let (team, me) = (s.store().team.clone(), s.store().me.clone());
+    let Some(session) = s.link.session.clone() else {
+        return;
+    };
+    s.prefs.seen_welcome = true;
+    let id = s.workspaces.id_for(&team.id, &me);
+    s.workspaces.put(crate::persist::Workspace {
+        id,
+        name: team.name.clone(),
+        icon: team.icon.clone(),
+        session: session.clone(),
+        user: Some(me),
+    });
+    let second = ruck_slack::client::Session {
+        base_url: session.base_url,
+        token: ruck_mock::Mock::token("UADA"),
+        cookie: ruck_mock::Mock::cookie("UADA"),
+        ..Default::default()
+    };
+    s.set_aside(tx);
+    s.connect(second, true);
+    s.settle(tx);
+}
 
 /// The open conversation, for the scenes.
 /// The first section that the user made.

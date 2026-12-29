@@ -737,6 +737,71 @@ fn two_accounts_of_one_workspace_stay_apart() {
     std::fs::remove_dir_all(&data).ok();
 }
 
+/// Signing out of one account of a workspace leaves the other one signed in.
+#[test]
+fn signing_out_of_one_account_leaves_the_other() {
+    let data = std::env::temp_dir().join(format!("ruck-sign-out-account-{}", std::process::id()));
+    std::fs::remove_dir_all(&data).ok();
+    std::fs::create_dir_all(&data).unwrap();
+    let mock = Mock::start(&Options {
+        chatter: false,
+        ..Options::default()
+    });
+    let mock = mock.unwrap();
+    let session = |user: &str| ruck_slack::client::Session {
+        base_url: mock.url(),
+        token: Mock::token(user),
+        cookie: Mock::cookie(user),
+        ..Default::default()
+    };
+    let saved = serde_json::json!({"list": [
+        {"id": "T0MOCK0001", "name": "Test Workspace", "icon": null, "session": session(ME), "user": ME},
+    ]});
+    std::fs::write(data.join("workspaces.json"), saved.to_string()).unwrap();
+    let size = (1280.0, 800.0);
+    let mut window = Window::open(size, None, Some(data.clone()));
+    window.loaded();
+    window.run(|s, tx| {
+        s.set_aside(tx);
+        s.connect(session("UADA"), true);
+    });
+    window.loaded();
+    window.until("both accounts", |s| {
+        s.workspaces.list.len() == 2 && s.places().len() == 2
+    });
+    assert_eq!(*window.rt.state.store().me, *"UADA");
+    window.run(crate::chrome::open_account_menu);
+    window.rt.click_by_role("menuitem", "Sign out of ada");
+    window.frame();
+    let Overlay::Confirm(confirm) = window.rt.state.overlay.as_ref().unwrap() else {
+        panic!("the window asks first");
+    };
+    assert_eq!(confirm.title, "Sign out of ada?");
+    assert!(
+        confirm
+            .text
+            .contains("Your other account in Test Workspace stays signed in."),
+        "{}",
+        confirm.text
+    );
+    window.click("confirm-ok");
+    window.until("the first account is back", |s| {
+        *s.store().me == *ME && s.store().booted
+    });
+    assert_eq!(window.rt.state.places().len(), 1);
+    let ids: Vec<_> = window
+        .rt
+        .state
+        .workspaces
+        .list
+        .iter()
+        .map(|one| one.id.to_string())
+        .collect();
+    assert_eq!(ids, ["T0MOCK0001"]);
+    drop(window);
+    std::fs::remove_dir_all(&data).ok();
+}
+
 #[test]
 fn a_moderator_stops_the_replies_to_a_thread() {
     let mock = Mock::start(&Options {

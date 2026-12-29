@@ -706,6 +706,7 @@ pub fn open_workspace_menu(s: &mut State, tx: &mut Tx) {
     }
     rows.push(Row::Line);
     rows.push(Item::plain("Sign in on mobile", crate::mobile::open).into());
+    rows.push(Item::plain("Add another account", |s, _| add_account(s)).into());
     rows.push(
         Item::plain("Sign in to another workspace", |s, _| {
             s.sign_in = sign_in::Ui::more();
@@ -723,7 +724,15 @@ pub fn open_workspace_menu(s: &mut State, tx: &mut Tx) {
             .into(),
         );
     }
-    rows.push(Item::plain("Sign out", sign_out).into());
+    let sign_out = if has_other_account(s) {
+        Item::plain(
+            format!("Sign out of {}", s.user_name(&s.store().me)),
+            sign_out,
+        )
+    } else {
+        Item::plain("Sign out", sign_out)
+    };
+    rows.push(sign_out.into());
     menus::show(s, rows, [RAIL - 12.0, TOP + 49.0], tx);
     menus::width(s, 320.0);
 }
@@ -742,10 +751,36 @@ fn workspace_head(s: &State) -> El {
     )
 }
 
+/// Whether a workspace has another account signed in beside the open one.
+fn has_other_account(s: &State) -> bool {
+    let team = team_of(&s.link.account);
+    s.places()
+        .iter()
+        .any(|place| !place.open && *place.team == *team)
+}
+
+/// Opens the form that adds another account of the workspace that is open.
+fn add_account(s: &mut State) {
+    let address = match &s.link.session {
+        Some(session) => session.base_url.clone(),
+        None => {
+            let domain = &s.store().team.domain;
+            if domain.is_empty() {
+                String::new()
+            } else {
+                format!("https://{domain}.slack.com")
+            }
+        }
+    };
+    s.sign_in = sign_in::Ui::account(&address);
+}
+
 /// Ends the session, once the user is sure.
 fn sign_out(s: &mut State, _: &mut Tx) {
     let team = s.store().team.clone();
     let id = s.link.account.clone();
+    let name = s.user_name(&s.store().me).to_string();
+    let other = has_other_account(s);
     let run = move |s: &mut State, _: &mut Tx| {
         let id = id.clone();
         s.ask_account("auth.signout", Vec::new(), move |s, result, tx| {
@@ -755,9 +790,24 @@ fn sign_out(s: &mut State, _: &mut Tx) {
             };
         });
     };
+    let (title, text) = if other {
+        (
+            format!("Sign out of {name}?"),
+            format!(
+                "Your other account in {} stays signed in. This also signs out the browser that \
+                 you took the session from.",
+                team.name
+            ),
+        )
+    } else {
+        (
+            format!("Sign out of {}?", team.name),
+            "This also signs out the browser that you took the session from.".into(),
+        )
+    };
     let ask = Confirm {
-        title: format!("Sign out of {}?", team.name),
-        text: "This also signs out the browser that you took the session from.".into(),
+        title,
+        text,
         ok: "Sign out".into(),
         danger: true,
         run: Rc::new(run),
@@ -790,6 +840,7 @@ fn head(picture: El, name: &str, detail: El) -> El {
 /// Opens the menu of the user's own picture.
 pub fn open_account_menu(s: &mut State, tx: &mut Tx) {
     let me = s.store().me.clone();
+    let my_name = s.user_name(&me).to_string();
     let active = s.store().is_active(&me);
     let mut rows = vec![Row::View(account_head), Row::View(status_box)];
     let word = if active { "away" } else { "active" };
@@ -821,13 +872,20 @@ pub fn open_account_menu(s: &mut State, tx: &mut Tx) {
     // The user's other accounts in this workspace.
     let mut others = s.places();
     others.retain(|place| !place.open && *team_of(&s.link.account) == *place.team);
+    let other = !others.is_empty();
     for place in others {
         let name = place.person.unwrap_or_else(|| "your other account".into());
         let switch = move |s: &mut State, tx: &mut Tx| s.open_workspace(&place.id, tx);
         rows.push(Item::plain(format!("Switch to {name}"), switch).into());
     }
+    rows.push(Item::plain("Add another account", |s, _| add_account(s)).into());
     let team = s.store().team.name.clone();
-    rows.push(Item::plain(format!("Sign out of {team}"), sign_out).into());
+    let label = if other {
+        format!("Sign out of {my_name}")
+    } else {
+        format!("Sign out of {team}")
+    };
+    rows.push(Item::plain(label, sign_out).into());
     menus::show(s, rows, [0.0; 2], tx);
     menus::beside(s, "me", Side::Right, Align::End);
     menus::gap(s, 12.0);

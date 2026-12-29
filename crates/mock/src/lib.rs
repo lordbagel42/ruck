@@ -332,6 +332,11 @@ impl Mock {
         self.state.sign_in_link(&self.me())
     }
 
+    /// The link that a browser opens after another user of the workspace signed in there.
+    pub fn sign_in_link_for(&self, user: &str) -> String {
+        self.state.sign_in_link(user)
+    }
+
     /// Why bound sessions ended. A client that proves each request ends none.
     pub fn ended_sessions(&self) -> Vec<String> {
         self.state.bound().ended.clone()

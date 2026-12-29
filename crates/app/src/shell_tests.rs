@@ -90,6 +90,44 @@ fn the_switcher_opens_a_direct_message_in_its_tab() {
 }
 
 #[test]
+fn the_switcher_puts_people_you_talk_to_first() {
+    let mut window = Window::new();
+    window.until("the names are here", |s| {
+        s.store().users().any(|user| user.handle == "ada")
+    });
+    window.run(|s, _| {
+        let at = std::time::Instant::now();
+        let mut store = s.store_mut();
+        let raw = |id: &str, handle: &str, name: &str| {
+            serde_json::json!({
+                "id": id, "name": handle, "real_name": name,
+                "profile": {"real_name": name, "display_name": name},
+            })
+        };
+        let friend =
+            ruck_slack::model::User::from_json(&raw("U0FRIEND", "beaexample", "Bea Example"))
+                .unwrap();
+        let other = ruck_slack::model::User::from_json(&raw("U0OTHER", "bea", "Bea")).unwrap();
+        store.apply(ruck_slack::engine::Event::Users(vec![friend, other]), at);
+        let talk = ruck_slack::model::Channel::from_json(&serde_json::json!({
+            "id": "D0FRIEND", "is_im": true, "user": "U0FRIEND", "is_member": true,
+            "is_open": true, "latest": "1798399211.659479",
+        }))
+        .unwrap();
+        store.apply(ruck_slack::engine::Event::Channel(Box::new(talk)), at);
+    });
+    window.press_with(key('k'), CTRL);
+    window.write("bea");
+    window.press(Key::Enter);
+    assert_eq!(here(&window.rt.state), "Bea Example");
+    // A name with a space is found as well.
+    window.press_with(key('k'), CTRL);
+    window.write("bea example");
+    window.press(Key::Enter);
+    assert_eq!(here(&window.rt.state), "Bea Example");
+}
+
+#[test]
 fn the_search_takes_filters_as_the_user_types_them() {
     let mut window = Window::new();
     let place = here(&window.rt.state);

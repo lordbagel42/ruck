@@ -107,6 +107,19 @@ pub fn picture_video(s: &mut State, tx: &mut Tx) {
     }
 }
 
+/// The newest clip playing in its message.
+pub fn video(s: &mut State, tx: &mut Tx) {
+    design(s, tx);
+    s.settle(tx);
+    let film = |message: &Message| message.files.iter().any(|file| file.is_video());
+    if let Some((channel, message)) = find(s, film)
+        && let Some(file) = message.files.iter().find(|file| file.is_video())
+    {
+        let spot = Spot::new(s, &channel, None);
+        super::media::toggle(s, &spot, message.ts, file);
+    }
+}
+
 pub fn text_file(s: &mut State, tx: &mut Tx) {
     if let Some((_, message)) = find(s, |message| message.files.iter().any(|f| f.is_snippet())) {
         super::source::open(s, &message.files[0], tx);

@@ -213,12 +213,13 @@ fn list(
             continue;
         }
         if file.is_video() && file.trouble().is_none() {
-            let picture = image(s, &file.thumb_video, file.video_size(), MAX, 8.0);
-            out.push(
-                row()
-                    .w_full()
-                    .child(removable(file, media::video(s, spot, ts, file, picture))),
-            );
+            let size = file.video_size();
+            let picture = image(s, &file.thumb_video, size, MAX, 8.0);
+            let width = fit(size, MAX)[0];
+            out.push(row().w_full().child(removable(
+                file,
+                media::video(s, spot, ts, file, picture, width),
+            )));
             out.extend(media::transcript(file, &spot.key(ts)));
             continue;
         }

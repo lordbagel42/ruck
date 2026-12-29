@@ -1585,3 +1585,54 @@ fn authors_take_a_file_out_of_their_message_or_delete_it() {
     let words = texts(&reader.window);
     assert!(words.iter().any(|it| it == "Yes, Delete This File"));
 }
+
+/// The controls of a narrow video stay inside it.
+#[test]
+fn a_narrow_video_keeps_its_controls_inside() {
+    let mut reader = Reader::new("general");
+    let mock = reader.window.rt.state.mock.as_ref().unwrap();
+    let url = format!("{}/files/FPORTRAIT/clip.mp4", mock.url());
+    let file = json!({
+        "id": "FPORTRAIT", "name": "clip.mp4", "title": "clip.mp4",
+        "mimetype": "video/mp4", "filetype": "mp4", "mode": "hosted",
+        "url_private": url, "original_w": 180, "original_h": 320,
+        "thumb_video": url, "thumb_video_w": 180, "thumb_video_h": 320,
+        "media_display_type": "video", "duration_ms": 15000,
+    });
+    let ts = reader.post(json!({"type": "message", "user": "UADA", "text": "", "files": [file]}));
+    let place = format!("FPORTRAIT-{}", reader.spot.key(ts));
+    reader.window.click(&format!("video-{place}"));
+    let elements = reader.window.rt.elements();
+    let video = elements
+        .iter()
+        .find(|element| element.key.as_deref() == Some(&format!("video-{place}")))
+        .expect("the video shows")
+        .rect;
+    let (left, right) = (video[0], video[0] + video[2]);
+    for name in ["volume", "speed"] {
+        let key = format!("{name}-{place}");
+        let found = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some(&key));
+        if let Some(element) = found {
+            let rect = element.rect;
+            assert!(
+                rect[0] >= left - 0.5 && rect[0] + rect[2] <= right + 0.5,
+                "{key} sits at {rect:?} in the video at {video:?}"
+            );
+        }
+    }
+    let slider = elements
+        .iter()
+        .find(|element| {
+            element.role == "slider"
+                && element.rect[1] >= video[1]
+                && element.rect[1] <= video[1] + video[3]
+        })
+        .expect("the time bar shows");
+    assert!(
+        slider.rect[0] >= left - 0.5 && slider.rect[0] + slider.rect[2] <= right + 0.5,
+        "the time bar sits at {:?} in the video at {video:?}",
+        slider.rect
+    );
+}

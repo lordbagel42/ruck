@@ -20,10 +20,9 @@
   "observability": { "enabled": true },
   // Whether the Capy Captain hears about each bug report. The server keeps each report in both cases.
   "vars": {
-    "AGENTS": true,
-    "CAPY_CAPTAIN_THREAD": "jam_01MAZK45FK1HR8DEPHQF3FEY4J"
+    "AGENTS": true
   },
-  "secrets": { "required": ["DATABASE_URL", "ADMIN_KEY", "CAPY_API_KEY"] },
+  "secrets": { "required": ["DATABASE_URL", "ADMIN_KEY", "CAPY_WEBHOOK_URL"] },
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "taut-native" }],
   "ratelimits": [
     {

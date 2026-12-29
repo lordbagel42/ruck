@@ -169,6 +169,16 @@ impl Spec {
             .child(ui::glow(self.key))
     }
 
+    /// The field in a dialog, with its suggestions in the popup layer so that the dialog's
+    /// scrolling body does not clip them.
+    pub fn field_in_modal(self, s: &State, hint: &str, width: f32) -> El {
+        let field = self.field(s, hint);
+        match self.list(s, width) {
+            Some(list) => field.portal(crate::overlay::POPUPS, list),
+            None => field,
+        }
+    }
+
     /// The suggestions, while the user types.
     pub fn list(self, s: &State, width: f32) -> Option<El> {
         let picker = (self.get)(s);

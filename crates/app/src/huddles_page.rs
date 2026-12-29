@@ -1093,8 +1093,7 @@ pub fn window(s: &State, window: &Window) -> El {
                 ""
             };
             // The space above is that of the ring around the field.
-            let mut body = vec![WITH.field(s, hint).mt(8.0)];
-            body.extend(WITH.list(s, 472.0));
+            let body = vec![WITH.field_in_modal(s, hint, 472.0).mt(8.0)];
             let ok = ui::button("start-ok", "Start a Huddle", Look::Primary);
             let ok = if ui.with.to.is_empty() {
                 ui::off_button("start-ok", "Start a Huddle")

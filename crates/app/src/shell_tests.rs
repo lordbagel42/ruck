@@ -2193,3 +2193,21 @@ fn a_section_menu_opens_at_its_button() {
         "menu at {mx},{my} for button at {bx},{by},{bw},{bh}"
     );
 }
+
+#[test]
+fn a_new_channel_prompts_to_add_people_and_suggests_them() {
+    let mut window = Window::new();
+    window.run(crate::create::open);
+    window.write("people-to-add");
+    window.click("create-save");
+    window.click("create-save");
+    window.until("the add-people dialog", |s| {
+        matches!(s.overlay, Some(Overlay::AddPeople))
+    });
+    window.frame();
+    window.write("ada");
+    window.frame();
+    // The suggestion shows inside the dialog, not clipped by its scrolling body.
+    window.click("add-people-to-0");
+    assert_eq!(window.rt.state.invite.people.to.len(), 1);
+}

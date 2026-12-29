@@ -20,6 +20,8 @@ pub struct Ui {
     pub error: Option<String>,
     /// The user adds a workspace while another one is open.
     pub open: bool,
+    /// The user adds another account of the workspace that is open.
+    account: bool,
     by_cookie: bool,
     with_token: bool,
     help: bool,
@@ -60,6 +62,14 @@ impl Ui {
         if let Some(address) = address {
             ui.address.insert(&address);
         }
+        ui
+    }
+
+    /// The form for another account of a workspace that is open.
+    pub fn account(address: &str) -> Self {
+        let mut ui = Self::more();
+        ui.account = true;
+        ui.address.insert(address);
         ui
     }
 }
@@ -645,7 +655,9 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
             waiting(s),
         )
     } else {
-        let title = if adding {
+        let title = if ui.account {
+            "Add another account"
+        } else if adding {
             "Add a workspace"
         } else {
             "Sign in to your workspace"
@@ -655,7 +667,12 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
                 "Ruck uses the session of Safari or Firefox, where you are signed in to Slack.";
             (title, detail, cookie_form(s))
         } else {
-            let detail = "Slack asks for your password in your browser. Ruck never sees it.";
+            let detail = if ui.account {
+                "Slack asks for your password in your browser. Sign in with the account that you \
+                 want to add. Ruck never sees it."
+            } else {
+                "Slack asks for your password in your browser. Ruck never sees it."
+            };
             (title, detail, browser_form(s))
         }
     };
@@ -749,7 +766,7 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
 
 #[cfg(test)]
 mod tests {
-    use ruck_mock::{Mock, Options};
+    use ruck_mock::{ME, Mock, Options};
 
     use crate::testing::Window;
 
@@ -894,5 +911,47 @@ mod tests {
             s.store().booted && &*s.store().team.id == "E0MOCK0001"
         });
         assert_eq!(window.rt.state.places().len(), 2);
+    }
+
+    #[test]
+    fn another_account_of_the_same_workspace_joins_from_the_account_menu() {
+        let mock = mock(false);
+        let mut window = window(&mock);
+        window.rt.state.prefs.seen_welcome = true;
+        window.click("sign-in-browser");
+        arrive(&mut window, mock.sign_in_link());
+        window.loaded();
+        window.until("the first account is kept", |s| {
+            s.workspaces.list.len() == 1
+        });
+        window.run(crate::chrome::open_account_menu);
+        window.rt.click_by_role("menuitem", "Add another account");
+        assert_eq!(window.rt.state.sign_in.address.text, mock.url());
+        window.click("sign-in-browser");
+        arrive(&mut window, mock.sign_in_link_for("UADA"));
+        window.until("the second account", |s| {
+            *s.store().me == *"UADA" && s.places().len() == 2
+        });
+        let list = &window.rt.state.workspaces.list;
+        let ids: Vec<_> = list.iter().map(|one| one.id.to_string()).collect();
+        assert_eq!(ids, ["T0MOCK0001", "T0MOCK0001-UADA"]);
+        let users: Vec<_> = list
+            .iter()
+            .map(|one| one.user.clone().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(users, [ME, "UADA"]);
+    }
+
+    #[test]
+    fn the_workspace_menu_adds_another_account() {
+        let mock = mock(false);
+        let mut window = window(&mock);
+        window.click("sign-in-browser");
+        arrive(&mut window, mock.sign_in_link());
+        window.loaded();
+        window.run(crate::chrome::open_workspace_menu);
+        window.rt.click_by_role("menuitem", "Add another account");
+        assert_eq!(window.rt.state.sign_in.address.text, mock.url());
+        assert_eq!(window.rt.state.places().len(), 1);
     }
 }

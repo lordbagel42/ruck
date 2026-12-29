@@ -136,6 +136,14 @@ impl Mock {
         message["ts"].as_str().unwrap_or_default().to_owned()
     }
 
+    /// Somebody reacts to a message.
+    pub fn react(&self, channel: &str, ts: &str, user: &str, name: &str) {
+        let at = world::micros(ts).unwrap_or(0);
+        let _ = self
+            .state
+            .change(|world| world.react(channel, at, user, name, true));
+    }
+
     /// Breaks or repairs the network, with the fields of `/mock/network`.
     pub fn set_network(&self, input: &serde_json::Value) {
         self.state.set_network(input);
@@ -322,6 +330,11 @@ impl Mock {
     /// The link that a browser opens after the default user signed in there.
     pub fn sign_in_link(&self) -> String {
         self.state.sign_in_link(&self.me())
+    }
+
+    /// The link that a browser opens after another user of the workspace signed in there.
+    pub fn sign_in_link_for(&self, user: &str) -> String {
+        self.state.sign_in_link(user)
     }
 
     /// Why bound sessions ended. A client that proves each request ends none.

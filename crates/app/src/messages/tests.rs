@@ -1585,3 +1585,161 @@ fn authors_take_a_file_out_of_their_message_or_delete_it() {
     let words = texts(&reader.window);
     assert!(words.iter().any(|it| it == "Yes, Delete This File"));
 }
+
+/// Scrubbing a video that is still downloading keeps it playing.
+#[test]
+fn a_streamed_video_survives_scrubbing() {
+    let mut reader = Reader::new("design");
+    reader.window.rt.state.mock.as_ref().unwrap().trickle(1_500);
+    let key = reader
+        .window
+        .rt
+        .elements()
+        .into_iter()
+        .filter_map(|element| element.key)
+        .find(|key| key.starts_with("video-"))
+        .expect("a video shows");
+    let id = Id::new(key["video-".len()..].split('-').next().unwrap());
+    reader.window.click(&key);
+    reader.window.until("it plays", |s| {
+        s.messages.media.is_playing(&id) && s.messages.media.player(&id).is_some()
+    });
+    let slider = reader
+        .window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|element| element.role == "slider")
+        .expect("the time bar shows")
+        .rect;
+    let (x, y) = (slider[0] + slider[2] * 0.2, slider[1] + slider[3] * 0.5);
+    let to = slider[0] + slider[2] * 0.7;
+    reader.window.rt.pointer_move(x, y);
+    reader.window.rt.pointer_down(x, y);
+    reader.window.frame();
+    reader.window.rt.pointer_move(to, y);
+    reader.window.frame();
+    reader.window.rt.pointer_up(to, y);
+    reader.window.frame();
+    reader
+        .window
+        .rt
+        .state
+        .mock
+        .as_ref()
+        .unwrap()
+        .trickle(1_000_000);
+    let start = std::time::Instant::now();
+    loop {
+        reader.window.frame();
+        let state = &reader.window.rt.state;
+        let st = state.messages.media.player(&id).map(|p| p.state());
+        assert!(
+            !matches!(
+                st,
+                Some(rune::PlayerState::Failed(_)) | Some(rune::PlayerState::Ended)
+            ),
+            "the player stopped after scrubbing: {st:?}"
+        );
+        let at = state
+            .messages
+            .media
+            .player(&id)
+            .map(|p| p.time())
+            .unwrap_or(0.0);
+        if at > 3.0 {
+            break;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(8),
+            "it did not go on: at {at}, {st:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        reader.window.rt.state.messages.media.has(&id),
+        "the player went away after scrubbing"
+    );
+}
+
+/// The controls of a narrow video stay inside it.
+#[test]
+fn a_narrow_video_keeps_its_controls_inside() {
+    let mut reader = Reader::new("general");
+    let mock = reader.window.rt.state.mock.as_ref().unwrap();
+    let url = format!("{}/files/FPORTRAIT/clip.mp4", mock.url());
+    let file = json!({
+        "id": "FPORTRAIT", "name": "clip.mp4", "title": "clip.mp4",
+        "mimetype": "video/mp4", "filetype": "mp4", "mode": "hosted",
+        "url_private": url, "original_w": 180, "original_h": 320,
+        "thumb_video": url, "thumb_video_w": 180, "thumb_video_h": 320,
+        "media_display_type": "video", "duration_ms": 15000,
+    });
+    let ts = reader.post(json!({"type": "message", "user": "UADA", "text": "", "files": [file]}));
+    let place = format!("FPORTRAIT-{}", reader.spot.key(ts));
+    reader.window.click(&format!("video-{place}"));
+    let elements = reader.window.rt.elements();
+    let video = elements
+        .iter()
+        .find(|element| element.key.as_deref() == Some(&format!("video-{place}")))
+        .expect("the video shows")
+        .rect;
+    let (left, right) = (video[0], video[0] + video[2]);
+    for name in ["volume", "speed"] {
+        let key = format!("{name}-{place}");
+        let found = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some(&key));
+        if let Some(element) = found {
+            let rect = element.rect;
+            assert!(
+                rect[0] >= left - 0.5 && rect[0] + rect[2] <= right + 0.5,
+                "{key} sits at {rect:?} in the video at {video:?}"
+            );
+        }
+    }
+    let slider = elements
+        .iter()
+        .find(|element| {
+            element.role == "slider"
+                && element.rect[1] >= video[1]
+                && element.rect[1] <= video[1] + video[3]
+        })
+        .expect("the time bar shows");
+    assert!(
+        slider.rect[0] >= left - 0.5 && slider.rect[0] + slider.rect[2] <= right + 0.5,
+        "the time bar sits at {:?} in the video at {video:?}",
+        slider.rect
+    );
+}
+
+#[test]
+fn a_divider_inside_rich_text_shows_as_a_line() {
+    let mut reader = Reader::new("general");
+    reader.post(json!({
+        "type": "message",
+        "user": "UADA",
+        "text": "before the line\nafter the line",
+        "blocks": [{
+            "type": "rich_text",
+            "elements": [
+                {"type": "rich_text_section", "elements": [{"type": "text", "text": "before the line"}]},
+                {"type": "rich_text_divider"},
+                {"type": "rich_text_section", "elements": [{"type": "text", "text": "after the line"}]},
+            ],
+        }],
+    }));
+    let words = texts(&reader.window);
+    assert!(
+        words.iter().any(|it| it.contains("before the line")),
+        "{words:?}"
+    );
+    assert!(
+        words.iter().any(|it| it.contains("after the line")),
+        "{words:?}"
+    );
+    assert!(
+        !words.iter().any(|it| it.contains("fully displayed")),
+        "{words:?}"
+    );
+}

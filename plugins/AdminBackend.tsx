@@ -53,6 +53,7 @@ export default definePlugin({
     for (const { label, url } of taut.config.tools.flatMap(toolOf)) {
       taut.members.menu({
         label: `Open in ${label}`,
+        when: (user) => !user.isBot,
         run: ({ id }) => taut.openUrl(url.replaceAll('{id}', id)),
       })
     }

@@ -341,6 +341,49 @@ fn a_direct_message_without_a_channel_keeps_its_place() {
 }
 
 #[test]
+fn a_new_reaction_shows_on_the_bell_for_a_moment() {
+    let mut window = window();
+    let mock = window.rt.state.mock.as_ref().unwrap();
+    let ts = mock.say("C0002RANDOM", json!({"user": "U0ME", "text": "a haiku"}));
+    mock.react("C0002RANDOM", &ts, "UADA", "fire");
+    window.until("the rail shows the reaction", |s| {
+        super::flash(s) == Some("fire")
+    });
+    let keys = |window: &Window| -> Vec<String> {
+        window
+            .rt
+            .elements()
+            .into_iter()
+            .filter_map(|one| one.key)
+            .collect()
+    };
+    let shown = keys(&window);
+    assert!(
+        shown.iter().any(|key| key == "tab-activity-reaction-fire"),
+        "the reaction replaces the bell: {shown:?}"
+    );
+    assert!(
+        shown.iter().any(|key| key == "tab-activity"),
+        "the activity tab is there: {shown:?}"
+    );
+    window.run(|s, tx| {
+        assert!(super::tick(s, 1e12, tx), "the flash ends");
+    });
+    window.until("the bell comes back", |s| super::flash(s).is_none());
+    let shown = keys(&window);
+    assert!(
+        !shown
+            .iter()
+            .any(|key| key.starts_with("tab-activity-reaction-")),
+        "the reaction is gone: {shown:?}"
+    );
+    assert!(
+        shown.iter().any(|key| key == "tab-activity"),
+        "the activity tab is back: {shown:?}"
+    );
+}
+
+#[test]
 fn a_reaction_row_shows_who_reacted_when_hovered() {
     let mut window = window();
     let mock = window.rt.state.mock.as_ref().unwrap();

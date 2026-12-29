@@ -511,10 +511,9 @@ fn email_page(s: &State) -> Vec<El> {
     let empty = ui.channels.to.is_empty();
     out.push(
         CHANNELS
-            .field(s, if empty { "Search channels" } else { "" })
+            .field_in_modal(s, if empty { "Search channels" } else { "" }, 602.0)
             .mt(-6.0),
     );
-    out.extend(CHANNELS.list(s, 602.0));
     if ui.guest {
         out.push(
             settings::option(
@@ -637,8 +636,7 @@ pub fn people_view(s: &State) -> El {
     } else {
         ""
     };
-    let mut body = vec![PEOPLE.field(s, hint)];
-    body.extend(PEOPLE.list(s, 472.0));
+    let mut body = vec![PEOPLE.field_in_modal(s, hint, 472.0)];
     body.extend(ui.error.as_deref().map(ui::alert));
     let ok = match (ui.huddle, ui.busy) {
         (true, _) => "Invite",

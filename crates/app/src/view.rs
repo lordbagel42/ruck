@@ -22,6 +22,9 @@ type Scene = (&'static str, fn(&mut State));
 /// States for `--scene NAME --snap FILE`, reached from a loaded workspace. Use `--mock --quiet`.
 pub const SCENES: &[Scene] = &[
     ("main", |_| {}),
+    ("connect-emoji", |s| {
+        s.scene = Some(|s, tx| s.open_channel(&"C0006HARDWARE".into(), tx));
+    }),
     ("design", |s| s.scene = Some(messages::scenes::design)),
     ("link-card", |s| s.scene = Some(messages::scenes::link)),
     ("hidden-person", |s| {

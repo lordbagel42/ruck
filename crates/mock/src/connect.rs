@@ -59,6 +59,22 @@ impl World {
             channel.info["connected_team_ids"] = json!(connected);
             channel.members.extend(PEOPLE.map(|(id, ..)| id.to_owned()));
         }
+        let at = now - 4 * 60_000_000;
+        self.insert(
+            SHARED,
+            json!({
+                "type": "message", "user": "UROBIN", "team": "T0ACME0001", "ts": crate::world::ts(at),
+                "text": "The new badge :acme-badge: and :tada:",
+                "blocks": [{"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [
+                    {"type": "text", "text": "The new badge "},
+                    {"type": "emoji", "name": "acme-badge", "display_team_id": "T0ACME0001",
+                        "display_url": format!("{base}/public/emoji/acme-badge.png")},
+                    {"type": "text", "text": " and "},
+                    {"type": "emoji", "name": "tada", "unicode": "1f389"},
+                ]}]}],
+            }),
+        )
+        .expect("a seeded shared message");
         let now = (now / 1_000_000) as i64;
         let user = |world: &Self, id: &str| world.users[id].clone();
         let acme = team(&base, "T0ACME0001");

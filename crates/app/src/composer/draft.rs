@@ -69,7 +69,7 @@ pub fn pill(s: &State, item: &Inline) -> Option<(String, String)> {
             let label = crate::builder::label(s, id);
             (format!("{id}{kind}"), format!("{{ }} {label}"))
         }
-        Inline::Emoji(name) => {
+        Inline::Emoji(name) | Inline::EmojiPicture { name, .. } => {
             let glyph = emoji::unicode(name);
             let shown = glyph.unwrap_or_else(|| format!(":{name}:"));
             (format!(":{name}:"), shown)

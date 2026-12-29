@@ -651,6 +651,7 @@ fn unsend(s: &mut State, spot: &Spot, tx: &mut Tx) -> bool {
                     .forget_pending(&place.channel, place.thread, &id);
             }
             Delivery::Sent => {
+                crate::messages::unsent(s, &place.channel, message.ts, tx.clock(), tx);
                 s.send(Cmd::Delete {
                     channel: place.channel.clone(),
                     ts: message.ts,

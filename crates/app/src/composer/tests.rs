@@ -192,6 +192,59 @@ fn undo_right_after_send_restores_the_reply() {
 }
 
 #[test]
+fn a_reply_taken_back_lights_red_before_it_goes() {
+    let mut window = window();
+    let here = window.rt.state.here().unwrap();
+    let root = window.rt.state.store().timeline(&here).unwrap().messages[0].ts;
+    window.run(|s, tx| {
+        s.store_mut()
+            .set_pref("should_show_unsend_message_confirmation", false);
+        s.open_thread(&here, root, tx);
+    });
+    let spot = super::Spot::new(&window.rt.state, &here, Some(root));
+    window.run(|_, tx| tx.focus(super::key(&spot), false));
+    window.write("take this back");
+    window.press(Key::Enter);
+    let sent = |s: &State| {
+        let store = s.store();
+        let thread = store.thread(&here, root)?;
+        thread
+            .messages
+            .last()
+            .filter(|one| {
+                !one.is_deleted()
+                    && one.delivery == Delivery::Sent
+                    && to_mrkdwn(&one.body) == "take this back"
+            })
+            .map(|one| one.ts)
+    };
+    window.until("the reply is sent", |s| sent(s).is_some());
+    let ts = sent(&window.rt.state).unwrap();
+    window.press_with(Key::Command('z'), CTRL);
+    // Slack takes the reply back at once, but Ruck holds the delete while the red light shows.
+    window.run(|s, tx| {
+        s.apply(
+            ruck_slack::engine::Event::Deleted {
+                channel: here.clone(),
+                ts,
+            },
+            tx,
+        );
+    });
+    let shows = |s: &State| {
+        s.store().thread(&here, root).is_some_and(|thread| {
+            thread
+                .messages
+                .iter()
+                .any(|one| one.ts == ts && !one.is_deleted())
+        })
+    };
+    assert!(shows(&window.rt.state), "it stays while it is red");
+    assert!(window.rt.state.messages.unsent(&here, ts).is_some());
+    window.until("the reply goes", |s| !shows(s));
+}
+
+#[test]
 fn typed_formatting_and_mentions_reach_slack() {
     let mut window = window();
     window.write("*bold* & <b> @ada");

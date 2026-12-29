@@ -505,6 +505,21 @@ fn the_plugins_of_the_older_taut_come_over() {
 }
 
 #[test]
+fn opening_a_message_in_another_client_is_opt_in() {
+    use crate::persist::OpenIn;
+    let mut window = Window::new();
+    window.run(|s, _| open(s, "Ruck"));
+    assert_eq!(window.rt.state.prefs.open_in, OpenIn::Off);
+    assert!(texts(&mut window).contains("Open a message in\n"));
+    window.click("open-in");
+    window.click("menu-0-2");
+    assert_eq!(window.rt.state.prefs.open_in, OpenIn::Taut);
+    let saved = serde_json::to_vec(&window.rt.state.prefs).unwrap();
+    let prefs: crate::persist::Prefs = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(prefs.open_in, OpenIn::Taut);
+}
+
+#[test]
 fn idle_restart_is_optional_even_with_an_update_ready() {
     let mut window = Window::new();
     window.run(|s, _| {

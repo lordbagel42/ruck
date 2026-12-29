@@ -23,6 +23,7 @@ type Scene = (&'static str, fn(&mut State));
 pub const SCENES: &[Scene] = &[
     ("main", |_| {}),
     ("design", |s| s.scene = Some(messages::scenes::design)),
+    ("video", |s| s.scene = Some(messages::scenes::video)),
     ("link-card", |s| s.scene = Some(messages::scenes::link)),
     ("hidden-person", |s| {
         s.scene = Some(messages::scenes::hidden);

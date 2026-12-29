@@ -2117,3 +2117,30 @@ fn a_notification_loads_its_conversation_before_the_click() {
     wait_for_text(&mut window, "an old thread");
     assert_eq!(asked(&window), Vec::<serde_json::Value>::new());
 }
+
+/// The menu of a section opens at its button, not at the corner of the window.
+#[test]
+fn a_section_menu_opens_at_its_button() {
+    let mut window = Window::new();
+    window.frame();
+    let button = window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|it| it.key.as_deref() == Some("section-more"))
+        .expect("a section has a menu button");
+    let [bx, by, bw, bh] = button.rect;
+    window.click_at(bx + bw / 2.0, by + bh / 2.0);
+    window.frame();
+    let menu = window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|it| it.key.as_deref() == Some("menu"))
+        .expect("the section menu opens");
+    let [mx, my, ..] = menu.rect;
+    assert!(
+        (mx - bx).abs() < 200.0 && (my - (by + bh)).abs() < 30.0,
+        "menu at {mx},{my} for button at {bx},{by},{bw},{bh}"
+    );
+}

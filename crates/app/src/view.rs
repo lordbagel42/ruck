@@ -425,6 +425,9 @@ pub const SCENES: &[Scene] = &[
     ("profile", |s| {
         s.scene = Some(|s, tx| s.open_profile(&"UROSA".into(), tx));
     }),
+    ("profile-app", |s| {
+        s.scene = Some(|s, tx| s.open_profile(&"UDEPLOY".into(), tx));
+    }),
     ("profile-own", |s| {
         s.scene = Some(|s, tx| {
             let me = s.store().me.clone();

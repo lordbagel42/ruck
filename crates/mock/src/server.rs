@@ -641,6 +641,49 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 .ok_or("user_not_found")?;
             Ok(json!({"profile": user["profile"]}))
         }
+        "apps.profile.get" => {
+            let app = need("app")?.to_owned();
+            let world = state.lock();
+            let bot = world
+                .users
+                .values()
+                .find(|user| user["profile"]["api_app_id"].as_str() == Some(app.as_str()));
+            let id = bot.and_then(|user| user["id"].as_str()).unwrap_or_default();
+            let name = bot
+                .and_then(|user| user["profile"]["real_name"].as_str())
+                .unwrap_or_default();
+            let active = world
+                .channels
+                .values()
+                .filter(|channel| channel.members.contains(id))
+                .count();
+            let (about, actions, information) = match (id, app.as_str()) {
+                ("UDEPLOY", _) => (
+                    "Shares build updates in channels.",
+                    vec![
+                        "Perform actions in channels & conversations",
+                        "Post messages in channels & conversations",
+                    ],
+                    vec!["Content and info about channels & conversations"],
+                ),
+                ("UISSUES", _) => (
+                    "Tracks issues and answers questions about them.",
+                    vec!["Perform actions in channels & conversations"],
+                    vec![
+                        "Content and info about channels & conversations",
+                        "Basic information about people in channels & conversations",
+                    ],
+                ),
+                _ => ("", Vec::new(), Vec::new()),
+            };
+            let domain = world.team["domain"].as_str().unwrap_or("test-workspace");
+            Ok(json!({"ok": true, "profile": {
+                "id": app, "name": name, "description": about,
+                "active_channels": active,
+                "permissions": {"actions": actions, "information": information},
+                "permissions_url": format!("https://{domain}.slack.com/apps/{app}"),
+            }}))
+        }
         "users.profile.getSections" => {
             let world = state.lock();
             let id = params.get("user").map_or(me, String::as_str);

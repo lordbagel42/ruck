@@ -1555,6 +1555,24 @@ fn a_thread_stays_in_the_tab_where_it_was_opened() {
 }
 
 #[test]
+fn an_app_profile_shows_what_the_app_can_do() {
+    let mut window = Window::new();
+    window.run(|s, tx| s.open_profile(&"UDEPLOY".into(), tx));
+    wait_for_text(&mut window, "Permissions");
+    let shown = texts(&window);
+    for want in [
+        "App",
+        "Add to Channel",
+        "Actions Deploy Bot can take",
+        "Information Deploy Bot can view",
+        "Full permissions, security and compliance",
+    ] {
+        assert!(shown.iter().any(|it| it == want), "no {want}: {shown:?}");
+    }
+    assert!(!shown.iter().any(|it| it == "Message"));
+}
+
+#[test]
 fn the_org_chart_moves_to_another_person() {
     let mut window = Window::new();
     let has = |window: &Window, key: &str| {

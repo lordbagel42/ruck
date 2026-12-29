@@ -270,7 +270,10 @@ pub fn world(options: &Options, base: &str) -> World {
         }
         ids.push(id);
     }
-    for (id, name) in [("UDEPLOY", "Deploy Bot"), ("UISSUES", "Issue Tracker")] {
+    for (id, name, app, bot) in [
+        ("UDEPLOY", "Deploy Bot", "ADEPLOY", "BDEPLOY"),
+        ("UISSUES", "Issue Tracker", "AISSUES", "BISSUES"),
+    ] {
         let mut info = user(
             id,
             &name.to_lowercase().replace(' ', "_"),
@@ -280,6 +283,8 @@ pub fn world(options: &Options, base: &str) -> World {
             base,
         );
         info["is_bot"] = json!(true);
+        info["profile"]["api_app_id"] = json!(app);
+        info["profile"]["bot_id"] = json!(bot);
         world.users.insert(id.into(), info);
     }
     let mut slackbot = user("USLACKBOT", "slackbot", "Slackbot", "", "", base);

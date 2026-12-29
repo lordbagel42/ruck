@@ -1,5 +1,6 @@
 //! A person's profile in the side pane, the card that opens over a name, and VIPs.
 
+mod app;
 mod card;
 mod edit;
 pub mod group;
@@ -13,7 +14,7 @@ use ruck_slack::body::calm;
 use ruck_slack::engine::Cmd;
 use ruck_slack::model::User;
 use rune::{Align, Cx, El, LocalTime, ScrollSpec, Side, Tx, col, el, row, spacer, text};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
 pub use card::{
@@ -49,6 +50,10 @@ pub struct Ui {
     people: FxHashMap<Id, people::People>,
     /// What each person wrote in them.
     values: FxHashMap<Id, Value>,
+    /// What Slack says about each app that has a profile open.
+    pub apps: FxHashMap<String, app::Profile>,
+    /// The apps that Slack already asked about, so that it asks once.
+    pub asked_apps: FxHashSet<String>,
 }
 
 /// Who else can look at the profile of the user.
@@ -116,6 +121,17 @@ pub fn load(s: &mut State, id: &Id) {
             s.profile.values.insert(user, values);
         }
     });
+    let app = {
+        let store = s.store();
+        store
+            .user(id)
+            .filter(|user| user.is_bot)
+            .map(|user| user.api_app_id.clone())
+            .unwrap_or_default()
+    };
+    if !app.is_empty() {
+        app::load(s, &app);
+    }
 }
 
 // ---- VIPs ----
@@ -212,13 +228,19 @@ pub fn open_files(s: &mut State, id: &Id, tx: &mut Tx) {
 // ---- pane ----
 
 pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
-    let header = ui::pane_bar(s, "Profile")
+    let is_app = {
+        let store = s.store();
+        store
+            .user(id)
+            .is_some_and(|user| user.is_bot && !user.api_app_id.is_empty())
+    };
+    let header = ui::pane_bar(s, if is_app { "App" } else { "Profile" })
         .child(spacer())
         .children(ui::pane_close(s, "profile-close"));
     let pane = col()
         .key("profile")
         .role("complementary")
-        .label("Profile")
+        .label(if is_app { "App" } else { "Profile" })
         .w_full()
         .h_full()
         .min_h(0.0)
@@ -233,16 +255,21 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
         );
     };
     let seen_as = s.profile.seen_as.filter(|_| user.id == s.store().me);
-    let mut sections = col().w_full().pb(16.0).child(top(s, &user, cx));
-    if seen_as == Some(Eyes::Contact) {
-        sections = sections.child(shared_channels());
+    let sections = if user.is_bot && !user.api_app_id.is_empty() {
+        app::sections(s, &user)
     } else {
-        sections = sections
-            .children(contact(&user))
-            .children(people::view(s, &user.id))
-            .children(about(s, &user))
-            .children(plugins(s, &user));
-    }
+        let mut sections = col().w_full().pb(16.0).child(top(s, &user, cx));
+        if seen_as == Some(Eyes::Contact) {
+            sections = sections.child(shared_channels());
+        } else {
+            sections = sections
+                .children(contact(&user))
+                .children(people::view(s, &user.id))
+                .children(about(s, &user))
+                .children(plugins(s, &user));
+        }
+        sections
+    };
     pane.children(seen_as.map(preview_strip)).child(
         col()
             .key("profile-scroll")
@@ -254,6 +281,11 @@ pub fn view(s: &State, id: &Id, cx: &mut Cx<State>) -> El {
             })
             .child(sections),
     )
+}
+
+/// Asks for the profile of an app once its bot user is known.
+pub fn app_tick(s: &mut State) -> bool {
+    app::tick(s)
 }
 
 /// The local time of a person, such as `3:45 PM`.

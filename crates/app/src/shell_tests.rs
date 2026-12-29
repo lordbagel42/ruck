@@ -770,6 +770,44 @@ fn a_workspace_admin_can_delete_another_persons_message() {
     );
 }
 
+#[test]
+fn a_person_can_delete_a_message_only_they_see() {
+    let mut window = Window::new();
+    let channel = Id::new("C0001GENERAL");
+    window.run(|s, tx| s.open_channel(&channel, tx));
+    window.until("the messages", |s| {
+        s.store()
+            .timeline(&channel)
+            .is_some_and(|known| known.messages.iter().any(|message| message.ephemeral))
+    });
+    let ts = {
+        let store = window.rt.state.store();
+        let timeline = store.timeline(&channel).unwrap();
+        timeline
+            .messages
+            .iter()
+            .find(|message| message.ephemeral)
+            .unwrap()
+            .ts
+    };
+    window.run(|s, tx| {
+        crate::menus::open(
+            s,
+            crate::menus::Target::Message {
+                channel: channel.clone(),
+                ts,
+            },
+            [400.0, 300.0],
+            tx,
+        );
+        crate::menus::pick(s, "Delete message…", tx);
+    });
+    window.click("confirm-ok");
+    window.until("the message is gone", |s| {
+        s.store().message(&channel, ts).is_none()
+    });
+}
+
 /// The newest message of a conversation.
 fn newest(s: &State, channel: &str) -> String {
     let store = s.store();

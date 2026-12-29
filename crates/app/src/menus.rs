@@ -1188,7 +1188,7 @@ fn message(s: &State, channel: &Id, ts: Ts, all: bool) -> Vec<Row> {
     if matches!(rows.last(), Some(Row::Line)) {
         rows.pop();
     }
-    if writable && (mine || admin) && !message.is_system() {
+    if !message.is_system() && (message.ephemeral || (writable && (mine || admin))) {
         rows.push(Row::Line);
         let at = id.clone();
         rows.push(
@@ -1309,10 +1309,17 @@ pub fn confirm_delete(s: &mut State, channel: &Id, ts: Ts) {
             ok: "Delete".into(),
             danger: true,
             run: Rc::new(move |s, _| {
-                s.send(Cmd::Delete {
-                    channel: channel.clone(),
-                    ts,
-                });
+                if s.store()
+                    .message(&channel, ts)
+                    .is_some_and(|message| message.ephemeral)
+                {
+                    s.store_mut().delete_ephemeral(&channel, ts);
+                } else {
+                    s.send(Cmd::Delete {
+                        channel: channel.clone(),
+                        ts,
+                    });
+                }
             }),
         },
     );

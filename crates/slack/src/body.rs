@@ -1077,13 +1077,21 @@ pub(crate) fn push_text(out: &mut Vec<Inline>, text: &str, style: Style) {
         return;
     }
     let text = unescape(text);
-    if let Some(Inline::Text(last, last_style)) = out.last_mut()
-        && *last_style == style
-    {
-        last.push_str(&text);
-        return;
+    for part in emoji::split_glyphs(&text) {
+        match part {
+            Err(name) => out.push(Inline::Emoji(name)),
+            Ok(part) if !part.is_empty() => {
+                if let Some(Inline::Text(last, last_style)) = out.last_mut()
+                    && *last_style == style
+                {
+                    last.push_str(part);
+                } else {
+                    out.push(Inline::Text(part.to_owned(), style));
+                }
+            }
+            Ok(_) => {}
+        }
     }
-    out.push(Inline::Text(text, style));
 }
 
 /// The end of a `*bold*`-style span whose marker is at `start`, or `None` for a plain character.

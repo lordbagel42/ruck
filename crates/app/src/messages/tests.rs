@@ -1765,3 +1765,34 @@ fn a_divider_inside_rich_text_shows_as_a_line() {
         "{words:?}"
     );
 }
+
+#[test]
+fn a_raw_emoji_in_a_message_names_itself_on_hover() {
+    let mut reader = Reader::new("general");
+    reader.say("hello 🚀 there");
+    reader.rest();
+    let el = reader
+        .window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("hello")))
+        .expect("message text");
+    let [x, y, w, h] = el.rect;
+    let mut seen = Vec::new();
+    for i in 0..30 {
+        reader
+            .window
+            .rt
+            .pointer_move(x + w * (i as f32 + 0.5) / 30.0, y + h * 0.5);
+        reader.window.frame();
+        reader.window.rt.frame(2.0);
+        if let Some((tip, _)) = reader.window.rt.help_tooltip() {
+            seen.push(tip.to_owned());
+        }
+    }
+    assert!(
+        seen.iter().any(|tip| tip == ":rocket:"),
+        "hover names the emoji: {seen:?}"
+    );
+}

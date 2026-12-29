@@ -134,6 +134,9 @@ pub fn view(s: &State, spot: &Spot, messages: &[Arc<Message>], at: usize) -> El 
     ui.is_stepped(spot, message.ts).hash(&mut hash);
     let marked = ui.marked(spot, message.ts);
     marked.map(|marked| marked.fades).hash(&mut hash);
+    ui.unsent(&spot.channel, message.ts)
+        .is_some()
+        .hash(&mut hash);
     spot.shows_thread(s, message.ts).hash(&mut hash);
     ui.folds().hash(&mut hash);
     ui.media.version(spot, message.ts).hash(&mut hash);
@@ -634,6 +637,13 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
             .fill(theme::edit_wash())
             .live_opacity(&marked.glow)
     });
+    // Slack turns a message that the user took back red before it goes.
+    let unsent = s.messages.unsent(&spot.channel, ts).map(|wash| {
+        el().inert()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(theme::unsent_wash())
+            .live_opacity(wash)
+    });
     let mut out = col()
         .w_full()
         .role("listitem")
@@ -641,6 +651,7 @@ fn bubble(s: &State, spot: &Spot, message: &Arc<Message>, look: &Rc<Look>, above
         .px(EDGE)
         .hover_fill(theme::surface())
         .children(glow)
+        .children(unsent)
         .children(labels)
         .child(line)
         .on_hover_change(move |s: &mut State, on, tx: &mut Tx| {

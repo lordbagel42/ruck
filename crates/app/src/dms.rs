@@ -327,20 +327,6 @@ fn draw(s: &State, id: &Id, peek: bool) -> El {
     );
     memo(format!("dm-{id}-{peek}"), facts, || {
         let name = s.channel_name(id).to_string();
-        let preview = last.as_ref().map(|message| {
-            let words = body::plain(s, &message.body).replace('\n', " ");
-            let words = match message.files.first() {
-                Some(file) if words.trim().is_empty() => format!("Sent a file: {}", file.label()),
-                _ => words,
-            };
-            if peek && message.user.as_ref() == Some(&me) {
-                format!("You: {words}")
-            } else if message.bot_id.is_some() {
-                format!("{}: {words}", ui::author(s, message))
-            } else {
-                words
-            }
-        });
         let people = channel.is_named.then(|| {
             let names = s.people_names(&channel);
             match &names[..] {
@@ -358,6 +344,33 @@ fn draw(s: &State, id: &Id, peek: bool) -> El {
             edge,
             hover: wash,
         } = Inks::new(s, peek);
+        let preview = last.as_ref().map(|message| {
+            let mut lead = if message.user.as_ref() == Some(&me) {
+                "You: ".to_owned()
+            } else if message.bot_id.is_some() {
+                format!("{}: ", ui::author(s, message))
+            } else {
+                String::new()
+            };
+            let mut body = &message.body;
+            let empty = Vec::new();
+            if body::plain(s, &message.body).trim().is_empty() {
+                if let Some(file) = message.files.first() {
+                    lead.push_str(&format!("Sent a file: {}", file.label()));
+                }
+                body = &empty;
+            }
+            let paint = body::Paint {
+                style: theme::BODY,
+                color: quiet,
+                jumbo: false,
+                ..body::Paint::default()
+            };
+            body::preview(s, &lead, body, paint)
+                .w_full()
+                .wrap()
+                .selectable(false)
+        });
         let status = channel.user.as_ref().and_then(|user| {
             let emoji = s.store().user(user)?.status_emoji.clone();
             (!emoji.is_empty()).then(|| body::emoji(s, &emoji, 16.0))
@@ -466,10 +479,7 @@ fn draw(s: &State, id: &Id, peek: bool) -> El {
                     let names = text(names).font(theme::CAPTION).color(time);
                     blurred(names.w_full().truncate(), blur.name)
                 }))
-                .children(preview.map(|words| {
-                    let words = body::line(s, &words, theme::BODY, quiet);
-                    blurred(words.w_full().wrap().max_lines(2), blur.text)
-                })),
+                .children(preview.map(|words| blurred(words, blur.text))),
         );
         // It lies over the time.
         line.children(tools.then(|| toolbar(id, unread, todo)))
@@ -689,6 +699,38 @@ mod tests {
         window.press(rune::Key::Function(15));
         arrive(&mut window, Event::Message { channel, message });
         assert_eq!(offset(&mut window), 0.0);
+    }
+
+    #[test]
+    fn the_preview_of_your_word_says_you_said_it() {
+        let mut window = Window::new();
+        window.run(|s, tx| s.open_tab(Tab::Dms, tx));
+        window.until("the last messages load", |s| {
+            let list = list(s);
+            list.len() > 3 && list.iter().all(|id| s.store().newest(id).is_some())
+        });
+        let id = list(&window.rt.state)[0].clone();
+        let mock = window.rt.state.mock.as_ref().unwrap();
+        mock.say(
+            &id,
+            serde_json::json!({"user": "U0ME", "text": "hello <@UGRACE>"}),
+        );
+        window.until("the word lands", |s| {
+            s.store()
+                .newest(&id)
+                .is_some_and(|message| message.text == "hello <@UGRACE>")
+        });
+        window.frame();
+        let words: Vec<String> = window
+            .rt
+            .elements()
+            .into_iter()
+            .filter_map(|one| one.text)
+            .collect();
+        assert!(
+            words.iter().any(|words| words == "You: hello @grace"),
+            "{words:?}"
+        );
     }
 
     #[test]

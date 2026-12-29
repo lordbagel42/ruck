@@ -1034,7 +1034,7 @@ fn footer(s: &State, shot: &Shot) -> El {
                     .on_press(move |s: &mut State| play(s, ts, &played)),
             )
             .child(
-                media::controls(s, film, "viewer")
+                media::controls(s, film, "viewer", f32::INFINITY)
                     .px(12.0)
                     .grow(1.0)
                     .shrink(),

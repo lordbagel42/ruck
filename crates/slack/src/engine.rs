@@ -617,6 +617,8 @@ pub struct Found {
     pub hits: Vec<SearchHit>,
     /// How many there are on all pages.
     pub total: u32,
+    /// How many pages there are.
+    pub pages: u32,
 }
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -1707,7 +1709,11 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
             params.extend(only.iter().map(|(name, value)| (*name, value.as_str())));
             let found = client.call("search.modules.messages", &params).await;
             let result = found.map(|found| {
-                let total = found["pagination"]["total_count"].as_u64().unwrap_or(0) as u32;
+                let pagination = &found["pagination"];
+                let total = pagination["total_count"].as_u64().unwrap_or(0) as u32;
+                let pages = pagination["page_count"]
+                    .as_u64()
+                    .map_or_else(|| total.div_ceil(40), |pages| pages as u32);
                 let hits = found["items"].as_array().into_iter().flatten();
                 let hits = hits.filter_map(|hit| {
                     let channel = &hit["channel"];
@@ -1720,6 +1726,7 @@ async fn execute(client: Client, cmd: Cmd, out: Out) {
                 Found {
                     hits: hits.collect(),
                     total,
+                    pages,
                 }
             });
             out.send(Event::Search {

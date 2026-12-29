@@ -662,7 +662,49 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 "sectionId": "Ps0HEADER", "type": "HEADER", "label": "", "order": 0,
                 "isHidden": false, "profileElements": [title, words, sound],
             });
-            let sections = json!([header, crate::org::section(id)]);
+            let fields = profile_fields();
+            let values = &user["profile"]["fields"];
+            let elements: Vec<Value> = fields
+                .iter()
+                .filter(|field| field["section_id"] == "Ps0ABOUT")
+                .filter_map(|field| {
+                    let id = field["id"].as_str()?;
+                    let value = &values[id];
+                    if value["value"].as_str().is_none_or(str::is_empty) {
+                        return None;
+                    }
+                    let mut element = json!({
+                        "__typename": "ProfileTextElement", "elementId": format!("Pe0{id}"),
+                        "elementKey": id, "label": field["label"], "isHidden": false,
+                        "permissions": {"ui": false, "api": false, "scim": false},
+                    });
+                    match field["type"].as_str() {
+                        Some("date") => {
+                            element["type"] = json!("DATE");
+                            element["date"] = value["value"].clone();
+                        }
+                        Some("link") => {
+                            element["type"] = json!("LINK");
+                            element["uri"] = value["value"].clone();
+                            element["displayText"] = value["alt"].clone();
+                        }
+                        _ => {
+                            element["type"] = json!("TEXT");
+                            element["text"] = value["value"].clone();
+                        }
+                    }
+                    Some(element)
+                })
+                .collect();
+            let about = json!({
+                "sectionId": "Ps0ABOUT", "type": "ADDITIONAL_INFO", "label": "About me", "order": 4,
+                "isHidden": false, "profileElements": elements,
+            });
+            let contact = json!({
+                "sectionId": "Ps0CONTACT", "type": "CONTACT", "label": "Contact information",
+                "order": 2, "isHidden": false, "profileElements": [],
+            });
+            let sections = json!([header, contact, crate::org::section(id), about]);
             Ok(json!({"result": {"data": {"user": {"id": id, "profileSections": sections}}}}))
         }
         "users.profile.setSections" => {
@@ -697,13 +739,7 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 Ok(json!({}))
             })
         }
-        "team.profile.get" => Ok(json!({"profile": {"sections": [], "fields": [
-            {"id": "Xf0ABOUT", "ordering": 0, "label": "What I do", "hint": "Ask me about…", "type": "text", "possible_values": null, "is_hidden": false},
-            {"id": "Xf0TEAM", "ordering": 1, "label": "Shirt size", "hint": "", "type": "options_list", "possible_values": ["S", "M", "L", "XL"], "is_hidden": false},
-            {"id": "Xf0START", "ordering": 2, "label": "Start date", "hint": "", "type": "date", "possible_values": null, "is_hidden": false},
-            {"id": "Xf0SITE", "ordering": 3, "label": "Website", "hint": "", "type": "link", "possible_values": null, "is_hidden": false},
-            {"id": "Xf0MANAGER", "ordering": 4, "label": "Manager", "hint": "", "type": "user", "possible_values": null, "is_hidden": false},
-        ]}})),
+        "team.profile.get" => Ok(json!({"profile": {"sections": [], "fields": profile_fields()}})),
         "users.priority.add" | "users.priority.remove" => {
             let user = need("user")?.to_owned();
             if user == me {
@@ -1313,6 +1349,12 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         }
         "chat.unfurlLink" => {
             let url = need("url")?;
+            if url.split('/').nth(2) == Some("github.com") {
+                return Ok(json!({"attachments": {url: {
+                    "is_preview_pending": true, "is_app_unfurl": true,
+                    "app_unfurl_url": url, "app_id": "A0MOCKAPP",
+                }}}));
+            }
             let found = unfurl(&state.base, url).ok_or("cannot_unfurl_url")?;
             Ok(json!({"attachments": {url: found}}))
         }
@@ -1599,6 +1641,18 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         }
         _ => state.change(|world| world.page(me, method, params)),
     }
+}
+
+/// The fields that the workspace adds to every profile, in the sections they belong to.
+fn profile_fields() -> Vec<Value> {
+    vec![
+        json!({"id": "Xf0ABOUT", "ordering": 0, "label": "What I do", "hint": "Ask me about…", "type": "text", "possible_values": null, "is_hidden": false, "section_id": "Ps0ABOUT"}),
+        json!({"id": "Xf0TEAM", "ordering": 1, "label": "Shirt size", "hint": "", "type": "options_list", "possible_values": ["S", "M", "L", "XL"], "is_hidden": false, "section_id": "Ps0ABOUT"}),
+        json!({"id": "Xf0START", "ordering": 2, "label": "Start date", "hint": "", "type": "date", "possible_values": null, "is_hidden": false, "section_id": "Ps0ABOUT"}),
+        json!({"id": "Xf0SITE", "ordering": 3, "label": "Website", "hint": "", "type": "link", "possible_values": null, "is_hidden": false, "section_id": "Ps0ABOUT"}),
+        json!({"id": "Xf0OFFICE", "ordering": 0, "label": "Office", "hint": "", "type": "text", "possible_values": null, "is_hidden": false, "section_id": "Ps0CONTACT"}),
+        json!({"id": "Xf0MANAGER", "ordering": 4, "label": "Manager", "hint": "", "type": "user", "possible_values": null, "is_hidden": false, "section_id": "Ps0PEOPLE"}),
+    ]
 }
 
 /// The text of rich text.

@@ -1252,7 +1252,9 @@ fn section(s: &State, section: &SidebarSection, spot: Option<Spot>) -> El {
                 .on_press({
                     let id = id.clone();
                     move |s: &mut State, tx: &mut Tx| {
-                        let at = tx.press_point().map_or([0.0, 0.0], |at| [at.x, at.y]);
+                        let at = tx
+                            .press_point()
+                            .map_or([0.0, 0.0], |at| [at.window_x, at.window_y]);
                         crate::sections::open_menu(s, &id, at, tx);
                     }
                 }),

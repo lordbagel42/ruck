@@ -2951,6 +2951,11 @@ impl Store {
         });
     }
 
+    /// Removes a message that only this device sees, as Slack does when its person deletes it.
+    pub fn delete_ephemeral(&mut self, channel: &Id, ts: Ts) {
+        self.delete(channel, ts);
+    }
+
     fn delete(&mut self, channel: &Id, ts: Ts) {
         if let Some(timeline) = self.timelines.get_mut(channel) {
             timeline.remove(ts);

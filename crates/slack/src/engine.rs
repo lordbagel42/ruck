@@ -2487,7 +2487,11 @@ fn find(client: &Client, mut wanted: Vec<Id>, socket: &UnboundedSender<Signal>, 
         });
     }
     for ids in groups.chunks(USERS_PER_CALL) {
-        let (client, out, args) = (client.clone(), out.clone(), json!({"ids": ids}));
+        let (client, out, args) = (
+            client.clone(),
+            out.clone(),
+            json!({"ids": ids, "include_users": true}),
+        );
         otel::spawn(async move {
             let found = found(&client, "usergroups/info", args).await;
             out.send(Event::Usergroups(usergroups(&found["results"])));

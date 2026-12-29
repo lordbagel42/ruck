@@ -843,6 +843,28 @@ fn a_mention_of_a_group_shows_its_handle() {
     assert!(shows(&reader, "Good morning @design"));
 }
 
+/// A group pings its members, and only them.
+#[test]
+fn a_mention_of_my_group_pings_me() {
+    let mut reader = Reader::new("general");
+    let mine = reader.say("Hello <!subteam^S00ONCALL>");
+    let theirs = reader.say("Hello <!subteam^S00DESIGN>");
+    reader.window.until("the groups load", |s| {
+        let store = s.store();
+        ["S00ONCALL", "S00DESIGN"]
+            .iter()
+            .all(|id| store.usergroups.iter().any(|group| &*group.id == *id))
+    });
+    reader.rest();
+    let store = reader.window.rt.state.store();
+    let channel = reader.spot.channel.clone();
+    let message = |ts| store.message(&channel, ts).cloned().unwrap();
+    assert!(store.in_group("S00ONCALL"));
+    assert!(!store.in_group("S00DESIGN"));
+    assert!(store.mentions_me(&channel, &message(mine)));
+    assert!(!store.mentions_me(&channel, &message(theirs)));
+}
+
 /// Slackbot names the canvas only by its ID when somebody changes it.
 #[test]
 fn a_notice_about_a_canvas_leads_to_its_tab() {

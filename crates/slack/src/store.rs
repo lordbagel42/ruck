@@ -957,6 +957,12 @@ impl Store {
         (!wanted.is_empty()).then_some(Cmd::Find(wanted))
     }
 
+    /// Whether the user is in this user group, so a mention of it pings them.
+    pub fn in_group(&self, id: &str) -> bool {
+        self.usergroup(id)
+            .is_some_and(|group| group.members.contains(&self.me))
+    }
+
     /// Whether a message needs the user's attention.
     pub fn mentions_me(&self, channel: &Id, message: &Message) -> bool {
         if message.user.as_ref() == Some(&self.me) {
@@ -968,6 +974,7 @@ impl Store {
         direct
             || message.has(|part| match part {
                 Inline::User(user, _) => *user == self.me,
+                Inline::Usergroup { id, .. } => self.in_group(id),
                 Inline::Broadcast(_) => !quiet,
                 _ => false,
             })
@@ -2500,7 +2507,13 @@ impl Store {
                         .iter_mut()
                         .find(|known| known.id == group.id);
                     match known {
-                        Some(known) => *known = group,
+                        Some(known) => {
+                            let members = std::mem::take(&mut known.members);
+                            *known = group;
+                            if known.members.is_empty() {
+                                known.members = members;
+                            }
+                        }
                         None => self.usergroups.push(group),
                     }
                 }

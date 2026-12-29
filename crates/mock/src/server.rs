@@ -1774,7 +1774,7 @@ pub fn usergroups() -> Vec<Value> {
             "on-call",
             "On-call engineers",
             "",
-            &["UADA", "UBRAM"],
+            &["UADA", "UBRAM", "U0ME"],
         ),
     ]
 }

@@ -906,7 +906,8 @@ impl<'a> Run<'a> {
             }
             Inline::Usergroup { id, handle } => {
                 let label = group_label(self.s, id, handle.as_deref());
-                self.mention(&label, format!("g:{id}"), Style::default(), false);
+                let me = self.s.store().in_group(id);
+                self.mention(&label, format!("g:{id}"), Style::default(), me);
             }
             Inline::Token { id, .. } => {
                 let label = crate::builder::label(self.s, id);

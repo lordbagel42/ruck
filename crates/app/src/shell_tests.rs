@@ -1601,6 +1601,18 @@ fn the_profile_about_me_shows_only_the_fields_of_its_section() {
     assert!(!texts.iter().any(|text| text == "Office"), "{texts:?}");
 }
 
+#[test]
+fn the_profile_people_section_shows_the_manager() {
+    let mut window = Window::new();
+    let has = |window: &Window, key: &str| {
+        let mut elements = window.rt.elements().into_iter();
+        elements.any(|it| !it.exiting && it.key.as_deref() == Some(key))
+    };
+    window.run(|s, tx| s.open_profile(&"UROSA".into(), tx));
+    wait_for_text(&mut window, "Manager");
+    assert!(has(&window, "profile-person-UCHIYO"));
+}
+
 /// Links that the browser or a second start of Ruck hands over.
 #[test]
 fn a_link_from_outside_opens_its_place() {

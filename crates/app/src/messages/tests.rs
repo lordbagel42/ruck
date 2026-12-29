@@ -1586,6 +1586,82 @@ fn authors_take_a_file_out_of_their_message_or_delete_it() {
     assert!(words.iter().any(|it| it == "Yes, Delete This File"));
 }
 
+/// Scrubbing a video that is still downloading keeps it playing.
+#[test]
+fn a_streamed_video_survives_scrubbing() {
+    let mut reader = Reader::new("design");
+    reader.window.rt.state.mock.as_ref().unwrap().trickle(1_500);
+    let key = reader
+        .window
+        .rt
+        .elements()
+        .into_iter()
+        .filter_map(|element| element.key)
+        .find(|key| key.starts_with("video-"))
+        .expect("a video shows");
+    let id = Id::new(key["video-".len()..].split('-').next().unwrap());
+    reader.window.click(&key);
+    reader.window.until("it plays", |s| {
+        s.messages.media.is_playing(&id) && s.messages.media.player(&id).is_some()
+    });
+    let slider = reader
+        .window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|element| element.role == "slider")
+        .expect("the time bar shows")
+        .rect;
+    let (x, y) = (slider[0] + slider[2] * 0.2, slider[1] + slider[3] * 0.5);
+    let to = slider[0] + slider[2] * 0.7;
+    reader.window.rt.pointer_move(x, y);
+    reader.window.rt.pointer_down(x, y);
+    reader.window.frame();
+    reader.window.rt.pointer_move(to, y);
+    reader.window.frame();
+    reader.window.rt.pointer_up(to, y);
+    reader.window.frame();
+    reader
+        .window
+        .rt
+        .state
+        .mock
+        .as_ref()
+        .unwrap()
+        .trickle(1_000_000);
+    let start = std::time::Instant::now();
+    loop {
+        reader.window.frame();
+        let state = &reader.window.rt.state;
+        let st = state.messages.media.player(&id).map(|p| p.state());
+        assert!(
+            !matches!(
+                st,
+                Some(rune::PlayerState::Failed(_)) | Some(rune::PlayerState::Ended)
+            ),
+            "the player stopped after scrubbing: {st:?}"
+        );
+        let at = state
+            .messages
+            .media
+            .player(&id)
+            .map(|p| p.time())
+            .unwrap_or(0.0);
+        if at > 3.0 {
+            break;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(8),
+            "it did not go on: at {at}, {st:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        reader.window.rt.state.messages.media.has(&id),
+        "the player went away after scrubbing"
+    );
+}
+
 /// The controls of a narrow video stay inside it.
 #[test]
 fn a_narrow_video_keeps_its_controls_inside() {

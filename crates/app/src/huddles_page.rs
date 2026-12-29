@@ -1389,6 +1389,7 @@ mod tests {
         };
         window.run(|s, _| s.huddles.more_live = true);
         window.click(&format!("live-{code}"));
+        window.click("confirm-ok");
         window.until("the huddle", |s| huddle::is_in(s, &code));
         let first = live(&window.rt.state).swap_remove(0);
         assert_eq!(first.channel, code, "the own huddle is first");

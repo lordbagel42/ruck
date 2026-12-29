@@ -24,7 +24,7 @@ async function neon(db, body) {
   })
 }
 
-test('only a trusted report wakes Devin, with its ID alone', async (t) => {
+test('only a trusted report wakes the Capy Captain, with its ID and description', async (t) => {
   const db = new PGlite()
   t.after(() => db.close())
   await db.exec(await readFile('schema.sql', 'utf8'))
@@ -55,8 +55,9 @@ test('only a trusted report wakes Devin, with its ID alone', async (t) => {
     loader: { '.sql': 'text' },
     write: false,
   })
-  const url = 'https://receiver.invalid/hook'
-  const secret = randomUUID()
+  const captain = `jam_${randomUUID().replaceAll('-', '')}`
+  const url = `https://api.capy.ai/api/v1/threads/${captain}/message`
+  const capyKey = randomUUID()
   const calls = []
   let failing = false
   const mf = new Miniflare(
@@ -71,8 +72,8 @@ test('only a trusted report wakes Devin, with its ID alone', async (t) => {
       bindings: {
         DATABASE_URL: 'postgres://test:test@db.invalid/test',
         AGENTS: true,
-        DEVIN_WEBHOOK: url,
-        DEVIN_WEBHOOK_SECRET: secret,
+        CAPY_API_KEY: capyKey,
+        CAPY_CAPTAIN_THREAD: captain,
       },
       async outboundService(request) {
         const body = await request.json()
@@ -134,11 +135,17 @@ test('only a trusted report wakes Devin, with its ID alone', async (t) => {
   for (const call of calls) {
     assert.equal(call.url, url)
     assert.equal(call.method, 'POST')
-    assert.equal(call.headers.get('X-Webhook-Secret'), secret)
-    assert.equal(call.headers.get('Idempotency-Key'), id)
+    assert.equal(call.headers.get('Authorization'), `Bearer ${capyKey}`)
     assert.equal(call.headers.get('Content-Type'), 'application/json')
     assert.equal(call.headers.has('Taut-Key'), false)
-    assert.deepEqual(call.body, { report: id })
+    assert.equal(call.headers.has('X-Webhook-Secret'), false)
+    assert.equal(call.headers.has('Idempotency-Key'), false)
+    assert.equal(call.body.clientKey, id)
+    assert.equal(call.body.delivery, 'queue')
+    assert.ok(call.body.text.includes(id))
+    assert.ok(call.body.text.includes('private text'))
+    assert.ok(call.body.text.includes('App: test 1 (test)'))
+    assert.ok(call.body.text.includes(`scripts/ruck report ${id}`))
   }
   const { rows } = await db.query('select id from reports where called is null')
   assert.equal(rows.length, 2)

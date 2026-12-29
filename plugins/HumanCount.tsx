@@ -16,29 +16,45 @@ export default definePlugin({
   },
 
   start(taut) {
-    /** `total` is what Slack's header showed then. */
+    /** `total` is what Slack's header showed when it was asked. */
     type Counts = { people: number; guests: number; total: number }
-    const counts = taut.cache<Counts>('people', { ttl: HOUR, max: 200 })
+    const counts = taut.cache<Counts>('people.v2', { ttl: HOUR, max: 200 })
     const asked = new Set<string>()
+    const stale = new Set<string>()
+
+    const forget = (channel: string) => {
+      stale.add(channel)
+      asked.delete(channel)
+    }
+    taut.on('member_joined_channel', ({ channel }) => forget(channel))
+    taut.on('member_left_channel', ({ channel }) => forget(channel))
 
     const count = async (channel: string, total: number) => {
-      const found = await taut.slack<{ counts: Partial<Counts> }>(
-        'users/counts',
-        { channel, as_admin: false }
-      )
-      const { people, guests = 0 } = found.counts
-      if (people === undefined) return
-      counts.set(channel, { people, guests, total })
-      taut.refresh()
+      try {
+        const found = await taut.slack<{ counts: Partial<Counts> }>(
+          'users/counts',
+          { channel, as_admin: false }
+        )
+        const { people, guests = 0 } = found.counts
+        if (people === undefined) return
+        counts.set(channel, { people, guests, total })
+        stale.delete(channel)
+        taut.refresh()
+      } finally {
+        asked.delete(channel)
+      }
     }
 
     taut.channels.count(({ id, kind, members = 0 }) => {
       if (kind === 'dm' || kind === 'group') return
       const known = counts.get(id)
-      if (known) {
-        // Somebody came or left since then.
-        const change = members && known.total ? members - known.total : 0
+      if (known && !stale.has(id)) {
         const guests = taut.config.excludeGuests ? known.guests : 0
+        const total = members || known.total
+        if (!total) return Math.max(0, known.people - guests)
+        // Somebody came or left since then.
+        const change = known.total ? total - known.total : 0
+        if (total !== known.total) counts.set(id, { ...known, total })
         return Math.max(0, known.people + change - guests)
       }
       if (!asked.has(id)) {

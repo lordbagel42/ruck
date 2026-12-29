@@ -1084,12 +1084,11 @@ impl State {
         notify::clear(self, channel);
         let cmd = self.store_mut().open(channel);
         self.send(cmd);
-        let uncounted = {
+        let counted = {
             let store = self.store();
-            let known = store.channel(channel);
-            known.is_some_and(|known| !known.is_dm() && known.members.is_none())
+            store.channel(channel).is_some_and(|known| !known.is_dm())
         };
-        if uncounted {
+        if counted {
             self.send(Cmd::CountMembers(channel.clone()));
         }
         self.show_channel(channel, tx);

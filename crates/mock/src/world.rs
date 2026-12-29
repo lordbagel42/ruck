@@ -528,7 +528,6 @@ impl World {
         let mut info = channel.info.clone();
         let (unread, mentions, newest) = self.unread(user, id);
         info["is_member"] = json!(channel.members.contains(user));
-        info["num_members"] = json!(channel.members.len() + channel.crowd);
         info["last_read"] = json!(ts(self.last_read(user, id)));
         info["latest"] = json!(ts(newest));
         info["unread_count_display"] = json!(unread);

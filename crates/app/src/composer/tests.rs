@@ -879,3 +879,44 @@ fn other_devices_show_the_draft_of_the_box() {
     let all = window.rt.state.mock.as_ref().unwrap().drafts();
     assert!(all.iter().any(|one| one.contains("mine")));
 }
+
+#[test]
+fn pasting_a_copied_list_makes_each_line_an_item() {
+    let mut window = window();
+    window.click("composer");
+    window.rt.paste("• one\n• two\n- three\n1. four\n2. five");
+    window.frame();
+    let s = &window.rt.state;
+    let spot = super::current(s).unwrap();
+    let edit = s.composer.text(&spot).unwrap();
+    assert_eq!(edit.text, "one\ntwo\nthree\nfour\nfive");
+    assert_eq!(
+        edit.blocks(),
+        &[
+            Line::Bullet(0),
+            Line::Bullet(0),
+            Line::Bullet(0),
+            Line::Numbered(0),
+            Line::Numbered(0),
+        ]
+    );
+}
+
+#[test]
+fn pasting_a_list_item_with_breaks_makes_an_item_of_each_line() {
+    let mut window = window();
+    window.click("composer");
+    let content = rune::ClipboardContent::new("one\ntwo\nthree")
+        .with_html("<ul><li>one<br>two<br>three</li></ul>");
+    window.rt.paste_content(content);
+    window.frame();
+    let s = &window.rt.state;
+    let spot = super::current(s).unwrap();
+    let edit = s.composer.text(&spot).unwrap();
+    assert_eq!(edit.text, "one\ntwo\nthree");
+    assert_eq!(
+        edit.blocks(),
+        &[Line::Bullet(0), Line::Bullet(0), Line::Bullet(0)]
+    );
+    assert!(edit.soft_breaks().is_empty());
+}

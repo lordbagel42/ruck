@@ -727,6 +727,10 @@ fn typed(s: &mut State, spot: &Spot, tx: &mut Tx) {
         let plain = markup::is_on(s);
         (plain, !store.pref_on("disable_smart_symbols", false))
     };
+    let pasted = !plain && tx.input_cause() == Some(InputCause::Paste);
+    if pasted {
+        rules::pasted(s.composer.text_mut(spot));
+    }
     if typed.contains(&tx.input_cause()) {
         let known = |s: &State, name: &str| {
             ruck_slack::emoji::unicode(name).is_some() || s.store().custom_emoji(name).is_some()

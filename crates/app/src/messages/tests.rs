@@ -126,6 +126,56 @@ impl Reader {
     }
 }
 
+/// Slack sends a file of a changed message as an ID only, until the client asks for it.
+#[test]
+fn a_file_placeholder_loads_its_full_record() {
+    let mut reader = Reader::new("general");
+    let channel = reader.spot.channel.clone();
+    let image = {
+        let store = reader.window.rt.state.store();
+        let mut files = store
+            .timeline(&channel)
+            .unwrap()
+            .messages
+            .iter()
+            .flat_map(|message| message.files.iter());
+        files
+            .find(|file| file.is_image())
+            .map(|file| file.id.clone())
+            .expect("a picture among the loaded messages")
+    };
+    let stub = json!({"id": image, "file_access": "check_file_info", "filetype": "png"});
+    let ts = reader.post(json!({
+        "type": "message", "user": "UADA", "text": "look", "files": [stub]
+    }));
+    let id = image.clone();
+    reader.window.until("the file loads", |s| {
+        let store = s.store();
+        let file = store
+            .message(&channel, ts)
+            .and_then(|message| message.files.iter().find(|file| file.id == id))
+            .expect("the file stays in the message");
+        file.mimetype == "image/png" && !file.url_private.is_empty()
+    });
+    let trouble = reader
+        .window
+        .rt
+        .state
+        .store()
+        .message(&channel, ts)
+        .unwrap()
+        .files[0]
+        .trouble();
+    assert_eq!(trouble, None);
+    reader.rest();
+    let words = texts(&reader.window);
+    assert!(
+        !words
+            .iter()
+            .any(|it| it == "This file can\u{2019}t be displayed.")
+    );
+}
+
 /// Slack leaves room between words and the name of a file, and none between a person and it.
 #[test]
 fn a_file_without_words_stands_right_under_its_author() {

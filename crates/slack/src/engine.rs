@@ -23,8 +23,8 @@ use crate::huddles::{Entry, Huddle};
 use crate::id::{Id, Ts};
 use crate::model::{
     AppAction, Boot, Channel, ChannelKind, ChannelPrefs, Command, Count, CustomEmoji, Draft,
-    Extras, Message, SearchHit, Section, Team, ThreadPreview, ThreadsState, User, Usergroup, View,
-    decode_each,
+    Extras, File, Message, SearchHit, Section, Team, ThreadPreview, ThreadsState, User, Usergroup,
+    View, decode_each,
 };
 use crate::otel::{self, Context, Span};
 use crate::{guard, report, trace};
@@ -390,6 +390,8 @@ pub enum Event {
     /// A page of all custom emoji came. This is the marker of the next one.
     EmojiPage(Option<String>),
     Users(Vec<User>),
+    /// Files that the messages had only as placeholders.
+    Files(Vec<File>),
     /// Another company, whose people write here.
     Company(Team),
     Channel(Box<Channel>),
@@ -2471,7 +2473,18 @@ async fn finder(
 fn find(client: &Client, mut wanted: Vec<Id>, socket: &UnboundedSender<Signal>, out: &Out) {
     let mut take =
         |first: &[char]| -> Vec<Id> { wanted.extract_if(.., |id| id.starts_with(first)).collect() };
-    let (companies, groups, emoji) = (take(&['T', 'E']), take(&['S']), take(&[':']));
+    let (companies, groups, emoji, files) =
+        (take(&['T', 'E']), take(&['S']), take(&[':']), take(&['F']));
+    for id in files {
+        let (client, out) = (client.clone(), out.clone());
+        otel::spawn(async move {
+            if let Ok(info) = client.call("files.info", &[("file", id.as_str())]).await
+                && let Some(file) = serde_json::from_value::<File>(info["file"].clone()).ok()
+            {
+                out.send(Event::Files(vec![file]));
+            }
+        });
+    }
     for ids in companies.chunks(USERS_PER_CALL) {
         let (client, out, ids) = (client.clone(), out.clone(), ids.join(","));
         otel::spawn(async move {

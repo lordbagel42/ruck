@@ -98,6 +98,13 @@ impl UnreadThreads {
         }
     }
 
+    pub(crate) fn messages_mut(&mut self) -> impl Iterator<Item = &mut Arc<Message>> {
+        self.lists
+            .values_mut()
+            .flatten()
+            .filter_map(|thread| thread.message.as_mut())
+    }
+
     pub(crate) fn thread_mut(&mut self, channel: &Id, root: Ts) -> Option<&mut UnreadThread> {
         let list = self.lists.get_mut(channel)?;
         list.iter_mut().find(|thread| thread.root == root)

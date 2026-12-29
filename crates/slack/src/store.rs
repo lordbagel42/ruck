@@ -21,7 +21,7 @@ use crate::huddles::Huddle;
 use crate::id::{Id, Ts};
 use crate::model::{
     AppAction, Attachment, Boot, Channel, ChannelKind, ChannelPrefs, Command, CustomEmoji,
-    Delivery, Draft, Message, Prefs, Reaction, SearchHit, Section, Team, ThreadPreview,
+    Delivery, Draft, File, Message, Prefs, Reaction, SearchHit, Section, Team, ThreadPreview,
     ThreadsState, Unsaid, User, Usergroup,
 };
 use crate::trace;
@@ -2197,6 +2197,11 @@ impl Store {
                     self.put_user(user);
                 }
             }
+            Event::Files(files) => {
+                for file in files {
+                    self.put_file(file);
+                }
+            }
             Event::Company(company) => {
                 self.companies.insert(company.id.clone(), company);
                 self.names_version += 1;
@@ -2648,6 +2653,46 @@ impl Store {
         self.users.insert(user.id.clone(), Arc::new(user));
         self.names_version += 1;
         self.sidebar_version += 1;
+    }
+
+    /// Puts a file's full record in every message that has only a placeholder for it.
+    fn put_file(&mut self, file: File) {
+        let revision = self.next_revision();
+        let changed = |message: &mut Arc<Message>| {
+            if !message.files.iter().any(|known| known.id == file.id) {
+                return false;
+            }
+            let message = Arc::make_mut(message);
+            for known in &mut message.files {
+                if known.id == file.id {
+                    known.clone_from(&file);
+                }
+            }
+            message.revision = revision;
+            true
+        };
+        for timeline in self.timelines.values_mut().chain(self.replies.values_mut()) {
+            let mut moved = false;
+            for message in timeline.messages.iter_mut().chain(timeline.late.iter_mut()) {
+                moved |= changed(message);
+            }
+            timeline.version += u64::from(moved);
+        }
+        for message in self
+            .previews
+            .values_mut()
+            .chain(self.linked.values_mut().flatten())
+            .chain(self.found.values_mut())
+            .chain(self.unread_threads.messages_mut())
+        {
+            changed(message);
+        }
+        for thread in &mut self.threads {
+            changed(&mut thread.root);
+            for reply in &mut thread.replies {
+                changed(reply);
+            }
+        }
     }
 
     /// Grows when anything about a channel changes, except its messages and unread marks.

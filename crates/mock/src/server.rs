@@ -1313,6 +1313,12 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
         }
         "chat.unfurlLink" => {
             let url = need("url")?;
+            if url.split('/').nth(2) == Some("github.com") {
+                return Ok(json!({"attachments": {url: {
+                    "is_preview_pending": true, "is_app_unfurl": true,
+                    "app_unfurl_url": url, "app_id": "A0MOCKAPP",
+                }}}));
+            }
             let found = unfurl(&state.base, url).ok_or("cannot_unfurl_url")?;
             Ok(json!({"attachments": {url: found}}))
         }

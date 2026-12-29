@@ -444,6 +444,24 @@ fn entries(s: &State) -> Rc<[Entry]> {
             }
             names
         };
+        // People the user talks to come first, the ones talked to last at the front.
+        let mut talks: Vec<&Channel> = store
+            .channels()
+            .filter(|channel| channel.kind == ChannelKind::Im && !channel.latest.is_zero())
+            .filter(|channel| {
+                channel
+                    .user
+                    .as_ref()
+                    .is_none_or(|id| !store.user(id).is_some_and(|user| user.is_bot))
+            })
+            .collect();
+        talks.sort_by(|a, b| b.latest.cmp(&a.latest).then_with(|| a.id.cmp(&b.id)));
+        let talk: rustc_hash::FxHashMap<&Id, i32> = talks
+            .into_iter()
+            .take(24)
+            .enumerate()
+            .map(|(at, channel)| (&channel.id, 300 - at as i32 * 10))
+            .collect();
         let channel = |channel: &Channel| {
             if channel.is_archived
                 || (channel.is_dm() && channel.latest.is_zero() && !channel.is_open)
@@ -470,7 +488,8 @@ fn entries(s: &State) -> Rc<[Entry]> {
                     60
                 } else {
                     0
-                };
+                }
+                + talk.get(&channel.id).copied().unwrap_or(0);
             Some(Entry {
                 target: Target::Channel(channel.id.clone()),
                 names: label,

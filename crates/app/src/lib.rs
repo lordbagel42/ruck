@@ -52,6 +52,7 @@ mod menus;
 mod messages;
 mod mobile;
 mod notify;
+mod open_in;
 mod org_chart;
 mod overlay;
 mod own_theme;

@@ -51,6 +51,8 @@ use crate::{cards, documents};
 
 /// How long the light on a message that the user jumped to grows and fades, as in Slack.
 const GLOW_SECS: [f64; 2] = [0.6, 2.4];
+/// How long a message that the user took back glows red before it goes, as in Slack.
+const UNSEND_SECS: f64 = 0.5;
 /// How far below the top the first new message opens.
 const NEW_FROM_TOP: f32 = 80.0;
 /// About how many messages fit in a list.
@@ -82,6 +84,8 @@ pub struct Ui {
     /// The pointer left the message for a menu that it opened.
     hover_held: bool,
     marked: Option<Marked>,
+    /// The message that the user just took back, while its red light shows.
+    unsent: Option<Unsent>,
     looks: RefCell<look::Cache>,
     lexer: RefCell<rune_highlights::Highlighter>,
     rules: RefCell<Rc<look::Rules>>,
@@ -143,6 +147,31 @@ impl Marked {
             fades,
             until: now + secs,
             glow: Tween::linear(from, to, Duration::from_secs_f64(secs)),
+        }
+    }
+}
+
+/// A message that the user took back with undo. It stays for a moment under a red light, and then
+/// the delete that Slack sent takes effect.
+struct Unsent {
+    channel: Id,
+    ts: Ts,
+    /// Whether Slack has answered the delete, which waits for the light to go.
+    deleted: bool,
+    /// The end of the light.
+    until: f64,
+    wash: Tween<f32>,
+}
+
+impl Unsent {
+    fn new(channel: Id, ts: Ts, now: f64) -> Self {
+        let secs = UNSEND_SECS;
+        Self {
+            channel,
+            ts,
+            deleted: false,
+            until: now + secs,
+            wash: Tween::linear(1.0, 0.0, Duration::from_secs_f64(secs)),
         }
     }
 }
@@ -214,6 +243,12 @@ impl Ui {
     fn marked(&self, spot: &Spot, ts: Ts) -> Option<&Marked> {
         let marked = self.marked.as_ref();
         marked.filter(|marked| marked.ts == ts && marked.spot == *spot)
+    }
+
+    /// The red light on a message that the user just took back.
+    pub fn unsent(&self, channel: &Id, ts: Ts) -> Option<&Tween<f32>> {
+        let unsent = self.unsent.as_ref()?;
+        (unsent.channel == *channel && unsent.ts == ts).then_some(&unsent.wash)
     }
 
     fn new_line(&self, spot: &Spot) -> Option<Ts> {
@@ -665,6 +700,32 @@ pub fn show_reply(s: &mut State, channel: &Id, root: Ts, ts: Ts, tx: &mut Tx) {
     seek(s, &spot, Goal::Message { ts, mark: true }, tx);
 }
 
+/// Lights a message that the user just took back, as Slack does before it goes.
+pub fn unsent(s: &mut State, channel: &Id, ts: Ts, now: f64, tx: &mut Tx) {
+    if let Some(before) = s.messages.unsent.take()
+        && before.deleted
+    {
+        let event = Event::Deleted {
+            channel: before.channel,
+            ts: before.ts,
+        };
+        s.apply(event, tx);
+    }
+    s.messages.unsent = Some(Unsent::new(channel.clone(), ts, now));
+}
+
+/// Holds the delete of a message that is under the red light, until the light goes.
+pub fn holds(s: &mut State, channel: &Id, ts: Ts) -> bool {
+    let Some(unsent) = &mut s.messages.unsent else {
+        return false;
+    };
+    if unsent.channel != *channel || unsent.ts != ts {
+        return false;
+    }
+    unsent.deleted = true;
+    true
+}
+
 /// Scrolls to the newest message, loading it first where the user had jumped back.
 fn to_end(s: &mut State, spot: &Spot, tx: &mut Tx) {
     let detached = timeline(&s.store(), spot).is_some_and(|timeline| timeline.detached);
@@ -814,6 +875,20 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some(marked) = &s.messages.marked {
         tx.wake_at(marked.until);
+    }
+    if let Some(unsent) = &s.messages.unsent {
+        tx.wake_at(unsent.until);
+        if now >= unsent.until {
+            let unsent = s.messages.unsent.take().expect("just seen");
+            changed = true;
+            if unsent.deleted {
+                let event = Event::Deleted {
+                    channel: unsent.channel,
+                    ts: unsent.ts,
+                };
+                s.apply(event, tx);
+            }
+        }
     }
     if s.messages.hover_held && !crate::overlay::covers_messages(s) {
         s.messages.hover_held = false;

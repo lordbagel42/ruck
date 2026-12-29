@@ -26,6 +26,7 @@ pub const SCENES: &[Scene] = &[
         s.scene = Some(|s, tx| s.open_channel(&"C0006HARDWARE".into(), tx));
     }),
     ("design", |s| s.scene = Some(messages::scenes::design)),
+    ("video", |s| s.scene = Some(messages::scenes::video)),
     ("link-card", |s| s.scene = Some(messages::scenes::link)),
     ("hidden-person", |s| {
         s.scene = Some(messages::scenes::hidden);

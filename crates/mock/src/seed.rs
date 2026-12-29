@@ -254,6 +254,7 @@ pub fn world(options: &Options, base: &str) -> World {
                 info["profile"]["phone"] = json!("+351 21 555 0142");
                 info["profile"]["fields"] = json!({
                     "Xf0MANAGER": {"value": "UESME", "alt": ""},
+                    "Xf0OFFICE": {"value": "Lisbon HQ", "alt": ""},
                     "Xf0START": {"value": "2024-03-18", "alt": ""},
                     "Xf0SITE": {"value": "https://example.com/rosa", "alt": "example.com/rosa"},
                     "Xf0ABOUT": {"value": "Shaders, water and skies", "alt": ""},

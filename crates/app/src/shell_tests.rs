@@ -1524,6 +1524,18 @@ fn the_org_chart_moves_to_another_person() {
     );
 }
 
+#[test]
+fn the_profile_about_me_shows_only_the_fields_of_its_section() {
+    let mut window = Window::new();
+    window.run(|s, tx| s.open_profile(&"UROSA".into(), tx));
+    // The sections come with the people around the person.
+    wait_for_text(&mut window, "Organization");
+    wait_for_text(&mut window, "Shaders, water and skies");
+    let texts = texts(&window);
+    // The workspace keeps this field in another section of the profile.
+    assert!(!texts.iter().any(|text| text == "Office"), "{texts:?}");
+}
+
 /// Links that the browser or a second start of Ruck hands over.
 #[test]
 fn a_link_from_outside_opens_its_place() {
@@ -2153,4 +2165,31 @@ fn a_notification_loads_its_conversation_before_the_click() {
     window.run(|s, tx| s.open_reply(&channel, old, answer, tx));
     wait_for_text(&mut window, "an old thread");
     assert_eq!(asked(&window), Vec::<serde_json::Value>::new());
+}
+
+/// The menu of a section opens at its button, not at the corner of the window.
+#[test]
+fn a_section_menu_opens_at_its_button() {
+    let mut window = Window::new();
+    window.frame();
+    let button = window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|it| it.key.as_deref() == Some("section-more"))
+        .expect("a section has a menu button");
+    let [bx, by, bw, bh] = button.rect;
+    window.click_at(bx + bw / 2.0, by + bh / 2.0);
+    window.frame();
+    let menu = window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|it| it.key.as_deref() == Some("menu"))
+        .expect("the section menu opens");
+    let [mx, my, ..] = menu.rect;
+    assert!(
+        (mx - bx).abs() < 200.0 && (my - (by + bh)).abs() < 30.0,
+        "menu at {mx},{my} for button at {bx},{by},{bw},{bh}"
+    );
 }

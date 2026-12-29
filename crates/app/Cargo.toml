@@ -24,6 +24,7 @@ qrcodegen = "1.8.0"
 # so they do not notice.
 rune = { workspace = true, features = ["native-file-dialog"] }
 rune-audio.workspace = true
+rune-headless.workspace = true
 rune-highlights.workspace = true
 rune-notify.workspace = true
 rune-psychoscript = { workspace = true, features = ["runtime"] }

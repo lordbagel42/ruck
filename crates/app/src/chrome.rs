@@ -224,12 +224,15 @@ pub fn rail(s: &State) -> El {
         // As in Slack, the results of a search belong to no tab.
         let here = s.tab == tab && s.page != Page::Search;
         let icon = icons[usize::from(here)];
+        let flash = (tab == Tab::Activity)
+            .then(|| crate::activity::flash(s))
+            .flatten();
         let spoken = match (count, dot) {
             (0, false) => label.to_owned(),
             (0, true) => format!("{label}, unread"),
             (count, _) => format!("{label}, {count} unread"),
         };
-        let button = tab_button(s, key, label, icon, here).label(spoken);
+        let button = tab_button(s, key, label, icon, here, flash).label(spoken);
         // As in Slack, only the number of the direct messages is quieter in a tab that is not open.
         let (fill, ink) = if here || tab == Tab::Activity {
             (chrome.badge, chrome.on_badge)
@@ -324,7 +327,7 @@ pub fn rail(s: &State) -> El {
         }))
         .children(has_more(s).then(|| {
             let here = menus::is_open(s, "tab-more");
-            tab_button(s, "tab-more", "More", Icon::Dots, here).on_press(open_more_menu)
+            tab_button(s, "tab-more", "More", Icon::Dots, here, None).on_press(open_more_menu)
         }));
     col()
         .key("rail")
@@ -412,15 +415,35 @@ pub fn rail(s: &State) -> El {
         )
 }
 
-fn tab_button(s: &State, key: &'static str, label: &'static str, icon: Icon, here: bool) -> El {
+fn tab_button(
+    s: &State,
+    key: &'static str,
+    label: &'static str,
+    icon: Icon,
+    here: bool,
+    flash: Option<&str>,
+) -> El {
     let chrome = s.prefs.chrome();
     let compact = s.store().pref_on("ia4_compact_mode", false);
+    // As in Slack, a new reaction pops in place of the bell and then leaves again.
+    let art = match flash {
+        Some(name) => {
+            crate::messages::body::emoji(s, name, 20.0).key(format!("{key}-reaction-{name}"))
+        }
+        None => icon.el(20.0, chrome.on_window),
+    }
+    .transition(rune::Transition::scale(0.35).combined(rune::Transition::opacity()));
     let plate = el()
         .size(36.0, 36.0)
         .center()
         .radius(8.0)
         .group_fill(chrome.plate(if here { 0.28 } else { 0.16 }))
-        .child(icon.el(20.0, chrome.on_window).group_scale(1.1));
+        .child(el().size(20.0, 20.0).group_scale(1.1).child(art.pin(
+            Some(0.0),
+            Some(0.0),
+            None,
+            None,
+        )));
     col()
         .key(key)
         .role("tab")

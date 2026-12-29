@@ -372,6 +372,9 @@ impl World {
     ) -> Result<(), &'static str> {
         let state = self.channels.get_mut(channel).ok_or("channel_not_found")?;
         let message = state.messages.get(&at).ok_or("message_not_found")?;
+        if message["is_ephemeral"] == true {
+            return Err("message_not_found");
+        }
         if user.is_some_and(|user| message["user"] != user) {
             return Err("cant_delete_message");
         }

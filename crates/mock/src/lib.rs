@@ -136,6 +136,14 @@ impl Mock {
         message["ts"].as_str().unwrap_or_default().to_owned()
     }
 
+    /// Somebody reacts to a message.
+    pub fn react(&self, channel: &str, ts: &str, user: &str, name: &str) {
+        let at = world::micros(ts).unwrap_or(0);
+        let _ = self
+            .state
+            .change(|world| world.react(channel, at, user, name, true));
+    }
+
     /// Breaks or repairs the network, with the fields of `/mock/network`.
     pub fn set_network(&self, input: &serde_json::Value) {
         self.state.set_network(input);

@@ -610,7 +610,7 @@ fn is_only_emoji(content: &Body) -> bool {
     };
     let mut count = 0;
     items.iter().all(|item| match item {
-        Inline::Emoji(_) => {
+        Inline::Emoji(_) | Inline::EmojiPicture { .. } => {
             count += 1;
             count <= MAX_JUMBO
         }
@@ -813,6 +813,14 @@ impl<'a> Run<'a> {
     }
 
     fn emoji(&mut self, name: &str) {
+        self.draw_emoji(name, None);
+    }
+
+    fn emoji_picture(&mut self, name: &str, url: &str) {
+        self.draw_emoji(name, Some(url));
+    }
+
+    fn draw_emoji(&mut self, name: &str, picture: Option<&str>) {
         let size = if self.paint.jumbo {
             JUMBO
         } else {
@@ -823,7 +831,9 @@ impl<'a> Run<'a> {
             self.push(&help);
             return;
         }
-        if let Some(glyph) = standard_emoji(self.s, name) {
+        if picture.is_none()
+            && let Some(glyph) = standard_emoji(self.s, name)
+        {
             let range = self.push(&glyph);
             // The glyphs of an emoji font are wider than the font's size.
             self.spans
@@ -831,7 +841,10 @@ impl<'a> Run<'a> {
             self.helps.push((range, help));
             return;
         }
-        let image = custom_emoji(self.s, name).and_then(|url| self.s.pictures.emoji(&url));
+        let image = match picture {
+            Some(url) => self.s.pictures.emoji(url),
+            None => custom_emoji(self.s, name).and_then(|url| self.s.pictures.emoji(&url)),
+        };
         let range = self.push(&help);
         if let Some(image) = image {
             let descent = size * 0.24;
@@ -912,6 +925,7 @@ impl<'a> Run<'a> {
             } => self.message(channel, *ts, *root, url, *style),
             Inline::Canvas(id, style) => self.canvas(id, *style),
             Inline::Emoji(name) => self.emoji(name),
+            Inline::EmojiPicture { name, url } => self.emoji_picture(name, url),
             Inline::Date {
                 secs,
                 format,

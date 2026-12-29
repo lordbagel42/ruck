@@ -152,6 +152,30 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Vec<El> {
     let mut out = vec![
         crate::ui::small_button("welcome-replay", "Show the Ruck guide", crate::ui::Look::Plain)
             .on_press(super::welcome::open),
+        heading("Menus", theme::PREFS_TITLE).pb(6.0),
+        setting(
+            "Open a message in",
+            "Adds “Open in Slack”, “Open in Taut” or “Open in Slick” to the menu of each message.",
+            select(
+                "open-in",
+                150.0,
+                crate::open_in::name(s.prefs.open_in),
+                [
+                    crate::persist::OpenIn::Off,
+                    crate::persist::OpenIn::Slack,
+                    crate::persist::OpenIn::Taut,
+                    crate::persist::OpenIn::Slick,
+                ]
+                .into_iter()
+                .map(|client| {
+                    let pick = move |s: &mut State, _: &mut Tx| s.prefs.open_in = client;
+                    let label = crate::open_in::name(client).to_owned();
+                    (label, client == s.prefs.open_in, pick)
+                })
+                .collect(),
+            ),
+        ),
+        line(),
         heading("Updates", theme::PREFS_TITLE).pb(6.0),
         option(
             "restart-when-idle",

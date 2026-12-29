@@ -1636,3 +1636,34 @@ fn a_narrow_video_keeps_its_controls_inside() {
         slider.rect
     );
 }
+
+#[test]
+fn a_divider_inside_rich_text_shows_as_a_line() {
+    let mut reader = Reader::new("general");
+    reader.post(json!({
+        "type": "message",
+        "user": "UADA",
+        "text": "before the line\nafter the line",
+        "blocks": [{
+            "type": "rich_text",
+            "elements": [
+                {"type": "rich_text_section", "elements": [{"type": "text", "text": "before the line"}]},
+                {"type": "rich_text_divider"},
+                {"type": "rich_text_section", "elements": [{"type": "text", "text": "after the line"}]},
+            ],
+        }],
+    }));
+    let words = texts(&reader.window);
+    assert!(
+        words.iter().any(|it| it.contains("before the line")),
+        "{words:?}"
+    );
+    assert!(
+        words.iter().any(|it| it.contains("after the line")),
+        "{words:?}"
+    );
+    assert!(
+        !words.iter().any(|it| it.contains("fully displayed")),
+        "{words:?}"
+    );
+}

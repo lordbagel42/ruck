@@ -837,6 +837,7 @@ fn rich_element(element: &Value, out: &mut Body) {
             }
         }
         "rich_text_quote" => out.push(Block::Quote(items())),
+        "rich_text_divider" => out.push(Block::Divider),
         "rich_text_header" => out.push(Block::Heading {
             level: element["level"].as_u64().unwrap_or(1).clamp(1, 3) as u8,
             items: items(),
@@ -1765,6 +1766,7 @@ mod tests {
             {"type": "rich_text_list", "style": "ordered", "indent": 1, "offset": 4, "elements": [
                 {"type": "rich_text_section", "elements": [{"type": "text", "text": "x", "style": {"bold": true}}]},
             ]},
+            {"type": "rich_text_divider"},
         ]}]);
         assert_eq!(
             parse(&blocks, "fallback"),
@@ -1779,6 +1781,7 @@ mod tests {
                     start: 5,
                     items: vec![vec![text("x", Style::BOLD)]]
                 },
+                Block::Divider,
             ]
         );
     }

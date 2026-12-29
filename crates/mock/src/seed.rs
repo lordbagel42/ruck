@@ -1069,7 +1069,9 @@ fn showcase(world: &mut World, channel: &str, now: u64, base: &str) {
                 {"type": "rich_text_list", "style": "ordered", "indent": 1, "elements": [
                     {"type": "rich_text_section", "elements": [{"type": "text", "text": "Linux"}]},
                     {"type": "rich_text_section", "elements": [{"type": "text", "text": "macOS"}]}]},
-                {"type": "rich_text_quote", "elements": [{"type": "text", "text": "Ship when it is ready, and not before."}]}]},
+                {"type": "rich_text_quote", "elements": [{"type": "text", "text": "Ship when it is ready, and not before."}]},
+                {"type": "rich_text_divider"},
+                {"type": "rich_text_section", "elements": [{"type": "text", "text": "Sign-off is on Friday."}]}]},
             {"type": "table", "rows": [
                 [{"type": "raw_text", "text": "System"}, {"type": "raw_text", "text": "Owner"}, {"type": "raw_text", "text": "State"}],
                 [{"type": "raw_text", "text": "Linux"}, {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [{"type": "user", "user_id": "UBRAM"}]}]}, {"type": "raw_text", "text": "Done"}],

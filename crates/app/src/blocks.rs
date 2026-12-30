@@ -778,18 +778,18 @@ fn button(s: &State, owner: Option<&Rc<Owner>>, control: &Control) -> El {
         Look::Plain => theme::text(),
         Look::Primary | Look::Danger => theme::on_color(),
     };
-    let out = ui::small_face(key, &label, look).px(8.0).child(body::line(
-        s,
-        &label,
-        theme::LABEL_BOLD,
-        ink,
-    ));
+    let out = ui::small_face(key, &label, look).px(8.0);
+    let out = if busy {
+        out.child(ui::spinner(14.0, ink))
+    } else {
+        out.child(body::line(s, &label, theme::LABEL_BOLD, ink))
+    };
     let out = match control.url() {
         Some(url) => out.help(url.to_owned()),
         None => out,
     };
     if busy {
-        return out.opacity(0.5);
+        return out;
     }
     let (owner, control) = (owner.cloned(), control.clone());
     out.on_press(move |s: &mut State, tx: &mut Tx| {
@@ -1555,6 +1555,26 @@ mod tests {
             Block::Controls(mut all) => all.remove(0),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_pressed_button_shows_a_spinner() {
+        let mut window = crate::testing::Window::new();
+        let control = part(
+            json!({"type": "button", "action_id": "go", "text": {"type": "plain_text", "text": "Deploy"}, "style": "primary"}),
+        );
+        let owner = Rc::new(Owner::View {
+            id: "V1".into(),
+            bot: "B1".into(),
+        });
+        fn wants(el: &El) -> bool {
+            el.role_name() == "status" || el.children.iter().any(wants)
+        }
+        let s = &window.rt.state;
+        assert!(!wants(&button(s, Some(&owner), &control)));
+        window.rt.state.blocks.busy.insert(owner.key(&control));
+        let s = &window.rt.state;
+        assert!(wants(&button(s, Some(&owner), &control)));
     }
 
     #[test]

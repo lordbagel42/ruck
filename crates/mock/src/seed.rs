@@ -1290,6 +1290,22 @@ fn parts(world: &mut World, channel: &str, now: u64, base: &str) {
             {"type": "context", "block_id": "p5", "elements": [{"type": "mrkdwn", "text": "No votes"}]},
             {"type": "markdown", "block_id": "p6", "text": "Written in **Markdown**, with a [link](https://example.com) and `code`."}]}),
     );
+    let icon = |name: &str| json!({"type": "image", "block_id": format!("icon-{name}"), "image_url": scene(name), "alt_text": "Taskbox", "image_width": 36, "image_height": 36, "image_bytes": 1024, "fallback": "Taskbox", "is_animated": false});
+    let words = |text: &str| json!({"type": "rich_text", "block_id": "rt", "elements": [{"type": "rich_text_section", "elements": [{"type": "text", "text": text}]}]});
+    let cover = json!({"type": "image", "block_id": "c1", "image_url": scene("plan"), "alt_text": "The plan", "image_width": 320, "image_height": 200, "image_bytes": 2048, "fallback": "The plan", "is_animated": false});
+    let fields = json!({"type": "fields", "elements": [
+        {"type": "field", "field_name": "description", "label": "Description", "field_type": "rich_text", "text": "Make every Work Object look like Slack's card.", "rich_text": words("Make every Work Object look like Slack's card.")},
+        {"type": "field", "field_name": "status", "label": "Status", "field_type": "rich_text", "text": "In progress", "rich_text": words("In progress")},
+        {"type": "field", "field_name": "cover", "label": "Cover", "field_type": "image", "image": [cover]}
+    ]});
+    let actions = json!({"primary_actions": [], "overflow_actions": {"app_actions": [], "slack_actions": [{"type": "open-in-app", "style": "primary"}]}});
+    let layout = json!({"title": {"text": "Ship the preview"}, "subtitle": {"text": "Open task"}, "header_title": {"text": "Task"}, "hover_subtitle": {"text": "Taskbox"}, "product_icon": icon("plan"), "layout_type": "expanded", "fields": fields, "actions": actions, "updated_at": now / 1_000_000 - 3600});
+    let work = json!({"work_object_type": "external", "external_url": "https://example.com/tasks/42", "entity_id": "task-42", "app_id": "AISSUES", "app_name": "Taskbox", "product_name": "Taskbox", "display_type": "Task", "work_object_entity_type": "slack#/entities/item", "status": "published", "full_size_preview": {"is_supported": false}, "app_icons": {"image_36": icon("plan"), "image_128": icon("plan")}, "layouts": {"expanded": layout}});
+    let attachment = json!({"id": 1, "fallback": "Ship the preview\nIn progress", "title": "Ship the preview", "text": "In progress", "title_link": "https://example.com/tasks/42", "is_app_unfurl": true, "app_unfurl_url": "https://example.com/tasks/42", "service_name": "Taskbox", "service_icon": format!("{base}/public/emoji/blob-yay.png"), "work_object_entity": work});
+    add(
+        world,
+        json!({"user": "UISSUES", "bot_id": "BISSUES", "app_id": "AISSUES", "bot_profile": {"id": "BISSUES", "name": "Issue Tracker"}, "text": "A task is ready", "attachments": [attachment]}),
+    );
     let mut email = world.add_file_as(
         "F0000EMAIL",
         "re__proofs_of_the_zine",

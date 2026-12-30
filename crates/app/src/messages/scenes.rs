@@ -160,6 +160,26 @@ pub fn design(s: &mut State, tx: &mut Tx) {
     }
 }
 
+/// An app's Work Object preview.
+pub fn work(s: &mut State, tx: &mut Tx) {
+    let id = s
+        .store()
+        .channels()
+        .find(|channel| channel.name == "design")
+        .map(|channel| channel.id.clone());
+    let Some(id) = id else { return };
+    s.open_channel(&id, tx);
+    let found = find(s, |message| {
+        message
+            .attachments
+            .iter()
+            .any(|one| one.work_object.is_some())
+    });
+    if let Some((_, message)) = found {
+        super::list::jump_to_time(s, &id, message.ts, tx);
+    }
+}
+
 /// Two hidden people. The message of the second one shows anyway.
 pub fn hidden(s: &mut State, _: &mut Tx) {
     for user in ["UADA", "UQUINN"] {

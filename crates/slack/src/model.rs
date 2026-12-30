@@ -775,6 +775,29 @@ pub struct Field {
     pub is_short: bool,
 }
 
+/// One line of a Work Object's fields.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkField {
+    pub label: String,
+    pub body: Body,
+    pub image: Option<body::Picture>,
+}
+
+/// The preview of an app's Work Object: a task, file or other entity.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkObject {
+    pub title: String,
+    pub subtitle: String,
+    pub product: String,
+    pub icon: Option<body::Picture>,
+    pub fields: Vec<WorkField>,
+    pub url: Option<String>,
+    /// When the entity last changed, in Unix seconds.
+    pub updated: Option<i64>,
+}
+
 /// A link preview or a legacy bot attachment.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -839,6 +862,8 @@ pub struct Attachment {
     pub is_root: bool,
     /// Files of the quoted message.
     pub files: Vec<File>,
+    /// An app's Work Object preview.
+    pub work_object: Option<WorkObject>,
 }
 
 impl Attachment {
@@ -948,8 +973,73 @@ impl Attachment {
             is_reply: value["is_reply_unfurl"] == true,
             is_root: value["is_thread_root_unfurl"] == true,
             files: decode_each(value["files"].clone()),
+            work_object: work_object(&value["work_object_entity"]),
         }
     }
+}
+
+fn image_of(value: &Value) -> Option<body::Picture> {
+    let url = value["image_url"]
+        .as_str()
+        .or_else(|| value["slack_file"]["url"].as_str())?;
+    let dim = |key: &str| body::whole(&value[key]).unwrap_or(0).clamp(0, 20_000) as u32;
+    Some(body::Picture {
+        url: url.to_owned(),
+        alt: value["alt_text"].as_str().unwrap_or_default().to_owned(),
+        width: dim("image_width"),
+        height: dim("image_height"),
+    })
+}
+
+fn work_object(value: &Value) -> Option<WorkObject> {
+    if !value.is_object() {
+        return None;
+    }
+    let layout = &value["layouts"]["expanded"];
+    let words = |key: &str| layout[key]["text"].as_str().unwrap_or_default().to_owned();
+    let fields = layout["fields"]["elements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|field| {
+            let rich = &field["rich_text"];
+            let text = field["text"].as_str().unwrap_or_default();
+            let body = if rich.is_object() {
+                body::parse(&Value::Array(vec![rich.clone()]), text)
+            } else {
+                body::mrkdwn(text)
+            };
+            WorkField {
+                label: field["label"].as_str().unwrap_or_default().to_owned(),
+                body,
+                image: field["image"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find_map(image_of),
+            }
+        })
+        .collect();
+    let icon =
+        image_of(&layout["product_icon"]).or_else(|| image_of(&value["app_icons"]["image_36"]));
+    Some(WorkObject {
+        title: words("title"),
+        subtitle: words("subtitle"),
+        product: value["product_name"]
+            .as_str()
+            .or_else(|| value["app_name"].as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        icon,
+        fields,
+        url: value["external_url"]
+            .as_str()
+            .filter(|url| !url.is_empty())
+            .map(str::to_owned),
+        updated: value["layouts"]["expanded"]["updated_at"]
+            .as_i64()
+            .filter(|secs| *secs > 0),
+    })
 }
 
 /// Where a message this client sent has got to.
@@ -1619,6 +1709,39 @@ mod tests {
         assert!(message.files[0].is_image());
         assert_eq!(message.ts.to_string(), "1712345678.123456");
         assert_eq!(message.edited.unwrap().secs(), 1_712_345_679);
+    }
+
+    #[test]
+    fn a_work_object_attachment_reads_its_layout() {
+        let attachment = Attachment::from_json(&json!({
+            "id": 1, "title": "Fallback", "is_app_unfurl": true,
+            "work_object_entity": {
+                "external_url": "https://example.com/tasks/1", "product_name": "Taskbox",
+                "app_icons": {"image_36": {"image_url": "https://example.com/icon.png", "image_width": 36, "image_height": 36}},
+                "layouts": {"expanded": {
+                    "title": {"text": "Ship the preview"}, "subtitle": {"text": "Open task"},
+                    "fields": {"type": "fields", "elements": [
+                        {"type": "field", "label": "Status", "field_type": "rich_text", "text": "In progress"},
+                        {"type": "field", "label": "Cover", "field_type": "image", "image": [{"type": "image", "image_url": "https://example.com/cover.png", "alt_text": "Cover", "image_width": 4, "image_height": 3}]}
+                    ]},
+                    "updated_at": 1760000000
+                }}
+            }
+        }));
+        let work = attachment.work_object.expect("a work object");
+        assert_eq!(work.title, "Ship the preview");
+        assert_eq!(work.subtitle, "Open task");
+        assert_eq!(work.product, "Taskbox");
+        assert_eq!(work.url.as_deref(), Some("https://example.com/tasks/1"));
+        assert_eq!(work.icon.unwrap().url, "https://example.com/icon.png");
+        assert_eq!(work.updated, Some(1_760_000_000));
+        assert_eq!(work.fields.len(), 2);
+        assert_eq!(work.fields[0].label, "Status");
+        assert_eq!(work.fields[0].body, body::mrkdwn("In progress"));
+        assert_eq!(
+            work.fields[1].image.as_ref().unwrap().url,
+            "https://example.com/cover.png"
+        );
     }
 
     #[test]

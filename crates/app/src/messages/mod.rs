@@ -28,6 +28,7 @@ mod text_menu;
 pub mod thread;
 pub mod viewer;
 pub mod when;
+mod work_object;
 
 use std::cell::RefCell;
 use std::rc::Rc;

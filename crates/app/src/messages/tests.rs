@@ -1139,6 +1139,48 @@ fn messages_of_a_hidden_person_wait_for_a_press() {
 }
 
 #[test]
+fn a_work_object_shows_its_fields() {
+    let mut reader = Reader::new("general");
+    let mock = reader.window.rt.state.mock.as_ref().unwrap();
+    let before = reader.newest();
+    let words = |text: &str| json!({"type": "rich_text", "block_id": "rt", "elements": [{"type": "rich_text_section", "elements": [{"type": "text", "text": text}]}]});
+    let work = json!({
+        "work_object_type": "external",
+        "external_url": "https://example.com/tasks/1",
+        "product_name": "Taskbox",
+        "layouts": {"expanded": {
+            "title": {"text": "Ship the preview"},
+            "subtitle": {"text": "Open task"},
+            "fields": {"type": "fields", "elements": [
+                {"type": "field", "label": "Status", "field_type": "rich_text", "text": "In progress", "rich_text": words("In progress")},
+                {"type": "field", "label": "Cover", "field_type": "image", "image": [{"type": "image", "image_url": "https://example.com/cover.png", "alt_text": "Cover", "image_width": 4, "image_height": 3}]}
+            ]},
+            "updated_at": 1760000000
+        }}
+    });
+    let attachment = json!({"id": 1, "fallback": "Fallback", "title": "Fallback Title", "is_app_unfurl": true, "work_object_entity": work});
+    let message =
+        json!({"type": "message", "user": "UADA", "text": "A task", "attachments": [attachment]});
+    mock.say(&reader.spot.channel, message);
+    let spot = reader.spot.clone();
+    reader.window.until("the message arrives", |s| {
+        let store = s.store();
+        let timeline = super::timeline(&store, &spot).unwrap();
+        timeline.messages.last().is_some_and(|m| m.ts > before)
+    });
+    reader.rest();
+    let elements = reader.window.rt.elements().into_iter();
+    let shown: Vec<String> = elements.filter_map(|element| element.text).collect();
+    let shown = shown.join("\n");
+    assert!(shown.contains("Ship the preview"), "{shown}");
+    assert!(shown.contains("Open task"), "{shown}");
+    assert!(shown.contains("Status"), "{shown}");
+    assert!(shown.contains("In progress"), "{shown}");
+    assert!(shown.contains("Details as of"), "{shown}");
+    assert!(!shown.contains("Fallback Title"), "{shown}");
+}
+
+#[test]
 fn the_large_card_of_a_link_opens_after_a_rest_and_stays_under_the_pointer() {
     let mut reader = Reader::new("general");
     let page = "https://blog.example.org/pens";

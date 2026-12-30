@@ -67,6 +67,9 @@ fn shows(s: &State, attachment: &Attachment) -> bool {
 }
 
 fn one(s: &State, spot: &Spot, message: &Message, attachment: &Attachment) -> El {
+    if let Some(work) = &attachment.work_object {
+        return super::work_object::view(s, spot, message, attachment, work);
+    }
     if let Some(kind) = links::kind(attachment) {
         let media = s.store().prefs.show_linked_media;
         return links::view(s, spot, message, attachment, kind, media);

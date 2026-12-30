@@ -184,11 +184,11 @@ fn smoothing() -> Option<rune::FontSmoothing> {
     {
         Some(rune::FontSmoothing::Off)
     }
-    // Chromium, and so Slack's desktop client, draws Linux text with FreeType's light autohinter
-    // on whole-pixel pens. Unhinted outlines look uneven at fractional scales such as 1.25x.
+    // Linux panels are less dense than a Mac's, and without CoreText's outline dilation the thin
+    // light text on the dark theme looks soft and uneven at fractional scales such as 1.3333x.
     #[cfg(target_os = "linux")]
     {
-        Some(rune::FontSmoothing::Hinted)
+        Some(rune::FontSmoothing::On)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -203,7 +203,7 @@ mod tests {
         #[cfg(target_os = "macos")]
         assert_eq!(super::smoothing(), Some(rune::FontSmoothing::Off));
         #[cfg(target_os = "linux")]
-        assert_eq!(super::smoothing(), Some(rune::FontSmoothing::Hinted));
+        assert_eq!(super::smoothing(), Some(rune::FontSmoothing::On));
     }
 }
 

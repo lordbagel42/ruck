@@ -3097,7 +3097,7 @@ async fn replies(
     part: Part,
 ) -> Result<(Vec<Arc<Message>>, bool, bool), Error> {
     let thread = root.to_string();
-    // Slack gives the replies next to a bound, and the first ones where there is none.
+    // Slack gives the replies next to a bound, and the newest ones where there is none.
     let page = async |bound: Option<(&'static str, Ts)>, limit: usize| {
         let limit = limit.to_string();
         let at = bound.map(|(name, ts)| (name, ts.to_string()));
@@ -3117,7 +3117,8 @@ async fn replies(
     };
     let (mut messages, older, newer) = match part {
         Part::Start => {
-            let (messages, more) = page(None, REPLIES).await?;
+            // Without a bound Slack gives the newest replies of a long thread, so ask from the root.
+            let (messages, more) = page(Some(("oldest", root)), REPLIES).await?;
             if !more {
                 let said = messages.first().map_or(0, |root| root.reply_count);
                 let missing = i64::from(said) - (messages.len() as i64 - 1);

@@ -377,6 +377,47 @@ fn a_long_thread_loads_in_parts() {
     assert_eq!(thread.messages.len(), 452);
 }
 
+/// A jump from the activity list to an early reply of a long thread finds the replies before it.
+#[test]
+fn a_long_thread_keeps_the_replies_before_a_jump() {
+    let mock = mock();
+    let general = Id::from("C0001GENERAL");
+    let mut app = App::new(&mock, ME);
+    app.open(&general);
+    let root = app.last(&general).ts;
+    for number in 0..450 {
+        let reply = serde_json::json!({"channel": "general", "thread_ts": root.to_string(),
+            "text": format!("reply {number}")});
+        control(&app, &mock, "say", reply);
+    }
+    let id = general.clone();
+    app.until("the replies are over", move |app| {
+        app.store.message(&id, root).unwrap().reply_count == 450
+    });
+    let cmd = app.store.open_thread(&general, root);
+    app.engine.send(cmd.expect("a request"));
+    let id = general.clone();
+    app.until("the start loads", move |app| {
+        app.store
+            .thread(&id, root)
+            .is_some_and(|thread| thread.load == ruck_slack::store::Load::Ready)
+    });
+    let thread = app.store.thread(&general, root).unwrap();
+    assert_eq!(thread.messages[1].text, "reply 0");
+    let goal = thread
+        .messages
+        .iter()
+        .find(|message| message.text == "reply 100")
+        .expect("the goal is loaded");
+    let goal = goal.ts;
+    assert!(
+        app.store
+            .open_thread_at(&general, root, Part::Around(goal))
+            .is_none(),
+        "the jump needs no other page"
+    );
+}
+
 /// Slack's directory says less than the start does.
 #[test]
 fn the_directory_keeps_what_the_start_said() {

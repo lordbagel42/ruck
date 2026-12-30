@@ -1030,8 +1030,9 @@ fn call(state: &State, method: &str, me: &str, params: &Params) -> Answer {
                 .map(|(_, m)| m.clone())
                 .collect();
             let more = limit < replies.len();
-            // The replies next to the bound. Slack can leave the cursor out.
-            if more && at("latest").is_ok() && at("oldest").is_err() {
+            // The replies next to the bound, and the newest ones where there is no older bound.
+            // Slack can leave the cursor out.
+            if more && at("oldest").is_err() {
                 replies.drain(..replies.len() - limit);
             }
             replies.truncate(limit);

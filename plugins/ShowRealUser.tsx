@@ -42,7 +42,7 @@ export default definePlugin({
     let timer = 0
 
     const read = (metadata: Metadata, field: string) => {
-      const user = metadata?.event_payload[field]
+      const user = metadata?.event_payload?.[field]
       return typeof user === 'string' && /^[UW][A-Z0-9]+$/.test(user)
         ? user
         : ''

@@ -120,8 +120,13 @@ fn build(s: &State, channel: &Id, message: &Message) -> Look {
         .as_ref()
         .is_some_and(|user| &**user == "USLACKBOT");
     let is_app = !slackbot && (is_bot || profile.as_ref().is_some_and(|user| user.is_bot));
+    // An app that posts as a person keeps the person's name and picture; the app goes in the badge.
+    let person = profile.as_ref().is_some_and(|user| !user.is_bot);
     // A bot may post under any name and picture, but a person may not.
-    let given = |own: &Option<String>| own.clone().filter(|_| is_bot && decoration.user.is_none());
+    let given = |own: &Option<String>| {
+        own.clone()
+            .filter(|_| is_bot && !person && decoration.user.is_none())
+    };
     let store = s.store();
     let veiled = user.as_ref().is_some_and(|user| store.is_hidden(user));
     // Slack answers a command as itself.

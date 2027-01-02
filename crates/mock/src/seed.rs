@@ -1306,6 +1306,13 @@ fn parts(world: &mut World, channel: &str, now: u64, base: &str) {
         world,
         json!({"user": "UISSUES", "bot_id": "BISSUES", "app_id": "AISSUES", "bot_profile": {"id": "BISSUES", "name": "Issue Tracker"}, "text": "A task is ready", "attachments": [attachment]}),
     );
+    add(
+        world,
+        json!({"user": "UADA", "bot_id": "BRELAY", "app_id": "ARELAY",
+            "bot_profile": {"id": "BRELAY", "name": "Relay App", "app_id": "ARELAY",
+                "icons": {"image_72": format!("{base}/public/avatar/ARELAY.png")}},
+            "text": "An app sent this for a person"}),
+    );
     let mut email = world.add_file_as(
         "F0000EMAIL",
         "re__proofs_of_the_zine",

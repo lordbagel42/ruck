@@ -1781,7 +1781,7 @@ fn a_streamed_video_survives_scrubbing() {
 fn a_narrow_video_keeps_its_controls_inside() {
     let mut reader = Reader::new("general");
     let mock = reader.window.rt.state.mock.as_ref().unwrap();
-    let url = format!("{}/files/FPORTRAIT/clip.mp4", mock.url());
+    let url = format!("{}/files/F0000PORTRAIT/portrait.mp4", mock.url());
     let file = json!({
         "id": "FPORTRAIT", "name": "clip.mp4", "title": "clip.mp4",
         "mimetype": "video/mp4", "filetype": "mp4", "mode": "hosted",

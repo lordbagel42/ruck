@@ -314,6 +314,7 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use rune::Mods;
     use rune::PointerButton::{Back, Forward};
 
     use super::*;
@@ -395,6 +396,32 @@ mod tests {
         window.frame();
         assert_eq!(shown(&window.rt.state), "Home: C0003SHIP + UADA");
         assert_eq!(press(&mut window, false), "Home: C0003SHIP");
+    }
+
+    /// The primary key with an arrow goes back and forward, as in a browser, unless a text
+    /// field has focus: there it moves the caret to the line's edge.
+    #[test]
+    fn the_primary_key_with_an_arrow_goes_through_history() {
+        let mut window = Window::new();
+        window.frame();
+        profile(&mut window, "UADA");
+        profile(&mut window, "UTOMO");
+        assert_eq!(shown(&window.rt.state), "Home: C0001GENERAL + UTOMO");
+        // The message list has the keyboard, not the message box.
+        window.click("messages-C0001GENERAL");
+        window.press_with(rune::Key::Left, Mods::CMD);
+        assert_eq!(shown(&window.rt.state), "Home: C0001GENERAL + UADA");
+        window.press_with(rune::Key::Right, Mods::CMD);
+        assert_eq!(shown(&window.rt.state), "Home: C0001GENERAL + UTOMO");
+
+        window.click("composer");
+        window.write("hello world");
+        window.press_with(rune::Key::Left, Mods::CMD);
+        assert_eq!(shown(&window.rt.state), "Home: C0001GENERAL + UTOMO");
+        let spot = crate::composer::current(&window.rt.state).unwrap();
+        assert_eq!(window.rt.state.composer.text(&spot).unwrap().focus, 0);
+        window.press_with(rune::Key::Right, Mods::CMD);
+        assert_eq!(window.rt.state.composer.text(&spot).unwrap().focus, 11);
     }
 
     #[test]

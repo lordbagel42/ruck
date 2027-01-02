@@ -89,6 +89,17 @@ pub fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         s.travel(forward, tx);
         return true;
     }
+    // The primary key with an arrow goes through history, as in a browser, unless a field
+    // is being edited: there it moves the caret to the start or end of the line. An empty
+    // message box has no line to cross, so it goes through history too.
+    let typing =
+        tx.text_focused() && !crate::composer::empty_focus(s, tx.focused().unwrap_or_default());
+    if let Some(forward) =
+        history.filter(|_| event.mods.cmd && !event.mods.alt && !shift && !typing)
+    {
+        s.travel(forward, tx);
+        return true;
+    }
     if !MAC && event.key == Key::Function(11) {
         tx.toggle_full_screen();
         return true;

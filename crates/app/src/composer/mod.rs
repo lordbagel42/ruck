@@ -269,7 +269,7 @@ impl Ui {
         self.complete.count()
     }
 
-    fn text(&self, spot: &Spot) -> Option<&TextEdit> {
+    pub(crate) fn text(&self, spot: &Spot) -> Option<&TextEdit> {
         self.drafts.get(spot).map(|draft| &draft.text)
     }
 
@@ -345,6 +345,17 @@ pub fn thread_opened(s: &mut State, channel: &Id, root: Ts, tx: &mut Tx) {
     let spot = Spot::new(s, channel, Some(root));
     tx.focus(key(&spot), false);
     s.composer.last = Some(spot);
+}
+
+/// Whether the keyboard is in a message box with nothing written in it.
+pub(crate) fn empty_focus(s: &State, focused: &str) -> bool {
+    let Some(spot) = current(s) else {
+        return false;
+    };
+    key(&spot) == focused
+        && s.composer
+            .text(&spot)
+            .is_none_or(|edit| edit.text.is_empty())
 }
 
 /// The box to write in when nothing says which.

@@ -481,6 +481,14 @@ fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             tx.close_window();
             return true;
         }
+        // History goes back and forth with the primary key and an arrow, outside a text field.
+        if matches!(event.key, Key::Left | Key::Right)
+            && event.mods.cmd
+            && !event.mods.alt
+            && !shift
+        {
+            return keys::capture(s, event, tx);
+        }
         // The rest of the app is in the main window.
         let Key::Command(key) = event.key else {
             log::key(event);

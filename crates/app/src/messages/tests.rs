@@ -1888,3 +1888,28 @@ fn a_raw_emoji_in_a_message_names_itself_on_hover() {
         "hover names the emoji: {seen:?}"
     );
 }
+
+#[test]
+fn an_app_that_posts_as_a_person_keeps_the_persons_picture() {
+    let mut reader = Reader::new("general");
+    let ts = reader.post(json!({
+        "type": "message", "user": "UADA", "bot_id": "BRELAY", "app_id": "ARELAY",
+        "bot_profile": {"id": "BRELAY", "name": "Relay App", "app_id": "ARELAY",
+            "icons": {"image_72": "http://127.0.0.1:1/relay.png"}},
+        "text": "An app sent this for a person"
+    }));
+    let channel = reader.spot.channel.clone();
+    let state = &reader.window.rt.state;
+    let look = {
+        let store = state.store();
+        let message = store.message(&channel, ts).expect("the app's message");
+        super::look::get(state, &channel, message)
+    };
+    assert_eq!(look.name.as_ref(), "ada");
+    assert!(
+        matches!(&look.face, super::look::Face::User(user) if &**user == "UADA"),
+        "a person's face, not the app's logo"
+    );
+    let badge = look.decoration.badge.as_ref().expect("an app badge");
+    assert_eq!(badge.label, "Relay App");
+}

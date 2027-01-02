@@ -722,6 +722,8 @@ fn relayed_messages_show_their_sender() {
     assert_eq!(shown(&test, &known), Some(id("UBOB")));
     let fresh = relay(json!({}));
     assert_eq!(shown(&test, &fresh), None);
+    let bare = relay(json!({"metadata": {"event_type": "x"}}));
+    assert_eq!(shown(&test, &bare), None);
     let before = test.plugins().epoch();
     let asked = test.answer(|_| {
         Ok(json!({"messages": [{"ts": "1700000000.000100", "metadata": {"event_payload": {"source_user_id": "UADA"}}}]}))
